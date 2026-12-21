@@ -251,7 +251,8 @@ class R14Samples(unittest.TestCase):
 
     def test_edi_997_rejects_one_order(self):
         output = self.run_task('edi-partner-document-intake', 'Reject-One-Order')
-        self.assertIn('AK2*850*0002~AK5*R~AK9*P*2*2*1~', output['acknowledgement'])
+        # AK502 5 (one or more segments in error) is the default reason for a rejected transaction set.
+        self.assertIn('AK2*850*0002~AK5*R*5~AK9*P*2*2*1~', output['acknowledgement'])
         self.assertEqual([item['status'] for item in output['transactionResults']], ['A', 'R'])
 
     def test_damaged_interchange_names_the_segment(self):

@@ -641,6 +641,14 @@ def on_secrets_saved(deployment_id: str, previous: dict[str, str], values: dict[
         pc.save(HISTORY_FILE, store)
 
 
+def on_secrets_removed(deployment_id: str) -> None:
+    """main.SECRETS_REMOVED_HOOKS entry (STATE_LOCK held): an undeployed or deleted deployment's secrets are
+    gone, so are their encrypted versions (before, they stayed until another deployment's secret changed)."""
+    store = history()
+    if store.pop(deployment_id, None) is not None:
+        pc.save(HISTORY_FILE, store)
+
+
 def public_version(row: dict[str, Any], current: bool) -> dict[str, Any]:
     return {**{key: value for key, value in row.items() if key != "cipher"}, "current": current}
 
@@ -1378,6 +1386,8 @@ def install(app: FastAPI, module: Any) -> None:
         module.IDENTITY_RESOLVERS.append(resolve_service_account)
     if on_secrets_saved not in module.SECRET_HOOKS:
         module.SECRET_HOOKS.append(on_secrets_saved)
+    if on_secrets_removed not in module.SECRETS_REMOVED_HOOKS:
+        module.SECRETS_REMOVED_HOOKS.append(on_secrets_removed)
     if quota_guard not in module.DEPLOYMENT_GUARDS:
         module.DEPLOYMENT_GUARDS.append(quota_guard)
 

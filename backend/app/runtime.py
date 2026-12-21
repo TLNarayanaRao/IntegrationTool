@@ -1905,7 +1905,7 @@ class WorkflowRuntime(DataFormats):
             if operation in {'compress_payload', 'decompress_payload', 'transcode_payload_text', 'pack_zip_payload', 'unpack_zip_payload'}:
                 from .payload_codecs import execute
                 return await asyncio.to_thread(execute, operation, cfg, cfg.get('payload', ctx['last']))
-            if operation in {'edi_parse', 'edi_render', 'edi_ack_create', 'edi_ack_read', 'as2_send', 'as2_receive', 'as2_receipt', 'as2_lookup', 'as2_mdn_receive', 'as2_mdn_deliver'}:
+            if operation in {'edi_parse', 'edi_split', 'edi_render', 'edi_ack_create', 'edi_ack_read', 'as2_send', 'as2_receive', 'as2_receipt', 'as2_lookup', 'as2_mdn_receive', 'as2_mdn_deliver'}:
                 from .trading_partner import execute
                 partner = ctx['resources'].get(cfg.get('resourceId'))
                 profile = self.resolve(partner.config, ctx) if partner and partner.type == 'trading_partner' else None

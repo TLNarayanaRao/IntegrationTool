@@ -302,6 +302,7 @@ WORKER_ENV_HOOKS: list = []  # callables (deployment, instance_id) -> extra loca
 # governance.py: service-account credentials, secret version history and team quotas.
 IDENTITY_RESOLVERS: list = []  # callables (presented credential) -> identity dict | None
 SECRET_HOOKS: list = []  # callables (deployment_id, previous encrypted entry, new plaintext values); STATE_LOCK held
+SECRETS_REMOVED_HOOKS: list = []  # callables (deployment_id) after undeploy/delete removed its secrets; STATE_LOCK held
 DEPLOYMENT_GUARDS: list = []  # callables (team_id, deployment | None, instances | None); raise HTTPException to refuse
 AGENT_RECORD_HOOKS: list = []  # callables (agent deployment record) that may add fields, e.g. apiPolicy (api_management.py)
 # callables (plane_id, deployment_id, stored deployment | None, normalized payload, accepted); STATE_LOCK held,
@@ -2150,6 +2151,16 @@ def save_deployment_secrets(deployment_id: str, values: dict[str, str]) -> None:
                 logging.getLogger(__name__).exception("Secret history hook failed")
 
 
+def remove_deployment_secrets(deployment_id: str) -> None:
+    """Drop a deployment's secrets and, through SECRETS_REMOVED_HOOKS, their kept versions (STATE_LOCK held)."""
+    store = read_json(SECRETS_FILE, {}); store.pop(deployment_id, None); write_json(SECRETS_FILE, store)
+    for hook in SECRETS_REMOVED_HOOKS:  # secret version history (governance.py); never blocks the removal
+        try:
+            hook(deployment_id)
+        except Exception:
+            logging.getLogger(__name__).exception("Secret removal hook failed")
+
+
 def deployment_secret_values(deployment_id: str, store: dict | None = None, cipher: Fernet | None = None) -> dict[str, str]:
     """Decrypted secrets of one deployment. Callers handling many deployments
     pass the secret ``store`` and ``cipher`` they loaded once."""
@@ -2283,7 +2294,7 @@ def delete_application_record(deployment_id: str, request: Request):
     require_application_write(request, item)
     if item.get("state") != "UNDEPLOYED": raise HTTPException(409, "Undeploy the application before deleting it")
     write_json(DEPLOYMENTS_FILE, [value for value in deployments if value.get("id") != deployment_id])
-    secrets_store = read_json(SECRETS_FILE, {}); secrets_store.pop(deployment_id, None); write_json(SECRETS_FILE, secrets_store)
+    remove_deployment_secrets(deployment_id)
     # Timing history and agent log tails are per deployment and grew forever.
     activity_metrics.purge_deployment(metrics_path(), deployment_id)
     for path in (remote_logs_path(deployment_id), state_backup_path(remote_logs_path(deployment_id))):
@@ -3170,7 +3181,7 @@ def finish_deployment_lifecycle(deployment_id: str, action: str, deployments: li
                 item["forceStop"] = True
         else:
             item.update(state="UNDEPLOYED", instances=[], message="Deployment removed from the runtime inventory")
-            secrets = read_json(SECRETS_FILE, {}); secrets.pop(deployment_id, None); write_json(SECRETS_FILE, secrets)
+            remove_deployment_secrets(deployment_id)
         item["updatedAt"] = now()
         write_json(DEPLOYMENTS_FILE, deployments)
         audit(f"deployment.{action}", deployment_id, detail=item["message"], actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID))

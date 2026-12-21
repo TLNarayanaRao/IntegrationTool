@@ -10,6 +10,11 @@
 #   mina-app-install rollback --app APP [--to RELEASE_ID]
 #   mina-app-install status   --app APP
 #   mina-app-install list     --app APP
+#   mina-app-install remove   --app APP [--purge-data]
+#
+# remove (undeploy) stops and disables mina-app@APP and deletes every release and its
+# configuration and secrets. history.log stays (with a "remove" record) unless --purge-data,
+# which also deletes the application's data directory (receipts, watermarks).
 #
 # Layout (defaults from /etc/mina-apps/installer.conf):
 #   $INSTALL_ROOT/APP/releases/ID/        extracted archive + .venv (root-owned, read-only to the service)
@@ -18,7 +23,8 @@
 #   $CONFIG_ROOT/APP/current -> ID
 #   $STATE_ROOT/APP                        MINA_DATA_DIR (owned by the service user)
 # Exit codes: 0 ok, 1 usage/validation, 2 preflight failed (nothing changed),
-#             3 health check failed (rolled back), 4 rollback impossible.
+#             3 health check failed (rolled back), 4 rollback impossible,
+#             5 the service could not be stopped (remove changed nothing).
 set -Eeuo pipefail
 umask 022
 
@@ -38,13 +44,13 @@ STABLE_SECONDS=10
 [[ -f "$CONF_FILE" ]] && source "$CONF_FILE"
 
 log() { printf '[mina-app-install] %s\n' "$*"; }
-die() { printf '[mina-app-install] ERROR: %s\n' "$*" >&2; exit "${2:-1}"; }
+die() { printf '[mina-app-install] ERROR: %s\n' "$1" >&2; exit "${2:-1}"; }  # die MESSAGE [EXIT_CODE]
 
 [[ $EUID -eq 0 ]] || die "run as root (sudo)"
 command -v systemctl >/dev/null || die "systemd is required"
 
 ACTION="${1:-}"; shift || true
-APP="" RELEASE_ID="" ARCHIVE="" SHA256="" RUNTIME_ENV="" SECRETS="" PROFILE="" HEALTH_URL="" HEALTH_TIMEOUT=60 TO=""
+APP="" RELEASE_ID="" ARCHIVE="" SHA256="" RUNTIME_ENV="" SECRETS="" PROFILE="" HEALTH_URL="" HEALTH_TIMEOUT=60 TO="" PURGE_DATA=false
 while (($#)); do
   case "$1" in
     --app) APP="$2"; shift 2 ;;
@@ -58,6 +64,7 @@ while (($#)); do
     --health-url) HEALTH_URL="$2"; shift 2 ;;
     --health-timeout) HEALTH_TIMEOUT="$2"; shift 2 ;;
     --to) TO="$2"; shift 2 ;;
+    --purge-data) PURGE_DATA=true; shift ;;
     *) die "unknown option $1" ;;
   esac
 done
@@ -111,13 +118,22 @@ service_healthy() {
 }
 
 activate() {  # activate RELEASE_ID : point both links at a release and restart the service.
+  # Returns non-zero instead of exiting, so callers can roll back when systemd refuses the start.
   local id="$1"
   [[ -d "$APP_ROOT/releases/$id" && -d "$APP_CONFIG/$id" ]] || return 4
   switch_link "releases/$id" "$APP_ROOT/current"
   switch_link "$id" "$APP_CONFIG/current"
-  systemctl daemon-reload
-  systemctl enable --quiet "$UNIT"
-  systemctl restart "$UNIT"
+  systemctl daemon-reload || return 5
+  systemctl enable --quiet "$UNIT" || return 5
+  # A release that crash-looped leaves the unit at its start limit (StartLimitBurst); without this a
+  # fix deployed within StartLimitIntervalSec is refused with "Start request repeated too quickly".
+  systemctl reset-failed "$UNIT" 2>/dev/null || true
+  systemctl restart "$UNIT" || return 5
+}
+
+deactivate() {  # A failed release with nothing to fall back to must not become the next rollback target.
+  systemctl disable --now --quiet "$UNIT" || true
+  rm -f -- "$APP_ROOT/current" "$APP_CONFIG/current"
 }
 
 record() { printf '%s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "${SUDO_USER:-root}" >> "$APP_ROOT/history.log"; }
@@ -222,15 +238,14 @@ for item in data.get("failures", []):
   mv -T -- "$config.new" "$config"
   if [[ -n "$previous" && "$previous" != "$RELEASE_ID" ]]; then printf '%s' "$previous" > "$APP_ROOT/previous"; fi
   log "activating $RELEASE_ID (previous: ${previous:-none})"
-  activate "$RELEASE_ID"
-  if service_healthy; then
+  if activate "$RELEASE_ID" && service_healthy; then
     rm -rf -- "$config.bak"
     record deploy "$RELEASE_ID"
     log "$UNIT is healthy on release $RELEASE_ID"
     prune
     return 0
   fi
-  log "health check failed; recent log:"
+  log "start or health check failed; recent log:"
   journalctl -u "$UNIT" -n 40 --no-pager >&2 || true
   record failed "$RELEASE_ID"
   if [[ "$previous" == "$RELEASE_ID" && -d "$config.bak" ]]; then
@@ -245,7 +260,7 @@ for item in data.get("failures", []):
     record rollback "$previous"
     if service_healthy; then log "rolled back to $previous"; else log "WARNING: $previous is not healthy either"; fi
   else
-    systemctl disable --now --quiet "$UNIT" || true
+    deactivate
     log "no previous release; service stopped"
   fi
   exit 3
@@ -265,12 +280,44 @@ do_rollback() {
   if service_healthy; then log "$UNIT is healthy on $target"; else die "$UNIT is not healthy after rollback" 3; fi
 }
 
+do_remove() {
+  local current unit_known
+  current="$(current_release)"
+  unit_known="$(systemctl show -p LoadState --value "$UNIT" 2>/dev/null || true)"
+  # Kept data and history alone do not count as installed, unless they are what --purge-data removes.
+  if [[ ! -d "$APP_ROOT/releases" && ! -d "$APP_CONFIG" ]] \
+     && [[ "$PURGE_DATA" != true || ( ! -d "$STATE_ROOT/$APP" && ! -d "$APP_ROOT" ) ]] \
+     && ! systemctl is-enabled --quiet "$UNIT" 2>/dev/null && ! systemctl is-active --quiet "$UNIT"; then
+    log "$APP is not installed; nothing to remove"
+    return 0
+  fi
+  log "stopping and disabling $UNIT (release ${current:-none})"
+  # Stop first and delete nothing until the unit is really down: a remove that cannot stop the
+  # service must not leave it running without its release or configuration.
+  if [[ "$unit_known" != not-found ]]; then
+    systemctl disable --now --quiet "$UNIT" 2>/dev/null || systemctl stop "$UNIT" 2>/dev/null || true
+    systemctl reset-failed "$UNIT" 2>/dev/null || true
+  fi
+  if systemctl is-active --quiet "$UNIT"; then die "$UNIT is still running; nothing was removed" 5; fi
+  rm -rf -- "${APP_ROOT:?}/releases" "$APP_ROOT/current" "$APP_ROOT/previous"
+  rm -rf -- "${APP_CONFIG:?}"  # every release's runtime.env and secrets.json
+  if [[ "$PURGE_DATA" == true ]]; then
+    rm -rf -- "${STATE_ROOT:?}/$APP" "${APP_ROOT:?}"
+    log "removed $APP, its configuration, secrets, data directory and history"
+    return 0
+  fi
+  install -d -m 0755 -o root -g root "$APP_ROOT"
+  record remove "${current:-none}"
+  log "removed $APP and its configuration and secrets; kept $STATE_ROOT/$APP and $APP_ROOT/history.log (--purge-data deletes them)"
+}
+
 case "$ACTION" in
   install) do_install ;;
   rollback) do_rollback ;;
+  remove) do_remove ;;
   status)
     printf 'current=%s previous=%s\n' "$(current_release)" "$(cat "$APP_ROOT/previous" 2>/dev/null || true)"
     systemctl status --no-pager --lines=0 "$UNIT" || true ;;
   list) ls -1t -- "$APP_ROOT/releases" 2>/dev/null || true ;;
-  *) die "usage: mina-app-install install|rollback|status|list --app APP ..." ;;
+  *) die "usage: mina-app-install install|rollback|status|list|remove --app APP ..." ;;
 esac

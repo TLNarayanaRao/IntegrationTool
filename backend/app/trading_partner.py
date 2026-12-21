@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import uuid
 import zlib
 
-from .edi import MAX_BYTES as MAX_EDI_BYTES, parse as parse_edi, render as render_edi
+from .edi import MAX_BYTES as MAX_EDI_BYTES, decode_values, parse as parse_edi, render as render_edi, split as split_edi
 from .edi_ack import generate as generate_ack, read as read_ack
 from .as2_ledger import record
 
@@ -345,6 +345,11 @@ def _rules(options):
         import json
         return json.loads(rules) if rules.strip() else None
     return rules
+
+
+def _enabled(value):
+    """Checkbox settings arrive as booleans or, from properties, as text."""
+    return value is True or isinstance(value, str) and value.strip().lower() in ('true', 'yes', '1')
 
 
 def _edi(payload, options):
@@ -746,15 +751,19 @@ def _exchange(operation, profile_id, profile, config, payload):
 
 def execute(operation, config, payload, profile_id='', profile=None):
     try:
-        if operation == 'edi_parse':
+        if operation in ('edi_parse', 'edi_split'):
             content = _unbase64(config['contentBase64'], MAX_EDI_BYTES) if config.get('contentBase64') is not None else payload
             if isinstance(content, dict):
                 # Read File, HTTP and Render EDI outputs carry the interchange text.
                 content = next((content[key] for key in ('text', 'content', 'body')
                                 if isinstance(content.get(key), (str, bytes))), content)
-            return _edi(content, config)
+            if operation == 'edi_split':
+                return split_edi(content)
+            document = _edi(content, config)
+            return decode_values(document) if _enabled(config.get('ediDecodeValues')) else document
         if operation == 'edi_render':
-            return render_edi(payload, _rules(config), config.get('allowedTransactionTypes'))
+            return render_edi(payload, _rules(config), config.get('allowedTransactionTypes'),
+                              recalculate=_enabled(config.get('ediRecalculateEnvelopes')))
         if operation == 'edi_ack_create':
             return generate_ack(payload, config)
         if operation == 'edi_ack_read':

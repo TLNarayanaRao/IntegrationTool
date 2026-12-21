@@ -45,6 +45,22 @@ class SecretVersionTests(unittest.TestCase):
             for secret in (FIRST, SECOND):
                 self.assertNotIn(secret, text)
 
+    def test_undeploy_removes_the_secret_history_at_once(self):
+        # Found by the Linux end-to-end run: the encrypted versions of an undeployed deployment stayed on
+        # disk until some other deployment's secret changed.
+        self.assertEqual(self.upload().status_code, 200)
+        gone, kept = self.deploy(), self.deploy(SECOND)
+        for item in (gone, kept):
+            self.assertEqual(self.client.put(f"/api/deployments/{item['id']}/secrets",
+                                             json={"values": {"DB_PASSWORD": SHARED}}).status_code, 200)
+        self.assertEqual(set(json.loads(self.history_path().read_text())), {gone["id"], kept["id"]})
+        undeployed = self.client.post(f"/api/deployments/{gone['id']}/undeploy")
+        self.assertEqual(undeployed.status_code, 200, undeployed.text)
+        self.assertEqual(set(json.loads(self.history_path().read_text())), {kept["id"]})
+        self.assertNotIn(gone["id"], json.loads(main.SECRETS_FILE.read_text()))
+        self.assertEqual(self.client.delete(f"/api/deployments/{gone['id']}").status_code, 200)
+        self.assertEqual(set(json.loads(self.history_path().read_text())), {kept["id"]})
+
     def test_rotate_across_deployments_and_restart(self):
         self.assertEqual(self.upload().status_code, 200)
         first, second = self.deploy(), self.deploy(SECOND)

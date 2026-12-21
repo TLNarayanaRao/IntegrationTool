@@ -16,8 +16,9 @@
 #
 # Environment (GitHub Environment variables/secrets):
 #   MINA_CONTROL_PLANE_URL   HTTPS base URL (variable)
-#   MINA_CONTROL_PLANE_KEY   service-account token with `deploy` scope in this environment (secret;
-#                            plus `secrets` scope when a first deployment sends secrets)
+#   MINA_CONTROL_PLANE_KEY   service-account token (secret): scopes read+deploy (package upload has no
+#                            environment) and environment scope `deploy` here, plus `secrets` when a
+#                            first deployment sends secrets
 #   MINA_SECRETS_DIR         folder with <app>.json from `mina_export.py secrets`
 #   release mode:  MINA_CONTROL_PLANE_CREATE_DATA_PLANE / MINA_CONTROL_PLANE_CREATE_NAMESPACE (optional,
 #                  first deployment target), MINA_RELEASE_PLAN_ONLY=true (dry run via /api/releases/plan)
@@ -41,13 +42,18 @@ trap 'rm -rf -- "$work"' EXIT
 printf '{}' > "$work/empty.json"
 
 json_field() { python3 -c 'import json,sys
-data = json.load(sys.stdin)
+try:
+    data = json.load(sys.stdin)
+except ValueError:  # not JSON, e.g. a proxy error page
+    data = None
 for part in sys.argv[1].split("."):
     data = data.get(part) if isinstance(data, dict) else None
 print("" if data is None else (json.dumps(data) if isinstance(data, (dict, list, bool)) else data))' "$1"; }
 
 api() {  # api METHOD PATH [json-file] -> body on stdout; HTTP status in $work/status
-  local method="$1" path="$2" body="${3:-}" args=(--silent --show-error --max-time 180 -o "$work/body" -w '%{http_code}'
+  # Separate `local`s: in one `local`, "$method" would expand before it is assigned (curl -X "").
+  local method="$1" path="$2" body="${3:-}"
+  local args=(--silent --show-error --max-time 180 -o "$work/body" -w '%{http_code}'
     -X "$method" -H "X-Control-Plane-Key: $MINA_CONTROL_PLANE_KEY")
   if [[ -n "$body" ]]; then args+=(-H 'content-type: application/json' --data-binary "@$body"); fi
   curl "${args[@]}" "$BASE$path" > "$work/status" || { echo 000 > "$work/status"; }
@@ -55,15 +61,29 @@ api() {  # api METHOD PATH [json-file] -> body on stdout; HTTP status in $work/s
 }
 
 release_app() {
-  local app_dir="$1" secrets="$2" upload package_id status response release_id done code key
+  local app_dir="$1" secrets="$2" upload package_id status response release_id finished code key
   echo "== $MINA_APP $MINA_VERSION -> Control Plane release ($ENVIRONMENT, profile $MINA_PROFILE)"
-  upload="$(curl --fail-with-body --silent --show-error --max-time 300 -X POST \
-    -H "X-Control-Plane-Key: $MINA_CONTROL_PLANE_KEY" -F "file=@$app_dir/$MINA_ARCHIVE" "$BASE/api/packages")" \
-    || die "package upload failed: $(printf '%s' "$upload" | head -c 500)"
-  package_id="$(json_field packageId <<< "$upload")"
-  [[ -n "$package_id" ]] || package_id="$(json_field package.packageId <<< "$upload")"
-  [[ -n "$package_id" ]] || die "upload response has no packageId"
-  echo "   uploaded $package_id"
+  status="$(curl --silent --show-error --max-time 300 -o "$work/upload" -w '%{http_code}' -X POST \
+    -H "X-Control-Plane-Key: $MINA_CONTROL_PLANE_KEY" -F "file=@$app_dir/$MINA_ARCHIVE" "$BASE/api/packages")" || status=000
+  upload="$(cat "$work/upload" 2>/dev/null || true)"
+  case "$status" in
+    200|201)
+      package_id="$(json_field packageId <<< "$upload")"
+      [[ -n "$package_id" ]] || package_id="$(json_field package.packageId <<< "$upload")"
+      [[ -n "$package_id" ]] || die "upload response has no packageId"
+      echo "   uploaded $package_id" ;;
+    409)
+      # Build once, promote: the archive promoted from DEV to QA (or a re-run) is already stored and the
+      # Control Plane keeps a version immutable. Reuse it only when the stored bytes are the same archive.
+      response="$(api GET "/api/packages/$MINA_APP/$MINA_VERSION")"
+      [[ "$(cat "$work/status")" == 200 ]] || die "package upload failed: $(json_field detail <<< "$upload" | head -c 500)"
+      [[ "$(json_field sha256 <<< "$response")" == "$MINA_ARCHIVE_SHA256" ]] \
+        || die "$MINA_APP:$MINA_VERSION is already stored with different content; build a new version"
+      package_id="$(json_field packageId <<< "$response")"
+      [[ -n "$package_id" ]] || die "package response has no packageId"
+      echo "   $package_id already stored with the same SHA-256; reusing it" ;;
+    *) die "package upload failed (HTTP $status): $(json_field detail <<< "$upload" | head -c 500)" ;;
+  esac
   key="${GITHUB_RUN_ID:-local-$(date +%s)}-${GITHUB_RUN_ATTEMPT:-1}-$ENVIRONMENT-$MINA_APP"
   # The request is built in Python so values (including optional create.secrets) are never on a command line.
   PACKAGE_ID="$package_id" KEY="$key" SECRETS_FILE="$secrets" MINA_PROFILE="$MINA_PROFILE" \
@@ -106,8 +126,8 @@ PY
   [[ "$release_id" =~ ^[A-Za-z0-9_-]+$ ]] || die "release response has no id"
   echo "   release $release_id mode=$(json_field mode <<< "$response") status=$(json_field status <<< "$response")"
   for ((attempt = 1; attempt <= ${MINA_RELEASE_POLLS:-180}; attempt++)); do
-    done="$(json_field ci.done <<< "$response")"
-    if [[ "$done" == true ]]; then
+    finished="$(json_field ci.done <<< "$response")"
+    if [[ "$finished" == true ]]; then
       code="$(json_field ci.exitCode <<< "$response")"
       echo "   release $release_id: $(json_field status <<< "$response") - $(json_field message <<< "$response")"
       [[ "$code" == 0 ]] && return 0

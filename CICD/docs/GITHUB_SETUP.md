@@ -75,7 +75,7 @@ MINA Control Plane (`control-plane`):
 | Name | Kind | Value |
 |---|---|---|
 | `MINA_CONTROL_PLANE_URL` | variable | HTTPS base URL reachable from the runner |
-| `MINA_CONTROL_PLANE_KEY` | secret | service-account token (**Security & access → Service accounts**) with the `deploy` scope in this environment, plus `secrets` if first deployments send secrets |
+| `MINA_CONTROL_PLANE_KEY` | secret | service-account token (**Security & access → Service accounts**) with scopes `read, deploy` (package upload is not tied to an environment) and environment scopes giving `deploy` in this environment, plus `secrets` if first deployments send secrets |
 | `MINA_CONTROL_PLANE_MODE` | variable, optional | `release` (default, CI release API) or `deploy` (legacy); overrides `deploy.control_plane.mode` |
 | `MINA_CONTROL_PLANE_CREATE_DATA_PLANE` / `MINA_CONTROL_PLANE_CREATE_NAMESPACE` | variables, optional | release mode: where to create the first deployment when the app is not deployed in the environment yet |
 | `MINA_DATA_PLANE` | variable | deploy mode only: registered data-plane ID |

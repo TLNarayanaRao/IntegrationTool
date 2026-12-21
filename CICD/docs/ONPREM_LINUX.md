@@ -8,7 +8,7 @@ selects the running one, so switching and rolling back are atomic.
 /opt/mina-apps/<app>/releases/<version>-<sha12>/   run.py, application/, requirements.txt, .venv/
 /opt/mina-apps/<app>/current -> releases/<version>-<sha12>
 /opt/mina-apps/<app>/previous                       release to return to
-/opt/mina-apps/<app>/history.log                    deploy / failed / rollback records
+/opt/mina-apps/<app>/history.log                    deploy / failed / rollback / remove records
 /etc/mina-apps/<app>/<release>/runtime.env          MINA_ENVIRONMENT, log settings (0640 root:mina)
 /etc/mina-apps/<app>/<release>/secrets.json         MINA_SECRET_FILE (0640 root:mina)
 /etc/mina-apps/<app>/current -> <release>
@@ -129,3 +129,21 @@ sudo systemctl stop mina-app@orders            # stop (in-flight jobs get MINA_S
 - On a host: `sudo mina-app-install rollback --app orders [--to 1.3.2-abcdef012345]`.
 - From GitHub: re-run the deploy job of the last good workflow run, or run the deploy workflow
   with `from_run_id` of that run. Its archive is reused unchanged (same release ID).
+
+## Undeploy
+
+Undeploy stops and disables `mina-app@<app>` on every host and deletes all of its releases,
+their configuration and their secrets. Nothing is deleted until the service is stopped (exit 5
+otherwise). The data directory `/var/lib/mina-apps/<app>` and `/opt/mina-apps/<app>/history.log`
+(with a `remove` record) stay, so a later deployment continues from the same receipts and
+watermarks; add `--purge-data` to delete them too. Undeploying an app that is not installed
+does nothing, so a failed run can be repeated.
+
+- From GitHub: run **MINA apps undeploy** (`.github/workflows/mina-apps-undeploy.yml`) with the
+  environment, the app names and the environment name again as confirmation. It runs in the
+  GitHub Environment (its approvals apply) and never overlaps a deployment of that environment.
+- From the runner: `MINA_LINUX_HOSTS=... CICD/linux/undeploy-linux.sh orders [--purge-data]`.
+- On a host: `sudo mina-app-install remove --app orders [--purge-data]`.
+
+Remove the app from `integrations/` (or disable it for the environment) as well, or the next
+push deploys it again.

@@ -169,7 +169,9 @@ class PartnerAcknowledgementTests(unittest.TestCase):
                             'groups': [{'controlNumber': '1', 'status': status, 'included': 1, 'received': 1,
                                         'accepted': int(decision)}] if kind != 'CONTRL' else [],
                             'interchanges': [{'controlNumber': '1', 'status': '7'}] if kind == 'CONTRL' else [],
-                            'transactions': [{'controlNumber': control, 'groupControlNumber': source_control, 'status': status}]}
+                            # A rejection carries its error code (X12 AK502/IK502, EDIFACT UCM 0085).
+                            'transactions': [{'controlNumber': control, 'groupControlNumber': source_control, 'status': status,
+                                              **({} if decision else {'errorCode': '12'})}]}
                 parity.assert_studio(project, payload, expected)
                 parity.assert_exports(project, payload, expected)
 

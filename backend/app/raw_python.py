@@ -105,7 +105,7 @@ SUPPORTED = {
     *((('basic', operation) for operation in ('asyncapi_validate', 'cloudevent_encode', 'cloudevent_decode'))),
     *((('basic', operation) for operation in ('jwt_sign', 'jwt_verify', 'encrypt_payload', 'decrypt_payload',
                                               'sign_payload', 'verify_signature', 'data_mask', 'validate_document'))),
-    *((('basic', operation) for operation in ('edi_parse', 'edi_render', 'edi_ack_create', 'edi_ack_read', 'as2_send', 'as2_receive', 'as2_receipt', 'as2_lookup', 'as2_mdn_receive', 'as2_mdn_deliver'))),
+    *((('basic', operation) for operation in ('edi_parse', 'edi_split', 'edi_render', 'edi_ack_create', 'edi_ack_read', 'as2_send', 'as2_receive', 'as2_receipt', 'as2_lookup', 'as2_mdn_receive', 'as2_mdn_deliver'))),
     *((('basic', operation) for operation in TOOLKIT_OPERATIONS)), ('basic', 'odata_query'),
     ('basic', 'get_shared_variable'), ('basic', 'set_shared_variable'), ('basic', 'external_command'),
     ('basic', 'get_context'), ('basic', 'set_context'),

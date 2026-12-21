@@ -29,6 +29,7 @@ CICD/
     mina-app@.service             systemd unit template (one instance per application)
     deploy-linux.sh               runner side: copy over SSH and call the installer on every host
     rollback-linux.sh             runner side: roll an application back on every host
+    undeploy-linux.sh             runner side: stop an application and remove it from every host
   kubernetes/
     Dockerfile                    image for one exported archive
     healthcheck.py                startup/readiness/liveness probe
@@ -189,6 +190,8 @@ tasks without external side effects.
 | Promote a tested DEV/QA build | **Actions → MINA apps deploy → Run workflow**, environment `pre`/`prod`, `from_run_id` = the run that built it. The SHA-256 in the summary must match. |
 | Release | Publish a GitHub Release `vX.Y.Z` on the commit QA approved. PRE waits for reviewers, PROD waits for reviewers after PRE succeeds. |
 | Roll back (Linux) | automatic on failed health check; manually `CICD/linux/rollback-linux.sh <app> [release-id]`, or re-run an earlier successful run's deploy job. |
+| Undeploy (Linux) | **Actions → MINA apps undeploy → Run workflow** with the environment, the app names and the environment name as confirmation; or `CICD/linux/undeploy-linux.sh <app> [--purge-data]`. Data and history stay unless purged. See [docs/ONPREM_LINUX.md](docs/ONPREM_LINUX.md#undeploy). |
+| Undeploy (Control Plane) | **Applications → Undeploy** in the Control Plane, or `POST /api/deployments/{id}/stop` then `/undeploy`. |
 | Roll back (Kubernetes) | automatic `kubectl rollout undo` on failed rollout; manually `CICD/kubernetes/rollback-k8s.sh <namespace> <app> [revision]`. |
 | Roll back (Control Plane) | release mode: staged rollouts roll back automatically; to go back, re-run the deploy with `from_run_id` of the previous good run (a new release of the older package) or cancel with `POST /api/releases/{id}/cancel`. Deploy mode: redeploy the previous archive and stop the failed deployment. |
 

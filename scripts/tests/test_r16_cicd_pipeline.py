@@ -75,8 +75,9 @@ def find_bash():
     for candidate in candidates:
         if not candidate or not Path(candidate).is_file():
             continue
-        if WINDOWS and Path(candidate).parent == Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32':
-            continue  # WSL launcher, not a usable bash here
+        if WINDOWS and (Path(candidate).parent == Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32'
+                        or Path(candidate).parent.name.lower() == 'windowsapps'):
+            continue  # WSL launchers (System32 or a distro's WindowsApps alias) cannot open Windows paths
         try:
             probe = subprocess.run([candidate, '-c', 'echo "$BASH_VERSION"'], capture_output=True, text=True, timeout=20)
         except (OSError, subprocess.TimeoutExpired):

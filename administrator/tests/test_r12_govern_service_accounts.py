@@ -66,6 +66,24 @@ class ServiceAccountTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/packages", headers=headers,
                                           files={"file": ("orders.mpkg", base.package_bytes(version="2.0.0"), "application/zip")}).status_code, 403)
 
+    def test_documented_pipeline_account_uploads_but_deploys_only_where_listed(self):
+        # LINUX_SETUP.md "Recommended setup": scopes read+deploy plus environment lines. The general
+        # deploy scope covers the environment-neutral upload; deployments still follow the lines only.
+        token = self.account(scopes=["read", "deploy"], environmentScopes={"dev": ["deploy", "secrets"]})["token"]
+        headers = {"X-Control-Plane-Key": token}
+        uploaded = self.client.post("/api/packages", headers=headers,
+                                    files={"file": ("orders.mpkg", base.package_bytes(), "application/zip")})
+        self.assertEqual(uploaded.status_code, 200, uploaded.text)
+        dev = self.client.post("/api/deployments", headers=headers, json={"packageId": "orders:1.2.3", "environment": "dev",
+                                                                         "secrets": {"DB_PASSWORD": "fixture"}})
+        self.assertEqual(dev.status_code, 200, dev.text)
+        production = self.client.post("/api/deployments", headers=headers, json={
+            "packageId": "orders:1.2.3", "environment": "production", "secrets": {"DB_PASSWORD": "x", "API_KEY": "y"}})
+        self.assertEqual(production.status_code, 403, production.text)
+        self.assertIn("production", production.json()["detail"])
+        release = self.client.post("/api/releases", headers=headers, json={"packageId": "orders:1.2.3", "environment": "production"})
+        self.assertEqual(release.status_code, 403, release.text)
+
     def test_classification_and_authorization_rules(self):
         self.assertEqual(governance.classify("GET", "/api/production/backups/x.zip", {}), (["admin"], False))
         self.assertEqual(governance.classify("POST", "/api/deployments/abc/restart", {}), (["operate"], True))

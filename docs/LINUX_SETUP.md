@@ -653,7 +653,9 @@ every tab; delivery teams see **Secrets** and **Team quotas** for their own team
   address). For environment limits write one line per environment, for example
   `test: deploy, operate` and `production:`; once any line exists, changes are
   allowed only in the listed environments with the listed scopes and every other
-  environment is read only. The token (`mina-sa_…`) is shown once, stored as a
+  environment is read only. Changes that belong to no environment (package upload and
+  delete, package retention, integration libraries) use the account's scopes, so a CI
+  account that uploads packages needs `deploy` there as well. The token (`mina-sa_…`) is shown once, stored as a
   hash and sent as `X-Control-Plane-Key`. **New token** replaces it at once;
   **Revoke** stops it. Refused requests return 403 and are audited as
   `service-account.denied`.
@@ -887,13 +889,19 @@ Recommended setup for DEV → QA → PRE → PROD:
 2. Deploy the application once per environment (Applications, or a `create` release by the
    Technology Team), with its secrets.
 3. **Security & access → Service accounts**: create one account per pipeline with
-   environment scopes, for example `{"dev":["deploy"],"qa":["deploy"],"pre":["deploy"],"prod":["deploy"]}`
-   plus `read`. Releases need `deploy` in the target environment, plus `secrets` when
-   `create.secrets` is sent. Approvals need the `approve` scope (or an operator).
+   scopes `read, deploy` and environment scopes, for example
+   `{"dev":["deploy"],"qa":["deploy"],"pre":["deploy"],"prod":["deploy"]}`. Releases need
+   `deploy` in the target environment, plus `secrets` when `create.secrets` is sent.
+   Uploading a package is not tied to an environment, so it needs `deploy` in the
+   account's scopes; without it, step 1 below is refused with HTTP 403. That scope does not
+   widen deployments: once environment lines exist, deployments and releases follow them
+   only. Approvals need the `approve` scope (or an operator).
 4. In the pipeline:
 
 ```bash
-# 1) upload the package built by the pipeline (deploy scope)
+# 1) upload the package built by the pipeline (deploy scope). A stored version is immutable: promoting the
+#    same archive again (DEV -> QA) or re-running the job answers 409; then reuse the stored package when
+#    GET /api/packages/<artifact>/<version> reports the same sha256 (CICD/control-plane/deploy-control-plane.sh does this)
 curl -sf -X POST "$MINA_CP_URL/api/packages" -H "X-Control-Plane-Key: $MINA_CP_TOKEN" \
      -F "file=@dist/orders-1.4.0.mpkg"
 # 2) ask for a release (use the CI run id as the idempotency key)

@@ -1,0 +1,118 @@
+# Undeploy MINA applications from the on-prem Linux hosts of one environment (manual only).
+#
+#   Run workflow -> environment, apps, confirm (type the environment name again)
+#
+# Each host stops and disables mina-app@<app> and deletes its releases, configuration and
+# secrets (`mina-app-install remove`). Data and history.log stay unless purge_data is set.
+# Runs in the GitHub Environment, so its approvals and SSH secrets apply, and it shares the
+# deploy concurrency group, so it never overlaps a deployment of the same environment.
+# Control Plane targets are undeployed in the Control Plane (Applications -> Undeploy, or
+# POST /api/deployments/{id}/undeploy).
+name: MINA apps undeploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to undeploy from
+        type: choice
+        options: [dev, qa, pre, prod]
+        default: dev
+      apps:
+        description: Space separated app (artifact) names to undeploy
+        type: string
+        required: true
+      confirm:
+        description: Type the environment name again to confirm
+        type: string
+        required: true
+      purge_data:
+        description: Also delete each app's data directory and history.log
+        type: boolean
+        default: false
+      dry_run:
+        description: Show what would be undeployed; change nothing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  undeploy:
+    name: Undeploy from ${{ inputs.environment }}
+    runs-on: ${{ fromJSON(vars.MINA_RUNS_ON || '"ubuntu-24.04"') }}
+    timeout-minutes: 30
+    environment:
+      name: ${{ inputs.environment }}
+    concurrency:
+      group: mina-apps-deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    env:
+      MINA_ENV: ${{ inputs.environment }}
+      MINA_UNDEPLOY_APPS: ${{ inputs.apps }}
+      MINA_DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check the request
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          OVERRIDE: ${{ vars.MINA_DEPLOY_TARGET }}
+        run: |
+          [[ "$CONFIRM" == "$MINA_ENV" ]] || { echo "::error::confirm must be '$MINA_ENV'"; exit 1; }
+          [[ -n "${MINA_UNDEPLOY_APPS// /}" ]] || { echo "::error::name at least one app"; exit 1; }
+          for app in $MINA_UNDEPLOY_APPS; do
+            [[ "$app" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || { echo "::error::invalid app name '$app'"; exit 1; }
+          done
+          target="$OVERRIDE"
+          if [[ -z "$target" ]]; then
+            target="$(sed -n 's/^[[:space:]]*target:[[:space:]]*\([a-z-]*\).*/\1/p' "CICD/environments/$MINA_ENV.yaml" | head -n 1)"
+          fi
+          if [[ "$target" != linux ]]; then
+            echo "::error::$MINA_ENV deploys to '$target'; this workflow undeploys Linux hosts only. Undeploy Control Plane deployments in the Control Plane."
+            exit 1
+          fi
+
+      - name: Undeploy from Linux hosts
+        env:
+          MINA_SSH_PRIVATE_KEY: ${{ secrets.MINA_SSH_PRIVATE_KEY }}
+          MINA_SSH_KNOWN_HOSTS: ${{ vars.MINA_SSH_KNOWN_HOSTS }}
+          MINA_LINUX_HOSTS: ${{ vars.MINA_LINUX_HOSTS }}
+          MINA_SSH_USER: ${{ vars.MINA_SSH_USER || 'mina-deploy' }}
+          MINA_SSH_PORT: ${{ vars.MINA_SSH_PORT || '22' }}
+          PURGE: ${{ inputs.purge_data && '--purge-data' || '' }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/ssh"
+          [[ -n "$MINA_LINUX_HOSTS" ]] || { echo "::error::Variable MINA_LINUX_HOSTS is not set for $MINA_ENV"; exit 1; }
+          if [[ "$MINA_DRY_RUN" != true ]]; then
+            [[ -n "$MINA_SSH_PRIVATE_KEY" ]] || { echo "::error::Secret MINA_SSH_PRIVATE_KEY is not set for $MINA_ENV"; exit 1; }
+            [[ -n "$MINA_SSH_KNOWN_HOSTS" ]] || { echo "::error::Variable MINA_SSH_KNOWN_HOSTS is not set for $MINA_ENV"; exit 1; }
+            printf '%s\n' "$MINA_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/ssh/id_deploy"
+            printf '%s\n' "$MINA_SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/ssh/known_hosts"
+          fi
+          unset MINA_SSH_PRIVATE_KEY
+          status=0
+          for app in $MINA_UNDEPLOY_APPS; do
+            MINA_SSH_KEY_FILE="$RUNNER_TEMP/ssh/id_deploy" MINA_SSH_KNOWN_HOSTS_FILE="$RUNNER_TEMP/ssh/known_hosts" \
+              bash CICD/linux/undeploy-linux.sh "$app" $PURGE || status=1
+          done
+          exit "$status"
+
+      - name: Summary
+        if: always()
+        env:
+          PURGE: ${{ inputs.purge_data }}
+        run: |
+          {
+            echo "### MINA undeploy: $MINA_ENV$( [[ "$MINA_DRY_RUN" == true ]] && echo ' - dry run')"
+            echo ""
+            echo "Apps: \`$MINA_UNDEPLOY_APPS\` - data purged: $PURGE"
+          } >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Remove credentials from the runner
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ssh"

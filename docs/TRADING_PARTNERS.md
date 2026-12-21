@@ -56,15 +56,45 @@ MDNs, X12 997/999 and EDIFACT CONTRL, and exchange lookup by Message-ID.
 Map the EDI text or original Base64 bytes to **Parse and Validate EDI**.
 It checks interchange, functional group, and transaction control references
 and counts before exposing the ordered segment tree. A document contains one
-interchange. X12 uses ISA/IEA, GS/GE, and ST/SE envelopes. EDIFACT uses
-UNB/UNZ and UNH/UNT, with optional UNA and functional groups.
+interchange. X12 uses ISA/IEA, GS/GE, and ST/SE envelopes, with optional TA1
+interchange acknowledgements between ISA and the first GS. EDIFACT uses
+UNB/UNZ and UNH/UNT, with optional UNA and functional groups (UNG/UNE).
+
+- **Delimiters**: any distinct punctuation or the information separators
+  IS1–IS4. A segment terminator may also be a line break (LF, CR or CRLF), so
+  one-segment-per-line files parse. EDIFACT without UNA uses the syntax
+  defaults: `:+'?` for level A and IS1/IS3/IS4 for UNOB. A space for the UNA
+  release character means none. The repetition separator is ISA11 from
+  version 00402 (for example `^` in 5010), the UNA repetition character, or `*`
+  for EDIFACT syntax 4.
+- **Envelope syntax**: ISA13 has nine digits, ISA14 is 0 or 1, ISA15 is P, T or
+  I, GS06 has one to nine digits and ST02 four to nine characters. EDIFACT
+  interchange, group and message references have 1 to 14 characters.
+- **Outputs**: `envelope` gives the version, sender and receiver qualifiers,
+  date and time, `acknowledgementRequested` and `test` (X12 usage indicator,
+  EDIFACT test indicator and application reference). Each transaction has its
+  `version` (ST03 or GS08; EDIFACT message version) and, for X12, the GS01
+  `functionalIdentifier`. TA1 segments are returned in
+  `interchangeAcknowledgements`.
+- **Decode element values**: enable it to receive `values` instead of raw
+  `elements`, with release characters removed, composite elements as arrays of
+  components and repeated elements as `{"repetitions": [...]}`. For example
+  `FTX+AAI+++A?+B:C'` becomes `["AAI", "", "", ["A+B", "C"]]`. ISA stays verbatim.
 
 A UTF-8 byte order mark and trailing line breaks after the final terminator are
 ignored. A Read File or HTTP output object is accepted through its `text`,
 `content` or `body` field. Validation failures raise `TradingPartnerException`
 naming the segment position and tag, for example
 `SE count does not match its envelope: declared '5', found 4 (segment 10 SE)`.
-Concatenated interchanges must be split before parsing.
+
+### Files with several interchanges
+
+VAN mailboxes and batch files often hold several interchanges, possibly mixing
+X12 and EDIFACT. Map the file to **Split EDI Interchanges**. It returns `count`
+and `interchanges`, each with its `format`, `controlNumber`, `sender`,
+`receiver`, `segmentCount` and `text`. Loop over `interchanges` and map each
+`text` to Parse and Validate EDI. Escaped terminators in EDIFACT data are not
+treated as boundaries. A missing IEA or UNZ trailer fails the split.
 
 Use partner-owned rules for required segments and element positions. For
 example, this rule requires BEG and its first three elements in an 850.
@@ -76,9 +106,17 @@ example, this rule requires BEG and its first three elements in an 850.
 Rules can be supplied on the partner profile for AS2 or directly on the EDI
 activities. **Render EDI** accepts the parsed segment structure and validates
 the rendered document. Numeric element values render as text and null
-elements render empty. Update envelope control numbers and counts when your
-mapping changes the structure. Rendering preserves elements and delimiters.
-Use the original bytes when resend or signature verification requires byte identity.
+elements render empty. A segment can carry raw `elements` (already escaped) or
+decoded `values`. Values are escaped with the release character, component
+arrays are joined, and `{"repetitions": [...]}` uses the repetition separator.
+X12 has no release character, so a value containing a delimiter fails.
+Short ISA02/ISA04 (10), ISA06/ISA08 (15) and ISA13 (9 digits) values are padded
+to their fixed widths. Enable **Recalculate envelope counts and trailers** to set
+SE01/UNT01 segment counts, GE01/UNE01 and IEA01/UNZ01 counts and the SE02, GE02,
+IEA02, UNT02, UNE02 and UNZ02 references from the structure. Otherwise, update them
+yourself when your mapping adds or removes segments. Rendering preserves elements
+and delimiters. Use the original bytes when resend or signature verification
+requires byte identity.
 
 ## Exchange non-EDI business documents
 
@@ -168,26 +206,50 @@ outbound delivery with the partner before resubmitting.
 ## Generate and read functional acknowledgements
 
 Use **Create EDI Acknowledgement** with the original interchange text or with
-the parsed segment structure. Choose **997**, **999**, or **CONTRL** and
-map a new interchange control number. For X12, also map the first new group
+the parsed segment structure. Choose **TA1**, **997**, **999**, or **CONTRL** and
+map a new interchange control number. For a 997 or 999, also map the first new group
 control number. MINA reverses the original sender and receiver, assigns the
 new control values, and writes the acknowledgement counts. For CONTRL,
 optionally map the new message reference.
 
-Transactions default to accepted. To reject selected transactions, map
-`ackDecisions` using the original transaction and functional group controls.
-For an ungrouped CONTRL source, omit `groupControlNumber`. Rejected CONTRL
-messages require the applicable syntax error code.
+- **997** defaults to version 004010. Set the implementation version to
+  `005010` for a 5010 997. **999** requires `005010…` (default `005010X231A1`).
+  A 5010 acknowledgement reuses the source's repetition separator.
+- **TA1** acknowledges the interchange envelope only. Map
+  `ackInterchangeStatus` (A, E or R, default A) and `ackInterchangeNoteCode`
+  (three digits, default 000). To return a TA1 together with a 997 or 999, set
+  **Include TA1** to `requested` (when the source ISA14 is 1) or `always`.
+
+Transactions default to accepted. To reject selected transactions or report
+errors, map `ackDecisions` using the original transaction and functional group
+controls. For an ungrouped CONTRL source, omit `groupControlNumber`.
 
 ```json
-[{"groupControlNumber":"1","controlNumber":"0001","accepted":false}]
+[{"groupControlNumber":"1","controlNumber":"0001","accepted":false,"errorCode":"5",
+  "errors":[{"segment":"BEG","position":2,"code":"8",
+             "elements":[{"position":3,"reference":"324","code":"7","value":"PO-1"}]}]}]
 ```
 
+- A rejected X12 transaction writes AK5/IK5 `R` with its `errorCode`
+  (AK502/IK502, default `5`, one or more segments in error).
+- `errors` become AK3/AK4 (997), IK3/IK4 (999), or UCS/UCD (CONTRL). Each
+  error has the segment tag, its position in the transaction set (ST = 1), an
+  optional `loop` and its syntax error code. Element errors have the position,
+  an optional `component` and `repetition` position, the data element
+  `reference`, the code and an optional copy of the bad `value`. X12 values
+  cannot contain a delimiter.
+- A decision that is accepted with `errors` is reported as `E` (accepted,
+  errors noted). AK9 reports A, E, P (partially accepted) or R.
+- Rejected CONTRL messages require the EDIFACT syntax error code. CONTRL reports
+  segment errors only for rejected messages.
+
 **Read EDI Acknowledgement** returns the original X12 group and transaction
-references with result codes and counts. For CONTRL it exposes the original
-interchange, groups, and messages. Compare these references to your stored
-outbound interchange data. The activities produce functional summaries.
-Use partner-specific validation for detailed segment or element diagnostics.
+references with result codes and counts. Transactions include their
+`errorCode` and `errors` (segment and element details) when present, and groups
+include AK905–AK909 as `errorCodes`. TA1 results appear in `interchanges` with
+their status and note code. For CONTRL it exposes the original interchange,
+groups and messages with action and error codes, including UCS/UCD details.
+Compare these references to your stored outbound interchange data.
 
 ## Share reconciliation between runtime instances
 
@@ -204,9 +266,12 @@ original ledger when a profile changes its backend.
 ## Supported exchange profile
 
 This release supports synchronous and HTTPS asynchronous signed MDNs,
-SHA-256 detached CMS, CMS zlib compression, RSA/AES envelopes, and structural
-EDI rules. Complete industry-specific EDI implementation guides require
-separate support. Test real partner
+SHA-256 detached CMS, CMS zlib compression, RSA/AES envelopes, X12 and
+UN/EDIFACT envelope syntax, TA1/997/999/CONTRL acknowledgements with segment
+and element errors, and partner rules for required segments and elements.
+Transaction-level validation against an industry implementation guide (for
+example HIPAA 837 situational rules or EANCOM code lists) is defined per partner
+through those rules or a mapping. Test real partner
 certificates, TLS, syntax rules, and MDN interoperability before cutover.
 
 Standards references are [AS2](https://www.rfc-editor.org/rfc/rfc4130.html),

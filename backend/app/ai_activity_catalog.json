@@ -139,6 +139,7 @@
   {"type":"basic","operation":"claim_check_delete","label":"Claim Check Delete","category":"Integration Patterns","required":{"ticket":"Claim ticket"}},
   {"type":"basic","operation":"resequence","label":"Resequence Messages","category":"Integration Patterns","required":{"correlationKey":"Correlation key"}},
   {"type":"basic","operation":"schedule_window","label":"Check Schedule Window","category":"Integration Patterns","required":{"windows":"Open windows"}},
+  {"type":"basic","operation":"edi_split","label":"Split EDI Interchanges","category":"Trading Partners","required":{}},
   {"type":"basic","operation":"edi_parse","label":"Parse and Validate EDI","category":"Trading Partners","required":{}},
   {"type":"basic","operation":"edi_render","label":"Render EDI","category":"Trading Partners","required":{}},
   {"type":"basic","operation":"edi_ack_create","label":"Create EDI Acknowledgement","category":"Trading Partners","required":{}},

@@ -17,7 +17,7 @@ SPEC.loader.exec_module(compiler)
 
 class EngineExportTests(unittest.TestCase):
     BASE = {'runtime', 'models', 'transform_compat', 'mapper', 'mapping_literals', 'time_utils', 'flow_graph', 'flow_intake', 'group_execution', 'data_formats',
-            'faults', 'json_exact', 'schema_validation', 'retry_policy', 'mapper_binding', 'mapper_coercions', 'mapper_xml', 'xml_names', 'xsd_catalog', 'mapping_documents', 'mapper_document_xslt', 'mapper_library', 'observability',
+            'faults', 'json_exact', 'schema_validation', 'retry_policy', 'mapper_binding', 'mapper_coercions', 'mapper_xml', 'xml_names', 'xsd_catalog', 'mapping_documents', 'mapping_shapes', 'mapper_document_xslt', 'mapper_library', 'observability',
             'variable_state', 'task_variable_schema', 'schema_import', 'runtime_lookups', 'tracked_fields'}
 
     def project(self, kind='log'):

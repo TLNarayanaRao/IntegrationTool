@@ -846,6 +846,7 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
     name: "Trading Partners",
     icon: Cable,
     items: [
+      { type: "basic", operation: "edi_split", label: "Split EDI Interchanges", asset: "data-parse.svg" },
       { type: "basic", operation: "edi_parse", label: "Parse and Validate EDI", asset: "data-parse.svg" },
       { type: "basic", operation: "edi_render", label: "Render EDI", asset: "data-render.svg" },
       { type: "basic", operation: "edi_ack_create", label: "Create EDI Acknowledgement", asset: "general-confirm.svg" },

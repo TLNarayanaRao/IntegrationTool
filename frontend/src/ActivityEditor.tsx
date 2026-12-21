@@ -1938,7 +1938,8 @@ export function activityContract(n: any): Contract {
     const ediGuide = [f("allowedTransactionTypes", "Allowed EDI transaction types", "text", "Comma-separated codes such as 850 or ORDERS."), f("transactionRules", "Partner EDI rules (JSON)", "textarea", "Optional requiredSegments and requiredElements keyed by transaction type.")];
     const ediFields = [d("format", "Interchange format"), d("controlNumber", "Interchange control reference"),
       d("sender", "EDI sender"), d("receiver", "EDI receiver"), d("transactions", "EDI transactions", "array"),
-      d("segments", "EDI segments", "array"), d("separators", "EDI delimiters", "object"), d("serviceAdvice", "EDIFACT UNA service advice")];
+      d("segments", "EDI segments", "array"), d("separators", "EDI delimiters", "object"), d("serviceAdvice", "EDIFACT UNA service advice"),
+      d("envelope", "Interchange envelope details", "object"), d("interchangeAcknowledgements", "X12 TA1 interchange acknowledgements", "array")];
     const partnerErrors = [{type:"TradingPartnerException", description:"The EDI envelope, AS2 profile, signature, receipt or delivery did not validate."}];
     const receipt = d("receipt", "Signed MDN response", "object");
     const receiptMode = d("receiptMode", "AS2 receipt mode");
@@ -1979,13 +1980,20 @@ export function activityContract(n: any): Contract {
       {type:"LDAP_AUTHENTICATION", description:"The directory rejected the bind DN or password."},
       {type:"LDAP_ERROR", description:"The directory could not be reached, TLS failed, or the operation failed. The code is the LDAP result, for example noSuchObject."}];
     const basic: Record<string, Contract> = {
-      edi_parse:{configuration:[{...f("ediFormat", "EDI interchange format", "select", "Leave empty for auto-detection."),options:["","x12","edifact"]},...ediGuide],
+      edi_split:{configuration:[], input:[d("payload", "EDI file", "string"),d("contentBase64", "Original EDI bytes (Base64)")],
+        output:[d("count", "Interchange count", "integer"), d("interchanges", "Interchanges (format, controlNumber, sender, receiver, segmentCount, text)", "array")], errors:partnerErrors},
+      edi_parse:{configuration:[{...f("ediFormat", "EDI interchange format", "select", "Leave empty for auto-detection."),options:["","x12","edifact"]},
+          f("ediDecodeValues", "Decode element values", "boolean", "Return each segment's values with release characters removed, composite elements as arrays of components and repeated elements as {repetitions: [...]}. Render EDI accepts the same form."),
+          ...ediGuide],
         input:[d("payload", "EDI document", "string"),d("contentBase64", "Original EDI bytes (Base64)")], output:ediFields, errors:partnerErrors},
-      edi_render:{configuration:ediGuide, input:[d("payload", "EDI segment structure", "object")],
+      edi_render:{configuration:[f("ediRecalculateEnvelopes", "Recalculate envelope counts and trailers", "boolean", "Set SE/UNT segment counts, GE/UNE and IEA/UNZ counts and the trailer control references from the structure."),...ediGuide],
+        input:[d("payload", "EDI segment structure", "object")],
         output:[d("text", "Rendered EDI document"),...ediFields], errors:partnerErrors},
-      edi_ack_create:{configuration:[{...f("ackType","Acknowledgement type","select","Choose X12 997, X12 999, or EDIFACT CONTRL. Leave empty to use 997 for X12 and CONTRL for EDIFACT."),options:["","997","999","CONTRL"]},
-          f("ackImplementationVersion","X12 implementation version","text","Optional version override for the generated X12 functional acknowledgement.")],
-        input:[d("payload","Original interchange or parsed segment structure","any"),d("ackInterchangeControl","New acknowledgement interchange control"),d("ackGroupControl","First new X12 group control"),d("ackMessageControl","New CONTRL message reference"),d("ackTimestamp","Acknowledgement timestamp"),d("ackDecisions","Per-transaction acceptance decisions","array")],
+      edi_ack_create:{configuration:[{...f("ackType","Acknowledgement type","select","Choose X12 TA1, 997 or 999, or EDIFACT CONTRL. Leave empty to use 997 for X12 and CONTRL for EDIFACT."),options:["","TA1","997","999","CONTRL"]},
+          f("ackImplementationVersion","X12 implementation version","text","Optional version override for the generated X12 functional acknowledgement, for example 004010 or 005010 for a 997."),
+          {...f("ackIncludeTA1","Include TA1 in the 997/999","select","Add an X12 TA1 interchange acknowledgement: never, when the source ISA14 requests one, or always."),options:["never","requested","always"]}],
+        input:[d("payload","Original interchange or parsed segment structure","any"),d("ackInterchangeControl","New acknowledgement interchange control"),d("ackGroupControl","First new X12 group control"),d("ackMessageControl","New CONTRL message reference"),d("ackTimestamp","Acknowledgement timestamp"),d("ackDecisions","Per-transaction acceptance decisions","array"),
+          d("ackInterchangeStatus","TA1 interchange status (A, E or R)"),d("ackInterchangeNoteCode","TA1 note code (three digits)")],
         output:[d("ackType","Acknowledgement type"),d("text","Generated acknowledgement EDI"),...ediFields],errors:partnerErrors},
       edi_ack_read:{configuration:[],input:[d("payload","Acknowledgement EDI or parsed segment structure","any")],output:[
           d("ackType","Acknowledgement type"),d("controlNumber","Acknowledgement interchange control"),d("interchanges","Acknowledged interchange results","array"),
