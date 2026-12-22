@@ -3,7 +3,25 @@ import { starterMode, taskEntryActivities } from "./taskEntry";
 export type LaunchMode = "run" | "debug" | "subtask";
 export type SetupMode = LaunchMode | "debug-input";
 export type SubtaskInputFormat = "json" | "xml";
-export type LaunchOptions = { input: unknown; environment: string; capture: boolean; testSubtask?: boolean; inputFormat?: SubtaskInputFormat; retainHistoryInput?: boolean; debugTestMode?: boolean; pauseAtEntry?: boolean };
+export type LaunchOptions = { input: unknown; environment: string; capture: boolean; testSubtask?: boolean; inputFormat?: SubtaskInputFormat; retainHistoryInput?: boolean; debugTestMode?: boolean; pauseAtEntry?: boolean;
+  /** Debug with mocks: MYPYUnit suite whose mocks replace those activities (and optionally one case of it). */
+  mockSuite?: string; mockCase?: number; mockOnly?: boolean };
+
+export type MockSuiteChoice = { name: string; cases: { number: number; name: string; mocks: number }[]; mocks: number };
+
+/** MYPYUnit suites that have mocks usable by Debug with mocks. */
+export function mockSuiteChoices(suites: Record<string, unknown> | undefined): MockSuiteChoice[] {
+  return Object.entries(suites || {}).flatMap(([name, suite]) => {
+    const cases = suite && typeof suite === "object" && Array.isArray((suite as {cases?: unknown}).cases) ? (suite as {cases: unknown[]}).cases : [];
+    const rows = cases.map((item, index) => {
+      const value = item && typeof item === "object" ? item as {name?: unknown; mocks?: unknown} : {};
+      return { number: index + 1, name: typeof value.name === "string" && value.name ? value.name : `Case ${index + 1}`,
+        mocks: Array.isArray(value.mocks) ? value.mocks.length : 0 };
+    });
+    const mocks = rows.reduce((total, row) => total + row.mocks, 0);
+    return mocks ? [{ name, cases: rows, mocks }] : [];
+  }).sort((left, right) => left.name.localeCompare(right.name));
+}
 export type TaskLaunch = {mode: LaunchMode; taskId: string; options: LaunchOptions};
 export const maxLaunchTasks = 50;
 export type SubtaskInputReport = {
@@ -28,6 +46,7 @@ export type LaunchProject = {
   tasks: LaunchTask[];
   resources: Connection[];
   properties: Record<string, { key: string; value: unknown }[]>;
+  test_suites?: Record<string, unknown>;
 };
 
 export function launchTaskChoices(tasks: LaunchTask[], mode: SetupMode) {

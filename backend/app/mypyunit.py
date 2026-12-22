@@ -13,6 +13,49 @@ def valid_pointer(value):
     return isinstance(value, str) and (not value or value.startswith('/')) and not re.search(r'~(?![01])', value)
 
 
+# Each value assertion uses exactly one check. "exists": false asserts the path is absent.
+VALUE_CHECKS = ('equals', 'exists', 'contains', 'matches', 'range', 'type')
+VALUE_TYPES = ('string', 'number', 'integer', 'boolean', 'object', 'array', 'null')
+PATTERN_LIMIT = 512
+MATCH_TEXT_LIMIT = 100_000
+LOG_LEVELS = ('TRACE', 'DEBUG', 'INFO', 'WARN', 'WARNING', 'ERROR', 'FATAL', 'CRITICAL')
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _type_name(value):
+    if value is None:
+        return 'null'
+    if isinstance(value, bool):
+        return 'boolean'
+    if isinstance(value, int):
+        return 'integer'
+    if isinstance(value, float):
+        return 'integer' if value.is_integer() else 'number'
+    if isinstance(value, str):
+        return 'string'
+    if isinstance(value, dict):
+        return 'object'
+    if isinstance(value, (list, tuple)):
+        return 'array'
+    return type(value).__name__
+
+
+def _pattern_matches(pattern, value):
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return False
+    try:
+        return re.search(pattern, str(value)[:MATCH_TEXT_LIMIT]) is not None
+    except re.error:
+        return False
+
+
 def assert_value(document, rule):
     value = document
     present = True
@@ -27,7 +70,96 @@ def assert_value(document, rule):
             break
     if 'exists' in rule:
         return present == rule['exists']
-    return present and json.dumps(value, sort_keys=True, default=str) == json.dumps(rule['equals'], sort_keys=True)
+    if not present:
+        return False
+    if 'contains' in rule:
+        needle = rule['contains']
+        if isinstance(value, str):
+            return isinstance(needle, str) and needle in value
+        if isinstance(value, (list, tuple)):
+            return any(_canonical(item) == _canonical(needle) for item in value)
+        if isinstance(value, dict):
+            return isinstance(needle, str) and needle in value
+        return False
+    if 'matches' in rule:
+        return _pattern_matches(rule['matches'], value)
+    if 'range' in rule:
+        bounds = rule['range']
+        if not _is_number(value):
+            return False
+        return ((bounds.get('min') is None or value >= bounds['min'])
+                and (bounds.get('max') is None or value <= bounds['max']))
+    if 'type' in rule:
+        actual = _type_name(value)
+        return actual == rule['type'] or (rule['type'] == 'number' and actual == 'integer')
+    return _canonical(value) == _canonical(rule['equals'])
+
+
+def assert_logs(logs, rule):
+    """True when a log entry with the level and message text was (or, with exists false, was not) written."""
+    level = str(rule.get('level') or '').upper()
+    level = 'WARN' if level == 'WARNING' else level
+    found = False
+    for entry in logs or ():
+        if not isinstance(entry, dict):
+            continue
+        entry_level = str(entry.get('level') or '').upper()
+        entry_level = 'WARN' if entry_level == 'WARNING' else entry_level
+        if level and entry_level != level:
+            continue
+        message = str(entry.get('message') or '')
+        if 'contains' in rule and rule['contains'] not in message:
+            continue
+        if 'matches' in rule and not _pattern_matches(rule['matches'], message):
+            continue
+        found = True
+        break
+    return found == rule.get('exists', True)
+
+
+def valid_value_check(rule):
+    checks = [key for key in VALUE_CHECKS if key in rule]
+    if len(checks) != 1:
+        return False
+    check = checks[0]
+    if check == 'exists':
+        return type(rule['exists']) is bool
+    if check == 'matches':
+        return valid_pattern(rule['matches'])
+    if check == 'range':
+        bounds = rule['range']
+        if not isinstance(bounds, dict) or set(bounds) - {'min', 'max'} or not bounds:
+            return False
+        if any(bounds.get(key) is not None and not _is_number(bounds[key]) for key in ('min', 'max')):
+            return False
+        return bounds.get('min') is None or bounds.get('max') is None or bounds['min'] <= bounds['max']
+    if check == 'type':
+        return rule['type'] in VALUE_TYPES
+    return True
+
+
+def valid_pattern(pattern):
+    if not isinstance(pattern, str) or not pattern or len(pattern) > PATTERN_LIMIT:
+        return False
+    try:
+        re.compile(pattern)
+    except re.error:
+        return False
+    return True
+
+
+def valid_log_rule(rule):
+    if set(rule) - {'on', 'level', 'contains', 'matches', 'exists'}:
+        return False
+    if not any(key in rule for key in ('level', 'contains', 'matches')):
+        return False
+    if 'level' in rule and (not isinstance(rule['level'], str) or rule['level'].upper() not in LOG_LEVELS):
+        return False
+    if 'contains' in rule and (not isinstance(rule['contains'], str) or not rule['contains']):
+        return False
+    if 'matches' in rule and not valid_pattern(rule['matches']):
+        return False
+    return type(rule.get('exists', True)) is bool
 
 
 def valid_ignore_path(value):
@@ -82,6 +214,61 @@ def validate_mock(outcome, index):
                 or any(not isinstance(fault.get(key, ''), str) for key in ('type', 'code'))
                 or not isinstance(fault.get('details', {}), dict)):
             raise ValueError(f'Case {index}: a mock fault needs a message and optional type, code and object details')
+
+
+def mock_outcome(mock, attempt):
+    """The outcome a mock row gives for a 1-based attempt, or None when its sequence is exhausted."""
+    if 'sequence' not in mock:
+        return mock
+    sequence = mock['sequence']
+    if attempt > len(sequence) and not mock.get('repeatLast'):
+        return None
+    return sequence[min(attempt, len(sequence)) - 1]
+
+
+def mock_fault(fault, fault_class):
+    return fault_class(fault['message'], fault_type=fault.get('type', 'UserDefinedException'),
+                       code=fault.get('code', ''), details=deepcopy(fault.get('details')))
+
+
+def debug_mock_table(project, suite_name, case_number=None):
+    """Mocks of one MYPYUnit case (or all cases, first row wins) for Debug with mocks.
+
+    Returns ``{(task_id, activity_id): row}``. Rows are validated like a suite
+    case, but the case's input, assertions and expectations are not used.
+    """
+    suite = (project.test_suites or {}).get(suite_name) if isinstance(suite_name, str) else None
+    cases = suite.get('cases') if isinstance(suite, dict) else None
+    if not isinstance(cases, list) or not cases:
+        raise ValueError(f'MYPYUnit suite {suite_name!r} was not found or has no cases')
+    if case_number is not None:
+        if type(case_number) is not int or not 1 <= case_number <= len(cases):
+            raise ValueError(f'Choose a case from 1 to {len(cases)} in suite {suite_name!r}')
+        selected = [(case_number, cases[case_number - 1])]
+    else:
+        selected = list(enumerate(cases, 1))
+    activities = {task.id: {activity.id for activity in task.activities} for task in project.tasks}
+    table = {}
+    for index, case in selected:
+        rows = case.get('mocks', []) if isinstance(case, dict) else None
+        if not isinstance(rows, list):
+            raise ValueError(f'Case {index}: mocks must be an array')
+        for row in rows:
+            if not isinstance(row, dict) or not all(isinstance(row.get(key), str) for key in ('task', 'activity')):
+                raise ValueError(f'Case {index}: each mock needs task and activity IDs')
+            if row['activity'] not in activities.get(row['task'], ()):
+                continue  # the activity was removed after the suite was written
+            if 'sequence' in row:
+                if not isinstance(row['sequence'], list) or not row['sequence']:
+                    raise ValueError(f'Case {index}: a mock sequence needs at least one outcome')
+                for outcome in row['sequence']:
+                    validate_mock(outcome, index)
+            else:
+                validate_mock(row, index)
+            table.setdefault((row['task'], row['activity']), deepcopy(row))
+    if not table:
+        raise ValueError(f'Suite {suite_name!r} has no mocks for activities in this project')
+    return table
 
 
 def attempt_key(row):
@@ -162,10 +349,15 @@ def validate_suite(project, suite):
         if len({attempt_key(row) for row in order}) != len(order):
             raise ValueError(f'Case {index}: duplicate activity attempt in verifyOrder')
         for rule in assertions:
+            if isinstance(rule, dict) and rule.get('on') == 'log':
+                if expects_rejection or not valid_log_rule(rule):
+                    raise ValueError(f'Case {index}: a log assertion needs a level (TRACE, DEBUG, INFO, WARN or ERROR), '
+                                     'message text to contain or a regular expression to match, and an optional exists flag')
+                continue
             if (not isinstance(rule, dict) or rule.get('on', 'result') not in ('result', 'input', 'output', 'fault')
-                    or not valid_pointer(rule.get('path', '')) or ('equals' in rule) == ('exists' in rule)
-                    or ('exists' in rule and type(rule['exists']) is not bool)):
-                raise ValueError(f'Case {index}: each assertion needs a valid JSON Pointer and exactly one equals or exists check')
+                    or not valid_pointer(rule.get('path', '')) or not valid_value_check(rule)):
+                raise ValueError(f'Case {index}: each assertion needs a valid JSON Pointer and exactly one check: '
+                                 'equals, exists, contains, matches (regular expression), range {min, max} or type')
             if rule.get('on', 'result') != 'result' and not valid_attempt(rule, activities):
                 raise ValueError(f'Case {index}: activity assertions require valid task/activity IDs and a positive attempt')
         for field in ('mocks', 'verify'):
@@ -210,7 +402,7 @@ class Probes:
         self.trace = [] if case.get('traceInvocations') else None
         self.simulate_retry_delays = case.get('simulateRetryDelays') is True
         for index, rule in enumerate(case.get('assertions', []), 1):
-            if rule.get('on', 'result') != 'result':
+            if rule.get('on', 'result') not in ('result', 'log'):
                 key = rule['task'], rule['activity'], rule.get('attempt', 1), rule['on']
                 self.assertions.setdefault(key, []).append((index, rule))
         self.mock_only = mock_only
@@ -236,16 +428,13 @@ class Probes:
         mock = self.mocks.get(key)
         try:
             if mock is not None:
-                if 'sequence' in mock:
-                    sequence = mock['sequence']
-                    if attempt > len(sequence) and not mock.get('repeatLast'):
-                        self.failures.add(f'{key[0]}/{key[1]}: mock sequence exhausted')
-                        raise ValueError('MYPYUnit mock sequence exhausted')
-                    mock = sequence[min(attempt, len(sequence)) - 1]
+                mock = mock_outcome(mock, attempt)
+                if mock is None:
+                    self.failures.add(f'{key[0]}/{key[1]}: mock sequence exhausted')
+                    raise ValueError('MYPYUnit mock sequence exhausted')
                 fault = mock.get('fault')
                 if fault is not None:
-                    error = fault_class(fault['message'], fault_type=fault.get('type', 'UserDefinedException'),
-                                        code=fault.get('code', ''), details=deepcopy(fault.get('details')))
+                    error = mock_fault(fault, fault_class)
                     if self.simulate_retry_delays:
                         # Only the exception created for this mock carries the test clock.
                         error._mypyunit_retry_trace = step if step is not None else {}
@@ -320,8 +509,8 @@ class Probes:
 
             runtime._begin_group = guarded_group
 
-    def observation(self, status, output=None):
-        return {'status': status, 'output': output,
+    def observation(self, status, output=None, logs=None):
+        return {'status': status, 'output': output, 'logs': list(logs or ()),
                 'coverage': [{'task': task, 'activity': activity, 'times': count,
                               'mocked': (task, activity) in self.mocks}
                              for (task, activity), count in sorted(self.counts.items())],
@@ -345,6 +534,14 @@ def check_case(case, observation):
         errors.append('Execution failed before an activity could be observed')
     for index, rule in enumerate(case.get('assertions', []), 1):
         phase = rule.get('on', 'result')
+        if phase == 'log':
+            if not assert_logs(observation.get('logs'), rule):
+                expected = ' '.join(filter(None, (str(rule.get('level') or '').upper() or None,
+                                                  rule.get('contains') and repr(rule['contains']),
+                                                  rule.get('matches') and f"/{rule['matches']}/")))
+                errors.append(f"Assertion {index} (log {expected}) "
+                              + ('was not logged' if rule.get('exists', True) else 'was logged'))
+            continue
         passed = (observation['status'] == 'completed' and assert_value(observation['output'], rule)
                   if phase == 'result' else observation['assertionResults'].get(str(index)))
         if not passed:
@@ -400,18 +597,18 @@ async def run_case(project, case, environment, properties, mode, timeout, *, moc
                                          pause_on_error=False, capture_trace=False, test_mode=True)
                 try:
                     view = await debugger.action(session['sessionId'], 'continue')
-                    status, output = view['status'], view.get('output')
+                    status, output, logs = view['status'], view.get('output'), list(view.get('logs') or ())
                 finally:
                     await debugger.stop(session['sessionId'])
             else:
                 try:
                     result = await runtime.run(task, payload, resources, properties, project=project, environment=environment)
-                    status, output = result.status, result.output
+                    status, output, logs = result.status, result.output, result.logs
                 except RuntimeErrorWithLogs:
-                    status, output = 'failed', None
+                    status, output, logs = 'failed', None, []
             while runtime._detached_runs:
                 await asyncio.gather(*tuple(runtime._detached_runs), return_exceptions=True)
-            return probes.observation(status, output)
+            return probes.observation(status, output, logs)
     finally:
         jobs = tuple(runtime._detached_runs)
         for job in jobs:

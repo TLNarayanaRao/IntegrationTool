@@ -35,6 +35,8 @@
         Quit
       ${EndIf}
       ; Keep the handle open until setup exits.
+      ; Activity groups: /GROUPS=, the previous choice, or every group.
+      Call MinaLoadGroupChoices
     !macroend
   !endif
 
@@ -93,6 +95,7 @@
       !ifdef MINA_INSTALL_KEY_HASH
         Page custom MinaShowKeyPage MinaRedeemKey
       !endif
+      Page custom MinaShowGroupsPage MinaLeaveGroupsPage
     !endif
     !define MUI_PAGE_CUSTOMFUNCTION_SHOW MinaShowSetupChecklist
   !macroend
@@ -103,6 +106,7 @@
         !include "${MINA_INSTALLER_HOOK_DIR}\installer-key.nsh"
       !endif
       !include "${MINA_INSTALLER_HOOK_DIR}\installer-studio-stages.nsh"
+      !include "${MINA_INSTALLER_HOOK_DIR}\installer-groups.nsh"
     !endif
 
     Function MinaShowSetupChecklist
@@ -213,6 +217,8 @@
       CreateDirectory "$R7\MINA Studio\locks"
       nsExec::ExecToLog '"$SYSDIR\icacls.exe" "$R7\MINA Studio\locks" /grant *S-1-5-32-545:(OI)(CI)M /Q'
       Pop $R6
+      ; Record the chosen activity groups and leave out what only the others use.
+      Call MinaApplyGroupChoices
     !endif
     !insertmacro MinaCompleteStep 6105 "Installation complete."
   !macroend

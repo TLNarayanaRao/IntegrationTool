@@ -44,6 +44,38 @@ test('suggestions cover input, variables and every activity output', () => {
   assert.equal(tracked.trackedFieldLabel({name: 'card', value: '…1111', masked: true}), 'card = …1111 (masked)');
 });
 
+test('fields picked in the Data panel become tracked-field references', () => {
+  const activities = [{id: 'start', name: 'Start'}, {id: 'parse-1', name: 'Parse Orders'}, {id: 'odd id', name: 'Lookup'}];
+  const pick = (expression, taken) => tracked.trackedFieldBrowsedValue(expression, activities, taken);
+  assert.deepEqual(pick('${input.order.id}'), {expression: '${input.order.id}', name: 'id'});
+  assert.deepEqual(pick('${vars.total}'), {expression: '${vars.total}', name: 'total'});
+  // The Data panel names an activity by its reference name; the tracked field uses its stable id.
+  assert.deepEqual(pick('${Parse-Orders.records.orderNumber}'), {expression: '${activities.parse-1.output.records.orderNumber}', name: 'orderNumber'});
+  assert.deepEqual(pick('${Lookup.code}'), {expression: "${activities['odd id'].output.code}", name: 'code'});
+  assert.deepEqual(pick('${Parse-Orders}'), {expression: '${activities.parse-1.output}', name: 'parse-1'});
+  assert.deepEqual(pick('${input.order.id}', ['id', 'ID2']), {expression: '${input.order.id}', name: 'id3'});
+  for (const [expression, message] of [['__mina_constant__:true', /constant/], ['upperCase(${input.a})', /single field/],
+    ['${properties.apiKey}', /credentials/], ['${last.a}', /own output/], ['${Ghost.a}', /isn't an activity/], ['current-element()', /single field/]]) {
+    assert.match(pick(expression).error || '', message, expression);
+  }
+});
+
+test('the editor offers the Data panel for picking values', async () => {
+  const dialog = await read('TrackedFieldsDialog.tsx');
+  assert.match(dialog, /<DataSourcePane dataOnly /);
+  assert.match(dialog, /onDrop=\{event =>/);
+  assert.match(dialog, /upstreamActivitySources\(end, task/);
+  // The Data panel's rows are <button>s: inside a <form> a click would submit and close the dialog.
+  assert.doesNotMatch(dialog, /<form[\s>]/);
+  assert.doesNotMatch(dialog, /type="submit"/);
+  assert.match(dialog, /event\.key !== "Enter"/, 'Enter in a field still saves');
+  assert.match(dialog, /!row\.name\.trim\(\) \|\| row\.autoName/, 'a typed name is kept, a picked one follows the newest pick');
+  const main = await read('main.tsx');
+  assert.match(main, /<TrackedFieldsDialog key=\{owner\.id\} task=\{owner\} project=\{project\}/);
+  const editor = await read('ActivityEditor.tsx');
+  assert.match(editor, /dataOnly = false, insertLabel = "Insert selected"/);
+});
+
 test('the editor is lazy-loaded, uses ModalLayer and stays keyboard accessible', async () => {
   const main = await read('main.tsx');
   assert.match(main, /const TrackedFieldsDialog = deferredDialog\(\(\) => import\("\.\/TrackedFieldsDialog"\)\);/);

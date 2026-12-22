@@ -48,6 +48,42 @@ export function parseTrackedReference(expression: string): { root: string; path:
   return { root, path: rest };
 }
 
+const referenceName = (value: unknown) => String(value || "Activity").trim()
+  .replace(/[^A-Za-z0-9_-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "") || "Activity";  // = activityReferenceName
+
+/**
+ * Turns a field picked in the Data panel (`${input.order.id}`, `${vars.total}`, `${Parse.records.id}`)
+ * into a tracked-field reference, plus a suggested field name. Activity outputs become
+ * `${activities.<id>.output...}` so they keep working when the activity is renamed.
+ */
+export function trackedFieldBrowsedValue(expression: string, activities: { id: string; name?: string }[] = [], taken: string[] = []):
+  { expression: string; name: string } | { error: string } {
+  const text = String(expression ?? "").trim();
+  if (text.startsWith("__mina_constant__:")) return { error: "A constant is the same for every job. Pick a field from the task input, an activity output or a task variable." };
+  const wrapped = /^\$\{\s*([^{}]+?)\s*\}$/.exec(text);
+  if (!wrapped) return { error: "Pick a single field. Functions, lookups and iteration items can't be tracked." };
+  let path = wrapped[1];
+  const head = /^[^.[\]\s'"{}]+/.exec(path)?.[0] || "";
+  if (head === "last") return { error: "Pick the activity's own output instead of the previous activity's output." };
+  if (!["input", "vars", "context", "activities"].includes(head)) {
+    if (FORBIDDEN.has(head.toLowerCase())) return { error: `${head} values can hold credentials and cannot be tracked.` };
+    const activity = activities.find(item => item.id === head) || activities.find(item => referenceName(item.name) === head);
+    if (!activity) return { error: `"${head}" isn't an activity of this task.` };
+    const key = /^[\w-]+$/.test(activity.id) ? `activities.${activity.id}` : `activities['${activity.id.replace(/'/g, "")}']`;
+    path = `${key}.output${path.slice(head.length)}`;
+  }
+  const reference = "${" + path + "}";
+  try { parseTrackedReference(reference); } catch (error) { return { error: (error as Error).message }; }
+  const words = path.match(/[A-Za-z_][\w-]*/g) || [];
+  const skip = new Set(["input", "vars", "context", "activities", "output"]);
+  const leaf = [...words].reverse().find(word => !skip.has(word) && !activities.some(item => item.id === word)) || words.find(word => !skip.has(word)) || words[0] || "field";
+  let name = leaf.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 60) || "field";
+  if (!/^[A-Za-z_]/.test(name)) name = `_${name}`;
+  const used = new Set(taken.map(item => item.trim().toLowerCase()));
+  for (let suffix = 2, base = name; used.has(name.toLowerCase()); suffix++) name = `${base}${suffix}`;
+  return { expression: reference, name };
+}
+
 /** Problems with a tracked-field list; empty when it can be saved. */
 export function trackedFieldProblems(fields: TrackedField[], activityKeys: string[] = []): string[] {
   const problems: string[] = [];

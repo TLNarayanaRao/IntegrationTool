@@ -40,6 +40,57 @@ an installed library task. Constants and saved history are never changed.
 **Apply rename** makes one change, so **Undo** (**Ctrl+Z**) restores every
 name at once.
 
+Choose **Replace** in Project Search, or **Find and Replace** in Commands, to
+replace text in the same places Search in Contents covers. Set **Match case**
+and **Whole word** as needed; the replacement is inserted literally. The
+preview lists every match with its before and after text. Clear the check box
+of a match to leave it unchanged, then choose **Replace selected**. All
+replacements are one change for **Undo**. Passwords, secret settings,
+production properties, mapping constants, sample data and installed library
+objects are never changed. Replace is unavailable while Run or Debug is
+active.
+
+Choose **Unused** in Project Search, or **Unused Items** in Commands, to list
+connections, schemas, Subtasks and properties that nothing in the project
+refers to. The report is conservative: an object whose ID, path or key
+appears anywhere else in the project, including script text and expressions,
+counts as used. Library objects, properties of disabled environments, and
+the `runtime.*` and `advanced.*` settings the runtime reads itself are not
+listed. Select an item to open it, or **Find References** to check it
+before you delete it.
+
+### Version history
+
+Each time Studio saves a project it keeps a version of it. Saves within one
+minute are combined into one version, an unchanged save adds none, and the
+latest 50 versions per project are kept. Choose **Version History** in
+Commands to list them. Select a version to see what has changed since it was
+saved: tasks, activities, flows, connections, schemas, properties and project
+settings, each with a line-by-line JSON difference. Password property values
+are masked. **Restore this version** loads that version into the editor as a
+normal change: **Undo** returns to the current project, and Studio saves the
+restored project like any edit. Enter a name and choose **Save checkpoint** to
+keep a named version of the last saved project. Checkpoints are listed by name
+and are kept until 50 newer versions exist. Versions are stored in the Studio
+data folder (`project-versions.sqlite3`) and are removed with the project.
+Set `MINA_PROJECT_VERSION_LIMIT` or `MINA_PROJECT_VERSION_COALESCE_SECONDS` to
+change the limit or the combining window.
+
+### Activity snippets
+
+To reuse a group of activities, select them on the canvas (Ctrl- or
+Shift-click), choose **Activity Snippets** in Commands, name the snippet and
+choose **Save snippet**. Transitions between the selected activities and
+groups wholly inside the selection are saved with them. Open **Activity
+Snippets** in another task or project and choose **Insert into** to add a
+copy to the open task, to the right of the existing activities. Inserted
+activities get new unique names, and references between them (`${Name…}` and
+`activities.Name.output`) follow the new names. Connect the copy to the flow
+and check its connections and properties, which are referenced by name and
+not copied. Snippets are stored for your Studio user profile; up to 50 are
+kept and a snippet with the same name is replaced. **Undo** removes an
+inserted snippet.
+
 Choose **Commands** in the menu bar or press **Ctrl+Shift+P**
 (**Cmd+Shift+P** on macOS) to find actions such as Validate Project, Debug
 with Input, or Execution Analytics. Use the arrow keys to select an action,
@@ -233,6 +284,23 @@ Open **Debug Tools** from the debug bar to use the following features:
 - Evaluate an expression without modifying the running task. Write `${...}` templates, conditions, function calls, or a bare path such as `input.orderId` or `vars.total`. A path with an unknown root, or text that is not an expression, is reported as an error instead of being echoed back.
 - While paused, change a value under `input.*`, `last.*`, or `vars.*`. JSON values are typed; other input is stored as text. Each declared Task Variable has an **Edit** button. A declared variable keeps its type and schema: a value of the wrong type is refused, and it cannot be removed.
 - Set the Run-once timeout from 0.1 to 60 seconds in the Activity Test Bench. Preview and mock actions leave external connectors untouched.
+- **Pause only on these error types or codes** limits pause-on-error to the listed fault types or codes, such as `HTTP_ERROR, TimeoutError`. Matching is case-insensitive. Leave it empty to pause on every error. **Add last error type** copies the type of the last exception. The list also applies to unhandled errors; an error that is not listed fails the job as in Run.
+
+Breakpoints, logpoints, watches, pause-on-error and the error type list are kept per project in this Studio profile. They are restored when you reopen or switch to the project. Rules for deleted tasks or activities are dropped.
+
+### Skip or move the next activity
+
+While paused before an activity, **Skip Activity** passes the current payload through as that activity's output without executing it, and the flow takes the activity's normal success transitions. The execution log and trace mark the activity as skipped.
+
+**Set Next Activity** makes the selected canvas activity the next one to execute in the paused task, without running anything in between. Select an activity in the same task and outside parallel branches, and in the same group as the paused activity. Activities that were not executed leave no output, so expressions that read them see empty values. Use it to retry an activity after editing a variable, or to jump past a section you have already verified.
+
+### Debug with mocks
+
+In **Execution Setup** for **Debug**, open **Debug with mocks**, choose a **MYPYUnit suite** and optionally one **Case**. Debug then answers the mocked activities with the suite's outputs, faults and sequences instead of calling them, and the remaining activities run normally. Without a case, Studio uses the mocks of every case; when two cases mock the same activity, the first is used. **Block unmocked connector activities** stops the session with an error at any connector activity that has no mock, so nothing outside Studio is called. Control activities such as Start, Log, Mapper and Call Sub Task still run. The Debug status shows **Mocks · suite** and the log names each mocked activity. Breakpoints, stepping and evaluation work as in a normal session.
+
+### Compare two runs
+
+In **Execution History**, select a run and choose another run of the same project in **Compare with**. The comparison lists each activity with its outcome, invocation count and duration in both runs, plus the duration difference. **Changed only** hides identical rows. Activity outputs are compared, with the changed JSON paths listed, when both runs were saved with **Save input in execution history**. Studio keeps up to 16 KB per activity and 512 KB per run; larger outputs are stored as a preview and compared by size only.
 
 ### Generated input cases
 

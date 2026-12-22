@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException, Request
 
+from . import access
 from .time_utils import log_timestamp
 
 _CORE: Any = None
@@ -182,7 +183,18 @@ def visible_deployments(request: Request) -> list[dict[str, Any]]:
 def can_write(identity: dict[str, Any], item: dict[str, Any]) -> bool:
     if is_technology(identity):
         return True
-    return item.get("teamId", core().TECHNOLOGY_TEAM_ID) == identity.get("teamId") and "Application Manager" in (identity.get("roles") or [])
+    team_id = item.get("teamId", core().TECHNOLOGY_TEAM_ID)
+    # Changes are limited to the caller's active team (see access.py).
+    return team_id == identity.get("teamId") and access.can(identity, team_id, "write")
+
+
+def caller_teams(request: Request) -> set[str] | None:
+    """Teams the caller may use for this request (None: every team). See access.py."""
+    return access.caller_teams(caller(request), str(getattr(request, "method", "GET") or "GET"))
+
+
+def can(identity: dict[str, Any], team_id: str, action: str = "read") -> bool:
+    return access.can(identity, team_id, action)
 
 
 # ------------------------------------------------------------- activity telemetry
@@ -298,3 +310,51 @@ def bounded(values: list[Any], limit: int) -> list[Any]:
 
 def window_since(seconds: int) -> datetime:
     return utcnow() - timedelta(seconds=max(1, int(seconds)))
+
+
+# ------------------------------------------------------- request bodies for guards
+
+MAX_GUARDED_BODY = 4 * 1024 * 1024
+
+
+class UninspectableBody(Exception):
+    """A body the route would parse but a guard cannot read; guards answer with ``status``."""
+
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status, self.detail = status, detail
+
+
+def json_content_type(value: str | None) -> bool:
+    """True when FastAPI parses the body as JSON: no type, application/json or application/*+json, in any case."""
+    media = (value or "").split(";", 1)[0].strip().lower()
+    return not media or media == "application/json" or (media.startswith("application/") and media.endswith("+json"))
+
+
+async def read_json_body(request: Request, limit: int = MAX_GUARDED_BODY) -> Any:
+    """The JSON body exactly as the route will see it.
+
+    Raises UninspectableBody when the route would parse a body this check
+    cannot (too large or malformed), so a guard fails closed instead of
+    treating the request as having no body. Bodies the routes do not parse as
+    JSON (multipart package uploads) return None."""
+    if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
+        return None
+    if not json_content_type(request.headers.get("content-type")):
+        return None
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        raise UninspectableBody(400, "Invalid Content-Length") from None
+    if declared > limit:
+        raise UninspectableBody(413, f"Request body is larger than {limit // 1048576} MB")
+    raw = await request.body()  # Starlette replays the cached body to the endpoint
+    if len(raw) > limit:
+        raise UninspectableBody(413, f"Request body is larger than {limit // 1048576} MB")
+    if not raw.strip():
+        return None
+    try:
+        import json
+        return json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        raise UninspectableBody(400, "Request body is not valid JSON") from None

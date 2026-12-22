@@ -1,7 +1,7 @@
 import { activityIconUrl } from "./activityIconUrl";
 
-type ActivityIconDefinition = { type: string; operation?: string; asset: string };
-type CatalogActivity = { type: string; operation?: string; config?: { operation?: string } };
+type ActivityIconDefinition = { type: string; operation?: string; asset: string; variant?: string };
+type CatalogActivity = { type: string; operation?: string; variant?: string; config?: { operation?: string; variant?: string } };
 type ActivityLabelDefinition = ActivityIconDefinition & { label: string };
 const operationAliases: Record<string, string> = { "kafka.publish": "send", "ems.queue_sender": "send" };
 
@@ -9,7 +9,9 @@ function activityDefinitions<T extends ActivityIconDefinition>(activity: Catalog
   const type = ["transform", "ai_transform"].includes(activity.type) ? "mapper" : activity.type;
   const operation = activity.operation || activity.config?.operation;
   const alias = operationAliases[`${type}.${operation}`];
-  const definitions = catalog.get(type) ?? [];
+  // A variant (e.g. JBoss MQ on the JMS engine) has its own label and icon.
+  const variant = activity.config?.variant ?? activity.variant ?? "";
+  const definitions = (catalog.get(type) ?? []).filter(item => (item.variant ?? "") === variant);
   const matching = definitions.find(item => item.operation === operation) ||
     (alias ? definitions.find(item => item.operation === alias) : undefined);
   return { type, operation, matching, definitions };

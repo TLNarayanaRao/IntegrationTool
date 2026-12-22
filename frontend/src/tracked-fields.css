@@ -30,3 +30,28 @@
   .tracked-fields-dialog .tracked-field-line { grid-template-columns: minmax(0, 1fr) auto auto; }
   .tracked-fields-dialog .tracked-field-line > label:nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
 }
+
+/* Data panel beside the field list: pick a field from the task input, an activity output
+   or a task variable instead of typing its reference. */
+.viewport-modal-layer > .task-variables-dialog.tracked-fields-dialog { width: min(1080px, 100%); height: min(640px, calc(100dvh - 24px)); }
+.runtime-modal.task-variables-dialog.tracked-fields-dialog > main {
+  display: grid; grid-template-columns: minmax(230px, 34%) minmax(0, 1fr); gap: 12px; overflow: hidden; padding: 12px 16px;
+}
+.tracked-fields-dialog .tracked-fields-browser { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; }
+.tracked-fields-dialog .tracked-fields-browser .source-pane {
+  display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden;
+  border: 1px solid var(--line); border-radius: 8px;
+}
+.tracked-fields-dialog .tracked-fields-browser .source-list { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.tracked-fields-dialog .tracked-field-browse-notice { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.tracked-fields-dialog .tracked-field-browse-notice::before { content: "⚠ "; }
+.tracked-fields-dialog .tracked-fields-list { min-width: 0; min-height: 0; overflow: auto; }
+.tracked-fields-dialog .tracked-field-row { border-radius: 6px; padding: 4px 6px; border: 1px solid transparent; }
+.tracked-fields-dialog .tracked-field-row.tracked-field-active { border-color: var(--accent); }
+@media (max-width: 720px), (max-height: 420px) {
+  .runtime-modal.task-variables-dialog.tracked-fields-dialog > main { grid-template-columns: minmax(0, 1fr); overflow: auto; }
+  .tracked-fields-dialog .tracked-fields-browser .source-pane { max-height: 240px; }
+  .tracked-fields-dialog .tracked-fields-list { overflow: visible; }
+}
+.tracked-fields-dialog .tracked-fields-list > fieldset { display: flex !important; flex-direction: column; gap: 12px; }
+.tracked-fields-dialog .tracked-fields-list > fieldset > * { flex: none; width: auto; min-width: 0; }

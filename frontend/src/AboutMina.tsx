@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Workflow } from 'lucide-react';
 import './about-mina.css';
 
 export default function AboutMina() {
@@ -14,7 +13,7 @@ export default function AboutMina() {
     return () => { active = false; };
   }, []);
   return <section className="mina-about" aria-label="MINA product information">
-    <Workflow aria-hidden="true"/><h2>MINA Studio</h2>
+    <img src="/branding/mina-mark-96.png?v=1" width={96} height={96} alt="" /><h2>MINA Studio</h2>
     <p className="mina-about-tagline">Mediation, Integration &amp; Automation</p>
     <p>Design, test and deliver integration applications with a visual workflow designer and a Python-based runtime.</p>
     <dl>

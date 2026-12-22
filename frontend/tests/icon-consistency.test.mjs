@@ -35,7 +35,7 @@ const icons=evaluate(read('src/studioIcons.ts'),name=>{
 test('every picker entry resolves to the same canvas artwork and an existing file',()=>{
   assert(entries.length>=100);
   for(const entry of entries) {
-    assert.equal(icons.activityIconAsset({type:entry.type,config:{operation:entry.operation}},catalog),entry.asset,entry.label);
+    assert.equal(icons.activityIconAsset({type:entry.type,config:{operation:entry.operation,...(entry.variant?{variant:entry.variant}:{})}},catalog),entry.asset,entry.label);
     assert.equal(icons.activityIconAsset(entry,catalog),entry.asset,entry.label);
     const url=urls.activityIconUrl(entry.asset);
     const path=url.startsWith('/bundled/')?'src/assets/activity-icons/'+url.slice(9):'public'+url;
@@ -50,7 +50,7 @@ test('legacy mapper types keep Mapper artwork; unknown activities never borrow S
 
 test('Configuration uses palette labels for exact operations and imported aliases',()=>{
   for(const entry of entries) {
-    assert.equal(icons.builtInActivityLabel({type:entry.type,config:{operation:entry.operation}},catalog),entry.label);
+    assert.equal(icons.builtInActivityLabel({type:entry.type,config:{operation:entry.operation,...(entry.variant?{variant:entry.variant}:{})}},catalog),entry.label);
   }
   assert.equal(icons.builtInActivityLabel({type:'transform',config:{operation:'map'}},catalog),
     entries.find(item=>item.type==='mapper').label);

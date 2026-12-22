@@ -91,11 +91,15 @@ def bundle(output):
                         or relative == 'administrator/bin/minaadmin'):
                     files.append(path)
     files.extend(SOFTWARE / 'docs' / name for name in
-                 ('LINUX_SETUP.md', 'SAP_INTEGRATION.md', 'sap-soak-config.example.json'))
+                 ('LINUX_SETUP.md', 'CONTROL_PLANE_SETUP.md', 'SAP_INTEGRATION.md', 'sap-soak-config.example.json')
+                 if (SOFTWARE / 'docs' / name).is_file())
     output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(Path(__file__), '__main__.py')
         archive.write(Path(__file__).with_name('linux_config.py'), 'linux_config.py')
+        archive.write(Path(__file__).with_name('control_plane_install.py'), 'control_plane_install.py')
+        if version := product_version():
+            archive.writestr('software/VERSION', version + '\n')
         for path in files:
             relative = path.relative_to(SOFTWARE)
             data = path.read_bytes()
@@ -104,7 +108,22 @@ def bundle(output):
             info = zipfile.ZipInfo('software/' + relative.as_posix())
             info.external_attr = (0o100755 if path.suffix == '.sh' else 0o100644) << 16
             archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
+    # The one-step wrapper travels next to the ZIP: sudo bash mina-cp-setup.sh.
+    wrapper = output.with_name('mina-cp-setup.sh')
+    wrapper.write_bytes(Path(__file__).with_name('mina-cp-setup.sh').read_bytes()
+                        .removeprefix(b'\xef\xbb\xbf').replace(b'\r\n', b'\n'))
     print(f'Linux transfer bundle: {output}')
+    print(f'One-step Control Plane setup: copy {output.name} and {wrapper.name} to the host, then run '
+          f'sudo bash {wrapper.name}')
+
+
+def product_version():
+    """Release version recorded in the bundle (frontend/package.json), used as the default build version."""
+    try:
+        version = json.loads((SOFTWARE / 'frontend/package.json').read_text(encoding='utf-8')).get('version', '')
+    except (OSError, ValueError):
+        return ''
+    return version if re.fullmatch(r'\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?', str(version)) else ''
 
 
 def install_bundled_source(bundle_path, source, *, check=False):
@@ -380,8 +399,10 @@ def control_plane(config, config_file, action, root, source, env):
     installed_ini.touch(mode=0o600, exist_ok=True)
     installed_ini.chmod(0o600)
     installed_ini.write_bytes(config_bytes)
-    for path in (root / 'control-plane-data', root / 'logs/control-plane', root / 'run'):
-        path.mkdir(parents=True, exist_ok=True)
+    # Create the directories the launcher will use, including configured ones.
+    for key, default in (('data_dir', root / 'control-plane-data'), ('log_dir', root / 'logs/control-plane'),
+                         ('pid_dir', root / 'run')):
+        absolute(get(config, 'control-plane', key) or str(default), f'control-plane.{key}').mkdir(parents=True, exist_ok=True)
     local_runtime = config.getboolean('control-plane', 'install_local_runtime', fallback=False)
     if local_runtime:
         bash(source / 'scripts/linux/install-runtime.sh', env)
@@ -507,8 +528,17 @@ def data_plane(config, config_file, action, root, source, env):
         print(f'Data Plane agent started (PID {process.pid}); log: {state}/agent.log')
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ['install']:
+        # One-step systemd installation (control_plane_install.py).
+        import control_plane_install
+        entry = Path(sys.argv[0]).resolve()
+        control_plane_install.main(argv[1:], entry=entry, from_bundle=zipfile.is_zipfile(entry), software=SOFTWARE,
+                                   extract=install_bundled_source, normalize=normalize_scripts)
+        return
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('role', choices=('bundle', 'control-plane', 'data-plane'))
+    parser.add_argument('role', choices=('bundle', 'control-plane', 'data-plane'),
+                        help='Use the "install" command for the one-step systemd Control Plane setup (install --help)')
     parser.add_argument('--config', type=Path)
     parser.add_argument('--output', type=Path, default=Path('MinaLinuxSetup.zip'))
     parser.add_argument('--action', choices=('setup', 'start', 'stop', 'restart', 'status'), default='setup')

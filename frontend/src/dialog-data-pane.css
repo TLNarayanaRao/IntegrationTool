@@ -1,0 +1,46 @@
+/* The Data panel (DataSourcePane) shown inside dialogs: the transition condition editor and Tracked fields.
+   The activity editor styles its tree rows only inside its own panes, so dialogs use these theme-aware rules. */
+.dialog-data-pane .source-list { display: flex; flex-direction: column; gap: 2px; padding: 0 6px 8px; }
+.dialog-data-pane .source-list h4 { margin: 8px 0 3px; padding: 5px 6px; font-size: 0.78em; letter-spacing: 0.05em; color: var(--muted); background: var(--panel); }
+.dialog-data-pane :is(.source-tree-node, .activity-source > button) {
+  display: flex !important; align-items: center; gap: 7px; width: 100% !important; min-height: 30px; margin: 0 !important;
+  padding: 3px 8px 3px calc(8px + var(--tree-depth, 0) * 14px) !important; text-align: start;
+  border: 1px solid transparent !important; border-radius: 5px; background: transparent !important; background-image: none !important;
+  box-shadow: none !important; color: var(--text); font: inherit; cursor: pointer;
+}
+.dialog-data-pane :is(.source-tree-node, .activity-source > button):hover { background: var(--panel2) !important; border-color: var(--line) !important; }
+.dialog-data-pane .source-tree-node.source-selected { background: color-mix(in srgb, var(--accent) 18%, transparent) !important; border-color: var(--accent) !important; }
+.dialog-data-pane .source-tree-node > svg { flex: none; width: 14px; height: 14px; }
+.dialog-data-pane .source-tree-node > :is(svg, .mina-data-icon) { flex: none; }
+.dialog-data-pane .source-tree-node > span:not(.mina-data-icon) { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; }
+.dialog-data-pane .source-tree-node > span:not(.mina-data-icon) b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.dialog-data-pane .source-tree-node > span:not(.mina-data-icon) small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.dialog-data-pane .source-tree-node > code { flex: none; color: var(--muted); font-size: 0.85em; }
+.dialog-data-pane .activity-source { border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.dialog-data-pane .activity-source > summary {
+  display: grid; grid-template-columns: 14px 16px minmax(0, 1fr) auto; align-items: center; gap: 6px; padding: 6px 8px; cursor: pointer; list-style: none; color: var(--text);
+}
+.dialog-data-pane .activity-source > summary > svg { width: 15px; height: 15px; }
+.dialog-data-pane .activity-source > summary > span:not(.mina-data-icon) { display: flex; flex-direction: column; min-width: 0; }
+.dialog-data-pane .activity-source > summary small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dialog-data-pane .source-search { margin: 8px !important; width: calc(100% - 16px) !important; }
+.dialog-data-pane .condition-source-actions { padding: 8px; border-top: 1px solid var(--line); }
+.dialog-data-pane .condition-source-actions button { width: 100%; }
+.dialog-data-pane .source-list > * { flex: none; }
+.dialog-data-pane .source-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
+.dialog-data-pane .source-tabs button { padding: 8px 6px; border: 0 !important; border-bottom: 2px solid transparent !important; background: transparent !important; color: var(--muted); }
+.dialog-data-pane .source-tabs button.active { color: var(--text); border-bottom-color: var(--accent) !important; }
+.dialog-data-pane .function-category > summary { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; gap: 6px; padding: 6px 8px; cursor: pointer; list-style: none; color: var(--text); }
+
+.dialog-data-pane .source-tree-node > .tree-toggle { flex: none; display: inline-grid; place-items: center; width: 16px !important; height: 16px; padding: 0 !important; border: 1px solid var(--line); border-radius: 3px; background: var(--surface) !important; background-image: none !important; box-shadow: none !important; color: var(--text); font-size: 12px; line-height: 1; }
+.dialog-data-pane .source-list .source-tree-node > .tree-toggle { min-width: 16px !important; max-width: 16px !important; }
+/* The condition editor's right side follows the theme too (it was always dark). */
+.transition-condition-dialog .condition-workbench > section { background: var(--panel) !important; background-image: none !important; color: var(--text); border: 1px solid var(--line) !important; border-radius: 8px; padding: 12px; }
+.transition-condition-dialog .condition-workbench :is(h4, label) { color: var(--text) !important; }
+.transition-condition-dialog .condition-workbench p { color: var(--muted) !important; }
+.transition-condition-dialog .condition-workbench :is(input, textarea) { background: var(--surface) !important; color: var(--text) !important; border: 1px solid var(--line) !important; }
+.transition-condition-dialog .condition-functions button { background: var(--surface) !important; background-image: none !important; color: var(--text) !important; border: 1px solid var(--line) !important; box-shadow: none !important; }
+.transition-condition-dialog .condition-functions button:hover { border-color: var(--accent) !important; }
+.dialog-data-pane .condition-source-actions button { padding: 6px 10px; border: 1px solid var(--line) !important; border-radius: 5px; background: var(--surface) !important; background-image: none !important; color: var(--text) !important; box-shadow: none !important; }
+.dialog-data-pane .condition-source-actions button:enabled:hover { border-color: var(--accent) !important; }
+.dialog-data-pane .condition-source-actions button:disabled { opacity: .55; }

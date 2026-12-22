@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -11,6 +11,14 @@ const {
   stopRuntime, appendBoundedLog, guardPermissions,
 } = require('./desktop-access.cjs');
 const { registerExportSave } = require('./save-export.cjs');
+const { createProjectLocks } = require('./projectLocks.cjs');
+
+// One user at a time per shared project folder or project file.
+const projectLocks = createProjectLocks();
+setInterval(() => {
+  const lost = projectLocks.heartbeat();
+  if (lost.length) console.warn(`[mina] Project lock no longer held for: ${lost.join(', ')}`);
+}, 60 * 1000).unref();
 
 const desktopStarted = performance.now();
 let mainWindow;
@@ -94,6 +102,63 @@ ipcMain.on('mina:renderer-storage-save', (event, snapshot) => {
     fs.renameSync(temporary, target);
   } catch { try { fs.rmSync(temporary, { force: true }); } catch { /* Preferences must not block Studio. */ } }
 });
+// Transport groups to show. null means every group: development builds and
+// installs that never made a choice. Sources, first found wins:
+//  1. resources/palette-groups.json, written by the Windows installer into the
+//     read-only install folder (an administrator's machine-wide choice);
+//  2. /etc/mina-studio/palette-groups.json on Linux and macOS, for
+//     administrators and package managers (the .app and AppImage are read-only);
+//  3. palette-groups.json in the user's Studio data folder, written by
+//     Studio's own Transports dialog on macOS and Linux.
+const GROUPS_FILE = 'palette-groups.json';
+const adminGroupFiles = () => [
+  path.join(process.resourcesPath, GROUPS_FILE),
+  ...(process.platform === 'win32' ? [] : [path.join('/etc', 'mina-studio', GROUPS_FILE)]),
+];
+const userGroupFile = () => path.join(app.getPath('userData'), GROUPS_FILE);
+function readGroupFile(file) {
+  try {
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (value && Array.isArray(value.installed)) return value.installed.filter((name) => typeof name === 'string');
+  } catch { /* Missing or unreadable: try the next source. */ }
+  return undefined;
+}
+let installedGroupsCache;
+function installedPaletteGroups() {
+  if (installedGroupsCache !== undefined) return installedGroupsCache;
+  installedGroupsCache = null;
+  if (!app.isPackaged) return installedGroupsCache;
+  for (const file of [...adminGroupFiles(), userGroupFile()]) {
+    const groups = readGroupFile(file);
+    if (groups) { installedGroupsCache = groups; break; }
+  }
+  return installedGroupsCache;
+}
+/** Whether this user may change the transport choice (no administrator choice applies). */
+const groupsUserManaged = () => app.isPackaged && process.platform !== 'win32'
+  && adminGroupFiles().every((file) => readGroupFile(file) === undefined);
+ipcMain.on('mina:installed-groups', (event) => {
+  event.returnValue = trusted(event) ? installedPaletteGroups() : null;
+});
+ipcMain.on('mina:groups-user-managed', (event) => {
+  event.returnValue = trusted(event) ? groupsUserManaged() : false;
+});
+ipcMain.handle('mina:set-installed-groups', (event, groups) => {
+  if (!trusted(event)) throw new Error('Untrusted sender.');
+  if (!groupsUserManaged()) throw new Error('Transports are chosen by MINA Studio setup on this computer.');
+  if (groups !== null && !(Array.isArray(groups) && groups.length <= 100 && groups.every((name) => typeof name === 'string' && name.length <= 80))) {
+    throw new Error('Invalid transport selection.');
+  }
+  const file = userGroupFile();
+  if (groups === null) fs.rmSync(file, { force: true });
+  else {
+    const temporary = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify({ version: 1, installed: groups }), 'utf8');
+    fs.renameSync(temporary, file);
+  }
+  installedGroupsCache = undefined;
+  return installedPaletteGroups();
+});
 let runtimeProcess;
 let runtimeStartupError;
 let runtimeLogPath;
@@ -159,7 +224,11 @@ const healthReady = (port, executable, signal, token, timeoutMs = 120000) => new
       error,
       `Runtime executable: ${executable}`,
       `Startup log: ${runtimeLogPath}`,
-      details ? `\nLast runtime output:\n${details}` : '\nThe runtime produced no output. Check antivirus quarantine and Windows Event Viewer.',
+      details ? `\nLast runtime output:\n${details}` : (process.platform === 'win32'
+        ? '\nThe runtime produced no output. Check antivirus quarantine and Windows Event Viewer.'
+        : process.platform === 'darwin'
+          ? '\nThe runtime produced no output. Check Console.app and Privacy & Security for a blocked or quarantined file.'
+          : '\nThe runtime produced no output. Check the system journal (journalctl) and that the install folder is executable.'),
     ].join('\n');
     reject(new Error(message));
   };
@@ -284,7 +353,8 @@ async function createWindow() {
     minHeight: 720,
     backgroundColor: '#071522',
     title: 'MINA Studio',
-    icon: path.join(__dirname, 'mina-icon.svg'),
+    // Window and taskbar icon: multi-size .ico on Windows, PNG elsewhere (macOS uses the .app bundle icon).
+    icon: path.join(__dirname, process.platform === 'win32' ? 'mina-icon.ico' : 'mina-icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -297,7 +367,13 @@ async function createWindow() {
   const splash = mainWindow.loadFile(path.join(__dirname, 'startup.html')).then(() => {
     splashLoadedAt = performance.now();
   }, () => {});
-  mainWindow.removeMenu();
+  if (process.platform === 'darwin') {
+    // macOS has no window menu: without an application menu, Cmd+C/V/X/A/Z,
+    // Cmd+Q and Cmd+H do nothing.
+    Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]));
+  } else {
+    mainWindow.removeMenu();
+  }
   mainWindow.webContents.on('will-prevent-unload', (event) => {
     // Electron normally honors a renderer's unload veto. Once the workspace
     // has resolved unsaved projects, let the approved native close finish.
@@ -561,7 +637,16 @@ ipcMain.handle('mina:save-project-folder', async (event, options = {}) => {
   const allowedRoots = [...projectFolders, ...(app.isReady() ? [path.join(app.getPath('userData'), 'workspace-data')] : [])];
   const isAllowedArtifact = (candidate) => codeArtifacts.has(pathKey(candidate)) ||
     allowedRoots.some((root) => isInsidePath(root, candidate) || isInsidePath(realPathOrSelf(root), candidate));
-  const { skippedArtifacts } = writeProjectFolderContents(folderPath, options, isAllowedArtifact);
+  // Never write into a project folder another user has open.
+  fs.mkdirSync(folderPath, { recursive: true });
+  const { alreadyHeld } = projectLocks.acquire(folderPath, 'folder');
+  let skippedArtifacts;
+  try {
+    ({ skippedArtifacts } = writeProjectFolderContents(folderPath, options, isAllowedArtifact));
+  } finally {
+    // Export writes a copy: lock only while writing. Save keeps the lock while the project is open.
+    if (options.keepLock === false && !alreadyHeld) projectLocks.release(folderPath);
+  }
   if (skippedArtifacts.length) {
     console.warn(`[mina] Not copied into ${folderPath}; reselect these code artifacts in Studio: ${skippedArtifacts.join(', ')}`);
   }
@@ -708,14 +793,46 @@ ipcMain.handle('mina:complete-window-close', (event) => {
 // structured cloning) instead of a JavaScript number array, which needed
 // several bytes of heap per file byte.
 async function openProjectFileResult(filePath) {
-  fileAccess.approve(filePath);
-  return { path: filePath, name: path.basename(filePath), bytes: await fs.promises.readFile(filePath), kind: 'file' };
+  const { alreadyHeld } = projectLocks.acquire(filePath, 'file');
+  try {
+    const bytes = await fs.promises.readFile(filePath);
+    fileAccess.approve(filePath);
+    return { path: filePath, name: path.basename(filePath), bytes, kind: 'file' };
+  } catch (error) {
+    if (!alreadyHeld) projectLocks.release(filePath);
+    throw error;
+  }
 }
 const openProjectFolderResult = (folderPath) => {
-  const opened = readProjectFolder(folderPath);
-  approveProjectFolder(folderPath);
-  return opened;
+  const { alreadyHeld } = projectLocks.acquire(folderPath, 'folder');
+  try {
+    const opened = readProjectFolder(folderPath);
+    approveProjectFolder(folderPath);
+    return opened;
+  } catch (error) {
+    if (!alreadyHeld) projectLocks.release(folderPath);
+    throw error;
+  }
 };
+
+// The renderer locks a remembered location when it reopens a saved project, and
+// releases a location when its project tab closes.
+ipcMain.handle('mina:lock-project-location', (event, options = {}) => {
+  requireTrusted(event, 'project lock request');
+  const target = typeof options.path === 'string' ? options.path : '';
+  if (!target || !path.isAbsolute(target) || !fs.existsSync(target)) return { locked: false };
+  const kind = options.kind === 'file' ? 'file' : 'folder';
+  if (kind === 'folder' && !fs.existsSync(path.join(target, 'project.json'))) return { locked: false };
+  if (kind === 'file' && !fs.statSync(target).isFile()) return { locked: false };
+  // Locking does not approve the path for writing: Save still confirms a
+  // remembered location with a dialog, as before.
+  projectLocks.acquire(target, kind);
+  return { locked: true };
+});
+ipcMain.handle('mina:release-project-location', (event, target) => {
+  requireTrusted(event, 'project lock release');
+  return projectLocks.release(typeof target === 'string' ? target : '');
+});
 
 ipcMain.handle('mina:open-project-folder', async (event) => {
   requireTrusted(event, 'project folder open request');
@@ -789,6 +906,7 @@ app.on('before-quit', (event) => {
 let runtimeStopped = false;
 let runtimeStopping = false;
 app.on('will-quit', (event) => {
+  projectLocks.releaseAll();
   if (runtimeStopped || !runtimeProcess || runtimeProcess.exitCode !== null || runtimeProcess.signalCode !== null) return;
   event.preventDefault();
   if (runtimeStopping) return;

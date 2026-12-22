@@ -8,6 +8,7 @@ app.setName('MINA Control Plane');
 // Never share Studio's profile, even when running from source.
 app.setPath('userData', path.join(app.getPath('appData'), 'MINAControlPlaneDesktop'));
 let connection, remote, connecting=false;
+const icon=path.join(__dirname,require('node:os').platform()==='win32'?'mina-icon.ico':'mina-icon.png');
 const connectionURL=pathToFileURL(path.join(__dirname,'connect.html')).href;
 const settingsPath=path.join(app.getPath('userData'),'server.json');
 function trusted(event) {
@@ -15,7 +16,7 @@ function trusted(event) {
 }
 function showConnection() {
   if (!connection || connection.isDestroyed()) {
-    connection=new BrowserWindow({width:720,height:700,minWidth:540,minHeight:640,title:'MINA Control Plane — Connect',backgroundColor:'#0a1927',webPreferences:{...preferences,preload:path.join(__dirname,'preload.cjs')}});
+    connection=new BrowserWindow({width:720,height:700,minWidth:540,minHeight:640,title:'MINA Control Plane — Connect',backgroundColor:'#0a1927',icon,webPreferences:{...preferences,preload:path.join(__dirname,'preload.cjs')}});
     connection.removeMenu();
     connection.webContents.setWindowOpenHandler(() => ({action:'deny'}));
     connection.webContents.on('will-navigate',e=>e.preventDefault());
@@ -37,7 +38,7 @@ async function connect(origin) {
     item.setSaveDialogOptions({title:'Save Control Plane export'});
     item.once('done',(_event,state)=>{if(state==='interrupted')dialog.showErrorBox('Download failed','The download was interrupted. Check connectivity and retry the export.');});
   });
-  const win=new BrowserWindow({width:1500,height:980,minWidth:1050,minHeight:700,show:false,title:`MINA Control Plane — ${origin}`,webPreferences:{...preferences,session:isolated}});
+  const win=new BrowserWindow({width:1500,height:980,minWidth:1050,minHeight:700,show:false,icon,title:`MINA Control Plane — ${origin}`,webPreferences:{...preferences,session:isolated}});
   remote=win;
   const wc=win.webContents;
   wc.setWindowOpenHandler(()=>({action:'deny'}));

@@ -243,9 +243,25 @@ def _properties(project, environment: str) -> dict:
     return {value.key: value.value for value in project.properties[environment]}
 
 
+def _stream_log_entry(entry: dict) -> None:
+    """Write Log activity entries as they happen, so a job that hangs, is
+    cancelled or runs long still shows its log output. Timing and lifecycle
+    entries are completed later and stay with _record."""
+    if 'activityName' not in entry or entry.get('kind') not in (None, 'library_log'):
+        return
+    LOG.log(getattr(logging, str(entry.get('level', 'INFO')).upper(), logging.INFO),
+            json.dumps(entry, ensure_ascii=False, default=str))
+    entry['_streamed'] = True
+
+
+RUNTIME.log_sink = _stream_log_entry
+
+
 def _record(result) -> None:
     managed = bool(os.environ.get('MINA_DEPLOYMENT_ID'))
     for entry in result.logs:
+        if entry.pop('_streamed', False):
+            continue
         # The job's tracked fields (business keys) ride on its lifecycle entry and feed
         # the Control Plane search like activity timings, whatever the log level.
         timed = managed and (entry.get('kind') in ('activity', 'event') and entry.get('durationMs') is not None
@@ -616,7 +632,12 @@ Environment variables:
   MINA_LOG_FILE                 also write the log to this file, rotated by size
   MINA_LOG_MAX_BYTES            size at which MINA_LOG_FILE rotates (default 10485760)
   MINA_LOG_BACKUP_COUNT         rotated files kept (default 5)
-  MINA_DATA_DIR                 local state (message receipts, watermarks; default ~/.mina)
+  MINA_LOG_MAX_FILES            files kept in all, the active one included (1-100);
+                                overrides MINA_LOG_BACKUP_COUNT; a busy file
+                                (open in a viewer) delays rotation, never logging
+  MINA_LOG_CONSOLE              0 writes the log to MINA_LOG_FILE only, not also to
+                                the console (default 1)
+  MINA_DATA_DIR                local state (message receipts, watermarks; default ~/.mina)
 
 Exit codes:
   0  completed, or stopped by a signal
@@ -663,8 +684,92 @@ def _log_setting(name: str, default: int, minimum: int, problems: list) -> int:
         return default
 
 
+def _log_files_handler(path, max_bytes: int, files: int) -> logging.Handler:
+    """MINA_LOG_MAX_FILES: at most ``files`` files (the active one included) of
+    about ``max_bytes`` each: ``path``, ``path.1`` (newest rotated) ... ``path.<files-1>``.
+
+    On Windows a file that another process holds open (a log viewer, the
+    Control Plane reading the log, a virus scanner) cannot be renamed. Each
+    rename is retried briefly; if the file stays busy the record still goes to
+    the active file and rotation is tried again a second later. A reader can
+    delay rotation but never stops logging or loses a record."""
+    import time
+    from logging.handlers import RotatingFileHandler
+
+    class LogFiles(RotatingFileHandler):
+        retry_seconds = 1.0
+
+        def __init__(self):
+            super().__init__(path, maxBytes=max_bytes, backupCount=files - 1, encoding='utf-8')
+            self.retry_at = 0.0
+            self.reported = False
+
+        def shouldRollover(self, record):  # noqa: N802 - logging API
+            if time.monotonic() < self.retry_at:
+                return False
+            return super().shouldRollover(record)
+
+        @staticmethod
+        def attempt(action, *args):
+            for delay in (0.02, 0.05, 0.1, 0.2, None):
+                try:
+                    return action(*args)
+                except PermissionError:
+                    if delay is None:
+                        raise
+                    time.sleep(delay)
+
+        @staticmethod
+        def truncate(name):
+            with open(name, 'w', encoding='utf-8'):
+                pass
+
+        def rotate_files(self):
+            base = self.baseFilename
+            if self.backupCount < 1:
+                self.attempt(self.truncate, base)  # one file: start it again
+                return
+            # The active file is the one most likely held open by a reader:
+            # move it aside first, so a busy file leaves the backups untouched.
+            # A file left aside by an earlier, interrupted rotation is finished first.
+            pending = f'{base}.rotating'
+            if not os.path.exists(pending):
+                self.attempt(os.replace, base, pending)
+            for index in range(self.backupCount - 1, 0, -1):
+                source = f'{base}.{index}'
+                if os.path.exists(source):
+                    self.attempt(os.replace, source, f'{base}.{index + 1}')
+            self.attempt(os.replace, pending, f'{base}.1')
+
+        def doRollover(self):  # noqa: N802 - logging API
+            if self.stream:
+                self.stream.close()
+                self.stream = None
+            try:
+                self.rotate_files()
+                self.reported = False
+            except OSError as error:
+                self.retry_at = time.monotonic() + self.retry_seconds
+                if not self.reported:
+                    self.reported = True
+                    sys.stderr.write(f'MINA_LOG_FILE rotation delayed: {error}\n')
+            self.stream = self._open()
+
+    return LogFiles()
+
+
+def _log_console(problems: list) -> bool:
+    value = str(os.environ.get('MINA_LOG_CONSOLE') or '').strip().lower()
+    if value in ('', '1', 'true', 'yes', 'on'):
+        return True
+    if value in ('0', 'false', 'no', 'off'):
+        return False
+    problems.append(f'MINA_LOG_CONSOLE={value!r} is not 0 or 1; using 1')
+    return True
+
+
 def _configure_logging() -> None:
-    """MINA_LOG_LEVEL, MINA_LOG_FORMAT and MINA_LOG_FILE (rotated by size)."""
+    """MINA_LOG_LEVEL, MINA_LOG_FORMAT, MINA_LOG_FILE (rotated by size) and MINA_LOG_CONSOLE."""
     problems: list[str] = []
     # MINA_LOG_LEVEL is documented in lower case (info, warning) for the Studio
     # runtime; Python logging accepts only upper-case names and refused to start.
@@ -679,18 +784,31 @@ def _configure_logging() -> None:
         style = 'text'
     formatter = _JsonLogFormatter() if style == 'json' else logging.Formatter('%(asctime)s %(levelname)s %(message)s')
     handlers: list[logging.Handler] = [logging.StreamHandler()]
+    console = _log_console(problems)
     path = str(os.environ.get('MINA_LOG_FILE') or '').strip()
     if path:
         from logging.handlers import RotatingFileHandler
         from pathlib import Path
         max_bytes = _log_setting('MINA_LOG_MAX_BYTES', 10 * 1024 * 1024, 1024, problems)
         backups = _log_setting('MINA_LOG_BACKUP_COUNT', 5, 0, problems)
+        files = 0
+        if str(os.environ.get('MINA_LOG_MAX_FILES') or '').strip():
+            files = _log_setting('MINA_LOG_MAX_FILES', backups + 1, 1, problems)
+        if files > 100:
+            problems.append(f'MINA_LOG_MAX_FILES={files} is more than 100; using 100')
+            files = 100
         target = Path(path).expanduser()
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            handlers.append(RotatingFileHandler(target, maxBytes=max_bytes, backupCount=backups, encoding='utf-8'))
+            handlers.append(_log_files_handler(target, max_bytes, files) if files else
+                            RotatingFileHandler(target, maxBytes=max_bytes, backupCount=backups, encoding='utf-8'))
         except OSError as error:
             problems.append(f'Cannot write MINA_LOG_FILE {path}: {error.strerror or error}; logging to the console only')
+        else:
+            if not console:
+                handlers.pop(0)  # MINA_LOG_CONSOLE=0: the file is the log
+    elif not console:
+        problems.append('MINA_LOG_CONSOLE=0 needs MINA_LOG_FILE; logging to the console')
     for handler in handlers:
         handler.setFormatter(formatter)
     logging.basicConfig(level=level, handlers=handlers)

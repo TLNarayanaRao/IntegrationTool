@@ -1,0 +1,12 @@
+.transports-dialog .transports-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 6px 16px;
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border, #2c3f52);
+  border-radius: 6px;
+}
+.transports-dialog .transports-list legend { padding: 0 4px; font-weight: 600; }
+.transports-dialog .transports-list label { display: flex; gap: 8px; align-items: center; }
+.transports-dialog main { overflow: auto; }

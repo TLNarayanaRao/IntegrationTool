@@ -1,0 +1,38 @@
+/* Directory realms, group access, sign-in and console fixes (access-realms.js, admin.js).
+   Dialog sizing comes from production.css (prod-dialog: viewport-sized, scrolling body, visible actions). */
+
+/* Header identity: the signed-in person, active team and role; team switcher for multi-team users. */
+header .scope small{font:9px Consolas;color:var(--cyan,#5fd4e0);max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+header .scope span{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px}
+#teamSwitcher{margin-left:10px;max-width:280px;font-size:12px;padding:5px 8px}
+
+/* Detail dialogs: the title row (with the close button) never scrolls away. */
+#detailsDialog[open],#applicationActionsDialog[open],#applicationLogsDialog[open]{display:flex;flex-direction:column;overflow:hidden}
+#detailsDialog>.modal-title,#applicationActionsDialog>.modal-title,#applicationLogsDialog>.modal-title{flex:0 0 auto;position:static}
+#detailsDialog>#detailsContent,#applicationActionsDialog>#applicationActionsContent,#applicationLogsDialog>#applicationLogsContent{flex:1 1 auto;min-height:0;overflow:auto}
+
+/* Per-section load failures. */
+.section-errors{margin:0 0 14px}
+.section-errors ul{margin:6px 0 8px 18px;padding:0}
+
+/* Sign-in. */
+.sign-in-dialog{width:min(460px,calc(100vw - 24px))}
+.link-button{background:none;border:0;padding:4px 0;color:var(--cyan,#5fd4e0);text-decoration:underline;cursor:pointer;font-size:12px}
+
+/* Realms and groups. */
+.realm-card dd{overflow-wrap:anywhere}
+.realm-search{display:flex;gap:8px;margin:0 0 10px}
+.realm-search input{flex:1 1 auto;min-width:0}
+.realm-group-list{display:flex;flex-direction:column;gap:6px;max-height:min(38vh,360px);overflow:auto}
+.realm-group{display:flex;align-items:flex-start;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;cursor:pointer}
+.realm-group input{width:auto;margin-top:3px;flex:none}
+.realm-group span{display:flex;flex-direction:column;min-width:0;flex:1 1 auto}
+.realm-group small{overflow-wrap:anywhere;color:var(--muted)}
+.realm-group.imported{border-color:#2f6f5a}
+.realm-group:has(input:checked){border-color:var(--cyan,#5fd4e0)}
+.realm-dn-list{max-height:200px;overflow:auto;font:11px Consolas;overflow-wrap:anywhere}
+.desk-alert-note{margin:0 0 10px;font-size:12px;color:var(--muted)}
+.desk-surface-head button[data-desk-nav-alerts]{font-size:12px}
+
+/* Empty Directory realms page: the three steps to importing LDAP groups. */
+.realm-start{padding:6px 2px}.realm-start ol{margin:10px 0 16px;padding-left:22px;line-height:1.7}.realm-start li{margin:4px 0}

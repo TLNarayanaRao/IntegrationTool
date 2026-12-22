@@ -56,6 +56,8 @@ const guides = [
  ['Connectors', 'TRADING_PARTNERS.md'],
  ['Studio', 'JIRA_STORY.md'],
  ['Data', 'PARSE_RENDER_ACTIVITIES.md'],
+ ['Data', 'MAINFRAME_AND_PROTOBUF.md'],
+ ['Studio', 'LOG_ACTIVITY.md'],
  ['Mapping', 'TRANSFORMATION_CAPABILITIES.md'], ['Studio', 'DEBUG_TESTING.md'], ['Studio', 'DEBUGGING.md'], ['Studio', 'execution-analytics.md'], ['Studio', 'FILE_UTILITIES.md'],
  ['Operations', 'RUNTIME_LOGGING.md'], ['Operations', 'LINUX_SETUP.md'],
  ['Deployment', 'PYTHON_EXPORT.md'], ['Deployment', 'CONTAINER_DEPLOYMENT.md'], ['Deployment', 'GITHUB_ACTIONS_EAR.md'], ['Deployment', 'BUILDING_AND_DISTRIBUTION.md'], ['Deployment', 'STUDIO_MULTIUSER_WINDOWS.md'],
@@ -135,7 +137,9 @@ const extracted = declarations('frontend/src/activityResilience.ts', resilienceN
 const compile = code => ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
 const load = code => import(`data:text/javascript;base64,${Buffer.from(compile(code)).toString('base64')}`);
 const defs = await load(extracted);
-const aiCatalog = '[\n' + defs.packs.flatMap(pack => pack.items.map(entry => {
+// AI Build keys activities by type and operation; provider variants (JBoss MQ
+// on the JMS engine) share their base entry, so only base entries are listed.
+const aiCatalog = '[\n' + defs.packs.flatMap(pack => pack.items.filter(entry => !entry.variant).map(entry => {
  const node = {type:entry.type,config:{operation:entry.operation}};
  const contract = defs.activityContract(node);
  const required = [...contract.configuration,...defs.runtimeMappableInputs(node,contract)]
@@ -218,7 +222,7 @@ const circuitSettings = {
 };
 let activityCount = 0;
 for (const pack of defs.packs) for (const entry of pack.items) {
- const node = { type: entry.type, config: { operation: entry.operation || '' } };
+ const node = { type: entry.type, config: { operation: entry.operation || '', ...(entry.variant ? { variant: entry.variant } : {}) } };
  let contract = defs.activityContract(node);
  if (!contract || !Array.isArray(contract.configuration)) throw new Error(`Missing activity contract: ${entry.type}/${entry.operation}`);
  const doc = defs.activityDocumentation[entry.type === 'rest' ? (entry.operation === 'invoke' ? 'rest_invoke' : 'rest_receiver') : ['http', 'basic'].includes(entry.type) && defs.activityDocumentation[entry.operation] ? entry.operation : entry.type];
@@ -246,8 +250,8 @@ for (const pack of defs.packs) for (const entry of pack.items) {
   {key:'removeEmptyStructures',label:'Remove empty structures',type:'boolean',defaultValue:false,help:'Clean empty containers from the completed mapped result. Check required schema structures after enabling this policy.'},
   {key:'copyNil',label:'Copy nil semantics',type:'boolean',defaultValue:true,help:'Retain explicit nil/null semantics from mapped sources. Disable to omit nil values; combine with the null policy and target schema requirements.'}
  );
- add(`activity-${slug(entry.type)}-${slug(entry.operation || 'default')}`, entry.label, `Activities / ${pack.name}`, [
-  section('Overview', [p(doc?.summary || `Runs ${entry.label} on the task execution path.`), ...(doc ? [p(doc.behavior)] : []), p(`Activity type: ${entry.type}; operation: ${entry.operation || 'default'}.`)]),
+ add(`activity-${slug(entry.variant || entry.type)}-${slug(entry.operation || 'default')}`, entry.label, `Activities / ${pack.name}`, [
+  section('Overview', [p(doc?.summary || `Runs ${entry.label} on the task execution path.`), ...(doc ? [p(doc.behavior)] : []), ...(entry.variant === 'jboss' ? [p('JBoss MQ activities run on the JMS engine with a JBoss MQ connection: a JMS shared connection whose provider is a JBoss preset (WildFly or EAP 7/8 with ActiveMQ Artemis, EAP 6 with HornetQ, or JBoss AS 4/5 with JBoss MQ). The connection looks up its connection factory in the JBoss naming service. Copy the JBoss client JAR into the JMS provider JAR directory. Destinations are broker queue or topic names, or JNDI names such as jms/queue/Orders when Look up destinations in JNDI is true.')] : []), p(`Activity type: ${entry.type}; operation: ${entry.operation || 'default'}${entry.variant ? `; variant: ${entry.variant}` : ''}.`)]),
   section('Configuration', [p('Choose the display name, operation settings, shared resources and applicable schemas here. A mapped Input value overrides its saved default.'), fields(configuration,{type:entry.type,section:'Configuration'})]),
   section('Input', entry.operation === 'get_shared_variable'
     ? [p('This operation reads the shared variable selected in Configuration and has no editable inputs.')]

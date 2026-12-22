@@ -106,6 +106,16 @@ def freeze_target(method: str, path: str) -> dict[str, Any] | None:
     match = re.fullmatch(r"/api/production/drift/([^/]+)/reconcile", path)
     if match:
         return {"deploymentId": match[1]}
+    # Secret rotation and rollback change (and may restart) running deployments,
+    # like PUT /api/deployments/{id}/secrets; restarting leftover workers starts them.
+    if re.fullmatch(r"/api/governance/secrets/rotate/?", path):
+        return {"global": True}
+    match = re.fullmatch(r"/api/governance/secrets/([^/]+)/[^/]+/rollback", path)
+    if match:
+        return {"deploymentId": match[1]}
+    match = re.fullmatch(r"/api/delivery/runtime-residue/([^/]+)/restart", path)
+    if match:
+        return {"deploymentId": match[1]}
     return None
 
 

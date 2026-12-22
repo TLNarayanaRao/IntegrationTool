@@ -3,6 +3,7 @@ import ModalLayer from "./ModalLayer";
 import type { LaunchOptions } from "./executionSetup";
 import TrackedFieldChips from "./TrackedFieldChips";
 import type { TrackedFieldValue } from "./trackedFields";
+import { compareExecutions, rowDiffers, type ActivityRun, type ComparableExecution, type ComparisonRow, type OutputEntry } from "./runComparison";
 import "./execution-history.css";
 
 type PathEvent = {
@@ -13,10 +14,49 @@ type PathEvent = {
 };
 type Summary = {
   id: string; mode: "run" | "debug"; status: string; taskId: string; taskName: string; environment: string;
-  startedAt: string; replayAvailable: boolean; traceDisabled?: boolean; failure?: PathEvent & { message: string };
+  startedAt: string; replayAvailable: boolean; outputsAvailable?: boolean; traceDisabled?: boolean; failure?: PathEvent & { message: string };
   trackedFields?: TrackedFieldValue[];
 };
-type Detail = Summary & { path: PathEvent[]; omitted: number; replay?: Omit<LaunchOptions, "environment" | "capture"> & { capture?: boolean } };
+type Detail = Summary & { path: PathEvent[]; omitted: number; replay?: Omit<LaunchOptions, "environment" | "capture"> & { capture?: boolean };
+  outputs?: ComparableExecution["outputs"] };
+
+const formatMs = (value?: number) => typeof value === "number" ? `${value.toFixed(1)} ms` : "—";
+const runLabel = (run?: ActivityRun) => run ? `${run.outcome}${run.count > 1 ? ` ×${run.count}` : ""}` : "not run";
+const outputText = (entry?: OutputEntry) => !entry ? "(no output)" : entry.truncated
+  ? `${entry.preview}… (${(entry.bytes || 0).toLocaleString()} bytes, truncated)` : JSON.stringify(entry.output, null, 2);
+const outputLabel: Record<ComparisonRow["output"], string> = {
+  same: "Output same", different: "Output differs", "only-left": "Output only in first run", "only-right": "Output only in second run",
+  unavailable: "Outputs not saved",
+};
+
+function CompareExecutions({ left, right, onInspect }: { left: Detail; right: Detail; onInspect: (taskId: string, activityId: string) => void }) {
+  const [changedOnly, setChangedOnly] = useState(true);
+  const rows = compareExecutions(left, right);
+  const shown = changedOnly ? rows.filter(rowDiffers) : rows;
+  const when = (entry: Detail) => `${entry.mode === "debug" ? "Debug" : "Run"} · ${entry.status} · ${new Date(entry.startedAt).toLocaleString()}`;
+  return <section className="execution-history-compare" aria-label="Compare executions">
+    <div className="execution-history-compare-heads"><p><b>1</b> {when(left)}</p><p><b>2</b> {when(right)}</p></div>
+    {(!left.outputs || !right.outputs) && <p>Outputs are compared only when both executions were started with “Save input in execution history”. Outcomes and timings are compared from the recorded paths.</p>}
+    <label className="execution-history-compare-filter"><input type="checkbox" checked={changedOnly} onChange={event => setChangedOnly(event.target.checked)}/> Only activities that differ ({rows.filter(rowDiffers).length} of {rows.length})</label>
+    {!shown.length && <p>{rows.length ? "No differences in outcome, invocations or saved outputs." : "No activity steps were recorded for these executions."}</p>}
+    <ol className="execution-history-compare-rows">{shown.map(row => <li key={row.key}>
+      <details open={rowDiffers(row) && shown.length <= 20}>
+        <summary><b>{row.activityName}</b> <small>{row.taskName}</small>
+          <span className="execution-history-compare-cells">
+            <span>1: {runLabel(row.left)} · {formatMs(row.left?.durationMs)}</span>
+            <span>2: {runLabel(row.right)} · {formatMs(row.right?.durationMs)}{row.durationDeltaMs !== undefined && ` (${row.durationDeltaMs >= 0 ? "+" : ""}${row.durationDeltaMs.toFixed(1)} ms)`}</span>
+            <span data-output={row.output}>{outputLabel[row.output]}</span>
+          </span></summary>
+        {!!row.changedPaths.length && <p>Changed fields: <code>{row.changedPaths.join(", ")}</code></p>}
+        {row.output !== "unavailable" && row.output !== "same" && <div className="execution-history-compare-outputs">
+          <pre aria-label={`First output of ${row.activityName}`}>{outputText(row.leftOutput)}</pre>
+          <pre aria-label={`Second output of ${row.activityName}`}>{outputText(row.rightOutput)}</pre>
+        </div>}
+        <button type="button" onClick={() => onInspect(row.taskId, row.activityId)}>Open activity</button>
+      </details>
+    </li>)}</ol>
+  </section>;
+}
 
 async function readHistory<T>(url: string, signal: AbortSignal): Promise<T> {
   const response = await fetch(url, { signal, cache: "no-store" });
@@ -40,7 +80,10 @@ export default function ExecutionHistory({ projectId, taskIds, environments, bus
   const [detailError, setDetailError] = useState("");
   const [review, setReview] = useState(false);
   const [limit, setLimit] = useState(150);
+  const [compareId, setCompareId] = useState("");
+  const [loadedCompare, setCompare] = useState<Detail>();
   const detail = loadedDetail?.id === selected ? loadedDetail : undefined;
+  const compared = compareId && loadedCompare?.id === compareId ? loadedCompare : undefined;
   const url = `/api/projects/${encodeURIComponent(projectId)}/execution-history`;
 
   useEffect(() => {
@@ -59,9 +102,17 @@ export default function ExecutionHistory({ projectId, taskIds, environments, bus
     return () => controller.abort();
   }, [url, selected, revision]);
 
+  useEffect(() => {
+    if (!compareId) return;
+    const controller = new AbortController();
+    readHistory<Detail>(`${url}/${encodeURIComponent(compareId)}`, controller.signal).then(setCompare)
+      .catch(error => { if (!controller.signal.aborted) { setDetailError(error.message); setCompareId(""); } });
+    return () => controller.abort();
+  }, [url, compareId, revision]);
+
   const open = (id: string) => {
     if (id === selected) return;
-    setSelected(id); setDetail(undefined); setDetailError(""); setReview(false); setJob(""); setLimit(150);
+    setSelected(id); setDetail(undefined); setDetailError(""); setReview(false); setJob(""); setLimit(150); setCompareId("");
   };
   const inspect = (taskId?: string, activityId?: string) => {
     if (!taskId || !activityId || !onInspect(taskId, activityId)) setDetailError("That activity is no longer in the current project.");
@@ -106,6 +157,17 @@ export default function ExecutionHistory({ projectId, taskIds, environments, bus
           {detailError && <p role="alert">{detailError}</p>}
           {!detail ? <p>{selected ? detailError ? "Select another execution or refresh." : "Loading recorded path…" : "Select an execution to inspect its recorded path."}</p> : <>
             <h3>{detail.taskName} · {detail.mode === "debug" ? "Debug" : "Run"} · {detail.status}</h3>
+            {(entries?.length || 0) > 1 && <label className="execution-history-compare-pick">Compare with
+              <select value={compareId} onChange={event => { setCompare(undefined); setCompareId(event.target.value); }}>
+                <option value="">No comparison · show recorded path</option>
+                {entries?.filter(entry => entry.id !== detail.id).map(entry => <option key={entry.id} value={entry.id}>
+                  {entry.taskName} · {entry.mode === "run" ? "Run" : "Debug"} · {entry.status} · {new Date(entry.startedAt).toLocaleString()}{entry.outputsAvailable ? " · outputs saved" : ""}
+                </option>)}
+              </select></label>}
+            {compareId && !compared && <p>Loading the execution to compare…</p>}
+            {compared && <CompareExecutions left={compared.startedAt <= detail.startedAt ? compared : detail}
+              right={compared.startedAt <= detail.startedAt ? detail : compared} onInspect={inspect}/>}
+            {!compareId && <>
             <TrackedFieldChips fields={detail.trackedFields}/>
             {detail.failure && <section className="execution-history-failure">
               <strong>{detail.status === "failed" ? "Failure" : "Recorded activity error"}</strong>
@@ -127,6 +189,7 @@ export default function ExecutionHistory({ projectId, taskIds, environments, bus
               {event.activityId && <button type="button" onClick={() => inspect(event.taskId, event.activityId)}>Open</button>}
             </li>)}</ol>
             {path.length > limit && <button type="button" onClick={() => setLimit(value => value + 150)}>Show more path events</button>}
+            </>}
             {!replay && <p>Input for this execution was unavailable or was excluded from history.</p>}
             {review && replay && <section className="execution-history-replay" aria-label="Review saved input">
               <h4>Rerun in {detail.environment}</h4>

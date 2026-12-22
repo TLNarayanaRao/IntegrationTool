@@ -19,6 +19,7 @@ from administrator.app import api_policy_wire
 from administrator.app.compat import worker_environment
 from administrator.app.deployment_health import check_workers, prepare_worker_heartbeat
 from administrator.app import worker_shutdown
+from administrator.app import log_files
 
 CONFIG = Path(os.environ.get("MINA_CONFIG_FILE", HERE / "mina-control-plane.ini"))
 cfg = configparser.ConfigParser(interpolation=None); cfg.read(CONFIG, encoding='utf-8-sig')
@@ -98,6 +99,29 @@ def rotate_worker_log(path):
         pass
     except OSError as exc:
         print(f"Could not rotate {path.name}: {exc}", file=sys.stderr, flush=True)
+
+def prepare_worker_logs(log, runtime_logging, application_dir):
+    """Apply the deployment's log limits (Control Plane: log file size in MB, files kept).
+
+    Returns the stdout/stderr capture file and the worker's log environment. An
+    engine that rotates its own log writes <instance>.log and stdout goes to
+    <instance>.stdout; older engines write stdout to the log, rotated here at start.
+    Without limits (an older Control Plane) the previous behaviour stays."""
+    limits = log_files.normalize(runtime_logging)
+    if limits is None:
+        rotate_worker_log(log)
+        return log, {}
+    engine = log_files.engine_rotates(application_dir)
+    size = log_files.max_bytes(limits)
+    try:
+        log_files.rotate_at_start(log, size, limits["maxFiles"])
+        if engine:
+            log_files.rotate_at_start(log_files.console_path(log), size, 2)
+    except OSError as error:
+        print(f"Could not rotate {log}: {error}", file=sys.stderr)
+    if not engine:
+        return log, {}
+    return log_files.console_path(log), log_files.engine_environment(log, limits)
 
 def tail_log_lines(path, line_count, byte_limit):
     """Return a bounded UTF-8 tail of a log without loading its full contents."""
@@ -454,8 +478,9 @@ def _start_instances(deployment):
         # Older exported archives still consume the original launch contract.
         for key in ('DEPLOYMENT_ID', 'INSTANCE_ID', 'ENVIRONMENT', 'ENABLED_STARTERS'):
             env['FABRIC_' + key] = env['MINA_' + key]
-        rotate_worker_log(log)
-        handle = log.open("ab")
+        capture, log_environment = prepare_worker_logs(log, deployment.get("runtimeLogging"), package_dir / "application")
+        env.update(log_environment)
+        handle = capture.open("ab")
         try:
             process = subprocess.Popen(
                 command_parts, cwd=package_dir, env=env,
@@ -488,6 +513,9 @@ def report(deployment, error=None, pending=None):
                     pass
             instances.append({"id":instance_id,"ordinal":index,"pid":process.pid,"state":"RUNNING" if alive else "FAILED", **usage})
             logs.append({"instanceId":instance_id,"lines":tail_log_lines(log, 200, MAX_REPORT_LOG_BYTES)})
+            console = tail_log_lines(log_files.console_path(log), 200, MAX_REPORT_LOG_BYTES)
+            if any(line.strip() for line in console):
+                logs.append({"instanceId":f"{instance_id} console","lines":console})
     health = check_workers(checks) if state else {"status":"PENDING", "message":"Remote runtime pending"}
     desired = ("FAILED" if health["status"] == "UNHEALTHY" else "RUNNING") if state else deployment.get("state", "DEPLOYED")
     if pending and not error:

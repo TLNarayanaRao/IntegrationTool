@@ -19,7 +19,7 @@ In **Assertions → Check exact output**, **Ignore volatile fields** lists JSON 
 
 After **Run suite**, **Coverage** shows for each task under test which activities ran (runs and case numbers), which Catch and error-path activities were reached and which transitions were exercised. Tick **Show only what the suite did not exercise** to find gaps. A transition counts when both of its activities ran in the same case; tick **Trace invocations (exact coverage)** on a case so success and error routes are told apart exactly.
 
-Mocks, recordings and suites are Studio and CI test data only. Studio Run and Debug, deployment packages and the exported Python engine never read them.
+Mocks, recordings and suites are Studio and CI test data only. Studio Run, deployment packages and the exported Python engine never read them. Studio Debug uses a suite's mocks only when you choose it under **Debug with mocks** in Execution Setup; see [Debugging](DEBUGGING.md#debug-with-mocks).
 
 Open **Samples → MYPYUnit** to browse test examples by topic. Select **Try in MYPYUnit** to create a fresh editable copy of the project and load the selected cases in MYPYUnit. Choose **Run suite** when ready. The cards cover exact output, field and invocation assertions, mock success and fault paths, retries, subtasks, loops, JSON and XML input contracts, expected failures, deadlines and isolation checks.
 
@@ -85,7 +85,18 @@ Generated cases set `traceInvocations` to true. Studio and CI report the first 1
 | `mocks` | Use `{task, activity, output}` or `{task, activity, fault}` for a fixed response. Use `{task, activity, sequence}` to provide one outcome per attempt. A fault needs `message` and can include `type`, `code` and object `details`. A sequence fails if it runs out of outcomes. Set `repeatLast: true` to repeat the final outcome. |
 | `verify` | Optional `{task, activity, times}` entries. `0` asserts that a branch or activity was skipped. Retries each count as a separate invocation. |
 | `verifyOrder` | Supply at least two `{task, activity, attempt}` entries in the required invocation order. Omit `attempt` to check the first invocation. Use it for ordering across tasks or retries. |
-| `assertions` | Check a JSON Pointer using `equals` or `exists`. The default `on` is `result`. For `input`, `output`, or `fault`, provide `task` and `activity` IDs and optionally a one-based `attempt`. |
+| `assertions` | Check a JSON Pointer with exactly one of `equals`, `exists`, `contains`, `matches`, `range` or `type`. The default `on` is `result`. For `input`, `output`, or `fault`, provide `task` and `activity` IDs and optionally a one-based `attempt`. Use `on: "log"` to check the job log. |
+
+| Check | Passes when |
+| --- | --- |
+| `equals` | The value equals the given JSON value. |
+| `exists` | `true`: the path is present. `false`: the path is missing. |
+| `contains` | Text contains the given text, an array contains an equal item, or an object has the given key. |
+| `matches` | Text matches the regular expression (up to 512 characters, searched anywhere in the text; use `^…$` for the whole value). |
+| `range` | A number is within `{min, max}`. Either bound may be omitted; both are inclusive. |
+| `type` | The value has the type `string`, `number`, `integer`, `boolean`, `object`, `array` or `null`. An integer also passes `number`. |
+
+A log assertion such as `{"on": "log", "level": "WARN", "contains": "retry"}` passes when the job logged an entry at that level whose message contains the text. Use `matches` for a regular expression, omit `level` to accept any level, and set `exists: false` to require that no such entry was written. `WARNING` is treated as `WARN`.
 
 Invocation counts and order can serve as the entire assertion for a case. `verifyOrder` checks the entry order of the listed attempts. Unlisted activities may run between them. Use ordered checks where the flow guarantees that order. Concurrent branches can start in a different order on another run.
 

@@ -23,6 +23,9 @@ if (!(Test-Path "$root\frontend\node_modules\electron\dist\electron.exe")) {
 
 Push-Location "$root\frontend"
 try {
+    # No release may ship a known-vulnerable npm package, build tools included.
+    npm.cmd run audit:deps
+    Assert-CommandSucceeded 'npm dependency vulnerability audit (fix or override the reported package; see docs/BUILDING_AND_DISTRIBUTION.md)' $LASTEXITCODE
     npm.cmd run build
     Assert-CommandSucceeded 'Frontend production build' $LASTEXITCODE
 

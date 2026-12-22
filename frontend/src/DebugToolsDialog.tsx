@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Bug } from "lucide-react";
 import { breakpointKey, type DebugBreakpointRule } from "./debugBreakpoints";
+import { parseErrorTypes } from "./debugProfileStore";
 import { SharedVariableIcon, TaskVariableIcon } from "./VariableIcons";
 import DebugActivityTree from "./DebugActivityTree";
 import DebugInputCases from "./DebugInputCases";
@@ -10,7 +11,7 @@ import type { Task } from "./main";
 
 type Node = Task["activities"][number];
 
-export default function DebugToolsDialog({ state, tasks, activities, rules, watches, pauseOnError, act, onApply, onClose, onDownload, offline = false, initialSection = 5 }: any) {
+export default function DebugToolsDialog({ state, tasks, activities, rules, watches, pauseOnError, pauseErrorTypes = [], act, onApply, onClose, onDownload, offline = false, initialSection = 5 }: any) {
   const dialogRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const section = dialogRef.current?.querySelectorAll<HTMLElement>(".debug-tool-section")[initialSection];
@@ -23,6 +24,7 @@ export default function DebugToolsDialog({ state, tasks, activities, rules, watc
   const patchRule = (key: string, patch: Partial<DebugBreakpointRule>) => setRuleDraft(current => current.map(rule => breakpointKey(rule) === key ? { ...rule, ...patch } : rule));
   const [watchText, setWatchText] = useState((watches || []).join("\n"));
   const [pauseDraft, setPauseDraft] = useState(!!pauseOnError);
+  const [errorTypesText, setErrorTypesText] = useState((pauseErrorTypes as string[]).join(", "));
   const [expression, setExpression] = useState("${last}");
   const [editPath, setEditPath] = useState("vars.value");
   const [editValue, setEditValue] = useState("");
@@ -33,10 +35,10 @@ export default function DebugToolsDialog({ state, tasks, activities, rules, watc
       setToolError("Choose a whole number from 1 to 1,000,000 for Every N matches.");
       return;
     }
-    const next = { rules: ruleDraft, watches: parsedWatches, pauseOnError: pauseDraft };
+    const next = { rules: ruleDraft, watches: parsedWatches, pauseOnError: pauseDraft, pauseErrorTypes: parseErrorTypes(errorTypesText) };
     setToolBusy(true);
     try {
-      if (offline || await act("configure", { breakpoint_rules: next.rules, watches: next.watches, pause_on_error: next.pauseOnError, pause_on_unhandled: next.pauseOnError })) {
+      if (offline || await act("configure", { breakpoint_rules: next.rules, watches: next.watches, pause_on_error: next.pauseOnError, pause_on_unhandled: next.pauseOnError, pause_error_types: next.pauseErrorTypes })) {
         onApply(next);
         setToolMessage("Debugger settings applied.");
       } else setToolError("The debugger could not apply these settings.");
@@ -98,6 +100,10 @@ export default function DebugToolsDialog({ state, tasks, activities, rules, watc
     <main>
       <section className="debug-tool-section"><h3>BREAKPOINTS AND LOGPOINTS</h3>
         <label className="debug-check"><input type="checkbox" checked={pauseDraft} onChange={(event) => setPauseDraft(event.target.checked)}/> Pause when an activity throws an error, including an error nothing catches</label>
+        <label className="debug-breakpoint-expression">Pause only on these error types or codes<input value={errorTypesText} disabled={!pauseDraft} maxLength={4000}
+          placeholder="All errors · e.g. HTTP_ERROR, Timeout, ORDER_001" onChange={event => setErrorTypesText(event.target.value)}/></label>
+        {!!state.lastException?.type && pauseDraft && <button type="button" onClick={() => setErrorTypesText(current =>
+          parseErrorTypes(`${current},${state.lastException.type}`).join(", "))}>Add last error type ({state.lastException.type})</button>}
         {ruleDraft.length ? ruleDraft.map(rule => {
           const key = breakpointKey(rule);
           const owner = tasks.find((item: Task) => item.id === rule.task_id);

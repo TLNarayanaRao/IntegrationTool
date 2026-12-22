@@ -1,4 +1,4 @@
-"""Notification channels: signed webhooks, Slack/Teams incoming webhooks and SMTP email.
+"""Notification channels: signed webhooks, Slack/Teams incoming webhooks, PagerDuty, Opsgenie and SMTP email.
 
 Channel secrets (webhook URLs, signing secrets, SMTP passwords) are encrypted
 with the Control Plane key and never returned. Deliveries run on a background
@@ -30,7 +30,10 @@ from pydantic import BaseModel, Field
 
 from . import prod_common as pc
 
-CHANNEL_TYPES = {"webhook", "slack", "teams", "email"}
+CHANNEL_TYPES = {"webhook", "slack", "teams", "pagerduty", "opsgenie", "email"}
+# Incident-management services: the integration key is the secret; the endpoint is fixed per region.
+PAGERDUTY_URLS = {"us": "https://events.pagerduty.com/v2/enqueue", "eu": "https://events.eu.pagerduty.com/v2/enqueue"}
+OPSGENIE_URLS = {"us": "https://api.opsgenie.com/v2/alerts", "eu": "https://api.eu.opsgenie.com/v2/alerts"}
 EVENT_KINDS = {"alert", "rollout", "promotion", "test", "backup"}
 CHANNELS_FILE = "notification-channels.json"
 DELIVERIES_FILE = "notification-deliveries.json"
@@ -158,7 +161,7 @@ def channel_secrets(channel: dict[str, Any]) -> dict[str, str]:
 
 class ChannelRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    type: Literal["webhook", "slack", "teams", "email"]
+    type: Literal["webhook", "slack", "teams", "pagerduty", "opsgenie", "email"]
     enabled: bool = True
     events: list[str] = Field(default_factory=lambda: sorted(EVENT_KINDS))
     minSeverity: Literal["info", "warning", "critical"] = "info"
@@ -172,6 +175,8 @@ class ChannelRequest(BaseModel):
     fromAddress: str | None = Field(default=None, max_length=255)
     toAddresses: list[str] = Field(default_factory=list, max_length=50)
     subjectPrefix: str = Field(default="[MINA]", max_length=60)
+    integrationKey: str | None = Field(default=None, max_length=256)  # PagerDuty routing key / Opsgenie API key
+    region: Literal["us", "eu"] = "us"
 
 
 SEVERITY_ORDER = {"info": 0, "warning": 1, "critical": 2}
@@ -195,6 +200,16 @@ def build_channel(payload: ChannelRequest, existing: dict[str, Any] | None) -> d
                 secrets.pop("signingSecret", None)
         hint = target_hint(secrets["url"])
         config["signed"] = bool(secrets.get("signingSecret"))
+    elif payload.type in {"pagerduty", "opsgenie"}:
+        if payload.integrationKey is not None and payload.integrationKey.strip():
+            key = payload.integrationKey.strip()
+            if any(character.isspace() for character in key):
+                raise HTTPException(422, "The integration key must not contain spaces")
+            secrets["integrationKey"] = key
+        if not secrets.get("integrationKey"):
+            raise HTTPException(422, "PagerDuty and Opsgenie channels need an integration key")
+        config.update(region=payload.region)
+        hint = target_hint((PAGERDUTY_URLS if payload.type == "pagerduty" else OPSGENIE_URLS)[payload.region])
     else:
         if not payload.smtpHost or not payload.fromAddress or not payload.toAddresses:
             raise HTTPException(422, "Email channels need an SMTP host, a from address and at least one recipient")
@@ -274,6 +289,41 @@ def send_chat(channel: dict[str, Any], secrets: dict[str, str], event: dict[str,
     return _post(secrets["url"], json.dumps(body).encode(), {})
 
 
+def incident_key(event: dict[str, Any]) -> str:
+    """Stable de-duplication key so a resolve closes the incident its trigger opened."""
+    alert = event.get("alert") or {}
+    if alert.get("ruleId"):
+        return f"mina-{alert.get('ruleId')}-{alert.get('targetId') or 'all'}"[:255]
+    return f"mina-{event.get('kind')}-{hashlib.sha256(str(event.get('title')).encode()).hexdigest()[:16]}"
+
+
+def resolved(event: dict[str, Any]) -> bool:
+    return (event.get("alert") or {}).get("phase") == "resolved"
+
+
+def send_incident(channel: dict[str, Any], secrets: dict[str, str], event: dict[str, Any]) -> int:
+    region = (channel.get("config") or {}).get("region", "us")
+    title = str(event.get("title") or "MINA notification")[:1024]
+    key = incident_key(event)
+    severity = str(event.get("severity") or "info")
+    if channel["type"] == "pagerduty":
+        body: dict[str, Any] = {"routing_key": secrets["integrationKey"], "dedup_key": key,
+                                "event_action": "resolve" if resolved(event) else "trigger"}
+        if not resolved(event):
+            body["payload"] = {"summary": title, "source": "MINA Control Plane", "component": str((event.get("alert") or {}).get("targetId") or ""),
+                               "severity": severity if severity in {"critical", "warning", "info"} else "warning",
+                               "custom_details": {**(event.get("fields") or {}), "text": event.get("text")}}
+        return _post(PAGERDUTY_URLS[region], json.dumps(body, default=str).encode(), {})
+    headers = {"Authorization": f"GenieKey {secrets['integrationKey']}"}
+    if resolved(event):
+        url = f"{OPSGENIE_URLS[region]}/{urllib.request.quote(key, safe='')}/close?identifierType=alias"
+        return _post(url, json.dumps({"source": "MINA Control Plane", "note": title}).encode(), headers)
+    priority = {"critical": "P1", "warning": "P3", "info": "P5"}.get(severity, "P3")
+    body = {"message": title[:130], "alias": key, "description": format_text(event)[:15000], "priority": priority,
+            "source": "MINA Control Plane", "details": {str(name)[:100]: str(value)[:1000] for name, value in (event.get("fields") or {}).items()}}
+    return _post(OPSGENIE_URLS[region], json.dumps(body).encode(), headers)
+
+
 def send_email(channel: dict[str, Any], secrets: dict[str, str], event: dict[str, Any]) -> int:
     config = channel["config"]
     message = EmailMessage()
@@ -310,6 +360,8 @@ def deliver_once(channel: dict[str, Any], event: dict[str, Any], delivery_id: st
         return send_webhook(channel, secrets, event, delivery_id)
     if channel["type"] in {"slack", "teams"}:
         return send_chat(channel, secrets, event)
+    if channel["type"] in {"pagerduty", "opsgenie"}:
+        return send_incident(channel, secrets, event)
     return send_email(channel, secrets, event)
 
 

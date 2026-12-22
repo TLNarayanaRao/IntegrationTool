@@ -3,6 +3,7 @@ import { CirclePlay, X } from "lucide-react";
 import { activityGroupVariables, DataSourcePane, mappingCompletionPaths, upstreamActivitySources } from "./ActivityEditor";
 import MappingExpressionInput from "./MappingExpressionInput";
 import ModalLayer from "./ModalLayer";
+import "./dialog-data-pane.css";
 import type { Edge, Project, Task } from "./main";
 
 export function insertConditionOperand(value: string, operand: string, start: number, end: number) {
@@ -110,7 +111,7 @@ export default function TransitionConditionEditor({ edge, project, task, onClose
       <header><span><b id={title}>Transition condition</b><small>{source?.name} → {target?.name}</small></span>
         <button type="button" aria-label="Close condition editor" onClick={onClose}><X/></button>
       </header>
-      <main>
+      <main className="dialog-data-pane">
         <DataSourcePane properties={properties} sources={sources} customFunctions={project.custom_functions}
           runtimeVariables={variables} onInsert={insert}/>
         <div className="condition-workbench">

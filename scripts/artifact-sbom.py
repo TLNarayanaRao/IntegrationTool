@@ -21,9 +21,11 @@ def bundled_components(root):
     """Identify actual frozen imports/native extensions, not every build tool."""
     from PyInstaller.archive.readers import CArchiveReader
     root = filesystem_path(root)
-    modules=set();native_names={path.name.lower() for path in root.rglob('*.pyd')}
-    for executable in root.rglob('*.exe'):
-        if executable.name not in {'MINARuntime.exe','MINAWorker.exe'}:continue
+    # Python extension modules are .pyd on Windows and .so on macOS and Linux.
+    modules=set();native_names={path.name.lower() for pattern in ('*.pyd','*.so') for path in root.rglob(pattern)}
+    runtimes={'MINARuntime.exe','MINAWorker.exe','MINARuntime','MINAWorker'}
+    for executable in root.rglob('MINA*'):
+        if executable.name not in runtimes or not executable.is_file():continue
         archive=CArchiveReader(str(executable))
         for name in archive.toc:
             if name.lower().endswith('.pyz'):modules.update(archive.open_embedded_archive(name).toc)
@@ -35,7 +37,7 @@ def bundled_components(root):
             if text.endswith('.py'):
                 name=text[:-3].replace('/','.').removesuffix('.__init__')
                 if name in modules:included=True;break
-            elif text.endswith('.pyd') and Path(text).name.lower() in native_names:included=True;break
+            elif text.endswith(('.pyd','.so')) and Path(text).name.lower() in native_names:included=True;break
         if not included:continue
         name=re.sub(r'[-_.]+','-',dist.metadata['Name']).lower();ref=f'pkg:pypi/{name}@{dist.version}'
         component={'type':'library','name':name,'version':dist.version,'bom-ref':ref,'purl':ref}

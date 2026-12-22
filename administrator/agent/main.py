@@ -23,7 +23,7 @@ import httpx
 from .bootstrap import extract_python_package, MAX_ARCHIVE_BYTES
 from .runtime_ops import AgentRuntimeOps
 from ..app.activity_metric_wire import MAX_BATCHES_PER_LOG, read_batch
-from ..app import api_policy_wire
+from ..app import api_policy_wire, log_files
 from ..app.compat import env_value, required_env, application_environment, worker_environment
 from ..app.deployment_health import check_workers, prepare_worker_heartbeat
 from ..app.worker_process import process_usage, psutil
@@ -311,6 +311,27 @@ class PythonAgent:
         except OSError as error:
             LOG.warning('Could not rotate %s: %s', path, error)
 
+    def _prepare_logs(self, log_file: Path, limits: dict | None, engine_logs: bool) -> tuple[Path, dict]:
+        """Apply the deployment's log limits (``runtimeLogging``) before a worker starts.
+
+        Returns the stdout/stderr capture file and the worker's log environment.
+        Engines that rotate their own log write ``instance-<n>.log`` themselves and
+        stdout goes to ``instance-<n>.stdout``; others write stdout to the log,
+        which is rotated here, at start."""
+        if limits is None:
+            self._rotate_log(log_file)  # an older Control Plane: keep one previous log
+            return log_file, {}
+        size = log_files.max_bytes(limits)
+        try:
+            log_files.rotate_at_start(log_file, size, limits['maxFiles'])
+            if engine_logs:
+                log_files.rotate_at_start(log_files.console_path(log_file), size, 2)
+        except OSError as error:
+            LOG.warning('Could not rotate %s: %s', log_file, error)
+        if not engine_logs:
+            return log_file, {}
+        return log_files.console_path(log_file), log_files.engine_environment(log_file, limits)
+
     def _local_revision(self, item: dict) -> str:
         return self._revision({
             'packageId': item.get('packageId'), 'packageRevision': item.get('packageRevision'),
@@ -352,13 +373,14 @@ class PythonAgent:
         output = []
         for index in range(1, count + 1):
             path = directory / f'instance-{index}.log'
-            if not path.is_file(): continue
-            with path.open('rb') as stream:
-                stream.seek(max(0, path.stat().st_size - 65536))
-                text = stream.read().decode('utf-8', errors='replace')
-            # "\n" only: splitlines() also splits on U+2028/U+0085 inside logged values.
-            lines = [line.removesuffix('\r') for line in text.removesuffix('\n').split('\n')][-200:] if text else []
-            output.append({'instanceId': f'{deployment_id[:8]}-{index}', 'lines': lines})
+            # The tail continues into rotated files (instance-<n>.log.1 ...) when the
+            # active file is short. "\n" only: splitlines() also splits on U+2028/U+0085 inside logged values.
+            lines = log_files.tail_lines(path, 65536)[-200:]
+            if lines or path.is_file():
+                output.append({'instanceId': f'{deployment_id[:8]}-{index}', 'lines': lines})
+            console = log_files.tail_lines(log_files.console_path(path), 16384)[-200:]
+            if any(line.strip() for line in console):
+                output.append({'instanceId': f'{deployment_id[:8]}-{index} console', 'lines': console})
         return output
 
     async def _reconcile_local(self, item: dict):
@@ -458,13 +480,15 @@ class PythonAgent:
         instances = []
         self.processes[deployment_id] = instances
         self.shutdown_grace[deployment_id] = shutdown_grace(environment.get(GRACE_VARIABLE))
+        limits = log_files.normalize(item.get('runtimeLogging'))  # None from an older Control Plane
+        engine_logs = limits is not None and log_files.engine_rotates(work / 'application')
         try:
             for index in range(max(1, int(item.get('desiredInstances') or 1))):
                 log_file = directory / f'instance-{index+1}.log'
-                self._rotate_log(log_file)  # worker logs were appended to forever
+                capture, log_environment = self._prepare_logs(log_file, limits, engine_logs)
                 worker_env = {**environment, **prepare_worker_heartbeat(log_file),
-                              **self.ops.worker_environment(directory, index + 1)}
-                with log_file.open('ab') as handle:
+                              **self.ops.worker_environment(directory, index + 1), **log_environment}
+                with capture.open('ab') as handle:
                     # Each worker leads its own process group so a stop request
                     # (Ctrl+Break / SIGTERM) reaches it and its children only.
                     flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else 0

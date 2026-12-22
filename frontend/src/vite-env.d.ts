@@ -9,10 +9,12 @@ interface Window {
     platform: string;
     saveFile(options: { path?: string; filename: string; bytes: Uint8Array; filters?: Array<{ name: string; extensions: string[] }> }): Promise<string | null>;
     selectArchiveOutput(options: { title?: string; filename: string; filters?: Array<{ name: string; extensions: string[] }> }): Promise<string | null>;
-    saveProjectFolder(options: { path?: string; folderName: string; project: unknown }): Promise<string | null>;
+    saveProjectFolder(options: { path?: string; folderName: string; project: unknown; keepLock?: boolean }): Promise<string | null>;
     openProject(fileType?: "mpackage" | "mpkg" | "legacy" | "ifproject" | "ifpackage" | "zip" | "json" | "bwp"): Promise<{ path: string; name: string; bytes?: Uint8Array | number[]; project?: unknown; kind?: "file" | "folder" } | null>;
     openProjectFolder(): Promise<{ path: string; name: string; project?: unknown; kind?: "folder" } | null>;
     openProjectSource(): Promise<{ path: string; name: string; bytes?: Uint8Array | number[]; project?: unknown; kind?: "file" | "folder" } | null>;
+    lockProjectLocation?(options: { path: string; kind: "folder" | "file" }): Promise<{ locked: boolean }>;
+    releaseProjectLocation?(target: string): Promise<boolean>;
     selectCodeArtifact(kind: "java" | "python"): Promise<{ path: string; name: string; kind: string } | null>;
     openUtilityFile(options?: { title?: string; filterName?: string; extensions?: string[] }): Promise<{ id: string; name: string; size: number; modified: number } | null>;
     readUtilityFileChunk(options: { id: string; offset: number; length: number }): Promise<{ offset: number; length: number; size: number; base64: string; eof: boolean }>;

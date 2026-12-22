@@ -73,11 +73,49 @@ def database():
             yield _connection
 
 
-def save(project_id, summary, events, omitted=0, replay=None):
-    summary = {**summary, 'replayAvailable': replay is not None}
+OUTPUT_ACTIVITY_LIMIT = 16 * 1024
+OUTPUT_TOTAL_LIMIT = 512 * 1024
+OUTPUT_PREVIEW = 2000
+
+
+def output_snapshot(task_outputs, names):
+    """Capped copy of each activity's last output, for comparing two executions.
+
+    Only kept when the user chose to save input in history: outputs carry the
+    same business data. Large outputs keep a text preview; once the total cap is
+    reached the remaining activities are counted, not stored.
+    """
+    activities = {}
+    total = omitted = 0
+    for task_id, task in (task_outputs or {}).items():
+        if task_id not in names or not isinstance(task, dict):
+            continue
+        for activity_id, record in (task.get('activities') or {}).items():
+            if not isinstance(record, dict) or 'output' not in record:
+                continue
+            try:
+                text = json.dumps(record['output'], ensure_ascii=False, sort_keys=True, default=str, allow_nan=False)
+            except (TypeError, ValueError, RecursionError):
+                text = json.dumps(str(record['output'])[:OUTPUT_PREVIEW])
+            size = len(text.encode('utf-8'))
+            entry = ({'output': json.loads(text)} if size <= OUTPUT_ACTIVITY_LIMIT
+                     else {'truncated': True, 'bytes': size, 'preview': text[:OUTPUT_PREVIEW]})
+            cost = min(size, OUTPUT_ACTIVITY_LIMIT)
+            if total + cost > OUTPUT_TOTAL_LIMIT:
+                omitted += 1
+                continue
+            total += cost
+            activities[json.dumps([task_id, activity_id])] = entry
+    return {'activities': activities, 'omitted': omitted}
+
+
+def save(project_id, summary, events, omitted=0, replay=None, outputs=None):
+    summary = {**summary, 'replayAvailable': replay is not None, 'outputsAvailable': outputs is not None}
     detail = {'path': events[-PATH_LIMIT:], 'omitted': omitted + max(0, len(events) - PATH_LIMIT)}
     if replay is not None:
         detail['replay'] = replay
+    if outputs is not None:
+        detail['outputs'] = outputs
     with database() as db:
         db.execute('INSERT OR IGNORE INTO history(project,id,summary,detail) VALUES (?,?,?,?)',
                    (project_id, summary['id'], dumps_exact(summary), dumps_exact(detail)))
@@ -143,7 +181,7 @@ def failure_from(logs, names, status):
     return label_event(best, names) if best else None
 
 
-def save_run(project, task, environment, result, replay=None):
+def save_run(project, task, environment, result, replay=None, *, retain_outputs=False):
     names = labels(project)
     retained = deque(maxlen=PATH_LIMIT)
     count = 0
@@ -168,12 +206,14 @@ def save_run(project, task, environment, result, replay=None):
     save(project.id, {'id': result.run_id, 'mode': 'run', 'status': result.status, 'taskId': task.id,
                       'taskName': task.name, 'environment': environment, 'startedAt': result.started_at,
                       'endedAt': result.ended_at, 'failure': failure_from(result.logs, names, result.status),
-                      **({'trackedFields': tracked} if tracked else {})}, path, omitted=count - len(path), replay=replay)
+                      **({'trackedFields': tracked} if tracked else {})}, path, omitted=count - len(path), replay=replay,
+         outputs=output_snapshot(getattr(result, 'task_outputs', None), names) if retain_outputs else None)
 
 
-def save_stopped_run(project, task, environment, capture, replay):
+def save_stopped_run(project, task, environment, capture, replay, *, retain_outputs=False):
     if capture:
-        save_run(project, task, environment, SimpleNamespace(**capture, status='stopped', ended_at=log_timestamp()), replay)
+        save_run(project, task, environment, SimpleNamespace(**capture, status='stopped', ended_at=log_timestamp()), replay,
+                 retain_outputs=retain_outputs)
 
 
 def save_debug(state):
@@ -195,4 +235,5 @@ def save_debug(state):
                       'environment': state['environment'], 'startedAt': trace.started_at, 'endedAt': log_timestamp(),
                       'traceDisabled': not trace.capture, 'failure': failure_from(state['logs'], names, state['status']),
                       **({'trackedFields': state['trackedFields']} if state.get('trackedFields') else {})},
-         path, trace.sequence - len(trace.events) + visible_count - len(retained), replay=None if state['listenerMode'] else state.get('historyReplay'))
+         path, trace.sequence - len(trace.events) + visible_count - len(retained), replay=None if state['listenerMode'] else state.get('historyReplay'),
+         outputs=output_snapshot((state.get('executionState') or {}).get('tasks'), names) if state.get('historyOutputs') else None)

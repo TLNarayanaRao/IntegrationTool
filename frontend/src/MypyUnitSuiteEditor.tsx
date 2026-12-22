@@ -1,6 +1,7 @@
 import {useState, type ReactNode} from 'react';
 import ValueEditor, {isObject, type JsonObject} from './MypyUnitValueEditor';
 import {ignorePathError, volatilePaths} from './mypyUnitTesting';
+import {assertionCheck, assertionChecks, assertionProblem, assertionTypes, logLevels, rangeBound, withAssertionCheck, withAssertionTarget, type AssertionCheck} from './mypyUnitAssertions';
 
 export type TestTask = {id: string; name: string; library_origin?: unknown; activities: {id: string; name: string; type?: string; config?: JsonObject}[];
   transitions?: {source: string; target: string; type?: string}[]};
@@ -50,6 +51,8 @@ function NumberField({label, value, min = 1, max, change}: {
 const namedOptions = (items: {id: string; name: string}[]) =>
   items.map(item => ({value: item.id, label: item.name === item.id ? item.name : `${item.name} · ${item.id}`}));
 const options = (entries: [string, string][]) => entries.map(([value, label]) => ({value, label}));
+const observeOptions = options([['result', 'Task result'], ['input', 'Activity input'], ['output', 'Activity output'],
+  ['fault', 'Activity fault'], ['log', 'Job log entry']]);
 
 function Target({tasks, row, change, attempt = false}: {tasks: TestTask[]; row: Row; change: Update; attempt?: boolean}) {
   const task = tasks.find(item => item.id === row.task);
@@ -190,17 +193,47 @@ function CaseEditor({row, change, tasks}: {row: Row; change: Update; tasks: Test
       <RowList label="Assertion" entries={rows(row.assertions)} change={updateRows('assertions')} make={() => ({on: 'result', path: '', exists: true})}>
         {(item, update) => {
           const on = string(item.on, 'result');
-          const check = 'equals' in item ? 'equals' : item.exists === false ? 'missing' : 'exists';
+          const problem = assertionProblem(item);
+          if (on === 'log') return <>
+            <div className="mypyunit-fields">
+              <Choice label="Observe" value={on} options={observeOptions} change={next => update(withAssertionTarget(item, next, startTarget))}/>
+              <Choice label="Level" value={string(item.level)} options={[{value: '', label: 'Any level'}, ...logLevels.map(level => ({value: level, label: level}))]}
+                change={level => update(level ? {...item, level} : without(item, 'level'))}/>
+              <label>Message contains<input value={string(item.contains)} placeholder="Order rejected" onChange={event =>
+                update(event.target.value ? {...item, contains: event.target.value} : without(item, 'contains'))}/></label>
+              <label>Message matches (regular expression)<input value={string(item.matches)} placeholder="order \d+ failed" spellCheck={false} onChange={event =>
+                update(event.target.value ? {...item, matches: event.target.value} : without(item, 'matches'))}/></label>
+              <Choice label="Expect" value={item.exists === false ? 'absent' : 'logged'} options={options([['logged', 'Is logged'], ['absent', 'Is not logged']])}
+                change={next => update({...item, exists: next === 'logged'})}/>
+            </div>
+            {problem && <p role="alert">{problem}</p>}
+          </>;
+          const check = assertionCheck(item);
+          const range = isObject(item.range) ? item.range : {};
+          const bound = (key: 'min' | 'max') => <label>{key === 'min' ? 'Minimum' : 'Maximum'}<input type="number" step="any"
+            key={`${key}:${String(range[key] ?? '')}`} defaultValue={typeof range[key] === 'number' ? String(range[key]) : ''} onBlur={event => {
+              const value = rangeBound(event.currentTarget.value);
+              if (value === null) return;
+              const next: JsonObject = {...range};
+              if (value === undefined) delete next[key]; else next[key] = value;
+              update({...item, range: next});
+            }}/></label>;
           return <>
             <div className="mypyunit-fields">
-              <Choice label="Observe" value={on} options={options([['result', 'Task result'], ['input', 'Activity input'], ['output', 'Activity output'], ['fault', 'Activity fault']])}
-                change={next => update(next === 'result' ? {...without(item, 'task', 'activity', 'attempt'), on: next} : {...startTarget(), ...item, on: next})}/>
+              <Choice label="Observe" value={on} options={observeOptions} change={next => update(withAssertionTarget(item, next, startTarget))}/>
               <label>Field path<input value={string(item.path)} placeholder="/order/id" title="Leave blank for the entire value. Use / between field names." onChange={event => update({...item, path: event.target.value})}/></label>
-              <Choice label="Check" value={check} options={options([['equals', 'Equals'], ['exists', 'Exists'], ['missing', 'Is missing']])}
-                change={next => update(next === 'equals' ? {...without(item, 'exists'), equals: ''} : {...without(item, 'equals'), exists: next === 'exists'})}/>
+              <Choice label="Check" value={check} options={assertionChecks.map(([value, label]) => ({value, label}))}
+                change={next => update(withAssertionCheck(item, next as AssertionCheck))}/>
+              {check === 'contains' && <label>Contains (text, array item or object key)<input value={typeof item.contains === 'string' ? item.contains : JSON.stringify(item.contains)}
+                onChange={event => update({...item, contains: event.target.value})}/></label>}
+              {check === 'matches' && <label>Regular expression<input value={string(item.matches)} spellCheck={false} onChange={event => update({...item, matches: event.target.value})}/></label>}
+              {check === 'range' && <>{bound('min')}{bound('max')}</>}
+              {check === 'type' && <Choice label="Type" value={string(item.type)} options={assertionTypes.map(value => ({value, label: value}))}
+                change={type => update({...item, type})}/>}
             </div>
             {on !== 'result' && <Target tasks={tasks} row={item} change={update} attempt/>}
             {check === 'equals' && <ValueEditor label="Expected value" value={item.equals} change={equals => update({...item, equals})}/>}
+            {problem && <p role="alert">{problem}</p>}
           </>;
         }}
       </RowList>

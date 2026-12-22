@@ -64,11 +64,14 @@ def exact_float(text: str, number: float | None = None) -> Any:
     number = float(text) if number is None else number
     if not math.isfinite(number):
         return number
+    shortest = repr(number)
+    if shortest == text:
+        return number  # Most JSON numbers are written in shortest form: no Decimal needed.
     try:
         exact = Decimal(text)
     except InvalidOperation:
         return number
-    return number if Decimal(repr(number)) == exact else exact
+    return number if Decimal(shortest) == exact else exact
 
 
 def loads_exact(text: str | bytes, **kwargs) -> Any:

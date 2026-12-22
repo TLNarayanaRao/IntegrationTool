@@ -5,3 +5,5 @@ python-multipart==0.0.32
 aiofiles==24.1.0
 cryptography>=50
 psutil>=6,<8
+ldap3==2.9.1
+pyasn1>=0.6.3

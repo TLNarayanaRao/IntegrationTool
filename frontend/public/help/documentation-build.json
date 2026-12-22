@@ -1,11 +1,11 @@
 {
-  "fingerprint": "362f4da249a7fb4655f79324c9dde233c42b243574bdcdacb5dc25b2b01794b1",
+  "fingerprint": "f114e7cb50233ee2db67195378a0465ab873e8fd2e507dfea55ebaebb5abbbb9",
   "files": {
-    "documentation-data.json": "b9c0265b0f95ec5d0cd5b759b65f610b45f8bbca4d156856b7fe515daa0b78dc",
-    "documentation-data.js": "e326df77f4abb07a293b69565613ccaaab4ba4df6a32529bbb5b8d5633f5bfda",
-    "MINA-Documentation.pdf": "804ce29c5bd249da05f1490b50526b58908e917a4a07d6d8ee540108e2aa8fe7",
-    "developer-data.json": "12dda9295091dec45f76d26f46f47317779488b5a40d77a86fbae4e99992b546",
-    "MINA-Developer-Guide.pdf": "3fd2769b39475df70da5442bfc8dc64d9d84c7a593c69b718982a808507937b9",
+    "documentation-data.json": "e7d6b11b6a604a3f5cb99999aa8a8cbb7b66b6007c1d45a7516c347e5e307fb6",
+    "documentation-data.js": "685a2e120ba016dbf13eede45a4aa0bd66cadb551ed74b56c78733f67b67d68f",
+    "MINA-Documentation.pdf": "70518e460832cf4a5ff6905614e9957afa4b4ee87a053038573e3c5eacad1899",
+    "developer-data.json": "903d400f4cb9f078b1c42e712e6171e47db8d61e9d50bb13b6ac6aba36753296",
+    "MINA-Developer-Guide.pdf": "0eea75ab63d717e7557bfd0e97680402f17416d33b6d1422ba04541657d64c1d",
     "activity-icons/f3a93a6e7102-start-play.png": "b5224c82d6600f4066260aaf7a163411a394b2445fc3ecadf3584c7be0299e6f",
     "activity-icons/8ef29f8110cc-scheduler.svg": "8ef29f8110cc4993a5c1a3a635444a6cb0c957fdf1b8725e50278d30c3edb8a9",
     "activity-icons/8ef29f8110cc-scheduler.svg.png": "7d42664f162d20872a44faa3b07a9ea2f33660a9f2ad3811f955a0f7e71c6df5",
@@ -77,6 +77,18 @@
     "activity-icons/d9019cd3019d-jms-reply.svg.png": "eecaa7c987440a7984fabc43e33563e3e3308ca46ef7832e9547c371a0804ce3",
     "activity-icons/b2b87251b71a-jms-wait.svg": "b2b87251b71a14193eddcdba64b6dc1fecd7147aa1fd40ef4f1d830909a02e17",
     "activity-icons/b2b87251b71a-jms-wait.svg.png": "22078a90b0a3829d2ddcba857a77cb9e670ce66df23035de36369184aae3b91a",
+    "activity-icons/e10a5269bf4d-jboss-receive.svg": "e10a5269bf4d5d3362cc58fc6e95d7fd44885bd0f676ed2729c53528e3c9e4aa",
+    "activity-icons/e10a5269bf4d-jboss-receive.svg.png": "96141befda67e9dfb44bda9296774a02d17be338e12175f2ddc5f6e6a2b5d6d9",
+    "activity-icons/51879463a975-jboss-get.svg": "51879463a975054a78eb9ad00c73a3b3be535d283771ba3ff9c4f360055271db",
+    "activity-icons/51879463a975-jboss-get.svg.png": "a97ef3c7552d8da066317a92a4b459bd6ab9c9f64e747b270fe95b0c86652233",
+    "activity-icons/1d0493c56e28-jboss-send.svg": "1d0493c56e288ea72aa209a7e5ff1c531109fc100ee4abf61eb4f2bf68612e5d",
+    "activity-icons/1d0493c56e28-jboss-send.svg.png": "feed743061a08e3cb123b7eb90519591b576ded4645c7fd216653f4bf1cc2f6f",
+    "activity-icons/3925c7fab2d3-jboss-request-reply.svg": "3925c7fab2d3d45374c85b8ebeb56e6da9d7163a3dbe5549a19742468e751cfb",
+    "activity-icons/3925c7fab2d3-jboss-request-reply.svg.png": "9910fd7abb75bf45b45f056c14c79fd24d35d93cc9ce9ace8cbb1f9fbe0ed9dd",
+    "activity-icons/6aab9b5d9117-jboss-reply.svg": "6aab9b5d9117884b06657fa6ae9af87e91a5153806d6961e0523ecf17c942175",
+    "activity-icons/6aab9b5d9117-jboss-reply.svg.png": "15a1996921ae1d9e1a6babd398c3dd5bf42129f31ed7834e408a433f1a8600d1",
+    "activity-icons/a0afdb94777d-jboss-wait.svg": "a0afdb94777d36535d01e6f2e9e2a3941ece298fb988e4e4b9dfa385971eec27",
+    "activity-icons/a0afdb94777d-jboss-wait.svg.png": "64bb2e83277e0bc36071b305e2119d8ecf215ce196cf4a33281ba05b266d0c44",
     "activity-icons/ba9a724af405-kafka-receive.svg": "ba9a724af40534b7147c87892e97c0822add44e5a101696f4aa631358ebaf7ca",
     "activity-icons/ba9a724af405-kafka-receive.svg.png": "7445595dd8a345d06e42fd5bb0b480e3d676f0a76895af420dc6f0879bfdac3f",
     "activity-icons/726431159768-kafka-send.svg": "7264311597688e12b7714565ed980e812147f9c08475febd249e5cb445ab8c48",
@@ -207,10 +219,10 @@
     "activity-icons/fbddb634785b-data-query-records.svg.png": "c8223b6356e0bb32cd32804f269519b6fa4627f4520d36375d9ef71515fb2e9d"
   },
   "counts": {
-    "activities": 192,
+    "activities": 204,
     "groups": 15,
     "functions": 162,
     "connections": 16,
-    "pages": 680
+    "pages": 706
   }
 }

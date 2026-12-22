@@ -438,7 +438,11 @@ class ControlPlaneAuditTests(unittest.TestCase):
         page = (ROOT / "administrator/web/index.html").read_text(encoding="utf-8")
         script = (ROOT / "administrator/web/admin.js").read_text(encoding="utf-8")
         self.assertIn('id="signOut"', page)
-        self.assertIn("q('#signOut')?.addEventListener('click',()=>{localStorage.removeItem('mina-control-plane-key')", script)
+        self.assertIn("q('#signOut')?.addEventListener('click',async()=>{", script)
+        handler = script[script.index("q('#signOut')?.addEventListener"):].split("\n", 1)[0]
+        # Directory sessions are revoked on the server; the stored credential is always forgotten.
+        self.assertIn("/api/auth/logout", handler)
+        self.assertIn("localStorage.removeItem('mina-control-plane-key')", handler)
 
 
 class Response:

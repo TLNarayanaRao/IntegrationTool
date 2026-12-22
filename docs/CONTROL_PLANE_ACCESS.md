@@ -1,0 +1,121 @@
+# Control Plane access: directory realms, groups and teams
+
+The MINA Control Plane accepts four kinds of credentials. All of them are sent
+in the `X-Control-Plane-Key` (or `X-Admin-Key`) header.
+
+| Credential | Who uses it | Scope |
+|---|---|---|
+| Owner key (`MINA_ADMIN_API_KEY`) | Break-glass Technology Team access | Everything |
+| Delivery-team key (`ifcp_…`) | Automation for one delivery team | One team, one set of roles |
+| Service account (`mina-sa_…`) | CI/CD pipelines | Scopes, environments, networks |
+| Directory session (`mina-sess_…`) | People signing in with LDAP / AD | The teams of their imported groups |
+
+## 1. Add a directory realm
+
+As a Technology Team operator, open **Directory realms → Add realm**.
+
+| Field | Active Directory example | OpenLDAP example |
+|---|---|---|
+| Server URLs | `ldaps://dc1.corp.example:636, ldaps://dc2.corp.example:636` | `ldaps://ldap.corp.example:636` |
+| Service bind DN | `CN=svc-mina,OU=Service Accounts,DC=corp,DC=example` | `cn=svc-mina,ou=services,dc=corp,dc=example` |
+| User base DN | `OU=People,DC=corp,DC=example` | `ou=people,dc=corp,dc=example` |
+| User filter | default `(&(objectClass=user)(sAMAccountName={username}))` | default `(&(objectClass=inetOrgPerson)(uid={username}))` |
+| Group base DN | `OU=Groups,DC=corp,DC=example` | `ou=groups,dc=corp,dc=example` |
+| Member attribute | `member` | `member`, `uniqueMember` or `memberUid` |
+
+* Use `ldaps://`, or `ldap://` with **StartTLS**. Plain `ldap://` is refused
+  unless **Allow unencrypted** is set, which is only for an isolated test
+  directory: passwords would cross the network in clear text.
+* Certificates are always verified. Set **CA certificate file** to a PEM bundle
+  on the Control Plane host when the directory uses a private CA.
+* The service bind password is encrypted with the Control Plane secret key
+  (`MINA_ADMIN_SECRET_KEY` or `data/.secret.key`) and never returned.
+* Use a read-only service account. It only searches users and groups.
+* **Include nested groups** uses the Active Directory in-chain matching rule
+  (`1.2.840.113556.1.4.1941`).
+* Several server URLs are tried in order (failover).
+
+Select **Test connection** to check the service bind and both base DNs.
+
+## 2. Import groups and provision teams
+
+Select **Groups & import** on the realm, search for the groups, tick them and
+choose what they map to:
+
+* An existing delivery team, or **Provision a new delivery team** (name, ID and
+  at least one isolated data-plane namespace), with one or more roles:
+  * **Application Viewer**: read-only access to the team's applications.
+  * **Application Manager**: upload, deploy, operate and manage secrets.
+  * **Release Approver**: approve promotions.
+* The **Technology Team**: members become Control Plane owners (full access).
+
+Imported groups are listed under **Access control**, where they can be edited
+or removed. Removing a mapping takes effect at once, even for people already
+signed in. **Preview user access** shows which teams a username would get,
+without the user's password.
+
+API equivalents (Technology Team credential):
+
+```text
+POST   /api/realms                          create a realm
+PUT    /api/realms/{id}                     update (blank bindPassword keeps the stored one)
+DELETE /api/realms/{id}                     delete; removes its group mappings and signs its users out
+POST   /api/realms/{id}/test                connection test
+GET    /api/realms/{id}/groups?q=orders     group search (escaped, paged, at most 200 results)
+POST   /api/realms/{id}/groups/import       {groups:[{dn,name}], teamId | provisionTeam, roles}
+GET    /api/realms/{id}/users/{name}/access preview a user's teams
+GET    /api/auth/sessions                   signed-in directory users
+DELETE /api/auth/sessions/{id}              sign a user out
+```
+
+## 3. Sign in
+
+The console shows a sign-in form with the realm, username and password. **Use
+an access key instead** keeps key-based sign-in available.
+
+`POST /api/auth/login {"realm","username","password"}` works like this:
+
+1. The service account finds exactly one user. The username is escaped before
+   it is placed in the filter.
+2. The password is verified by binding as that user. An empty password is
+   refused, because LDAP would treat it as an anonymous bind.
+3. The user's groups are read (`memberOf` plus a member search under the
+   group base) and matched against the imported groups.
+4. A session token (`mina-sess_…`) is returned once. Only its SHA-256 hash is
+   stored. Sessions last `MINA_ADMIN_SESSION_HOURS` (default 8), or the realm's
+   own session length.
+
+Failed sign-ins count toward the same per-address throttle as wrong keys
+(`MINA_ADMIN_AUTH_FAILURE_LIMIT`) and are written to the audit trail. Group
+membership is read again at every sign-in, so a user removed from a group loses
+that team at the next sign-in. **Sign out** (`POST /api/auth/logout`) revokes
+the session. Audit records name the person (`actor` = directory username).
+
+## 4. What a signed-in user can do
+
+* Users see and change only the packages, deployments, logs, secrets and
+  telemetry of the teams mapped to their groups. Other teams' assets answer
+  `404`.
+* Roles apply per team. A user can be a Manager in one team and a Viewer in
+  another.
+* A user in several teams sees all of them. The header **team switcher**
+  narrows the view to one team. Changes always apply to the *active* team,
+  which is the selected team, or by default the first team where the user is
+  an Application Manager. Switch teams to change another team's applications.
+* Delivery-team users never reach Control Plane governance (data planes,
+  capabilities, resources, realms, access, audit).
+
+## Legacy principal records
+
+Before directory realms existed, **Access control** stored descriptive user,
+team and IdP-group records. These records never granted access, and they still
+do not. They are now listed as *Legacy principal records*. Replace them with
+imported directory groups or team access keys, then delete them.
+
+## Console security headers
+
+The console is sent with a `Content-Security-Policy` that allows scripts and
+styles only from the Control Plane itself, and blocks plugins, frames and
+framing by other sites. The console still uses inline event handlers, so
+`script-src` includes `'unsafe-inline'`. Every API value is HTML-escaped before
+it is rendered. Removing the inline handlers would allow a stricter policy.

@@ -1,5 +1,8 @@
 import { savedArchiveFormat, archiveName } from "./archiveFormats";
 import { deleteGroup, groupsWithinSelection, pasteGroups, pruneGroupMembers } from "./groupEditing";
+import { installedPacks, installedPaletteGroups, missingActivityGroup, paletteGroupsUserManaged } from "./installedGroups";
+import { applyJmsProvider, DEFAULT_JBOSS_PROVIDER, preferredJmsConnection } from "./jbossMq";
+import TransportsDialog from "./TransportsDialog";
 import { securityActivityDefaults, securityActivityIssues } from "./securityActivities";
 import ExecutionDock from "./ExecutionDock";
 import "./execution-history.css";
@@ -22,9 +25,14 @@ import StudioDiagnosticsDialog from "./StudioDiagnosticsDialog";
 import { recordStudioDiagnostic } from "./studioDiagnostics";
 import StudioMenu from "./StudioMenu";
 import ViewportMenu from "./ViewportMenu";
+import { projectTabCloseTargets, type TabCloseMode } from "./projectTabClose";
 import "./workspace-tabs.css";
 import IntegrationLibraries, { type LibraryDialogMode, type LibraryOrigin, type LibraryPin } from "./IntegrationLibraries";
 import { toggleBreakpointRules, type DebugBreakpointPhase, type DebugBreakpointRule } from "./debugBreakpoints";
+import { liveRules, loadDebugProfile, saveDebugProfile } from "./debugProfileStore";
+import ProjectVersionsDialog from "./ProjectVersionsDialog";
+import SnippetsDialog from "./SnippetsDialog";
+import { rewriteReferences } from "./activitySnippets";
 import "./debug-input-cases.css";
 import ExecutionSetupDialog from "./ExecutionSetupDialog";
 import { propertyReferences, type LaunchOptions, type SetupMode, type SubtaskInputFormat, type TaskLaunch } from "./executionSetup";
@@ -431,7 +439,8 @@ class StudioErrorBoundary extends Component<React.PropsWithChildren, { error: Er
     );
   }
 }
-type Def = { type: Kind; operation?: string; label: string; asset: string };
+/** variant: a provider preset of a shared activity type, e.g. "jboss" for JBoss MQ activities that run as JMS. */
+type Def = { type: Kind; operation?: string; label: string; asset: string; variant?: string };
 type ActivityPlacement = { x: number; y: number; connectFrom?: string };
 const themeOptions = [
   { value: "autumn-leaves", label: "Autumn Leaves", detail: "Amber leaves drift past an autumn woodland and silver-grey glass" },
@@ -616,6 +625,7 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       { type: "http", operation: "websocket_exchange", label: "WebSocket Exchange", asset: "http-request.svg" },
       { type: "http", operation: "write_precondition", label: "HTTP Write Preconditions", asset: "http-response.svg" },
       { type: "basic", operation: "graphql_invoke", label: "GraphQL Invoke", asset: "graphql.svg" },
+      { type: "basic", operation: "grpc_invoke", label: "gRPC Invoke", asset: "http-request.svg" },
       { type: "basic", operation: "odata_query", label: "OData Query", asset: "odata-query.svg" },
       {
         type: "http_response",
@@ -675,6 +685,20 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       ["reply_message", "Reply to JMS Message", "jms-reply.svg"],
       ["wait_request", "Wait for JMS Request", "jms-wait.svg"],
     ].map(([operation, label, asset]) => ({ type: "jms", operation, label, asset }) as Def),
+  },
+  {
+    // JBoss MQ runs on the JMS engine with a JBoss connection (JNDI presets for
+    // WildFly/EAP Artemis, EAP 6 HornetQ and JBoss AS JBoss MQ).
+    name: "JBoss MQ",
+    icon: MessageSquare,
+    items: [
+      ["receive_message", "JBoss MQ Receive Message", "jboss-receive.svg"],
+      ["get_queue_message", "JBoss MQ Get Queue Message", "jboss-get.svg"],
+      ["send_message", "JBoss MQ Send Message", "jboss-send.svg"],
+      ["request_reply", "JBoss MQ Request Reply", "jboss-request-reply.svg"],
+      ["reply_message", "JBoss MQ Reply", "jboss-reply.svg"],
+      ["wait_request", "JBoss MQ Wait for Request", "jboss-wait.svg"],
+    ].map(([operation, label, asset]) => ({ type: "jms", operation, label, asset, variant: "jboss" }) as Def),
   },
   {
     name: "Kafka",
@@ -777,6 +801,11 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       { type: "avro", operation: "render", label: "Render Avro", asset: "data-render.svg" },
       { type: "basic", operation: "yaml_parse", label: "Parse YAML", asset: "data-parse.svg" },
       { type: "basic", operation: "yaml_render", label: "Render YAML", asset: "data-render.svg" },
+      { type: "basic", operation: "protobuf_parse", label: "Parse Protobuf", asset: "data-parse.svg" },
+      { type: "basic", operation: "protobuf_render", label: "Render Protobuf", asset: "data-render.svg" },
+      { type: "basic", operation: "copybook_parse", label: "Parse COBOL Copybook Records", asset: "data-parse.svg" },
+      { type: "basic", operation: "copybook_render", label: "Render COBOL Copybook Records", asset: "data-render.svg" },
+      { type: "basic", operation: "copybook_layout", label: "Describe COBOL Copybook", asset: "data-parse.svg" },
       { type: "flat", operation: "parse", label: "Parse Data", asset: "data-parse.svg" },
       {
         type: "flat",
@@ -932,6 +961,11 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
     ],
   },
 ];
+// Groups setup did not install are hidden from the palette and quick add.
+const installedGroupNames = installedPaletteGroups();
+const visiblePacks = installedPacks(packs, installedGroupNames);
+/** The setup choice an activity needs on this computer, or null when it is installed. */
+const activityInstallIssue = (type: string, operation?: string) => missingActivityGroup(packs, installedGroupNames, type, operation);
 const routerStarterChoices = packs.flatMap(pack => pack.items)
   .filter(item => ["http", "schedule", "listener"].includes(starterMode(item) || ""));
 const routerStarterKey = (starter: Def) => `${starter.type}:${starter.operation ?? ""}`;
@@ -1788,6 +1822,18 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
     }
     if (item.type === "amqp" && !item.config.resourceId) add("error", "AMQP", `${item.name} has no AMQP connection.`, "Select an AMQP shared connection.", item.id);
     if (item.type === "basic" && ["email_send", "email_receive", "ldap_search", "ldap_modify"].includes(operation) && !item.config.resourceId) add("error", "Connections", `${item.name} has no ${operation.startsWith("email_send") ? "SMTP" : operation.startsWith("email_") ? "IMAP" : "LDAP"} connection.`, "Select or create the shared connection in Configuration.", item.id);
+    const missingGroup = activityInstallIssue(item.type, operation);
+    if (missingGroup)
+      add("error", "Installation", `${item.name} needs ${missingGroup}, which is not installed on this computer.`,
+        `Run MINA Studio setup again and select ${missingGroup}, or open this project where it is installed.`, item.id);
+    if (item.type === "basic" && ["copybook_parse", "copybook_render", "copybook_layout"].includes(operation) && !String(item.config.copybook || "").trim())
+      add("error", "COBOL copybook", `${item.name} has no copybook.`, "Paste the COBOL record layout (the 01 level and its fields).", item.id);
+    if (item.type === "basic" && ["protobuf_parse", "protobuf_render", "grpc_invoke"].includes(operation) && !String(item.config.descriptorSetFile || item.config.descriptorSet || "").trim())
+      add("error", "Protocol Buffers", `${item.name} has no descriptor set.`, "Choose the .desc file made with protoc --include_imports --descriptor_set_out.", item.id);
+    if (item.type === "basic" && ["protobuf_parse", "protobuf_render"].includes(operation) && !String(item.config.messageType || "").trim())
+      add("error", "Protocol Buffers", `${item.name} has no message type.`, "Enter the full message name, for example acme.orders.v1.Order.", item.id);
+    if (item.type === "basic" && operation === "grpc_invoke" && (!String(item.config.grpcTarget || "").trim() || !String(item.config.grpcMethod || "").trim()))
+      add("error", "gRPC", `${item.name} needs a target and a method.`, "Enter host:port and the method as package.Service/Method.", item.id);
     if (item.type === "basic" && operation === "graphql_invoke" && !String(item.config.query || "").trim()) add("error", "GraphQL", `${item.name} has no GraphQL query.`, "Enter the query or mutation document.", item.id);
     if (item.type === "excel" && item.config.operation === "write" && item.config.outputMode === "file" && !String(item.config.filePath || "").trim()) add("error", "Excel", `${item.name} has no output workbook path.`, "Enter an .xlsx output path or choose Base64 output.", item.id);
     if (item.type === "excel" && item.config.operation !== "write" && !String(item.config.filePath || item.config.inputMappings?.filePath || "").trim()) add("error", "Excel", `${item.name} has no workbook path.`, "Enter a workbook path or map filePath in Input.", item.id);
@@ -1883,6 +1929,21 @@ type ProjectSaveLocation =
   | { format: "package" | "json"; destination: string | FileSystemFileHandle; filename: string };
 type WorkspaceEntry = { project: Project; saved: boolean; location?: ProjectSaveLocation; message?: string; mypyUnitSuite?: string };
 
+// Electron prefixes errors thrown by the desktop process; show only the message.
+function desktopErrorMessage(error: unknown, fallback: string): string {
+  const message = String((error as { message?: unknown })?.message || error || fallback);
+  return message.replace(/^Error invoking remote method '[^']+':\s*/, "").replace(/^(\w*Error):\s*/, "") || fallback;
+}
+// Shared project folders and files are locked to one Studio user at a time (desktop only).
+async function lockProjectLocation(location: ProjectSaveLocation | null | undefined): Promise<void> {
+  if (!location || typeof location.destination !== "string" || !window.minaDesktop?.lockProjectLocation) return;
+  await window.minaDesktop.lockProjectLocation({ path: location.destination, kind: location.format === "folder" ? "folder" : "file" });
+}
+function releaseProjectLocation(location: ProjectSaveLocation | null | undefined): void {
+  if (!location || typeof location.destination !== "string" || !window.minaDesktop?.releaseProjectLocation) return;
+  void window.minaDesktop.releaseProjectLocation(location.destination).catch(() => undefined);
+}
+
 function rememberedProjectLocation(projectId: string): ProjectSaveLocation | null {
   if (!window.minaDesktop) return null;
   const saved = localStorage.getItem(`mina-project-save-location:${projectId}`);
@@ -1914,6 +1975,7 @@ type WorkspaceActions = {
   ids: () => string[];
   close: (id: string) => void;
   requestClose: (id: string) => void;
+  requestCloseMany: (ids: string[]) => void;
   home: () => void;
   savedProjects: () => void;
   deployments: () => void;
@@ -1983,9 +2045,12 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     [endpoints, setEndpoints] = useState<any[]>([]),
     [runtimeState, setRuntimeState] = useState<any>(null),
     [systemLogInfo, setSystemLogInfo] = useState<any>(null),
-    [breakpointProfile, setBreakpointProfile] = useState<{ projectId: string; rules: DebugBreakpointRule[] } | null>(null),
-    [debugWatches, setDebugWatches] = useState<string[]>([]),
-    [pauseOnDebugError, setPauseOnDebugError] = useState(true),
+    [initialDebugProfile] = useState(() => loadDebugProfile(initialProject.id)),
+    [breakpointProfile, setBreakpointProfile] = useState<{ projectId: string; rules: DebugBreakpointRule[] } | null>(() =>
+      ({ projectId: initialProject.id, rules: liveRules(initialDebugProfile.rules, initialProject.tasks) })),
+    [debugWatches, setDebugWatches] = useState<string[]>(initialDebugProfile.watches),
+    [pauseOnDebugError, setPauseOnDebugError] = useState(initialDebugProfile.pauseOnError),
+    [debugErrorTypes, setDebugErrorTypes] = useState<string[]>(initialDebugProfile.pauseErrorTypes),
     [busy, setBusy] = useState(false),
     [workStatus, setWorkStatus] = useState(""),
     [zoom, setZoom] = useState(1),
@@ -2005,6 +2070,17 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const openToolExample = (example: ToolSample) => setDeveloperToolSession({ tool: example.tool, example });
   const closeDeveloperTool = () => setDeveloperToolSession(null);
   const breakpointRules = useMemo(() => breakpointProfile?.projectId === project.id ? breakpointProfile.rules : [], [breakpointProfile, project.id]);
+  // Breakpoints, watches and pause settings persist per project for this user.
+  useEffect(() => {
+    if (breakpointProfile?.projectId === project.id) return;
+    const saved = loadDebugProfile(project.id);
+    setBreakpointProfile({ projectId: project.id, rules: liveRules(saved.rules, project.tasks) });
+    setDebugWatches(saved.watches); setPauseOnDebugError(saved.pauseOnError); setDebugErrorTypes(saved.pauseErrorTypes);
+  }, [project.id]);
+  useEffect(() => {
+    if (breakpointProfile?.projectId !== project.id) return;
+    saveDebugProfile(project.id, { rules: breakpointProfile.rules, watches: debugWatches, pauseOnError: pauseOnDebugError, pauseErrorTypes: debugErrorTypes });
+  }, [breakpointProfile, project.id, debugWatches, pauseOnDebugError, debugErrorTypes]);
   const [executionPanelOpen, setExecutionPanelOpen] = useState(false);
   const [taskVariablesFor, setTaskVariablesFor] = useState<string | null>(null);
   const [trackedFieldsFor, setTrackedFieldsFor] = useState<string | null>(null);
@@ -2027,7 +2103,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     lastStudioRun.current = {taskId, input: input && typeof input === "object" && !Array.isArray(input) ? input : {}};
   };
   const [historyProject, setHistoryProject] = useState<string>();
-  const [projectSearch, setProjectSearch] = useState<{ target?: ReferenceTarget; mode?: "names" | "content" } | null>(null);
+  const [projectSearch, setProjectSearch] = useState<{ target?: ReferenceTarget; mode?: "names" | "content" | "replace" | "unused" } | null>(null);
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [snippetsOpen, setSnippetsOpen] = useState(false);
   const [commandsOpen, setCommandsOpen] = useState(false);
   const [createName, setCreateName] = useState<"project" | "environment" | null>(null);
   const quickAddDragged = useRef(false);
@@ -2274,7 +2352,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     [renameOpen, setRenameOpen] = useState(false),
     [renameExplorerItem, setRenameExplorerItem] = useState<{type:"task"|"resource"|"schema"|"property";id:string} | null>(null),
     [sampleGalleryOpen, setSampleGalleryOpen] = useState(false),
-    [helpDialog, setHelpDialog] = useState<"about" | "shortcuts" | "diagnostics" | null>(null),
+    [helpDialog, setHelpDialog] = useState<"about" | "shortcuts" | "diagnostics" | "transports" | null>(null),
     [treeHeight, setTreeHeight] = useState(305),
     [configHeight, setConfigHeight] = useState(285),
     [explorerWidth, setExplorerWidth] = useState(Number(localStorage.getItem("mina-explorer-width")) || 245),
@@ -2932,6 +3010,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         maxMessages: 1,
       });
     if (d.type === "ems") Object.assign(config, { messagingStyle: d.operation?.includes("topic") ? "Topic" : "Queue", messageType: "Text", acknowledgeMode: ["queue_receiver", "topic_subscriber"].includes(d.operation || "") ? "Auto" : undefined, deliveryMode: "Persistent", priority: 4, expiration: 0, queue: d.operation === "queue_receiver" ? "${properties.connections.ems.destination}" : undefined, topic: d.operation === "topic_subscriber" ? "${properties.connections.ems.destination}" : undefined, maxSessions: "${properties.connections.ems.sessionCount}", flowLimit: "${properties.connections.ems.flowLimit}", receiveTimeout: "${properties.connections.ems.receiveTimeoutMs}", dynamicProperties: "{}" });
+    if (d.type === "jms") config.resourceId = preferredJmsConnection(project.resources, d.variant === "jboss")?.id || "";
+    if (d.variant) config.variant = d.variant;
     if (d.type === "jms") Object.assign(config, { messagingStyle: "Queue", messageType: "Text", acknowledgeMode: ["get_queue_message", "receive_message", "wait_request"].includes(d.operation || "") ? "Auto" : undefined, deliveryMode: "Persistent", priority: 4, expiration: 0, maxSessions: 1, receiveTimeout: 30000, requestTimeout: 30000, dynamicProperties: "{}" });
     if (d.type === "kafka") Object.assign(config, { acknowledgeMode: d.operation === "receive" || d.operation === "get" ? "Auto" : undefined, keySerializer: "String", valueSerializer: "String", keyDeserializer: "String", valueDeserializer: "String", waitForDelivery: false, acks: "all", compressionType: "none", retries: 3, bufferMemory: 33554432, batchSize: 16384, lingerMs: 0, maxRequestSize: 1048576, enableIdempotence: false, enableAutoCommit: true, autoOffsetReset: "earliest", fetchMinBytes: 1, maxPollRecords: 1, sessionTimeoutMs: 45000, heartbeatIntervalMs: 3000, additionalProperties: "{}" });
     if (d.type === "pubsub") Object.assign(config, { acknowledgeMode: d.operation === "subscribe" ? "Auto" : undefined, receiveTimeout: 10, publishTimeout: 60, waitForDelivery: false, batchMaxMessages: 100, batchMaxBytes: 1048576, attributes: {}, data: "${last}" });
@@ -3007,6 +3087,12 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       mqtt_publish: { host: "", port: 1883, tls: false, tlsVerify: true, topic: "", qos: 1, retain: false, timeoutSeconds: 30 },
       mqtt_receive: { host: "", port: 1883, tls: false, tlsVerify: true, topicFilter: "", qos: 1, maxMessages: 1, waitSeconds: 10, parseJson: true, encoding: "utf-8", cleanSession: true },
       yaml_parse: { yamlMultiDocument: false },
+      protobuf_parse: { descriptorSetFile: "", messageType: "", protobufProtoFieldNames: true, protobufIncludeDefaults: false, protobufEnumsAsNumbers: false },
+      protobuf_render: { descriptorSetFile: "", messageType: "", protobufIgnoreUnknownFields: false },
+      grpc_invoke: { descriptorSetFile: "", grpcTarget: "", grpcMethod: "", grpcUseTls: true, timeoutSeconds: 30, grpcMaxMessages: 1000, protobufProtoFieldNames: true },
+      copybook_parse: { copybook: "", copybookEncoding: "cp037", copybookRecordFormat: "fixed", copybookTrimText: true, copybookDecimals: "text", copybookStrictNumbers: true, copybookIncludeRedefines: true },
+      copybook_render: { copybook: "", copybookEncoding: "cp037", copybookRecordFormat: "fixed" },
+      copybook_layout: { copybook: "" },
       yaml_render: { yamlIndent: 2, yamlSortKeys: false, yamlExplicitStart: false, yamlMultiDocument: false },
       render_template: { template: "", escapeMode: "none", outputFormat: "text", missingValues: "fail" },
       json_patch: { patchMode: "apply" },
@@ -3229,10 +3315,29 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     activityClipboard.current = { activities: structuredClone(activities), transitions: structuredClone(edges.filter((item) => ids.has(item.source) && ids.has(item.target))), groups: structuredClone(groups) };
     setLogs([{ level: "INFO", message: `Copied ${activities.length} activit${activities.length === 1 ? "y" : "ies"}${groups.length ? ` and ${groups.length} group${groups.length === 1 ? "" : "s"}` : ""}.` }]);
   };
-  const pasteSelection = () => {
-    const clipboard = activityClipboard.current;
+  const pasteSelection = () => insertActivities(activityClipboard.current);
+  const insertActivities = (clipboard: { activities: Node[]; transitions: Edge[]; groups?: GroupDefinition[] } | null, snippet = "") => {
     if (!clipboard?.activities.length) { setLogs([{ level: "WARN", message: "The Studio activity clipboard is empty." }]); return; }
-    if (clipboard.activities.some(isEventActivity) && nodes.some(isEventActivity)) { setLogs([{ level: "WARN", message: "Paste blocked: a Task can contain only one event activity. Copy downstream activities without the starter/event." }]); return; }
+    if (clipboard.activities.some(isEventActivity) && nodes.some(isEventActivity)) { setLogs([{ level: "WARN", message: `${snippet ? "Insert" : "Paste"} blocked: a Task can contain only one event activity. Copy downstream activities without the starter/event.` }]); return; }
+    if (snippet) {
+      // A snippet keeps its internal wiring: references between its own activities follow the new ids.
+      const used = new Set(nodes.map((activity) => String(activity.name || "").trim().toLowerCase()).filter(Boolean));
+      const ids: Record<string, string> = {};
+      clipboard.activities.forEach((item) => { ids[item.id] = uniqueActivityName(activityReferenceName(item.name), used); });
+      const now = Date.now();
+      const left = Math.min(...clipboard.activities.map(item => item.position.x)), top = Math.min(...clipboard.activities.map(item => item.position.y));
+      const anchorX = Math.max(0, ...nodes.map(item => item.position.x)) + (nodes.length ? 220 : 80), anchorY = nodes.length ? Math.min(...nodes.map(item => item.position.y)) : 80;
+      const inserted = clipboard.activities.map((item) => ({ ...structuredClone(item), id: ids[item.id], name: ids[item.id], config: rewriteReferences(structuredClone(item.config), ids),
+        position: { x: anchorX + item.position.x - left, y: anchorY + item.position.y - top } }));
+      const insertedEdges = clipboard.transitions.filter(item => ids[item.source] && ids[item.target]).map((item, index) => ({ ...structuredClone(item),
+        id: `edge-${now}-${index}`, condition: rewriteReferences(structuredClone(item.condition), ids), bw_xpath: rewriteBwEdgeVariables(item, ids), source: ids[item.source], target: ids[item.target] }));
+      const insertedGroups = pasteGroups(clipboard.groups || [], ids, (_group, index) => `group-${now}-${index}`);
+      mutateTask((current) => ({ ...current, activities: [...current.activities, ...inserted], transitions: [...current.transitions, ...insertedEdges],
+        ...(insertedGroups.length ? { groups: [...(current.groups || []), ...insertedGroups] } : {}) }));
+      setSelected(inserted[0].id); setSelectedIds(inserted.map((item) => item.id)); setSelectedEdge(null); setSelectedResource(null);
+      setLogs([{ level: "INFO", message: `Inserted snippet “${snippet}”: ${inserted.length} activit${inserted.length === 1 ? "y" : "ies"} with new ids. Connect it to the flow, then review its connections and properties.` }]);
+      return;
+    }
     const now = Date.now(), idMap: Record<string, string> = {}, usedActivityNames = new Set(nodes.map((activity) => String(activity.name || "").trim().toLowerCase()).filter(Boolean));
     clipboard.activities.forEach((item) => { idMap[item.id] = uniqueActivityName(activityReferenceName(`${item.name}-Copy`), usedActivityNames); });
     const pasted = clipboard.activities.map((item) => ({ ...structuredClone(item), id: idMap[item.id], name: idMap[item.id], config: rewriteActivityReference(item.config, item.id, idMap[item.id]), position: { x: item.position.x + 34, y: item.position.y + 34 } }));
@@ -3460,13 +3565,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setLogs([{ level: "ERROR", message: error?.message || "Project file save failed" }]);
     } finally { setWorkStatus(""); }
   };
-  const writeProjectFolder = async (projectView: Project, destination?: string | FileSystemDirectoryHandle) => {
+  const writeProjectFolder = async (projectView: Project, destination?: string | FileSystemDirectoryHandle, keepLock = true) => {
     const saved: Project = {...projectView, tasks: projectView.tasks.filter((item: Task) => !item.library_origin),
       resources: projectView.resources.filter((item: any) => !item.library_origin),
       schemas: projectView.schemas.filter((item: any) => !item.library_origin)};
     const folderName = projectFilename("").replace(/\.$/, "");
     if (window.minaDesktop) {
-      return window.minaDesktop.saveProjectFolder({ path: typeof destination === "string" ? destination : undefined, folderName, project: saved });
+      // keepLock: this folder becomes the project's location (Save); Export only locks while writing.
+      return window.minaDesktop.saveProjectFolder({ path: typeof destination === "string" ? destination : undefined, folderName, project: saved, keepLock });
     }
     if (!destination || typeof destination === "string") throw new Error("Choose a browser folder for the project.");
     const folder = destination;
@@ -3534,6 +3640,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         // Desktop confirms a remembered folder from an earlier session with a
         // folder dialog; keep whichever folder the user chose.
         if (location && typeof location.destination === "string" && location.destination !== folder) {
+          releaseProjectLocation(location);
           projectSaveLocation.current = { ...location, destination: folder };
           rememberProjectLocation(saved.id, projectSaveLocation.current);
         }
@@ -3565,7 +3672,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setLogs([{ level: "INFO", message: `Saved project to ${label}.` }]);
       return true;
     } catch (error: any) {
-      if (error?.name !== "AbortError") setLogs([{ level: "ERROR", message: error?.message || "Project save failed" }]);
+      if (error?.name !== "AbortError") setLogs([{ level: "ERROR", message: desktopErrorMessage(error, "Project save failed") }]);
       return false;
     } finally { setWorkStatus(""); }
   };
@@ -3579,7 +3686,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         const parent: FileSystemDirectoryHandle = await picker.call(window, { mode: "readwrite" });
         folder = await parent.getDirectoryHandle(projectFilename("").replace(/\.$/, ""), { create: true });
       }
-      const path = await writeProjectFolder(await persistProject(false), folder);
+      const path = await writeProjectFolder(await persistProject(false), folder, false);
       if (path) setLogs([{ level: "INFO", message: `Exported project folder to ${path}.` }]);
     } catch (error: any) {
       if (error?.name !== "AbortError") setLogs([{ level: "ERROR", message: error?.message || "Project folder export failed" }]);
@@ -3713,7 +3820,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     breakpoint_rules: breakpointRules.filter(rule => project.tasks.some(item => item.id === rule.task_id && item.activities.some(node => node.id === rule.activity_id))),
     test_mode: launch?.debugTestMode ?? (testMode || !!launch), pause_at_entry: launch?.pauseAtEntry ?? !!launch,
     retain_history_input: launch?.retainHistoryInput ?? false, capture_trace: launch?.capture ?? true,
-    watches: debugWatches, pause_on_error: pauseOnDebugError, pause_on_unhandled: pauseOnDebugError,
+    watches: debugWatches, pause_on_error: pauseOnDebugError, pause_on_unhandled: pauseOnDebugError, pause_error_types: debugErrorTypes,
+    ...(launch?.mockSuite ? { mock_suite: launch.mockSuite, mock_case: launch.mockCase ?? null, mock_only: !!launch.mockOnly } : {}),
   });
   const focusBatchTask = (id: string) => {
     selectedBatchTask.current = id; setBatchTaskId(id);
@@ -4096,7 +4204,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         else throw error;
       }
     } catch (error: any) {
-      if (error?.name !== "AbortError") setLogs([{ level: "ERROR", message: error?.message || "Project import failed" }]);
+      if (error?.name !== "AbortError") setLogs([{ level: "ERROR", message: desktopErrorMessage(error, "Project import failed") }]);
     } finally { setWorkStatus(""); }
   };
   const importProjectFolder = async () => {
@@ -4118,7 +4226,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       workspace.open({ project: seedAddedProtocols(undefined, normalizeProject(imported)), saved: true, location,
         message: `Opened complete project folder ${selected.path}.` });
     } catch (error: any) {
-      if (error?.name !== "AbortError") setLogs([{ level: "ERROR", message: error?.message || "Project folder import failed" }]);
+      if (error?.name !== "AbortError") setLogs([{ level: "ERROR", message: desktopErrorMessage(error, "Project folder import failed") }]);
     } finally { setWorkStatus(""); }
   };
   const openGenericProject = () => {
@@ -4466,6 +4574,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const editCommands: StudioCommand[] = [
       { label: "Project Search", detail: "Find project objects and their references", icon: Search, shortcut: "Ctrl+Shift+F", action: () => setProjectSearch({}) },
       { label: "Search in Contents", detail: "Find text in mappings, conditions, settings and property values", icon: Search, action: () => setProjectSearch({ mode: "content" }) },
+      { label: "Find and Replace", detail: "Preview and replace text across settings, mappings, conditions and property values · one Undo", icon: Search,
+        action: () => setProjectSearch({ mode: "replace" }), disabled: executionActive },
+      { label: "Unused Items", detail: "Connections, schemas, Subtasks and properties nothing refers to", icon: Search, action: () => setProjectSearch({ mode: "unused" }) },
+      { label: "Version History", detail: "Saved versions of this project: compare with the current project, restore, or name a checkpoint", icon: Undo2, action: () => setVersionsOpen(true) },
+      { label: "Activity Snippets", detail: "Save selected activities as a reusable snippet or insert a saved one", icon: ClipboardCopy, action: () => setSnippetsOpen(true) },
       { label: "Undo", detail: "Restore an earlier Studio change · up to 100 levels", icon: Undo2, shortcut: "Ctrl+Z", action: undoStudio, disabled: history.current.past.length === 0 && !history.current.pendingBase },
       { label: "Redo", detail: "Restore the most recently undone change", icon: Redo2, shortcut: "Ctrl+Y", action: redoStudio, disabled: history.current.future.length === 0 },
       { label: "Rename Application", detail: project.name, icon: Settings2, action: () => setRenameOpen(true) },
@@ -4542,6 +4655,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const helpCommands: StudioCommand[] = [
       { label: "MINA Documentation", detail: "Searchable product reference, activity tabs and downloadable PDF", icon: BookOpen, action: () => window.open("/help/index.html", "_blank", "noopener") },
       { label: "Keyboard Shortcuts", detail: "Designer and runtime commands", icon: Settings2, action: () => setHelpDialog("shortcuts") },
+      ...(paletteGroupsUserManaged() ? [{ label: "Transports and Connectors", detail: "Choose the transports shown in the activity palette", icon: Cable, action: () => setHelpDialog("transports") }] : []),
       { label: "Diagnostic Reporting", detail: "Anonymous email reporting status", icon: Activity, action: () => setHelpDialog("diagnostics") },
       { label: "About MINA", detail: "Product and project information", icon: Workflow, action: () => setHelpDialog("about") },
       { label: "Third-party licenses", detail: "Licenses, notices and software inventory", icon: BookOpen, action: () => window.open("/legal/index.html", "_blank", "noopener,noreferrer") },
@@ -4684,9 +4798,6 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   return (
     <div className="app monitor-hidden" style={{ "--explorer-width": `${explorerWidth}px` } as React.CSSProperties} onClick={() => setMenu(null)}>
       <nav className="menu-bar">
-        <div className="menu-mark">
-          <Workflow /> MINA
-        </div>
         <StudioMenu label="File" file open={menu === "file"} toggle={() => setMenu(menu === "file" ? null : "file")} close={() => setMenu(null)}>
           <FileMenu dismiss={() => setMenu(null)} newProject={newProject} exitStudio={exitStudio} save={save} saveJson={saveJsonFile} exportProject={exportGenericProject} importProject={openGenericProject} importProjectFolder={importProjectFolder} openLibraries={openLibraries} openProjects={workspace.savedProjects} deployments={workspace.deployments} sampleProjects={() => setSampleGalleryOpen(true)} catchAI={openCatchAI} closeProject={closeProject} deleteProject={deleteCurrent}/>
         </StudioMenu>
@@ -4752,7 +4863,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         moveUp={() => moveSelection(-24)}
         moveDown={() => moveSelection(24)}
       />
-      {debugState && !["completed", "failed", "stopped"].includes(debugState.status) && <DebugRibbon state={debugState} act={debugAction} stop={stopExecution} openLogs={() => { setExecutionPanelOpen(true); setMonitorMode("normal"); }} openJobData={() => setJobDataOpen(true)} openTools={(section: number) => { setDebugToolsSection(section); setDebugToolsOpen(true); }} runToSelected={() => selected && debugAction("run_to", { activity_id: selected, task_id: task.id })} canRunTo={!!selected} openTrace={setDebugTraceTab} inspectCurrent={() => inspectDebugActivity(debugState.currentTaskId, debugState.currentActivityId)} />}
+      {debugState && !["completed", "failed", "stopped"].includes(debugState.status) && <DebugRibbon state={debugState} act={debugAction} stop={stopExecution} openLogs={() => { setExecutionPanelOpen(true); setMonitorMode("normal"); }} openJobData={() => setJobDataOpen(true)} openTools={(section: number) => { setDebugToolsSection(section); setDebugToolsOpen(true); }} runToSelected={() => selected && debugAction("run_to", { activity_id: selected, task_id: task.id })} canRunTo={!!selected} setNextToSelected={() => selected && debugAction("set_next", { activity_id: selected, task_id: task.id })} canSetNext={!!selected && task.id === debugState.currentTaskId && selected !== debugState.currentActivityId} openTrace={setDebugTraceTab} inspectCurrent={() => inspectDebugActivity(debugState.currentTaskId, debugState.currentActivityId)} />}
       {debugState && debugCommandError && <div className="debug-command-error" role="alert">{debugCommandError}<button type="button" onClick={() => setDebugCommandError("")} aria-label="Dismiss debugger message">×</button></div>}
       {executionBatch && <label className="execution-batch-select">Execution task
         <select value={batchTaskId} onChange={event => focusBatchTask(event.target.value)}>
@@ -4761,7 +4872,6 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       </label>}
       </div>
        <header>
-         <IntegrationBrandArtwork className="studio-brand-art" animated={!isStillTheme(theme)} />
         <nav className="crumb studio-breadcrumb" aria-label="Workspace location">
           <button type="button" onClick={workspace.savedProjects}>Projects</button><ChevronRight aria-hidden="true"/>
           <button type="button" title={project.name} onClick={() => navigateTo({ kind: "project" })}>{project.name}</button>
@@ -5035,7 +5145,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             <small>{paletteOpen ? "CLICK OR DRAG" : "OPEN"}</small>
           </button>
           {paletteOpen &&
-            packs.map((p) => (
+            visiblePacks.map((p) => (
               <div className="activity-group" key={p.name}>
                 <button
                   className="group-title"
@@ -5129,7 +5239,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           </span>
         </div>
         {debugState && jobDataOpen && <DebugJobData state={debugState} tasks={project.tasks} onClose={() => setJobDataOpen(false)} />}
-        {debugToolsOpen && <DebugToolsDialog tasks={project.tasks} onDownload={browserDownload} initialSection={debugToolsSection} state={debugState || {status:"idle"}} offline={!debugState} activities={nodes} rules={breakpointRules} watches={debugWatches} pauseOnError={pauseOnDebugError} act={debugAction} onApply={(next: any) => { setBreakpointProfile({ projectId: project.id, rules: next.rules }); setDebugWatches(next.watches); setPauseOnDebugError(next.pauseOnError); }} onClose={() => setDebugToolsOpen(false)} />}
+        {debugToolsOpen && <DebugToolsDialog tasks={project.tasks} onDownload={browserDownload} initialSection={debugToolsSection} state={debugState || {status:"idle"}} offline={!debugState} activities={nodes} rules={breakpointRules} watches={debugWatches} pauseOnError={pauseOnDebugError} pauseErrorTypes={debugErrorTypes} act={debugAction} onApply={(next: any) => { setBreakpointProfile({ projectId: project.id, rules: next.rules }); setDebugWatches(next.watches); setPauseOnDebugError(next.pauseOnError); setDebugErrorTypes(next.pauseErrorTypes); }} onClose={() => setDebugToolsOpen(false)} />}
         <div
           className="canvas"
           ref={canvas}
@@ -5491,6 +5601,24 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         onOpen={openSearchLocation} onClose={() => setProjectSearch(null)}
         onOpenTaskVariables={taskId => { setProjectSearch(null); openTaskVariables(taskId); }}
         onRefactor={executionActive ? undefined : (apply, summary) => { setProject(current => apply(current)); setLogs([{ level: "INFO", message: summary }]); }}/>}
+      {versionsOpen && <ProjectVersionsDialog key={project.id} projectId={project.id} current={project as any} readOnly={executionActive}
+        dirty={savedProjectSnapshot.current !== JSON.stringify(project)} normalize={normalizeProject as any}
+        onClose={() => setVersionsOpen(false)}
+        onRestore={(restored, version) => {
+          const next = normalizeProject({ ...(restored as any), id: project.id });
+          setProject({ ...next, active_task_id: next.tasks.some(item => item.id === project.active_task_id) ? project.active_task_id : next.tasks[0]?.id || next.active_task_id });
+          setVersionsOpen(false);
+          setLogs([{ level: "INFO", message: `Restored the version saved ${new Date(version.savedAt).toLocaleString()}${version.label ? ` (${version.label})` : ""}. Undo (Ctrl+Z) returns to the previous project.` }]);
+        }}/>}
+      {snippetsOpen && <SnippetsDialog taskName={task.name}
+        selection={editorOpen && selectedIds.length ? (() => {
+          const ids = new Set(selectedIds);
+          return { activities: structuredClone(nodes.filter(item => ids.has(item.id))) as any, transitions: structuredClone(edges.filter(item => ids.has(item.source) && ids.has(item.target))) as any,
+            groups: structuredClone(groupsWithinSelection(task.groups || [], ids)) as any };
+        })() : null}
+        canInsert={!editorOpen ? "Open a task in the designer to insert a snippet." : task.library_origin ? "Library tasks are read-only." : ""}
+        onInsert={snippet => insertActivities(snippet as any, snippet.name)}
+        onClose={() => setSnippetsOpen(false)}/>}
       {libraryDialogMode && <IntegrationLibraries key={libraryDialogMode} project={project} initialMode={libraryDialogMode} initialAlias={libraryAlias}
         onChange={updated => {
           setProject(current => current.id === updated.id ? normalizeProject(updated) : current);
@@ -5576,7 +5704,6 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       {developerTool && <DeveloperToolDialogs key={developerTool.tool} {...developerTool} onClose={closeDeveloperTool} onDownload={browserDownload}/>}
       {studioChoiceDialog}
       <footer className="studio-status-bar">
-        <span className="status-product"><Workflow/> MINA Studio</span>
         <span className="status-context">{project.name}{editorOpen ? ` · ${task.name}` : ""}</span>
         <span className="status-spacer"/>
         {autosaveError && <button type="button" className="sample-mapping-warning-button" role="alert"
@@ -5729,7 +5856,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       )}
       {connectionDialog && (
         <SharedConnectionDialog
-          type={["http_client", "http_server"].includes(connectionDialog.kind) ? "http" : connectionDialog.kind}
+          type={["http_client", "http_server"].includes(connectionDialog.kind) ? "http" : connectionDialog.kind === "jboss" ? "jms" : connectionDialog.kind}
+          initialProvider={connectionDialog.kind === "jboss" ? DEFAULT_JBOSS_PROVIDER : undefined}
           initialRole={connectionDialog.kind === "http_client" ? "client" : connectionDialog.kind === "http_server" ? "server" : undefined}
           requireInitialRole={!!connectionDialog.select}
           validateName={(name: string) => workspaceNameConflict(project, name, packagePath(connectionDialog.path))}
@@ -5777,7 +5905,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         onSave={variables => {saveTaskVariables(taskVariableOwner.id, variables); setTaskVariablesFor(null);}}/>}
       {(() => {
         const owner = trackedFieldsFor ? project.tasks.find(item => item.id === trackedFieldsFor && !item.library_origin) : undefined;
-        return owner && <TrackedFieldsDialog key={owner.id} task={owner} readOnly={executionActive}
+        return owner && <TrackedFieldsDialog key={owner.id} task={owner} project={project} readOnly={executionActive}
           onClose={() => setTrackedFieldsFor(null)}
           onSave={fields => {
             setProject(current => ({...current, process: undefined, tasks: current.tasks.map(item => item.id === owner.id && !item.library_origin
@@ -5924,6 +6052,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setLogs([{ level: "INFO", message: `Applied AI Build design. ${draft.issues.length} validation findings remain in the draft.` }]);
         }}/>}
       {helpDialog === "diagnostics" ? <StudioDiagnosticsDialog onClose={() => setHelpDialog(null)}/>
+        : helpDialog === "transports" ? <TransportsDialog installed={installedGroupNames} onClose={() => setHelpDialog(null)}/>
         : helpDialog && <HelpDialog mode={helpDialog} onClose={() => setHelpDialog(null)}/>}
       {currentValidation && <ValidationReview key={currentValidation.taskId ?? "project"}
         title={currentValidation.title} open={currentValidation.open}
@@ -7744,34 +7873,9 @@ function SampleGallery({ onClose, onImport, onTryTool }: {
     <div className="sample-gallery-footer">{tab === "Projects" ? <><span>Each opening creates a separate editable project. API examples use public local-only demo credentials; secure examples need certificate setup.</span><a href="/samples/http-rest/README.md" download="MINA-API-Samples-Guide.md">API setup guide</a><a href="/samples/http-rest/MINA-HTTP-REST-Examples.zip" download>Download API helper kit</a></> : <span>{tab === "MYPYUnit" ? "Open a case to load its project and test suite. Choose Run suite when you are ready." : "Open the matching command from Studio’s Tools menu to try an example."}</span>}<button onClick={closeGallery} disabled={importing}>Close</button></div></>}{tab !== "Tools" && error && <p className="sample-gallery-error" role="alert"><AlertTriangle/>{error}</p>}
   </div></ModalLayer>;
 }
-function IntegrationBrandArtwork({ className = "", animated = true }: { className?: string; animated?: boolean }) {
+function IntegrationBrandArtwork({ className = "" }: { className?: string }) {
   return <div className={`integration-brand-art ${className}`.trim()} aria-label="MINA Studio">
-    <img src="/branding/mina-studio-art.png?v=2" alt="MINA — Mediation, Integration & Automation" />
-    {animated && <svg className="integration-brand-motion" viewBox="0 0 2002 786" preserveAspectRatio="none" aria-hidden="true">
-      <path className="integration-brand-motion-path" d="M643 398 C762 158 1011 158 1131 398 C1279 70 1456 66 1653 88" />
-      <path className="integration-brand-static-track-mask" pathLength="1" d="M643 398 C762 158 1011 158 1131 398 C1279 70 1456 66 1653 88" />
-      <path className="integration-brand-static-track-mask artwork-alignment" d="M657 447 C782 177 1032 177 1154 447 C1300 70 1490 65 1692 103" />
-      <path className="integration-brand-live-track" pathLength="1" d="M643 398 C762 158 1011 158 1131 398 C1279 70 1456 66 1653 88">
-        <animate attributeName="stroke-dashoffset" dur="4.8s" repeatCount="indefinite" values="1;1;.86;0;0" keyTimes="0;.08;.14;.88;1" />
-      </path>
-      <g className="integration-brand-myna">
-        <animate attributeName="opacity" dur="4.8s" repeatCount="indefinite" values="0;0;1;1;1" keyTimes="0;.08;.14;.88;1" />
-        <animateMotion dur="4.8s" repeatCount="indefinite" rotate="auto" path="M643 398 C762 158 1011 158 1131 398 C1279 70 1456 66 1653 88" />
-        <path className="myna-tail" d="M-54 10 L-105 34 L-62 -3 Z" />
-        <path className="myna-body" d="M-63 4 C-42 -30 19 -32 52 -4 C27 28 -31 35 -63 4 Z" />
-        <path className="myna-wing myna-wing-upper" d="M-28 -5 C-49 -70 9 -91 35 -20 C8 -34 -6 -23 -28 -5 Z">
-          <animateTransform attributeName="transform" type="rotate" values="7 -15 -3;-22 -15 -3;7 -15 -3" dur=".34s" repeatCount="indefinite" />
-        </path>
-        <path className="myna-wing myna-wing-lower" d="M-27 7 C-39 55 11 70 36 20 C9 31 -6 24 -27 7 Z">
-          <animateTransform attributeName="transform" type="rotate" values="-5 -14 6;18 -14 6;-5 -14 6" dur=".34s" repeatCount="indefinite" />
-        </path>
-        <ellipse className="myna-head" cx="46" cy="-9" rx="25" ry="24" />
-        <path className="myna-eye-patch" d="M35 -24 C47 -31 59 -25 65 -16 C52 -21 43 -18 35 -10 Z" />
-        <circle className="myna-eye" cx="55" cy="-16" r="4" />
-        <path className="myna-beak" d="M67 -13 L105 -2 L69 1 Z" />
-        <path className="myna-wing-mark" d="M-23 -13 C-3 -26 19 -20 34 -7 C12 -11 -3 -3 -17 8 Z" />
-      </g>
-    </svg>}
+    <img src="/branding/mina-phoenix-header.png?v=1" width={703} height={200} alt="MINA" />
   </div>;
 }
 function ProjectWelcome({ createProject, buildProject, importProject, importFromFileSystem, importProjectFolder, openSavedProjects, openDeployments, appearance, runtimeWork, onTryTool }: any) {
@@ -7793,14 +7897,14 @@ function ProjectWelcome({ createProject, buildProject, importProject, importFrom
     if (value) { setCreateOpen(false); createProject(value); }
   };
   return <div className="project-home mina-launch-home">
-     <header><IntegrationBrandArtwork className="home-brand-art" animated={!isStillTheme(appearance.theme)}/><div className="workspace-home-actions">
+     <header><IntegrationBrandArtwork className="home-brand-art"/><div className="workspace-home-actions">
        <button type="button" onClick={openSavedProjects}>Saved projects</button>
        <button type="button" onClick={openDeployments}>Deployment Explorer</button>
        <ThemePicker appearance={appearance}/>
      </div></header>
      <main>
       <section className="mina-live-map" aria-label="System integration map">
-        <div className="home-grid"/><div className="home-aurora one"/><div className="home-aurora two"/>
+        <div className="home-grid"/><div className="home-aurora one"/><div className="home-aurora two"/><div className="home-watermark" aria-hidden="true"><div className="home-watermark-bird"><i className="wing left"/><i className="body"/><i className="wing right"/></div></div>
         <HomeRoutes animated={!isStillTheme(appearance.theme)}/>
         <div className="system-node edge website"><Monitor/><span><b>Website</b><small>Web · Portal · Commerce</small></span></div>
         <div className="system-node source api"><Globe/><span><b>API</b><small>HTTP · REST · SOAP</small></span></div>
@@ -7810,7 +7914,7 @@ function ProjectWelcome({ createProject, buildProject, importProject, importFrom
         <div className="system-node target kafka-system"><img className="vendor-logo kafka-logo" src="/vendor-logos/apache-kafka.svg" alt=""/><span><b>Kafka</b><small>Topics · Event streams</small></span></div>
         <div className="system-node target pubsub-system"><img className="vendor-logo pubsub-logo" src="/vendor-logos/gcp-pubsub.png" alt=""/><span><b>GCP Pub/Sub</b><small>Topics · Subscriptions</small></span></div>
         <div className="system-node edge rabbitmq"><img className="vendor-logo rabbitmq-logo" src="/vendor-logos/rabbitmq.svg" alt=""/><span><b>RabbitMQ</b><small>Queues · Exchanges</small></span></div>
-        <div className="mina-core"><i/><span><Workflow/><b>MINA</b><strong>STUDIO</strong><small>DESIGN · CONNECT · RUN</small></span></div>
+        <div className="mina-core"><i/><span><img src="/branding/mina-mark-96.png?v=1" width={96} height={96} alt="" /><b>MINA</b><strong>STUDIO</strong></span><svg className="mina-core-arc" viewBox="0 0 178 178" role="img" aria-label="Design, connect, run"><defs><path id="mina-core-arc-path" d="M27 84 A62 62 0 0 0 151 84"/></defs><text><textPath href="#mina-core-arc-path" startOffset="50%" textAnchor="middle">DESIGN · CONNECT · RUN</textPath></text></svg></div>
       </section>
       <section className="launch-actions">
         <span className="launch-eyebrow">BUILD THE CONNECTED ENTERPRISE</span>
@@ -7875,7 +7979,7 @@ function Context({
     return (
           <ActivityPicker
             menu={menu}
-            packs={packs}
+            packs={visiblePacks}
             addActivity={addActivity}
             addGroup={actions.groupActivity}
             close={close}
@@ -8411,10 +8515,11 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "connectionTimeoutSeconds", label: "Connection timeout (seconds)" },
   ],
   jms: [
-    { key: "provider", label: "JMS provider" }, { key: "serverUrl", label: "JMS connection URL", required: true, when: (config: any) => config.connectionFactoryType !== "JNDI", placeholder: "tcp://jms-host:61613" },
-    { key: "driverDirectory", label: "JMS provider JAR directory", placeholder: "Blank uses C:\\ProgramData\\MINA Studio\\drivers\\jms" },
-    { key: "connectionFactoryClass", label: "Connection factory class", required: (config: any) => config.connectionFactoryType !== "JNDI" },
-    { key: "connectionFactoryType", label: "Connection factory type", options: ["Direct", "JNDI"] },
+    { key: "provider", label: "JMS provider", options: ["Generic JMS 2.0", "JBoss EAP 7/8 or WildFly (ActiveMQ Artemis)", "JBoss EAP 6 (HornetQ)", "JBoss AS 4/5 (JBoss MQ)"], help: "JBoss providers connect through the JBoss naming service (JNDI) and fill in its usual settings. Put the JBoss client JAR in the provider JAR directory." }, { key: "serverUrl", label: "JMS connection URL", required: true, when: (config: any) => config.connectionFactoryType !== "JNDI", placeholder: "tcp://jms-host:61613" },
+    { key: "driverDirectory", label: "JMS provider JAR directory", placeholder: "Blank uses C:\\ProgramData\\MINA Studio\\drivers\\jms", help: (config: any) => String(config.provider || "").startsWith("JBoss AS") ? "Copy client/jbossall-client.jar from the JBoss server here." : String(config.provider || "").startsWith("JBoss") ? "Copy bin/client/jboss-client.jar from the JBoss server here." : undefined },
+    { key: "connectionFactoryClass", label: "Connection factory class", required: (config: any) => config.connectionFactoryType !== "JNDI", when: (config: any) => !String(config.provider || "").startsWith("JBoss") },
+    { key: "connectionFactoryType", label: "Connection factory type", options: ["Direct", "JNDI"], when: (config: any) => !String(config.provider || "").startsWith("JBoss") },
+    { key: "jndiDestination", label: "Look up destinations in JNDI", options: ["false", "true"], when: (config: any) => config.connectionFactoryType === "JNDI", help: "true: destination names are JNDI names such as jms/queue/Orders. false: names are the broker's queue and topic names." },
     { key: "username", label: "Username", help: "Optional: blank credentials use provider/factory defaults. The provider may still require authentication." }, { key: "password", label: "Password", password: true, help: "Optional provider credential; explicit credentials are passed unchanged." }, { key: "clientId", label: "Client ID", placeholder: "Generated automatically when blank" },
     { key: "connectionFactory", label: "JNDI connection factory", required: true, when: (config: any) => config.connectionFactoryType === "JNDI" },
     { key: "jndiContextFactory", label: "JNDI initial context factory", required: true, when: (config: any) => config.connectionFactoryType === "JNDI" }, { key: "jndiProviderUrl", label: "JNDI provider URL", required: true, when: (config: any) => config.connectionFactoryType === "JNDI" },
@@ -8509,7 +8614,7 @@ function connectionDefaults(type: string) {
   if (type === "pubsub") Object.assign(values, { authenticationType: "Service Account JSON", projectId: "", serviceAccountJson: "", batchMaxMessages: 100, batchMaxBytes: 1048576, flowControlMaxMessages: 1000, flowControlMaxBytes: 10485760 });
   return values;
 }
-function SharedConnectionDialog({ type, initial, initialRole, requireInitialRole, validateName, properties, onClose, onCreate, onSapSchemaFetched, navigation, reviewEnvironment }: any) {
+function SharedConnectionDialog({ type, initial, initialRole, initialProvider, requireInitialRole, validateName, properties, onClose, onCreate, onSapSchemaFetched, navigation, reviewEnvironment }: any) {
   const fields = connectionFieldSets[type] || [];
   const testOutputRef = useRef<HTMLDivElement>(null);
   const idocBrowserRef = useRef<HTMLElement>(null);
@@ -8517,6 +8622,7 @@ function SharedConnectionDialog({ type, initial, initialRole, requireInitialRole
   const [draft, setDraft] = useState<any>(() => {
     const value = initial ? structuredClone(initial) : { id: `${type}-${Date.now()}`, type, name: type === "trading_partner" ? "Trading Partner" : `${type === "sap" ? "SAP ECC" : type.toUpperCase()} Connection`, config: connectionDefaults(type) };
     if (!initial && initialRole) { value.config.connectorMode = initialRole; value.name = `HTTP ${initialRole === "client" ? "Client" : "Server"} Connection`; }
+    if (!initial && initialProvider) { value.config = applyJmsProvider(value.config, initialProvider); value.name = "JBoss MQ Connection"; }
     // The old design-time memory/external selector is no longer part of real
     // shared connections. Editing an older resource upgrades it automatically.
     if (["ems", "jms", "kafka", "pubsub", "amqp"].includes(type)) delete value.config.mode;
@@ -8546,6 +8652,7 @@ function SharedConnectionDialog({ type, initial, initialRole, requireInitialRole
     if (type === "http" && key === "connectorMode") {
       if ((value === "client" && config.authentication === "LDAP") || (value === "server" && ["Digest", "NTLM"].includes(config.authentication))) config.authentication = "None";
     }
+    if (type === "jms" && key === "provider") return { ...current, config: applyJmsProvider(config, value) };
     if (type === "kafka" && key === "authenticationType") {
       config.saslMechanism = value === "API Key / Secret" ? "PLAIN" : ["PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512", "GSSAPI", "OAUTHBEARER"].includes(value) ? value : "";
       if (value !== "None" && !String(config.securityProtocol || "").includes("SASL")) config.securityProtocol = "SASL_SSL";
@@ -8705,7 +8812,7 @@ function SharedConnectionDialog({ type, initial, initialRole, requireInitialRole
   const resolvedConfig = runtimeResource().config;
   const nameError = validateName?.(draft.name || "");
   return <ModalLayer className="modal-backdrop"><div className="runtime-modal connection-dialog" role="dialog" aria-modal="true" aria-labelledby="shared-connection-dialog-title">
-    <header><span className="connection-dialog-title"><ResourceVendorIcon type={type} role={draft.config?.connectorMode}/><span><b id="shared-connection-dialog-title">{initial ? "Edit" : "Create"} {type === "sap" ? "SAP ECC" : type === "snowflake" ? "Snowflake JDBC" : type === "trading_partner" ? "Trading Partner" : type === "sap_tid" ? "SAP TID" : type.toUpperCase()} shared connection</b><small>{reviewEnvironment ? `Test environment: ${reviewEnvironment}` : initial ? "Update the reusable project connection" : "Reusable across every task in this project"}</small></span></span><span className="connection-header-actions">{navigation && <EditorNavigation actions={navigation} isDirty={() => JSON.stringify(draft) !== JSON.stringify(originalDraft.current)}/>}{type === "sap" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchIdocs} disabled={idocLoading}><Download/> {idocLoading ? "Retrieving…" : "Retrieve IDoc types"}</button>}{type === "snowflake" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchSnowflakeEntities} disabled={snowflakeLoading}><Download/> {snowflakeLoading ? "Retrieving…" : "Retrieve entities"}</button>}<button aria-label="Close" onClick={onClose}>×</button></span></header>
+    <header><span className="connection-dialog-title"><ResourceVendorIcon type={type} role={draft.config?.connectorMode}/><span><b id="shared-connection-dialog-title">{initial ? "Edit" : "Create"} {type === "sap" ? "SAP ECC" : type === "snowflake" ? "Snowflake JDBC" : type === "trading_partner" ? "Trading Partner" : type === "sap_tid" ? "SAP TID" : type === "jms" && String(draft.config.provider || "").startsWith("JBoss") ? "JBoss MQ" : type.toUpperCase()} shared connection</b><small>{reviewEnvironment ? `Test environment: ${reviewEnvironment}` : initial ? "Update the reusable project connection" : "Reusable across every task in this project"}</small></span></span><span className="connection-header-actions">{navigation && <EditorNavigation actions={navigation} isDirty={() => JSON.stringify(draft) !== JSON.stringify(originalDraft.current)}/>}{type === "sap" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchIdocs} disabled={idocLoading}><Download/> {idocLoading ? "Retrieving…" : "Retrieve IDoc types"}</button>}{type === "snowflake" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchSnowflakeEntities} disabled={snowflakeLoading}><Download/> {snowflakeLoading ? "Retrieving…" : "Retrieve entities"}</button>}<button aria-label="Close" onClick={onClose}>×</button></span></header>
     <main>
       <label>Name<input value={draft.name} aria-invalid={!!nameError} onChange={(event) => setDraft({ ...draft, name: event.target.value })}/>{nameError && <small className="endpoint-setup-error" role="alert">{nameError}</small>}</label>
       {target && <section className="connection-property-picker">
@@ -8717,6 +8824,7 @@ function SharedConnectionDialog({ type, initial, initialRole, requireInitialRole
         const required = fieldIsRequired(field, resolvedConfig), binding = propertyBindingKey(draft.config[field.key]), value = displayedValue(draft.config[field.key]);
         const title = <span className="connection-field-label"><span>{field.label}{required && <i>*</i>}</span><small>{required ? "Required" : "Optional"}</small></span>;
         const mapped = binding && <small className="resolved-property-value">Value resolved from <code>{binding}</code></small>;
+        const help = typeof field.help === "function" ? field.help(resolvedConfig) : field.help;
         const textValue = typeof value === "string" ? value : JSON.stringify(value, null, 2);
         const propertyPicker = <button type="button" title={`Browse properties for ${field.label}`} aria-label={`Browse properties for ${field.label}`} onClick={() => { setTarget(field.key); setPropertySearch(""); }}><PropertiesIcon aria-hidden="true"/></button>;
         const options: string[] | undefined = field.options?.filter((option: string) => type !== "http" || field.key !== "authentication" || resolvedConfig.connectorMode === "both" || (resolvedConfig.connectorMode === "server" ? ["None","Basic","Bearer","OAuth2","JWT","HMAC","LDAP","Certificate"] : ["None","Basic","Digest","NTLM","Bearer","OAuth2","JWT","HMAC","Certificate"]).includes(option));
@@ -8728,7 +8836,7 @@ function SharedConnectionDialog({ type, initial, initialRole, requireInitialRole
               {options.map(option => <option key={option} value={option}>{option}</option>)}
             </select> : field.multiline ? <textarea required={required} rows={9} spellCheck={false} placeholder={field.placeholder || "Paste the complete service-account JSON object"} value={textValue} onChange={(event) => setConnectionField(field.key, event.target.value)}/> : <input required={required} placeholder={field.placeholder || (required ? "Required value" : "Optional")} type={field.password ? "password" : "text"} value={textValue} onChange={(event) => setConnectionField(field.key, event.target.value)}/>}
             {propertyPicker}
-            {field.jsonFile && <input className="service-account-file" aria-label="Upload service account JSON" type="file" accept="application/json,.json" onChange={async (event) => { const file = event.target.files?.[0]; if (!file) return; const content = await file.text(); setDraft((current: any) => { const config = { ...current.config, [field.key]: content }; try { const parsed = JSON.parse(content); if (parsed.project_id) config.projectId = parsed.project_id; } catch {} return { ...current, config }; }); event.currentTarget.value = ""; }}/>} {mapped}
+            {field.jsonFile && <input className="service-account-file" aria-label="Upload service account JSON" type="file" accept="application/json,.json" onChange={async (event) => { const file = event.target.files?.[0]; if (!file) return; const content = await file.text(); setDraft((current: any) => { const config = { ...current.config, [field.key]: content }; try { const parsed = JSON.parse(content); if (parsed.project_id) config.projectId = parsed.project_id; } catch {} return { ...current, config }; }); event.currentTarget.value = ""; }}/>} {mapped}{help && <small className="connection-field-help">{help}</small>}
           </span>
         </label>;
       })}
@@ -8786,12 +8894,12 @@ function ConnectionConfig({ resource, update }: any) {
   );
 }
 
-function DebugRibbon({ state, act, stop, openLogs, openJobData, openTools, runToSelected, canRunTo, openTrace, inspectCurrent }: any) {
+function DebugRibbon({ state, act, stop, openLogs, openJobData, openTools, runToSelected, canRunTo, setNextToSelected, canSetNext, openTrace, inspectCurrent }: any) {
   const paused = state.status === "paused";
   const stopping = state.status === "stopping";
   const command = (label: string, Icon: any, action: () => void, disabled = false, title = label) =>
     <button type="button" disabled={disabled} onClick={action} title={title} aria-label={label}><Icon/><span>{label}</span></button>;
-  return <ResponsiveRibbon label="Debug ribbon" status={<div className="debug-ribbon-status"><Bug/><b>DEBUG</b><span role="status">{state.pauseRequested ? "Pausing…" : state.status === "listening" ? "Waiting for event" : paused && state.pausePhase === "after" ? "Paused after activity" : state.status}</span></div>} sections={[
+  return <ResponsiveRibbon label="Debug ribbon" status={<div className="debug-ribbon-status"><Bug/><b>DEBUG</b><span role="status">{state.pauseRequested ? "Pausing…" : state.status === "listening" ? "Waiting for event" : paused && state.pausePhase === "after" ? "Paused after activity" : state.status}</span>{state.debugMocks && <small title={`${state.debugMocks.activities} mocked activities${state.debugMocks.mockOnly ? "; unmocked connector activities are blocked" : ""}`}>Mocks · {state.debugMocks.label}</small>}</div>} sections={[
     {label:"Execution", icon:CirclePlay, commands:<>
       {command("Continue", CirclePlay, () => act("continue"), !paused, "Continue (F8)")}
       {command("Ignore Breakpoints", SkipForward, () => act("continue_without_breakpoints"), !paused, "Continue without breakpoints for this command")}
@@ -8804,6 +8912,10 @@ function DebugRibbon({ state, act, stop, openLogs, openJobData, openTools, runTo
       {command("Step Over", SkipForward, () => act("step_over"), !paused, "Step Over (Shift+F8)")}
       {command("Step Out", ArrowUp, () => act("step_out"), !paused || (state.callStack?.length || 0) < 2, "Step Out (Shift+F7)")}
       {command("Run to Selected", CirclePlay, runToSelected, !paused || !canRunTo)}
+      {command("Skip Activity", SkipForward, () => act("skip_activity"), !paused || state.pausePhase === "after",
+        "Do not execute the paused activity; pass the current payload to its success transition")}
+      {command("Set Next Activity", ArrowDown, setNextToSelected, !paused || !canSetNext,
+        "Move the execution point to the selected activity in the paused task without running the activities in between")}
       {command("Go to Current Activity", Workflow, inspectCurrent, !state.currentActivityId || stopping)}
     </>},
     {label:"Inspect", caption:"Inspect & Configure", icon:Search, commands:<>
@@ -8852,6 +8964,7 @@ function StudioWorkspace() {
   const [, refreshStatus] = useState(0);
   const [dialog, setDialog] = useState<"saved" | "deployments" | null>(null);
   const [pending, setPending] = useState<{ ids: string[]; total: number; exit: boolean } | null>(null);
+  const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [closeAction, setCloseAction] = useState<"save" | "discard" | "exit" | null>(null);
   const closing = useRef(false);
   const [error, setError] = useState("");
@@ -8926,6 +9039,10 @@ function StudioWorkspace() {
     close(id) {
       const index = entriesRef.current.findIndex(entry => entry.project.id === id);
       if (index < 0) return;
+      // Let other users open this shared project again.
+      releaseProjectLocation(entriesRef.current[index].location);
+      const remembered = rememberedProjectLocation(id);
+      if (remembered?.destination !== entriesRef.current[index].location?.destination) releaseProjectLocation(remembered);
       entriesRef.current = entriesRef.current.filter(entry => entry.project.id !== id);
       statuses.current.delete(id);
       setEntries(entriesRef.current);
@@ -8938,6 +9055,15 @@ function StudioWorkspace() {
       if (status?.isDirty() ?? !entriesRef.current.find(entry => entry.project.id === id)?.saved) {
         setPending(current => current ?? { ids: [id], total: 1, exit: false });
       } else workspace.close(id);
+    },
+    requestCloseMany(ids) {
+      // Saved projects close at once; unsaved ones go through the same Save / Don't save prompt
+      // one by one. A project whose execution is still running stays open.
+      if (closing.current || allowExit.current) return;
+      const closable = ids.filter(id => entriesRef.current.some(entry => entry.project.id === id) && !statuses.current.get(id)?.active);
+      const dirty = closable.filter(id => statuses.current.get(id)?.isDirty() ?? !entriesRef.current.find(entry => entry.project.id === id)?.saved);
+      closable.filter(id => !dirty.includes(id)).forEach(id => workspace.close(id));
+      if (dirty.length) setPending(current => current ?? { ids: dirty, total: dirty.length, exit: false });
     },
     home: () => setActiveId(null),
     savedProjects: () => setDialog("saved"),
@@ -9009,12 +9135,14 @@ function StudioWorkspace() {
   };
   return <div className={`studio-workspace${entries.length ? " has-workspace-tabs" : ""}`}>
     <ThemeBackdrop theme={theme} enabled={themeMotion}/>
-    {entries.length > 0 && <nav className="workspace-tabs" aria-label="Open projects">
+    {entries.length > 0 && <header className="workspace-brandbar"><IntegrationBrandArtwork className="workspace-brand-art"/>
+    <nav className="workspace-tabs" aria-label="Open projects">
       <button type="button" className="workspace-tab-home" aria-pressed={!activeId} onClick={workspace.home}>Home</button>
       <div className="workspace-project-tabs" ref={tabStrip}>{entries.map(({project, saved}) => {
         const status = statuses.current.get(project.id);
         const label = status?.name || project.name;
         return <div className="workspace-tab" key={project.id} data-active={project.id === activeId}
+          onContextMenu={event => { event.preventDefault(); event.stopPropagation(); setTabMenu({ id: project.id, x: event.clientX, y: event.clientY }); }}
           ref={project.id === activeId ? activeTab : undefined}>
           <button type="button" aria-pressed={project.id === activeId} onClick={() => setActiveId(project.id)} title={label}>
             <IntegrationApplicationIcon/><span>{label}</span>{(status?.dirty ?? !saved) && <span className="workspace-dirty" title="Unsaved changes">●</span>}
@@ -9025,7 +9153,19 @@ function StudioWorkspace() {
         </div>;
       })}</div>
       <button type="button" className="workspace-open-saved" onClick={workspace.savedProjects}><FolderOpen/> Saved projects</button>
-    </nav>}
+    </nav></header>}
+    {tabMenu && (() => {
+      const ids = entries.map(entry => entry.project.id), index = ids.indexOf(tabMenu.id);
+      const run = (mode: TabCloseMode) => { setTabMenu(null); workspace.requestCloseMany(projectTabCloseTargets(ids, tabMenu.id, mode)); };
+      return index < 0 ? null : <ViewportMenu className="task-tab-context workspace-tab-context" aria-label="Project tab commands" role="group"
+        x={tabMenu.x} y={tabMenu.y} close={() => setTabMenu(null)}>
+        <button onClick={() => run("one")}>Close Tab</button>
+        <button disabled={ids.length < 2} onClick={() => run("others")}>Close Other Tabs</button>
+        <button onClick={() => run("all")}>Close All Tabs</button>
+        <button disabled={index === 0} onClick={() => run("left")}>Close Tabs to the Left</button>
+        <button disabled={index === ids.length - 1} onClick={() => run("right")}>Close Tabs to the Right</button>
+      </ViewportMenu>;
+    })()}
     <React.Activity mode={activeId ? "hidden" : "visible"}><ProjectEditor workspace={workspace} appearance={appearance}/></React.Activity>
     {entries.map(entry => <React.Activity key={entry.project.id} mode={activeId === entry.project.id ? "visible" : "hidden"}>
       <ProjectEditor workspace={workspace} entry={entry} appearance={appearance}/>
@@ -9085,8 +9225,12 @@ function SavedProjects({ open, focusOpen, onClose }: {
       if (!response.ok) throw new Error("Could not open the saved project.");
       const project = normalizeProject(await response.json());
       rememberProjectRevision(project.id, response);
-      open({ project, saved: true, location: rememberedProjectLocation(project.id) ?? undefined });
-    } catch (failure) { if (!requests.signal.aborted) setError(String(failure)); }
+      const location = rememberedProjectLocation(project.id) ?? undefined;
+      // Refuse to open a shared project another user has open.
+      await lockProjectLocation(location);
+      if (requests.signal.aborted) { releaseProjectLocation(location); return; }
+      open({ project, saved: true, location });
+    } catch (failure) { if (!requests.signal.aborted) setError(desktopErrorMessage(failure, "Could not open the saved project.")); }
     finally { if (!requests.signal.aborted) setBusy(false); }
   };
   const filtered = projects?.filter(item => item.name.toLowerCase().includes(filter.trim().toLowerCase()));

@@ -3,7 +3,9 @@
 Sources are the logs the Control Plane already holds:
 
 * ``localhost`` workers: the tail (``MAX_TAIL_BYTES``) of each instance log
-  file below ``LOGS_DIR``;
+  file below ``LOGS_DIR``, continued into its rotated files (``<log>.1`` ...)
+  when the active file is shorter, and the console capture (``<instance>.stdout``)
+  of workers whose engine writes the log file itself;
 * remote Data Planes: the log tails agents send with each deployment report
   (``remote-logs/<deployment>.json``, up to 200 lines per instance).
 
@@ -22,7 +24,6 @@ from __future__ import annotations
 import hashlib
 import heapq
 import json
-import os
 import re
 import threading
 from collections import OrderedDict
@@ -30,6 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import log_files
 from . import prod_common as pc
 
 MAX_TAIL_BYTES = 2 * 1024 * 1024
@@ -174,30 +176,26 @@ def clear_cache() -> None:
 
 
 def _read_tail(path: Path) -> list[str]:
-    with path.open("rb") as stream:
-        stream.seek(0, os.SEEK_END)
-        offset = max(0, stream.tell() - MAX_TAIL_BYTES)
-        stream.seek(offset)
-        tail = stream.read(MAX_TAIL_BYTES).decode("utf-8", errors="replace")
-    if offset:
-        tail = tail.partition("\n")[2]
-    # Split on "\n" only (see main.deployment_logs): U+2028 inside JSON values is not a line break.
-    return [line.removesuffix("\r") for line in tail.removesuffix("\n").split("\n")] if tail else []
+    # The newest MAX_TAIL_BYTES of the log and its rotated files (<log>.1 ...), oldest
+    # line first. Split on "\n" only (see main.deployment_logs): U+2028 inside JSON values is not a line break.
+    return log_files.tail_lines(path, MAX_TAIL_BYTES)
 
 
-def local_sources(item: dict[str, Any]) -> list[tuple[str, Path]]:
+def local_sources(item: dict[str, Any]) -> list[tuple[str, Path, str]]:
+    """(instance id, log path, kind) of localhost workers: the log and, if any, the console capture."""
     root = pc.core().LOGS_DIR
     output = []
     for instance in item.get("instances") or []:
-        path = Path(str(instance.get("log") or ""))
-        if not instance.get("log"):
-            continue
-        try:
-            if not path.is_file() or root.resolve() not in path.resolve().parents:
+        for field, kind, suffix in (("log", "worker-log", ""), ("consoleLog", "worker-console", " console")):
+            if not instance.get(field):
                 continue
-        except OSError:
-            continue
-        output.append((str(instance.get("id") or "local"), path))
+            path = Path(str(instance.get(field)))
+            try:
+                if path.is_symlink() or root.resolve() not in path.resolve().parents or not log_files.family(path):
+                    continue
+            except OSError:
+                continue
+            output.append((str(instance.get("id") or "local") + suffix, path, kind))
     return output
 
 
@@ -207,13 +205,12 @@ def entries_for(item: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[s
     sources: list[dict[str, Any]] = []
     base = {"deploymentId": item["id"], "application": item.get("application"), "environment": item.get("environment"),
             "dataPlaneId": pc.plane_of(item)}
-    for instance_id, path in local_sources(item):
+    for instance_id, path, kind in local_sources(item):
         try:
-            status = path.stat()
-            parsed = _cached(("file", str(path), status.st_mtime_ns, status.st_size), lambda: parse_lines(_read_tail(path)))
+            parsed = _cached(("file", str(path), log_files.signature(path)), lambda path=path: parse_lines(_read_tail(path)))
         except OSError:
             continue  # rotated between listing and reading
-        sources.append({**base, "instanceId": instance_id, "kind": "worker-log", "lines": len(parsed)})
+        sources.append({**base, "instanceId": instance_id, "kind": kind, "lines": len(parsed)})
         entries.extend({**entry, **base, "instanceId": instance_id} for entry in parsed)
     remote = pc.core().load_remote_logs(item)
     for group in remote if isinstance(remote, list) else []:

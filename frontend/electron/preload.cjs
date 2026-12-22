@@ -30,8 +30,21 @@ if (/^https?:$/.test(location.protocol)) {
   window.addEventListener('beforeunload', save);
 }
 
+let installedPaletteGroups = null;
+let paletteGroupsUserManaged = false;
+if (/^https?:$/.test(location.protocol)) {
+  try { installedPaletteGroups = ipcRenderer.sendSync('mina:installed-groups'); } catch { installedPaletteGroups = null; }
+  try { paletteGroupsUserManaged = ipcRenderer.sendSync('mina:groups-user-managed') === true; } catch { paletteGroupsUserManaged = false; }
+}
+
 contextBridge.exposeInMainWorld('minaDesktop', {
   isDesktop: true,
+  // Activity groups chosen in setup; null when every group is installed.
+  installedPaletteGroups,
+  // macOS and Linux: true when this user chooses transports in Studio (no administrator choice).
+  paletteGroupsUserManaged,
+  // Save the transport choice (null = all); Studio reloads to apply it.
+  setInstalledPaletteGroups: (groups) => ipcRenderer.invoke('mina:set-installed-groups', groups),
   getAppInfo: () => ipcRenderer.invoke('mina:app-info'),
   getStartupStatus: () => ipcRenderer.invoke('mina:get-startup-status'),
   onStartupStatus: (listener) => {
@@ -45,6 +58,8 @@ contextBridge.exposeInMainWorld('minaDesktop', {
   openProject: (fileType) => ipcRenderer.invoke('mina:open-file', fileType),
   openProjectFolder: () => ipcRenderer.invoke('mina:open-project-folder'),
   openProjectSource: () => ipcRenderer.invoke('mina:open-project-source'),
+  lockProjectLocation: (options) => ipcRenderer.invoke('mina:lock-project-location', options),
+  releaseProjectLocation: (target) => ipcRenderer.invoke('mina:release-project-location', target),
   selectCodeArtifact: (kind) => ipcRenderer.invoke('mina:select-code-artifact', kind),
   openUtilityFile: (options) => ipcRenderer.invoke('mina:open-utility-file', options),
   readUtilityFileChunk: (options) => ipcRenderer.invoke('mina:read-utility-file-chunk', options),

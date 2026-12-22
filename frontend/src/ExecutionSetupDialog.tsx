@@ -5,7 +5,7 @@ import ModalLayer from "./ModalLayer";
 import { PropertiesIcon } from "./VariableIcons";
 import SubtaskInputEditor from "./SubtaskInputEditor";
 import { decodeSubtaskXmlFile, guidedInputFields, newSubtaskInputDraft, readSubtaskInput, selectedSubtaskFile, subtaskInputFormat, type FileInputMethod, type SubtaskInputDraft } from "./subtaskInput";
-import { executionReadiness, launchEntry, launchTaskChoices, maxLaunchTasks, parseLaunchInput, selectedLaunchMode, type LaunchProject, type LaunchTask, type SetupMode, type SubtaskInputFormat, type SubtaskInputReport, type TaskLaunch } from "./executionSetup";
+import { executionReadiness, launchEntry, launchTaskChoices, maxLaunchTasks, mockSuiteChoices, parseLaunchInput, selectedLaunchMode, type LaunchProject, type LaunchTask, type SetupMode, type SubtaskInputFormat, type SubtaskInputReport, type TaskLaunch } from "./executionSetup";
 import type { ValidationIssue } from "./ValidationReview";
 import "./execution-setup.css";
 
@@ -34,6 +34,11 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
   const [inputs, setInputs] = useState<Record<string, TaskInput>>({});
   const [capture, setCapture] = useState(true);
   const [retainHistoryInput, setRetainHistoryInput] = useState(false);
+  const mockSuites = useMemo(() => mockSuiteChoices(project.test_suites), [project.test_suites]);
+  const [mockSuite, setMockSuite] = useState("");
+  const [mockCase, setMockCase] = useState("");
+  const [mockOnly, setMockOnly] = useState(false);
+  const chosenSuite = mockSuites.find(item => item.name === mockSuite);
   const [error, setError] = useState("");
   const [inputCheck, setInputCheck] = useState<string[]>();
   const [checking, setChecking] = useState(false);
@@ -155,7 +160,8 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
         }
         launches.push({mode:candidateMode, taskId:candidate.id, options:{input, environment:profile, capture,
           testSubtask:candidateMode === "subtask", inputFormat, retainHistoryInput:supplied && retainHistoryInput,
-          ...(candidateMode === "debug" ? {debugTestMode:debugWithInput, pauseAtEntry:debugWithInput} : {}),
+          ...(candidateMode === "debug" ? {debugTestMode:debugWithInput, pauseAtEntry:debugWithInput,
+            ...(chosenSuite ? {mockSuite: chosenSuite.name, mockCase: mockCase ? Number(mockCase) : undefined, mockOnly} : {})} : {}),
         }});
       } catch (problem) {
         if (controller.signal.aborted) return;
@@ -263,6 +269,23 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
             </div>
           </>}
           {mode === "debug" && <label className="execution-setup-capture"><input type="checkbox" checked={capture} onChange={event => setCapture(event.target.checked)}/> Record thread paths</label>}
+          {mode === "debug" && <fieldset className="execution-setup-mocks" disabled={checking}>
+            <legend>Debug with mocks</legend>
+            {mockSuites.length ? <>
+              <div className="execution-setup-actions">
+                <label>MYPYUnit suite<select value={mockSuite} onChange={event => { setMockSuite(event.target.value); setMockCase(""); }}>
+                  <option value="">Off · call activities normally</option>
+                  {mockSuites.map(item => <option key={item.name} value={item.name}>{item.name} · {item.mocks} mock{item.mocks === 1 ? "" : "s"}</option>)}
+                </select></label>
+                {chosenSuite && <label>Case<select value={mockCase} onChange={event => setMockCase(event.target.value)}>
+                  <option value="">All cases (first mock per activity)</option>
+                  {chosenSuite.cases.filter(item => item.mocks).map(item => <option key={item.number} value={item.number}>{item.number}. {item.name}</option>)}
+                </select></label>}
+              </div>
+              {chosenSuite && <label><input type="checkbox" checked={mockOnly} onChange={event => setMockOnly(event.target.checked)}/> Block unmocked connector activities (fail instead of calling live systems)</label>}
+              <small>Mocked activities return the suite's output or fault instead of executing. Other activities run normally unless blocked.</small>
+            </> : <small>Add mocks to a MYPYUnit suite to debug without calling live connectors.</small>}
+          </fieldset>}
           {error && <p role="alert">{error}</p>}
           {inputCheck && (inputCheck.length ? <ul role="alert">{inputCheck.map((message, index) => <li key={index}>{message}</li>)}</ul>
             : <p role="status">Input is valid.</p>)}

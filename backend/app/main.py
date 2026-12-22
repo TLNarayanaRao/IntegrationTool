@@ -53,7 +53,7 @@ from .sap import idoc_delivery_details, sap_adapter
 from .snowflake import snowflake_adapter
 from .jdbc import jdbc_adapter
 from .amqp import amqp_adapter
-from .java_bridge import JavaBridgeError, terminate_execution_processes, test_jms
+from .java_bridge import JavaBridgeError, is_jboss, jboss_config, terminate_execution_processes, test_jms
 from .google_pubsub import client_configuration as pubsub_client_configuration, create_client as create_pubsub_client, credential_summary as pubsub_credential_summary
 from .ai_build_service import build_design
 from .ai_builder import ProviderResponseError
@@ -127,9 +127,9 @@ async def _write_runtime_logs(project, environment, entries):
         await asyncio.to_thread(append_project_logs, project.id, project.name, list(entries),
                                 _project_log_directory(project, environment))
 
-async def _record_execution(operation, *args):
+async def _record_execution(operation, *args, **kwargs):
     try:
-        await asyncio.to_thread(operation, *args)
+        await asyncio.to_thread(operation, *args, **kwargs)
         return True
     except (OSError, sqlite3.Error, ValueError, TypeError):
         logging.getLogger(__name__).exception('Unable to update Studio execution history')
@@ -1678,10 +1678,57 @@ def update_project(project_id: str, item: dict, request: Request, response: Resp
         with STORE_LOCK:
             saved = save_project(libraries.studio_project_input(item), enforce_names=True, expected_revision=expected)
             _set_project_revision(response, project_revision(project_id))
-        return _plain_json_response(libraries.studio_project(saved), response)
+        document = libraries.studio_project(saved)
+        _record_project_version(project_id, document)
+        return _plain_json_response(document, response)
     except ProjectRevisionConflict:
         raise
     except ValueError as error: raise HTTPException(400, str(error)) from error
+
+
+def _record_project_version(project_id: str, document: dict, **options):
+    """Version history is best effort: it never fails or delays a save with an error."""
+    from . import project_versions
+    try:
+        return project_versions.record(project_id, document, **options)
+    except (OSError, sqlite3.Error, ValueError, TypeError) as error:
+        if options.get('checkpoint') and isinstance(error, ValueError):
+            raise
+        logging.getLogger(__name__).exception('Unable to record project version')
+        return None
+
+
+class ProjectCheckpointRequest(BaseModel):
+    label: str = Field(min_length=1, max_length=120)
+
+
+@app.get('/api/projects/{project_id}/versions')
+def project_version_list(project_id: str):
+    from . import project_versions
+    if not get_project(project_id, reveal_passwords=False): raise HTTPException(404, 'Project not found')
+    return JSONResponse({'versions': project_versions.list_versions(project_id),
+                         'limit': project_versions.version_limit()}, headers={'Cache-Control': 'no-store'})
+
+
+@app.get('/api/projects/{project_id}/versions/{version_id}')
+def project_version_detail(project_id: str, version_id: str):
+    from . import project_versions
+    if not get_project(project_id, reveal_passwords=False): raise HTTPException(404, 'Project not found')
+    version = project_versions.get_version(project_id, version_id)
+    if not version: raise HTTPException(404, 'This version is no longer in the project history')
+    return JSONResponse(version, headers={'Cache-Control': 'no-store'})
+
+
+@app.post('/api/projects/{project_id}/versions')
+def project_version_checkpoint(project_id: str, request: ProjectCheckpointRequest):
+    """Name the saved project as a checkpoint that autosave never replaces."""
+    saved = get_project(project_id, reveal_passwords=False)
+    if not saved: raise HTTPException(404, 'Project not found')
+    try:
+        version = _record_project_version(project_id, libraries.studio_project(saved), label=request.label, checkpoint=True)
+    except ValueError as error: raise HTTPException(400, str(error)) from error
+    if version is None: raise HTTPException(500, 'The checkpoint could not be recorded.')
+    return version
 
 @app.delete('/api/projects/{project_id}')
 async def remove_project(project_id: str):
@@ -1703,6 +1750,8 @@ async def remove_project(project_id: str):
     await asyncio.to_thread(close_project_log_handlers, project_id)
     _discard_batch(project_id)
     await _record_execution(execution_history.delete_project_history, project_id)
+    from . import project_versions
+    await _record_execution(project_versions.delete_project_versions, project_id)
     return {'deleted': True, 'projectId': project_id}
 
 @app.get('/api/projects/{project_id}/json')
@@ -1899,7 +1948,8 @@ async def _run_loaded(item: Project, http_request: Request, request: SubtaskRunR
         now = log_timestamp()
         logs = list(runtime_states.get(key, {}).get('logs', [])) + [{'time': now, 'level': 'INFO', 'kind': 'lifecycle', 'message': f'Application {item.name} stopped by user', 'endedAt': now}]
         state = _publish_runtime_state(project_id, status='stopped', logs=logs[-500:], endpoints=[])
-        await _record_execution(execution_history.save_stopped_run, item, task, request.environment, execution_capture, replay)
+        await _record_execution(execution_history.save_stopped_run, item, task, request.environment, execution_capture, replay,
+                                retain_outputs=request.retain_history_input)
         return {'status': 'stopped', 'output': {}, 'logs': state['logs'], 'activity_outputs': state['activityOutputs'], 'task_outputs': state['taskOutputs'], 'endpoints': []}
     finally:
         if active_runs.get(key) is current_run: active_runs.pop(key, None)
@@ -1910,7 +1960,8 @@ async def _run_loaded(item: Project, http_request: Request, request: SubtaskRunR
     # take ownership of this key while the previous log write is pending.
     _publish_runtime_state(project_id, status=result.status, logs=payload['logs'], endpoints=[], result=result, environment=request.environment)
     await _write_runtime_logs(item, request.environment, payload['logs'])
-    await _record_execution(execution_history.save_run, item, task, request.environment, result, replay)
+    await _record_execution(execution_history.save_run, item, task, request.environment, result, replay,
+                            retain_outputs=request.retain_history_input)
     return payload
 
 @app.post('/api/projects/{project_id}/stop')
@@ -3398,15 +3449,24 @@ async def test_connection(resource: SharedResource):
         try:
             required = {'JMS connection URL':cfg.get('serverUrl'), 'Username':cfg.get('username'), 'Password':cfg.get('password')}
             is_jndi = str(cfg.get('connectionFactoryType', 'Direct')).lower() == 'jndi'
-            if is_jndi:
+            if resource.type == 'jms' and is_jboss(cfg):
+                # JBoss connects through its naming service only; credentials are the JBoss application user's.
+                cfg = jboss_config(cfg)
+                required = {'JNDI provider URL':cfg.get('jndiProviderUrl'), 'JNDI connection factory':cfg.get('connectionFactory')}
+            elif is_jndi:
                 required.update({'JNDI context factory':cfg.get('jndiContextFactory'), 'JNDI provider URL':cfg.get('jndiProviderUrl'), 'JNDI username':cfg.get('jndiUsername'), 'JNDI password':cfg.get('jndiPassword'), 'JNDI connection factory':cfg.get('connectionFactory')})
             missing = [name for name, value in required.items() if not str(value or '').strip()]
             if missing: return {'ok':False,'message':f"Required connection values are missing: {', '.join(missing)}"}
             output = await asyncio.to_thread(test_jms, cfg)
-            output['message'] = f'{resource.type.upper()} native JMS connection succeeded'
+            output['message'] = (f'JBoss MQ connection succeeded ({cfg.get("provider")})' if resource.type == 'jms' and is_jboss(cfg)
+                                 else f'{resource.type.upper()} native JMS connection succeeded')
             return output
-        except JavaBridgeError as exc: return {'ok':False,'message':f'{resource.type.upper()} connection failed: {exc}'}
-        except Exception as exc: return {'ok':False,'message':f'{resource.type.upper()} connection failed: {exc}'}
+        except Exception as exc:
+            if resource.type == 'jms' and is_jboss(cfg):
+                jar = 'client/jbossall-client.jar' if str(cfg.get('provider')).startswith('JBoss AS') else 'bin/client/jboss-client.jar'
+                hint = f' Copy {jar} from the JBoss server into the JMS provider JAR directory.' if 'No vendor JARs' in str(exc) else ''
+                return {'ok':False,'message':f'JBoss MQ connection failed: {exc}.{hint}'}
+            return {'ok':False,'message':f'{resource.type.upper()} connection failed: {exc}'}
     if resource.type == 'kafka':
         try:
             from confluent_kafka.admin import AdminClient
@@ -3823,8 +3883,14 @@ async def _debug_loaded(item: Project, http_request: Request, request: DebugRequ
     task_id = request.task_id or item.active_task_id
     properties = {prop.key: prop.value for prop in item.properties.get(request.environment, [])}
     try:
+        mocks = None
+        if request.mock_suite:
+            from .mypyunit import debug_mock_table
+            mocks = debug_mock_table(item, request.mock_suite, request.mock_case)
+        mock_label = (f'{request.mock_suite} case {request.mock_case}' if request.mock_case else request.mock_suite) if mocks else ''
         view = debugger.start(item, task_id, request.input, {resource.id:resource for resource in item.resources}, properties, request.breakpoints, request.environment, request.breakpoint_conditions, request.watches, request.pause_on_error, request.capture_trace,
-                              breakpoint_rules=[rule.model_dump() for rule in request.breakpoint_rules], test_mode=request.test_mode)
+                              breakpoint_rules=[rule.model_dump() for rule in request.breakpoint_rules], test_mode=request.test_mode,
+                              mocks=mocks, mock_only=request.mock_only, mock_label=mock_label, pause_error_types=request.pause_error_types)
         debugger.sessions[view['sessionId']].update(_executionKey=key, _retainForBatch=key != project_id,
                                                     pauseOnUnhandled=bool(request.pause_on_unhandled))
         if request.test_mode:
@@ -3842,6 +3908,7 @@ async def _debug_loaded(item: Project, http_request: Request, request: DebugRequ
         if event and _is_continuous_event(event) and not request.test_mode:
             endpoints = [_event_subscription(item, task, event, request.environment)]
         state = debugger.sessions[view['sessionId']]
+        state['historyOutputs'] = request.retain_history_input
         state['historyReplay'] = execution_history.replay_input(request.input, enabled=request.retain_history_input,
                                                                capture=request.capture_trace, debugTestMode=request.test_mode)
         state['endpoints'] = endpoints

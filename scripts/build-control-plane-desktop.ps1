@@ -15,6 +15,9 @@ Push-Location $frontend
 $previousVersion = $env:MINA_CP_VERSION
 try {
     if (!(Test-Path 'node_modules/.bin/electron-builder.cmd')) { throw 'Run npm ci in frontend first.' }
+    # No release may ship a known-vulnerable npm package, build tools included.
+    & npm.cmd run audit:deps
+    if ($LASTEXITCODE -ne 0) { throw 'npm dependency vulnerability audit failed. Fix or override the reported package; see docs/BUILDING_AND_DISTRIBUTION.md.' }
     & node --test control-plane-desktop/policy.test.cjs control-plane-desktop/lifecycle.test.cjs
     if ($LASTEXITCODE -ne 0) { throw 'Desktop client tests failed.' }
     if (!(Test-Path 'node_modules/electron/dist/electron.exe')) {

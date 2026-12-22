@@ -1,5 +1,11 @@
 # MINA Control Plane and Data Plane: one-stop guide
 
+> **One-step Control Plane:** `sudo bash mina-cp-setup.sh` (written next to the
+> bundle by `mina-setup.py bundle`) installs prerequisites, a systemd service,
+> HTTPS, generated keys, firewall rule and health check in one command. See
+> [CONTROL_PLANE_SETUP.md](CONTROL_PLANE_SETUP.md). The INI-driven steps below
+> remain available for hosts without systemd/root and for Data Planes.
+
 This is the authoritative setup and operations entry point. Use one program,
 `scripts/linux/mina-setup.py`, with separate INI files for the Control Plane and
 each Data Plane. The Windows transfer bundle can run directly with Python and
@@ -28,9 +34,11 @@ distribution/glibc.
 
 Data Planes need the Control Plane URL and owner credential for registration and
 the current remote-agent API. Use an internal HTTPS reverse proxy for remote
-access; the Control Plane listener itself is HTTP. Allow access to the configured
-Control Plane port/proxy and to the application connector endpoints. The setup
-script does not install OS packages, configure firewalls or create a TLS proxy.
+access with this INI path; the one-step setup (`mina-cp-setup.sh`) serves HTTPS
+itself, installs OS packages and opens the firewall port. Allow access to the
+configured Control Plane port/proxy and to the application connector endpoints.
+The INI-driven `control-plane` role does not install OS packages, configure
+firewalls or create a TLS proxy.
 
 For Java/JDBC/SAP/JMS connectors, provide JDK 17+ and licensed vendor JARs plus
 Linux native libraries where required. Windows `.dll` files and Windows virtual
@@ -393,6 +401,11 @@ Delivery keys are restricted to the assigned team's assets and deployment target
 Technology Team retains access to all teams. Host-based runtimes share the OS
 account used by their data-plane service. Run mutually untrusted teams on separate
 hosts or in appropriately isolated workloads.
+
+People can also sign in with their **LDAP / Active Directory** accounts instead of
+shared keys: add a directory realm, import each team's directory groups and map
+them to the delivery team and roles. Members then see only their teams'
+applications. See [CONTROL_PLANE_ACCESS.md](CONTROL_PLANE_ACCESS.md).
 
 For production, configure corporate identity-provider groups at the reverse proxy or identity gateway and exchange their authenticated team identity for scoped Control Plane credentials. Never expose the Technology Team key to delivery pipelines.
 

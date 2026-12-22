@@ -61,6 +61,14 @@ Neither file contains property or secret values.
 | `MINA_LOG_FORMAT` | `text` | `json` writes one JSON object per line. |
 | `MINA_LOG_FILE` | unset | Also write the log to this file, rotated by size. |
 | `MINA_LOG_MAX_BYTES`, `MINA_LOG_BACKUP_COUNT` | `10485760`, `5` | Rotation size and number of rotated files kept for `MINA_LOG_FILE`. |
+| `MINA_LOG_MAX_FILES` | unset | Number of `MINA_LOG_FILE` files kept in all, the active file included (1–100). It overrides `MINA_LOG_BACKUP_COUNT`. `1` restarts the single file when it is full. If another program holds the file open, rotation is delayed. Records are still written. |
+| `MINA_LOG_CONSOLE` | `1` | `0` writes records only to `MINA_LOG_FILE` and no longer copies them to stderr. Start-up errors, crash tracebacks and `print` output still go to the console. If `MINA_LOG_FILE` is not set or cannot be written, the console keeps the log. |
+
+Deployed applications get these variables from the Control Plane. Each
+deployment's **Log files** settings set `MINA_LOG_FILE`,
+`MINA_LOG_MAX_BYTES`, `MINA_LOG_MAX_FILES` and `MINA_LOG_CONSOLE=0`. Those
+values replace any `MINA_LOG_FILE`/`MINA_LOG_MAX_*` that the worker would
+otherwise inherit. See [Application log files](RUNTIME_LOGGING.md#application-log-files-control-plane).
 
 `python run.py --check` also names (never shows) every secret removed from the
 archive that the deployment has not supplied.
@@ -99,8 +107,8 @@ supports these Studio-only process variables:
 | `MINA_ADMIN_RUNTIME_OPS_INTERVAL_SECONDS` | `5` | Interval of the Runtime operations sweep. The sweep expires commands, runs host-worker commands, collects host failed jobs and status, and fires automatic runbooks. |
 | `MINA_ADMIN_ENDPOINT_CHECK_INTERVAL_SECONDS` | `0` (off) | Insight hub: check the external endpoints of running deployments automatically at this interval (minimum 60). The check is a TCP connection and TLS handshake from the Control Plane host. |
 | `MINA_ADMIN_ENDPOINT_CHECK_TIMEOUT_SECONDS` | `3` | Insight hub: connection timeout of one endpoint check (0.5–30). |
-| `MINA_ADMIN_WORKER_LOG_MAX_MB` | `50` | Size at which a localhost worker log (`<deployment>-<n>.log`) is rotated when the worker starts. One previous log (`.1`) is kept. |
-| `MINA_AGENT_MAX_LOG_MB` | `50` | Linux Data Plane agent: the same rotation for its worker logs (INI key `max_log_mb`). |
+| `MINA_ADMIN_WORKER_LOG_MAX_MB` | unset | Earlier Control Plane-wide worker log size. When it is set and no default is saved under **Applications → Application log files**, it is the default file size (otherwise 10 MB, 5 files). Each deployment's **Log files** settings take precedence. See [Application log files](RUNTIME_LOGGING.md#application-log-files-control-plane). |
+| `MINA_AGENT_MAX_LOG_MB` | `50` | Linux Data Plane agent (`scripts/linux/remote-data-plane-agent.py`): rotates its worker logs at start at this size and keeps one previous log (INI key `max_log_mb`). This agent does not yet apply the per-deployment **Log files** settings. The Python Data Plane agent (`administrator/agent`) also uses this size, keeping one previous log, when its Control Plane sends no settings. |
 | `MINA_ADMIN_RESIDUE_GRACE_SECONDS` | `120` | **Delivery → Runtime residue**: how long (minimum 10 s) a Data Plane must keep reporting running workers for a STOPPED or UNDEPLOYED deployment (or workers of a previous runtime generation) before it is listed and the `runtime-residue` alert metric counts it. Keeps the normal stop drain out of the list. |
 | `MINA_ADMIN_SCORECARD_HISTORY_DAYS` | `30` | **Reliability → Health scorecards**: days of daily score history (lowest and latest score per deployment) kept. Recorded at most hourly on the production runner's tick. |
 | `MINA_ADMIN_ONCALL_INTERVAL_SECONDS` | `15` | **Reliability → On-call**: how often (minimum 5 s) firing, unacknowledged alert incidents are checked against the escalation policies. Runs on the production runner's tick. |

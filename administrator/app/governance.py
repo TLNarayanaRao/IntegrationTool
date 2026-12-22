@@ -69,7 +69,7 @@ ENV_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,59}$")
 SECRET_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,200}$")
 READ_METHODS = {"GET", "HEAD", "OPTIONS"}
 OPERATE_ACTIONS = {"start", "stop", "restart", "kill", "instances", "starters"}
-MAX_BODY_INSPECT = 1024 * 1024
+MAX_BODY_INSPECT = 4 * 1024 * 1024
 ACTIVITY_PERSIST_SECONDS = 30
 MAX_ACTIVITY = 2000
 MAX_ACCOUNTS = 1000
@@ -330,7 +330,8 @@ def classify(method: str, path: str, body: dict[str, Any]) -> tuple[list[str], b
     if parts[:3] == ["delivery", "package-retention", "apply"]:
         return ["deploy"], False
     if parts[:2] == ["governance", "secrets"]:
-        return ["secrets"], True
+        # Rotating or rolling back with restart also restarts workers.
+        return (["secrets", "operate"] if body.get("restart") else ["secrets"]), True
     return ["admin"], False
 
 
@@ -426,20 +427,10 @@ def authorize(identity: dict[str, Any], method: str, path: str, body: dict[str, 
 
 
 async def json_body(request: Request) -> dict[str, Any]:
-    if request.method in READ_METHODS or "json" not in (request.headers.get("content-type") or ""):
+    """The JSON body the route will parse; raises pc.UninspectableBody when it cannot be checked."""
+    if request.method in READ_METHODS:
         return {}
-    try:
-        if int(request.headers.get("content-length") or 0) > MAX_BODY_INSPECT:
-            return {}
-    except ValueError:
-        return {}
-    raw = await request.body()  # Starlette caches it for the route
-    if not raw or len(raw) > MAX_BODY_INSPECT:
-        return {}
-    try:
-        value = json.loads(raw)
-    except ValueError:
-        return {}
+    value = await pc.read_json_body(request, MAX_BODY_INSPECT)
     return value if isinstance(value, dict) else {}
 
 
@@ -459,7 +450,11 @@ async def governance_middleware(request: Request, call_next):
         if credential.startswith(TOKEN_PREFIX) and not locked:
             identity = await asyncio.to_thread(resolve_service_account, credential)
             if identity:  # an unknown token falls through: the authentication middleware answers 401
-                body = await json_body(request)
+                try:
+                    body = await json_body(request)
+                except pc.UninspectableBody as error:
+                    # Scopes depend on the body (undeploy vs restart); never authorize what was not read.
+                    return JSONResponse(status_code=error.status, content={"detail": error.detail})
                 reason = await asyncio.to_thread(authorize, identity, request.method, path, body,
                                                  request.client.host if request.client else None)
                 if reason:

@@ -23,6 +23,7 @@ import httpx
 
 
 PROJECT = '/api/projects/shared-workflow'
+SECOND = '/api/projects/second-workflow'  # Studio keeps one Debug session per project
 HEADER = 'X-MINA-Desktop-Token'
 
 
@@ -170,6 +171,7 @@ class Profile:
             raise RuntimeError(f'Profile {self.index} readiness exceeded {self.timeout}s') from exc
         self.timings['startup'].append((time.perf_counter() - started) * 1000)
         await self.request('create', 'POST', '/api/projects', fixture(self.index))
+        await self.request('create', 'POST', '/api/projects', {**fixture(self.index), 'id': 'second-workflow'})
 
     async def drain_stdout(self):
         while chunk := await self.child.stdout.read(65536):
@@ -233,6 +235,15 @@ class Profile:
             payload = {'marker': f'profile-{self.index}/edit-{count}'}
             run = await self.request('run', 'POST', PROJECT + '/run', {'task_id': 'main', 'input': payload})
             require(run['status'] == 'completed' and run['output'] == payload, f'Profile {self.index} Run output mismatch')
+            # A second session stays paused at a breakpoint while the first one runs,
+            # so every user has two Debug sessions (two projects) open at the same time.
+            held = await self.request('debugBreakpoint', 'POST', SECOND + '/debug',
+                                      {'task_id': 'main', 'input': payload, 'breakpoints': ['log']})
+            require(held['status'] == 'paused', f'Profile {self.index} breakpoint session did not pause at entry')
+            held_endpoint = f"/api/debug/{held['sessionId']}"
+            held = await self.request('debugToBreakpoint', 'POST', held_endpoint + '/action', {'action': 'continue'})
+            require(held['status'] == 'paused' and held['currentActivityId'] == 'log',
+                    f'Profile {self.index} breakpoint session did not pause at the Log activity')
             debug = await self.request('debugStart', 'POST', PROJECT + '/debug',
                                        {'task_id': 'main', 'input': payload, 'pause_at_entry': True})
             require(debug['status'] == 'paused', f'Profile {self.index} debug did not pause')
@@ -246,6 +257,17 @@ class Profile:
             report = await self.request('debugTrace', 'GET', endpoint + '/trace?limit=20')
             require([entry['transitionId'] for entry in report['events'] if entry['kind'] == 'transition'] ==
                     ['to-log', 'to-end'], f'Profile {self.index} trace mismatch')
+            # Finish the held session: evaluate, skip the Log activity, continue.
+            value = await self.request('debugEvaluate', 'POST', held_endpoint + '/action',
+                                       {'action': 'evaluate', 'expression': '${input.marker}'})
+            seen = (value.get('lastEvaluation') or {}).get('value')
+            require(seen == payload['marker'], f'Profile {self.index} evaluate returned {seen!r}, expected {payload["marker"]!r}')
+            skipped = await self.request('debugSkip', 'POST', held_endpoint + '/action', {'action': 'skip_activity'})
+            require(skipped['status'] == 'paused' and skipped['currentActivityId'] == 'end',
+                    f'Profile {self.index} skip did not move to End: {skipped.get("status")}')
+            skipped = await self.request('debugContinue', 'POST', held_endpoint + '/action', {'action': 'continue'})
+            require(skipped['status'] == 'completed' and skipped['output'] == payload,
+                    f'Profile {self.index} held session output mismatch: {skipped.get("output")!r}')
             for mode, url in self.hosted.items():
                 started = time.perf_counter()
                 response = await self.hosted_client.get(url)

@@ -1,4 +1,5 @@
 import type { LibraryOrigin } from "./IntegrationLibraries";
+import { isJbossConnection } from "./jbossMq";
 
 export type SharedConnection = {
   id: string;
@@ -9,7 +10,8 @@ export type SharedConnection = {
   library_origin?: LibraryOrigin | null;
 };
 
-export type ConnectionKind = SharedConnection["type"] | "http_client" | "http_server";
+/** jboss: a JMS connection with a JBoss provider (JBoss MQ activities). */
+export type ConnectionKind = SharedConnection["type"] | "http_client" | "http_server" | "jboss";
 export type CreateConnection = (kind: ConnectionKind, select: (resource: SharedConnection) => void) => void;
 const createPrefix = "create-connection:";
 
@@ -24,6 +26,7 @@ type Props = {
 export function matchesConnection(resource: SharedConnection, kind: ConnectionKind) {
   if (kind === "http_server") return resource.type === "http" && resource.config?.connectorMode !== "client";
   if (kind === "http_client") return resource.type === "http" && resource.config?.connectorMode !== "server";
+  if (kind === "jboss") return resource.type === "jms" && isJbossConnection(resource.config);
   return resource.type === kind;
 }
 

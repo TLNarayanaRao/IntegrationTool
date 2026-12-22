@@ -111,7 +111,9 @@ class FreezeRuleRequest(BaseModel):
 
 
 def rules() -> list[dict[str, Any]]:
-    return pc.load(CALENDAR_FILE, [])
+    # Only well-formed rules: a damaged entry must not freeze every environment.
+    return [rule for rule in pc.load(CALENDAR_FILE, [])
+            if isinstance(rule, dict) and rule.get("id") and rule.get("kind") in ("weekly", "dates")]
 
 
 def _minutes(value: str) -> int:
@@ -240,10 +242,21 @@ def request_scopes(method: str, path: str, body: Any) -> list[dict[str, Any]] | 
     target = maintenance.freeze_target(method, path)
     if target is None:
         return None
+    body = body if isinstance(body, dict) else {}
     if target.get("deploymentId"):
         environment, plane, item = _plane_env(target["deploymentId"])
-        return [{"deploymentId": target["deploymentId"], "environment": environment, "dataPlaneId": plane}] if item else []
-    body = body if isinstance(body, dict) else {}
+        if not item:
+            return []
+        scopes = [{"deploymentId": target["deploymentId"], "environment": environment, "dataPlaneId": plane}]
+        # Moving a deployment to another environment changes that environment too.
+        moved = pc.text(body.get("environment"), 120) if isinstance(body.get("environment"), str) else ""
+        if moved and moved != environment:
+            scopes.append({"deploymentId": target["deploymentId"], "environment": moved, "dataPlaneId": plane})
+        return scopes
+    if re.fullmatch(r"/api/governance/secrets/rotate/?", path):
+        ids = [str(value) for value in (body.get("deploymentIds") or []) if isinstance(value, (str, int))][:500]
+        return [{"deploymentId": deployment_id, "environment": environment, "dataPlaneId": plane}
+                for deployment_id in ids for environment, plane, item in [_plane_env(deployment_id)] if item]
     if re.fullmatch(r"/api/deployments/?", path):
         # A new deployment is created stopped (DEPLOYED); starting it is the governed change.
         return [{"deploymentId": None, "environment": pc.text(body.get("environment"), 120) or None,
@@ -293,28 +306,48 @@ def protected_scope(scopes: list[dict[str, Any]]) -> dict[str, Any] | None:
     return None
 
 
+UninspectableBody = pc.UninspectableBody
+
+
 async def _body(request: Request) -> Any:
-    if request.method not in {"POST", "PUT"}:
-        return None
-    if "json" not in (request.headers.get("content-type") or ""):
-        return None
-    try:
-        if int(request.headers.get("content-length") or 0) > 1_000_000:
-            return None
-    except ValueError:
-        return None
-    try:
-        raw = await request.body()  # Starlette replays the cached body to the endpoint
-        return json.loads(raw or b"null")
-    except (ValueError, UnicodeDecodeError):
-        return None
+    return await pc.read_json_body(request)
+
+
+def guard_environment_change(request: Request, environment: str | None, plane_id: str | None, action: str) -> None:
+    """Apply freeze and protected-environment rules to the environment a change moves a deployment into.
+
+    The middleware decides scope from the deployment's current environment;
+    moving a deployment (configuration, revert, restore) is a change to the
+    target environment too."""
+    scopes = [{"deploymentId": None, "environment": environment, "dataPlaneId": plane_id}]
+    rule = calendar_block(scopes)
+    guard = protected_scope(scopes)
+    if rule is None and guard is None:
+        return
+    identity = pc.core().agent_identity(request) or pc.core().resolve_identity(request)
+    technology = bool(identity) and pc.is_technology(identity)
+    if rule is not None:
+        override = (request.headers.get("x-mina-freeze-override") or "").strip()
+        if not (override and technology):
+            raise HTTPException(423, f"Change freeze '{rule.get('name')}' ({describe_rule(rule)}) applies to "
+                                     f"{environment}; {action} is blocked until {rule.get('activeUntil')}.")
+        pc.audit("change-freeze.override", request.url.path, f"{rule.get('name')}: {override[:500]}", identity=identity)
+    if guard is not None:
+        override = (request.headers.get("x-mina-change-override") or "").strip()
+        if not (override and technology):
+            raise HTTPException(428, f"Environment {environment} is protected: {action} into it needs a change request "
+                                     "with the required approvals (Change control).")
+        pc.audit("change-policy.override", request.url.path, f"{environment}: {override[:500]}", identity=identity)
 
 
 async def change_middleware(request: Request, call_next):
     path = request.url.path
     if request.method not in maintenance.MUTATING or maintenance.freeze_target(request.method, path) is None:
         return await call_next(request)
-    body = await _body(request)
+    try:
+        body = await _body(request)
+    except UninspectableBody as error:
+        return JSONResponse(status_code=error.status, content={"detail": error.detail})
     scopes = await asyncio.to_thread(request_scopes, request.method, path, body)
     if not scopes:
         return await call_next(request)

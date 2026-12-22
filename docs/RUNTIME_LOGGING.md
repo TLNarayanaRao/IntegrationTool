@@ -36,3 +36,37 @@ Packaged desktop installations place the Mina data directory under the Studio us
 - `MINA_PROJECT_LOG_BACKUP_COUNT`: number of rolling archives; default `4`.
 
 Run, Debug, and Engine Python honor **Automatic payload logging**. Enable it for an activity or set the environment property `advanced.logPayload`, which activities can override. Passwords and secrets should never be deliberately mapped into log messages.
+
+## Application log files (Control Plane)
+
+Every deployed application has two log limits:
+
+- **Log file size (MB)**: a log file is rotated when it reaches this size. Any value from 0.1 to 1024 MB is allowed, with up to two decimal places (for example `5`, `10`, `2.5`).
+- **Log files kept**: the number of files per worker instance, counting the active file. Any whole number from 1 to 100 is allowed. A worker keeps at most about *size × files* of log, for example 10 MB × 5 files = 50 MB.
+
+**Set the Control Plane default** (Technology Team): open **Applications**. In the **Application log files** panel, select **Edit default**. Deployments without their own limits use this default. The default is 10 MB × 5 files. If `MINA_ADMIN_WORKER_LOG_MAX_MB` is set, it supplies the default size until you save a default here.
+
+**Set a deployment's own limits**: open the deployment's details. In the **Log files** section, select **Edit log limits**. Clear **Use the Control Plane default** and enter the size and number of files. To return to the default, select **Use the Control Plane default** again.
+
+Who can change them follows the deployment's access rules. You need the Technology Team or an Application Manager key of the deployment's own team. Application Viewers and other teams cannot change them. Only the Technology Team can change the default. Each change is written to the audit trail (`deployment.logging`, `app-logging.defaults`) and to the deployment's revision history. The same settings are available through the API:
+
+```
+GET/PUT /api/deployments/{id}/logging      {"maxFileSizeMb": 25, "maxFiles": 10}  or  {"useDefault": true}
+GET/PUT /api/app-logging/defaults          {"maxFileSizeMb": 10, "maxFiles": 5}
+```
+
+**When changes apply**: the limits are read when a worker instance starts. This happens on start, restart, redeploy, an automatic restart after a failure, or a data-plane agent replacing workers. Saving does not restart running workers. They keep their current limits until their next start.
+
+How each worker obeys the limits:
+
+| Where the application runs | Behaviour |
+|---|---|
+| Control Plane host (`localhost`), application exported with this release or later | The engine writes `<data>/logs/<instance>.log` itself and rotates it while it runs (`MINA_LOG_FILE`, `MINA_LOG_MAX_BYTES`, `MINA_LOG_MAX_FILES`). The newest rotated file is `<instance>.log.1`. Records are no longer copied to stdout (`MINA_LOG_CONSOLE=0`). Output that does not go through logging goes to `<instance>.stdout`: start-up errors, crash tracebacks and `print`. That file is rotated at start, keeping one previous copy. |
+| Control Plane host, older archive or custom `MINA_ADMIN_RUNTIME_COMMAND` | stdout/stderr is the log, `<instance>.log`. It is rotated, and extra rotated files are removed, only when a worker starts. Between restarts it can grow past the size. Re-export the application to enforce the limit while it runs. The deployment's **Log files** section shows which case applies. |
+| Python Data Plane agent (`administrator/agent`, local mode) | The agent receives the limits with the deployment (`runtimeLogging`) and applies them the same way to `instance-<n>.log` in its state directory. Older agents ignore them and keep one previous log at `MINA_AGENT_MAX_LOG_MB`. |
+| Linux Data Plane agent (`scripts/linux/remote-data-plane-agent.py`) and standalone Linux installs (`mina-app-install.sh`, systemd/journald) | Not applied yet. These keep their own rotation (`MINA_AGENT_MAX_LOG_MB` / `max_log_mb`, journald limits). |
+| Kubernetes data planes | Not applied. Workers log to the container output, which the cluster rotates (kubelet `containerLogMaxSize` / `containerLogMaxFiles`). |
+
+On Windows, a file cannot be renamed while another program holds it open. The Control Plane opens worker logs so that the engine can still rotate them. If another program, such as an editor, tail tool or virus scanner, holds the active file, the engine retries briefly. It then keeps writing to the active file and tries again one second later. No records are lost. The file can grow a little past the size until rotation succeeds.
+
+The console's runtime log views, **Insight hub → Log search**, live tail and log downloads read the active file and continue into the rotated files (`.1`, `.2`, ...), oldest line first, up to the usual 2 MB per worker. Console output (`<instance>.stdout`) is shown as a separate `<instance> console` entry. Deleting a deployment removes its worker logs, including rotated files, console captures and heartbeat files.

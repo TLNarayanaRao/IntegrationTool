@@ -433,7 +433,8 @@ def _java_environment(config: dict[str, Any], family: str) -> dict[str, str]:
         directories = [str(path) for path in driver_directories_checked(config, family) if path.is_dir()]
         # java.library.path locates JCo itself. The native linker must also
         # be able to find companion libraries, including SNC libraries.
-        variable = 'PATH' if os.name == 'nt' else 'LD_LIBRARY_PATH'
+        # macOS uses DYLD_LIBRARY_PATH (the bundled, unprotected JVM keeps it).
+        variable = 'PATH' if os.name == 'nt' else 'DYLD_LIBRARY_PATH' if sys.platform == 'darwin' else 'LD_LIBRARY_PATH'
         supplied = environment.get(variable)
         if directories:
             environment[variable] = os.pathsep.join([*directories, *([supplied] if supplied else [])])
@@ -813,7 +814,51 @@ def start_jdbc_worker(config: dict[str, Any], values: dict[str, Any], family: st
         raise
 
 
+# JBoss messaging providers of a JMS connection. A JBoss connection needs only its
+# naming URL and credentials: blank JNDI settings are filled from the provider,
+# and the connection always uses JNDI. The bridge calls JMS by reflection with
+# JMS 1.1 methods, so javax.jms (JBoss 4 to EAP 7) and jakarta.jms (EAP 8,
+# WildFly 27+) clients both work. The client JARs come from the JBoss server.
+JBOSS_PROVIDERS: dict[str, dict[str, str]] = {
+    "JBoss EAP 7/8 or WildFly (ActiveMQ Artemis)": {
+        "jndiContextFactory": "org.wildfly.naming.client.WildFlyInitialContextFactory",
+        "jndiProviderUrl": "http-remoting://localhost:8080",
+        "connectionFactory": "jms/RemoteConnectionFactory",
+    },
+    "JBoss EAP 6 (HornetQ)": {
+        "jndiContextFactory": "org.jboss.naming.remote.client.InitialContextFactory",
+        "jndiProviderUrl": "remote://localhost:4447",
+        "connectionFactory": "jms/RemoteConnectionFactory",
+    },
+    "JBoss AS 4/5 (JBoss MQ)": {
+        "jndiContextFactory": "org.jnp.interfaces.NamingContextFactory",
+        "jndiProviderUrl": "jnp://localhost:1099",
+        "connectionFactory": "ConnectionFactory",
+    },
+}
+
+
+def is_jboss(config: dict[str, Any] | None) -> bool:
+    return str((config or {}).get("provider") or "").strip() in JBOSS_PROVIDERS
+
+
+def jboss_config(config: dict[str, Any]) -> dict[str, Any]:
+    """A JMS connection config with its JBoss provider's JNDI defaults filled in."""
+    preset = JBOSS_PROVIDERS.get(str(config.get("provider") or "").strip())
+    if not preset:
+        return config
+    merged = {**config, "connectionFactoryType": "JNDI"}
+    for key, value in preset.items():
+        if not str(merged.get(key) or "").strip():
+            merged[key] = value
+    # JBoss remoting authenticates naming and messaging with the same application user.
+    if not str(merged.get("jndiUsername") or "").strip() and str(merged.get("username") or "").strip():
+        merged["jndiUsername"], merged["jndiPassword"] = merged.get("username"), merged.get("password")
+    return merged
+
+
 def jms_values(config: dict[str, Any]) -> dict[str, Any]:
+    config = jboss_config(config)
     jndi = str(config.get("connectionFactoryType") or "Direct").lower() == "jndi"
     return {
         "serverUrl": config.get("serverUrl"), "username": config.get("username"), "password": config.get("password"),
@@ -996,7 +1041,7 @@ def execute_jms(config: dict[str, Any], operation: str, destination: str, payloa
     payload = _jms_text_body(payload)
     values = {
         **jms_values(config), "destination": destination, "topic": str(flag(options.get("topic"))).lower(),
-        "jndiDestination": str(flag(options.get("jndiDestination"))).lower(), "body": payload if isinstance(payload, str) else dumps_exact(payload),
+        "jndiDestination": str(flag(options.get("jndiDestination", config.get("jndiDestination")))).lower(), "body": payload if isinstance(payload, str) else dumps_exact(payload),
         "selector": options.get("messageSelector"), "timeoutMs": options.get("receiveTimeout", 30000),
         "maxMessages": max(1, min(10000, int(options.get("maxMessages") or 1))),
         "sessionCount": options.get("maxSessions", options.get("sessionCount", 1)), "flowLimit": options.get("flowLimit", 0),
@@ -1021,7 +1066,7 @@ def start_jms_listener(config: dict[str, Any], destination: str, options: dict[s
     classpath, _ = _classpath(config, "jms")
     values = {**jms_values(config), "destination": destination,
               "topic": str(flag(options.get("topic"))).lower(),
-              "jndiDestination": str(flag(options.get("jndiDestination"))).lower(),
+              "jndiDestination": str(flag(options.get("jndiDestination", config.get("jndiDestination")))).lower(),
               "reportSettlement": str(flag(options.get("confirmOnSuccess")) or flag(options.get("reportSettlement"))).lower(),
               "maxMessages": max(1, min(10000, int(options.get("clientBatchSize") or 1))),
               "selector": options.get("messageSelector")}

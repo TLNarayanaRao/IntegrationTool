@@ -13,6 +13,7 @@ from uuid import uuid4
 from .models import CONTINUOUS_EVENT_OPERATIONS, DebugBreakpointRule, Project, find_subtask, is_event_activity
 from .mapping_literals import mapped_boundary
 from .faults import MinaFault
+from .mypyunit import Probes, mock_fault, mock_outcome
 from .retry_policy import CircuitPlan, RetryPlan, resolve_advanced_settings
 from .runtime import ParallelBranchFault, WorkflowRuntime, correlation_for
 from .runtime_lookups import snapshot as lookup_snapshot
@@ -198,7 +199,8 @@ class DebugManager:
         state['trace'].event(frame, 'redirect', activityId=frame['activityId'], targetActivityId=target, reason=reason)
         frame['activityId'] = target
 
-    def start(self, project: Project, task_id: str, initial: dict, resources: dict, properties: dict, breakpoints: list[str], environment: str = 'local', breakpoint_conditions: dict[str, str] | None = None, watches: list[str] | None = None, pause_on_error: bool = True, capture_trace: bool = True, *, breakpoint_rules=None, test_mode=False):
+    def start(self, project: Project, task_id: str, initial: dict, resources: dict, properties: dict, breakpoints: list[str], environment: str = 'local', breakpoint_conditions: dict[str, str] | None = None, watches: list[str] | None = None, pause_on_error: bool = True, capture_trace: bool = True, *, breakpoint_rules=None, test_mode=False,
+              mocks=None, mock_only=False, mock_label='', pause_error_types=None):
         task = next((item for item in project.tasks if item.id == task_id), None)
         if not task: raise ValueError('Task not found')
         if task.library_origin: raise ValueError('Debug a project task that calls this library subtask.')
@@ -236,11 +238,108 @@ class DebugManager:
             'deliveryScope': deliveries,
             'applicationVariables': context['_applicationVariables'],
             'stopRequested': False,
+            'pauseErrorTypes': self._error_types(pause_error_types),
         }
+        if mocks:
+            self.sessions[session_id].update(suiteMocks=dict(mocks), suiteMockCounts=defaultdict(int),
+                                             mockOnly=bool(mock_only), mockLabel=str(mock_label or 'MYPYUnit mocks'))
+            logs.append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'debug', 'sessionId': session_id,
+                         'message': f'Debug with mocks: {len(mocks)} mocked {"activity" if len(mocks) == 1 else "activities"} '
+                                    f'from {mock_label or "MYPYUnit"}' + ('; unmocked connector activities are blocked' if mock_only else '')})
         if continuous_listener:
             logs.append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'listener', 'message': f'{starters[0].name} is ready and waiting for events', 'activityId': starters[0].id, 'taskId': task.id, 'sessionId': session_id})
         self._configure_breakpoint_rules(self.sessions[session_id], breakpoint_rules or [])
         return self.view(self.sessions[session_id])
+
+    @staticmethod
+    def _error_types(values):
+        """Normalized fault type / code filters. Empty means every error pauses."""
+        if values is None:
+            return []
+        if not isinstance(values, (list, tuple)):
+            raise ValueError('Pause error types must be a list of fault types or codes')
+        cleaned = []
+        for value in values:
+            text = str(value or '').strip()
+            if not text:
+                continue
+            if len(text) > 200:
+                raise ValueError('A pause error type is limited to 200 characters')
+            if text.casefold() not in (item.casefold() for item in cleaned):
+                cleaned.append(text)
+        if len(cleaned) > 50:
+            raise ValueError('Choose up to 50 pause error types')
+        return cleaned
+
+    @staticmethod
+    def _error_type_selected(state, fault) -> bool:
+        """True when Pause on error applies to this fault's type or code."""
+        selected = state.get('pauseErrorTypes') or []
+        if not selected:
+            return True
+        fault = fault if isinstance(fault, dict) else {}
+        names = {str(fault.get(key) or '').casefold() for key in ('type', 'code')} - {''}
+        return any(item.casefold() in names for item in selected)
+
+    def _suite_mock(self, state, task_id, activity):
+        """The MYPYUnit mock outcome for this activity in a Debug-with-mocks session.
+
+        Returns None when the activity runs normally, otherwise a dict with
+        ``output``, ``fault`` or ``error`` (exhausted sequence / blocked live
+        call) and a ``source`` label for the log.
+        """
+        table = state.get('suiteMocks')
+        if not table:
+            return None
+        key = (task_id, activity.id)
+        row = table.get(key)
+        label = state.get('mockLabel') or 'MYPYUnit mocks'
+        if row is None:
+            if state.get('mockOnly') and not Probes.isolated_activity(activity.type, activity.config):
+                return {'error': ValueError(f'Debug with mocks blocked {activity.name}: add a mock for it to {label} '
+                                            'or turn off "Block unmocked connector activities"'), 'source': label}
+            return None
+        counts = state['suiteMockCounts']
+        counts[key] += 1
+        outcome = mock_outcome(row, counts[key])
+        if outcome is None:
+            return {'error': ValueError(f'The mock sequence for {activity.name} in {label} is exhausted'), 'source': label}
+        if 'fault' in outcome:
+            return {'fault': outcome['fault'], 'source': label}
+        return {'output': outcome['output'], 'source': f'Mock output from {label}'}
+
+    def _set_next(self, state, options):
+        """Move the paused execution point to another activity of the current task (no execution)."""
+        if state.get('status') != 'paused' or not state.get('frames'):
+            raise ValueError('Pause the debugger before choosing the next activity')
+        if state.get('pendingUnhandled') is not None:
+            raise ValueError('The job is stopping on an unhandled error; Continue or Stop instead')
+        frame = state['frames'][-1]
+        task = self._task_index(state, frame['taskId'])[0]
+        target_id = options.get('activity_id')
+        if options.get('task_id') not in (None, task.id):
+            raise ValueError('Set Next Activity can only move within the paused task')
+        target = next((item for item in task.activities if item.id == target_id), None)
+        if target is None:
+            raise ValueError('Select an activity in the paused task')
+        if frame.get('parallelStack') or frame.get('parallelQueue'):
+            raise ValueError('Set Next Activity is not available inside parallel branches')
+        plans = state['groupPlans'].get(task.id) or {}
+        def groups_of(activity_id):
+            return {group_id for group_id, plan in plans.items() if activity_id in plan['members']}
+        current_groups = {item['id'] for item in frame['context'].get('groupStack', [])}
+        if groups_of(target.id) != current_groups:
+            raise ValueError('Set Next Activity must stay in the same group (loop, transaction or scope) as the paused activity')
+        frame.pop('pendingSuccess', None)
+        frame.pop('pendingListenerEdges', None)
+        previous = frame['activityId']
+        if previous != target.id:
+            self._redirect(state, frame, target.id, 'set next activity')
+        state['pauseReason'] = f'set-next:{target.id}'
+        state['logs'].append({'time': log_timestamp(), 'level': 'WARN', 'kind': 'debug', 'sessionId': state['id'],
+                              'taskId': task.id, 'activityId': target.id,
+                              'message': f'Next activity set to {target.name}; activities in between are not executed'})
+        return self.view(state)
 
     _PATH_SEGMENT = re.compile(r'([^.\[\]]+)((?:\[-?\d+\])*)')
 
@@ -442,6 +541,8 @@ class DebugManager:
 
     def rearm_listener(self, state: dict, complete_request=True):
         state.pop('_brokerTraceCarrier', None)
+        if state.get('suiteMockCounts') is not None:
+            state['suiteMockCounts'].clear()  # each event job replays mock sequences from the first outcome
         if complete_request and state.get('httpPending') is not None:
             from .debug_http import finish_request
             finish_request(state)
@@ -596,7 +697,11 @@ class DebugManager:
         if action == 'stop':
             return await self.stop(session_id)
         options = options or {}
-        if action in ('preview_activity', 'test_activity', 'mock_step'):
+        if action == 'set_next':
+            if state.get('_testing') or state.get('_driver'):
+                raise ValueError('Wait for the current debugger command to finish')
+            return self._set_next(state, options)
+        if action in ('preview_activity', 'test_activity', 'mock_step', 'skip_activity'):
             if state['status'] != 'paused' or state.get('_testing'):
                 raise ValueError('Pause the debugger before testing or supplying an activity result')
             frame = state['frames'][-1]
@@ -607,19 +712,27 @@ class DebugManager:
             activity_id = options.get('activity_id') or frame['activityId']
             activity = next((item for item in task.activities if item.id == activity_id), None)
             if not activity: raise ValueError('Select an activity in the selected process')
-            if action == 'mock_step':
+            if action in ('mock_step', 'skip_activity'):
+                skip = action == 'skip_activity'
                 if frame.get('pendingSuccess'):
-                    raise ValueError('Mock output can only be supplied before an activity executes')
+                    raise ValueError(('Skip' if skip else 'Mock output') + ' is only available before an activity executes')
+                if state.get('pendingUnhandled') is not None:
+                    raise ValueError('The job is stopping on an unhandled error; Continue or Stop instead')
                 if task.id != frame['taskId'] or activity_id != frame['activityId']:
-                    raise ValueError('Mock output can only be supplied for the currently paused activity')
-                if 'value' not in options: raise ValueError('Supply a mock output value')
-                state['_mockOutput'] = deepcopy(options['value'])
+                    raise ValueError(('Only the currently paused activity can be skipped' if skip
+                                      else 'Mock output can only be supplied for the currently paused activity'))
+                if not skip and 'value' not in options: raise ValueError('Supply a mock output value')
+                # Skip passes the current payload through unchanged and follows the success transitions.
+                state['_mockOutput'] = deepcopy(frame['context'].get('last') if skip else options['value'])
                 state['_mockActivityId'] = activity_id
+                if skip:
+                    state['_mockSource'] = 'Activity skipped (not executed; payload passed through)'
                 try:
                     return await self.action(session_id, 'step_over')
                 finally:
                     state.pop('_mockOutput', None)
                     state.pop('_mockActivityId', None)
+                    state.pop('_mockSource', None)
             source = frame['context']
             ctx = {**source, **{key: deepcopy(source.get(key, {})) for key in
                                ('input', 'last', 'vars', 'context', 'activities', 'tasks', 'properties', '_jobVariables')},
@@ -681,11 +794,18 @@ class DebugManager:
             if options.get('watches') is not None: state['watches'] = list(dict.fromkeys(item for item in options['watches'] if str(item).strip()))
             if options.get('pause_on_error') is not None: state['pauseOnError'] = bool(options['pause_on_error'])
             if options.get('pause_on_unhandled') is not None: state['pauseOnUnhandled'] = bool(options['pause_on_unhandled'])
+            if options.get('pause_error_types') is not None: state['pauseErrorTypes'] = self._error_types(options['pause_error_types'])
             return self.view(state)
         if action == 'evaluate':
             frame = state.get('frames', [])[-1] if state.get('frames') else None
             expression = str(options.get('expression') or '')
-            try: state['lastEvaluation'] = {'expression': expression, 'value': self._evaluate(expression, frame['context']) if frame else None}
+            if not frame:
+                # The session ended (finished, stopped, or replaced by a newer Debug of
+                # the same project): say so instead of answering "None".
+                state['lastEvaluation'] = {'expression': expression,
+                                           'error': f"This debug session is {state.get('status') or 'closed'}; there are no values to evaluate. Start Debug again."}
+                return self.view(state)
+            try: state['lastEvaluation'] = {'expression': expression, 'value': self._evaluate(expression, frame['context'])}
             except Exception as exc: state['lastEvaluation'] = {'expression': expression, 'error': str(exc)}
             return self.view(state)
         if action == 'load_task_input':
@@ -1004,8 +1124,17 @@ class DebugManager:
         trace = state['trace']
         trace.event(frame, 'activity_start', activityId=activity.id, activityName=activity.name)
         activity_input = ctx['last']
-        mocked = '_mockOutput' in state
+        suite_mock = None if '_mockOutput' in state else self._suite_mock(state, frame['taskId'], activity)
+        mocked = '_mockOutput' in state or suite_mock is not None
         try:
+            if suite_mock is not None:
+                if 'error' in suite_mock:
+                    raise suite_mock['error']
+                if 'fault' in suite_mock:
+                    raise mock_fault(suite_mock['fault'], MinaFault)
+                state['_mockOutput'] = deepcopy(suite_mock['output'])
+                state['_mockActivityId'] = activity.id
+                state['_mockSource'] = suite_mock['source']
             if self.step_into_calls and activity.type == 'call_task' and not mocked:
                 ctx['context']['activityId'] = activity.id
                 config = await self.runtime.resolve_execution_config(activity, ctx)
@@ -1047,8 +1176,12 @@ class DebugManager:
             ctx['context']['activityId'] = activity.id
             if mocked:
                 ctx['last'] = state.pop('_mockOutput')
+                if suite_mock is not None:
+                    state.pop('_mockActivityId', None)
+                source = state.pop('_mockSource', None)
                 state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'debug',
-                                     'message': f'Mock output supplied: {activity.name}', **location})
+                                     'message': f'{source}: {activity.name}' if source else f'Mock output supplied: {activity.name}',
+                                     **location})
             else:
                 token = _activity_log_context.set(location)
                 try:
@@ -1143,7 +1276,8 @@ class DebugManager:
             fork_fault = None
             boundary = False
             if len(state['frames']) == 1:
-                if state.get('pauseOnError') and state.get('pauseOnUnhandled') and not state.get('_ignoreBreakpoints'):
+                if (state.get('pauseOnError') and state.get('pauseOnUnhandled') and not state.get('_ignoreBreakpoints')
+                        and self._error_type_selected(state, WorkflowRuntime.fault_payload(error, activity.id))):
                     # Like a Studio debugger's uncaught-exception stop: suspend on
                     # the failing activity so its variables can be inspected; the
                     # next Continue or Step fails the job exactly as Run would.
@@ -1232,8 +1366,9 @@ class DebugManager:
             if caught:
                 target = caught.id
                 self._redirect(state, frame, target, 'task catch')
-        if target and (state.get('pauseOnError') or not state.get('_autoContinue')):
-            state.update(status='paused', pauseReason='exception' if state.get('pauseOnError') else 'step')
+        pause_on_error = bool(state.get('pauseOnError')) and self._error_type_selected(state, fault)
+        if target and (pause_on_error or not state.get('_autoContinue')):
+            state.update(status='paused', pauseReason='exception' if pause_on_error else 'step')
         return bool(target)
 
     @staticmethod
@@ -1428,4 +1563,8 @@ class DebugManager:
                 'activeThreadId': frame.get('threadId') if frame and state['status'] in ('paused', 'running') else None,
                 'entryTaskId': state['entryTaskId'], 'listenerMode': state['listenerMode'], 'breakOnNextEvent': state.get('breakOnNextEvent', False),
                 'pauseRequested': state.get('pauseRequested', False),
+                'pauseErrorTypes': state.get('pauseErrorTypes', []),
+                **({'debugMocks': {'label': state.get('mockLabel'), 'activities': len(state['suiteMocks']),
+                                   'mockOnly': bool(state.get('mockOnly')),
+                                   'used': sum(state.get('suiteMockCounts', {}).values())}} if state.get('suiteMocks') else {}),
                 'lastActivityTest': state.get('lastActivityTest'), 'testHistory': state.get('testHistory', []), 'sessionId': state['id'], 'status': state['status'], 'pauseReason': state.get('pauseReason'), 'lastJobStatus': state.get('lastJobStatus'), 'currentActivityId': current.id if current else None, 'currentActivityIds': list(dict.fromkeys(active_ids)), 'currentTaskId': state['frames'][-1]['taskId'] if state['frames'] else None, 'currentGroupIds': [item['id'] for item in group_stack], 'groupIterations': {item['id']: item.get('iteration', 0) for item in group_stack}, 'callStack': [{'taskId': frame['taskId'], 'activityId': frame['activityId'], 'groupIds': [item['id'] for item in frame['context'].get('groupStack', [])]} for frame in state['frames']], 'logs': state['logs'], 'logEntriesDropped':state.get('logEntriesDropped',0), 'output': state.get('output', {}), 'activityOutputs': execution_state.get('activities', {}), 'taskOutputs': execution_state.get('tasks', {}), 'endpoints': state.get('endpoints', []), 'breakpoints': sorted(state.get('breakpoints', set())), 'breakpointConditions': state.get('breakpointConditions', {}), 'pauseOnError': state.get('pauseOnError', True), 'watches': state.get('watches', []), 'watchValues': watch_values, 'variables': {'input': ctx.get('input', {}), 'last': ctx.get('last', {}), 'vars': ctx.get('vars', {}), 'context': ctx.get('context', {})}, 'lastException': state.get('lastException'), 'lastEvaluation': state.get('lastEvaluation')}

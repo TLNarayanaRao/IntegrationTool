@@ -187,9 +187,12 @@ def generate(args):
         python,python_records,python_errors=python_components(output,Path(args.cache).resolve(),args.fetch_sources)
         components+=python;records+=python_records;errors+=python_errors
         # The interpreter is embedded by PyInstaller, independently of wheels.
-        license=Path(sys.base_prefix)/'LICENSE.txt'
-        if license.is_file():save(output,'licenses/python-interpreter/LICENSE.txt',license.read_bytes())
-        else:errors.append('Python interpreter LICENSE.txt not found at '+str(license))
+        # Windows keeps it beside python.exe; macOS and Linux in lib/python3.X/.
+        base=Path(sys.base_prefix);stdlib=f'python{sys.version_info[0]}.{sys.version_info[1]}'
+        candidates=[base/'LICENSE.txt',base/'lib'/stdlib/'LICENSE.txt',base/'share'/'doc'/stdlib/'LICENSE.txt']
+        license=next((path for path in candidates if path.is_file()),None)
+        if license:save(output,'licenses/python-interpreter/LICENSE.txt',license.read_bytes())
+        else:errors.append('Python interpreter LICENSE.txt not found at '+', '.join(map(str,candidates)))
     assets=bundled_assets(output)
     if args.java_home:
         try:components.append(java_components(output,args.java_home))

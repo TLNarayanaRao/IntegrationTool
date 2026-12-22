@@ -39,6 +39,73 @@ frontend\release\MINAStudio-2.4.0-Setup.exe
 
 The installer is machine-wide. An administrator installs it once, then each user opens MINA Studio from their own Windows session. Setup serializes installation across sessions and asks the administrator to close Studio before replacing the shared copy. For 50 or more concurrent users, follow [Shared Windows host rollout](STUDIO_MULTIUSER_WINDOWS.md).
 
+### macOS and Linux Studio builds
+
+Studio also packages for macOS (`.dmg`, `.zip`) and Linux (`.AppImage`, `.deb`, `.rpm`). Build each on its own system: a Mac for macOS (once per architecture, Apple silicon and Intel), Linux for Linux.
+
+```bash
+scripts/build-studio.sh mac   --version 2.4.0
+scripts/build-studio.sh linux --version 2.4.0
+```
+
+Prerequisites: Node.js 22 with npm 10+, Python 3.11, a complete OpenJDK 17+ (`MINA_JAVA_HOME`), cmake, a C compiler, OpenSSL headers and unixODBC.
+
+- Ubuntu/Debian: `sudo apt install cmake build-essential libssl-dev unixodbc-dev rpm`
+- macOS: `brew install cmake openssl@3 unixodbc`
+
+Output goes to `frontend/release/`. The `.deb` and `.rpm` packages must name a project homepage: set `MINA_HOMEPAGE` to your organization's URL, otherwise only the AppImage is built. The script runs the same npm audit, docs check, Java bridge, Python runtime, compliance and smoke-test steps as the Windows build.
+
+**macOS signing.** Set `CSC_LINK` and `CSC_KEY_PASSWORD` (Developer ID Application certificate), and for notarization `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID`. Without them, set `CSC_IDENTITY_AUTO_DISCOVERY=false` for an unsigned test build; Gatekeeper blocks unsigned apps on other Macs.
+
+**Choosing transports on macOS and Linux.** These packages can't show a setup page, so every transport is installed. Each user chooses the transports shown in the palette from **Help → Transports and Connectors**; the choice is saved in their Studio data folder. An administrator can set it for all users of a machine by writing `/etc/mina-studio/palette-groups.json`, for example `{"version":1,"installed":["SAP ECC","AMQP","Cloud and Events","Trading Partners"]}`. Studio then hides the Transports dialog. The client libraries are not removed on these systems: the macOS app is signed and the AppImage is read-only.
+
+**GitHub.** The `MINA Studio desktop build` workflow (`.github/workflows/studio-desktop-build.yml`) builds Windows, macOS (arm64 and x64) and Linux in one run. Start it by hand or push a `studio-v*` tag; add the macOS signing secrets listed in the workflow to get signed, notarized builds.
+
+**Limits.** AMQP 1.0 on macOS and Linux needs `python-qpid-proton` built from source (`backend/requirements-desktop-posix.txt`). The IBM Db2 driver's macOS arm64 support depends on the `ibm-db` release; check it on a Mac before shipping.
+
+### npm dependency audit
+
+`npm ci` must report `found 0 vulnerabilities`. The Studio and Control Plane installer builds run `npm run audit:deps` first and stop on any advisory, of any severity, including build-only tools such as electron-builder. The GitHub workflow `Frontend dependency audit` runs the same check on pull requests and pushes that change `frontend/package.json` or `package-lock.json`, and daily.
+
+When it fails:
+
+1. Run `npm audit` in `frontend` and find the package that has the advisory (`via`).
+2. Prefer upgrading the direct dependency to a release that already uses the fixed version.
+3. If none exists, pin the fixed version in the `overrides` block of `frontend/package.json`. For example, `"plist": "^5.2.2"` fixes GHSA-rwwr-mcmf-whxp in electron-builder's macOS tooling. Run `npm install`, then check that the parent package still loads and that the installer build passes.
+4. Never run `npm audit fix --force`: it can downgrade or replace build tools without warning.
+
+Commit `package.json` and `package-lock.json` together, then confirm `npm ci` reports 0 vulnerabilities.
+
+### Choosing transports during setup
+
+After the install folder, setup shows **Transports and connectors**: one checkbox per transport palette group. All are selected on a first install.
+
+| Checkbox | Palette group | Also left out when cleared |
+|---|---|---|
+| FTP, SFTP | FTP, SFTP | |
+| TIBCO EMS, JMS, JBoss MQ (WildFly, EAP), SAP (IDoc, RFC/BAPI) | EMS, JMS, JBoss MQ, SAP ECC | Java runtime, when JDBC is also cleared |
+| Kafka | Kafka | Kafka client library |
+| Google Cloud Pub/Sub | GCP Pub/Sub | |
+| JDBC databases | JDBC | Oracle and DB2 drivers; Java runtime, when EMS, JMS, JBoss MQ and SAP are also cleared |
+| Snowflake | Snowflake | Snowflake connector; AWS SDK, when AWS is also cleared |
+| AMQP (RabbitMQ, Service Bus) | AMQP | |
+| EDI and AS2 (Trading Partners) | Trading Partners | |
+| AWS (S3, SQS) and CDC | Cloud and Events | AWS SDK, when Snowflake is also cleared |
+| Email and LDAP | Email and Directory | |
+| HL7/MLLP and MQTT | Healthcare and IoT | |
+
+Flow control (Starters & Tasks, General), Data, File, HTTP & APIs, Integration Patterns, Security and Data Quality and Data Toolkit are always installed. The Java Activity needs the bundled Java runtime, so it is shown only while EMS, JMS, JBoss MQ, SAP or JDBC is selected.
+
+Cleared transports are hidden from the activity palette and the quick-add picker. A project that already uses one still opens; the Problems panel marks those activities as not installed on this computer. To add or remove transports later, run the same (or a newer) Setup.exe again: it starts with the previous choice. The choice is stored in `HKLM\SOFTWARE\MINA\Studio\PaletteGroups` and in `resources\palette-groups.json` in the install folder.
+
+For an unattended install, pass `/GROUPS=` with a comma list of ids, or `all`:
+
+```powershell
+.\MINAStudio-2.4.0-Setup.exe /S /GROUPS=sap,amqp,cloud,partners
+```
+
+Ids: `ftp`, `sftp`, `ems`, `jms`, `kafka`, `pubsub`, `sap`, `jdbc`, `snowflake`, `amqp`, `partners` (EDI/AS2), `cloud` (AWS), `email`, `healthcare`. Without `/GROUPS=`, a silent upgrade keeps the previous choice and a first install selects everything.
+
 Useful development commands:
 
 ```powershell
@@ -140,11 +207,15 @@ $env:MINA_ADMIN_DATA_DIR = "D:\MINAAdmin\data"
 & .\administrator\dist\MinaAdministrator\MinaAdministrator.exe
 ```
 
-Open `http://localhost:9080`. To listen on a different address or port, set `MINA_ADMIN_HOST` and `MINA_ADMIN_PORT`.
+Open `http://localhost:9080`. To listen on a different address or port, set `MINA_ADMIN_HOST` and `MINA_ADMIN_PORT`; for HTTPS set `MINA_ADMIN_SSL_CERTFILE` and `MINA_ADMIN_SSL_KEYFILE` (PEM).
+
+### Install Control Plane as a service on Windows (one step)
+
+From an elevated PowerShell: `.\scripts\control-plane-setup.ps1 -Archive .\administrator\release\MinaAdministrator-2.4.0-Windows-x64.zip`. It installs to Program Files, keeps data and keys under ProgramData (restricted ACL), generates the owner key, creates an HTTPS certificate, registers a start-at-boot task with restart on failure, opens the firewall port and health-checks the result. `-DryRun` runs the pre-flight checks only. See [CONTROL_PLANE_SETUP.md](CONTROL_PLANE_SETUP.md).
 
 ## Build and install Control Plane on Linux
 
-Use the [Control Plane and Data Plane one-stop guide](LINUX_SETUP.md) for transfer packaging, INI configuration, installation and lifecycle commands.
+One step: `sudo bash mina-cp-setup.sh` next to `MinaLinuxSetup.zip` (both written by `py -3 scripts/linux/mina-setup.py bundle`) installs prerequisites, builds and installs the Control Plane as a systemd service with HTTPS, generated keys and a health check; see [CONTROL_PLANE_SETUP.md](CONTROL_PLANE_SETUP.md). Use the [Control Plane and Data Plane one-stop guide](LINUX_SETUP.md) for the INI-driven setup, Data Planes and lifecycle commands.
 
 ## Run Control Plane as a container
 

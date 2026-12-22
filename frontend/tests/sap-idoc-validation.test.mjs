@@ -22,7 +22,7 @@ const declarations = ast.statements.filter(statement => ts.isVariableStatement(s
 assert.equal(declarations.length, names.size);
 const compiled = ts.transpileModule([entrySource, setupSource.replace(/^import[^\n]+\n/, ''), namingSource, sharedVariableSource, securitySource,
   ...packageHelpers.map(statement => statement.getText(packageAst)),
-  'const activityMappingIssues = () => [];', ...declarations.map(statement => statement.getText(ast))].join('\n')
+  'const activityMappingIssues = () => [];', 'const activityInstallIssue = () => null;', ...declarations.map(statement => statement.getText(ast))].join('\n')
   + '\nexport { validateTaskDefinition, validateProjectDefinition };',
   { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText;
 const { validateTaskDefinition, validateProjectDefinition } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);

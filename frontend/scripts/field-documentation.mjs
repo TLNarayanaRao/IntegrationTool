@@ -79,7 +79,15 @@ describe('messages.retain', 'True when the broker sent a stored retained message
 describe('packetId', 'MQTT packet id of a QoS 1 publish; null for QoS 0.');
 describe('parseJson', 'Parse each message as JSON when it is valid JSON; other messages stay text.');
 describe('documentCount', 'Number of YAML documents read.');
-describe('yamlSortKeys', 'Write mapping keys in alphabetical order instead of their original order.');
+describe('recordLength', 'Length of one record in bytes as the copybook defines it; with OCCURS DEPENDING ON, the longest possible record.');
+describe('recordName', 'Name of the 01-level record used from the copybook.');
+describe('fields.offset', 'Byte position of the field from the start of the record, counting from 0. REDEFINES views share the offset of the field they redefine.');
+describe('fields.length', 'Bytes one occurrence of the field takes; a table (OCCURS) takes this times its count.');
+describe('fields.picture', 'The PIC clause with repetitions expanded, for example S9999999V99 for PIC S9(7)V99.');
+describe('response', 'The response message of a unary gRPC call as an object, with fields named as the Use .proto field names setting chooses.');
+describe('responses', 'Every message a server-streaming gRPC call returned, in order, up to Maximum stream messages.');
+describe('trailers', 'Trailing metadata the gRPC server sent with the status; binary (-bin) values are base64.');
+describe('yamlSortKeys','Write mapping keys in alphabetical order instead of their original order.');
 describe('yamlExplicitStart', 'Begin the output with a --- document marker.');
 describe('signalKey', 'Correlation value that pairs a Wait for Signal with its Notify Signal, for example an order number.');
 describe('delivered', 'Number of waiting jobs this notification woke.');
@@ -326,6 +334,9 @@ describe('useRetry maxAttempts retryAttempts reconnectAttempts retryCount', 'Ret
 describe('catchAll errorType errorCode', 'Exception selection for Catch. catchAll handles any unhandled fault; otherwise select the fault type/code emitted by the relevant process activity.');
 describe('activityId code cause details error stackTrace', 'Fault/debug metadata identifying the activity, error code, underlying cause, diagnostic details or stack trace. Use it to diagnose the failing operation.');
 describe('level includePayload', 'Logging configuration. Select an appropriate level; includePayload adds mapped content to logs and should be disabled for sensitive or large documents.');
+describe('maskSensitive', 'On by default. Replaces values of password-type properties and of fields such as password, token, apiKey, authorization, cardNumber, cvv and ssn with **** in the message, payload and business fields before they are written.');
+describe('logPayloadLimit', 'Largest logged payload in characters (default 65536). Longer payloads are cut and marked with the number of characters left out; 0 logs the whole payload.');
+describe('fields', 'Optional business fields, such as orderId or customer, attached to the log entry so it can be found in log search. Sensitive field names are masked.');
 describe('duration unit sleptMilliseconds', 'Sleep duration and its selected unit, or actual reported sleep in milliseconds. Sleeping pauses this branch, not unrelated parallel branches.');
 describe('checkpointId includeProcessState artifactPath', 'Checkpoint identifier/content/output location. Process-state capture can include business payloads; protect generated artifacts and use stable checkpoint names.');
 describe('module moduleName function sourceCode', 'Python module/function or inline source to invoke. Deploy the module and its dependencies, and match the function signature to configured input arguments.');

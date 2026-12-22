@@ -1,0 +1,8 @@
+# Extra runtime packages for the macOS and Linux Studio desktop builds
+# (scripts/build-electron-sidecar.sh). Windows gets the same feature from the
+# python-qpid-proton-wheel line in requirements.txt.
+#
+# AMQP 1.0 brokers (ActiveMQ Artemis, Qpid, Solace). Builds from source: the
+# build machine needs cmake, a C compiler, Python headers and OpenSSL headers
+# (macOS: `brew install cmake openssl@3`; Ubuntu: `apt install cmake build-essential libssl-dev`).
+python-qpid-proton==0.39.0

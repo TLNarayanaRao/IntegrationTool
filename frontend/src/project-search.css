@@ -47,3 +47,13 @@
 .project-search-open small { display: block; color: var(--muted, #94adbd); }
 .project-search > footer { border-top: 1px solid var(--line); }
 .project-search > footer button { margin-left: auto; }
+.project-search .project-search-check { flex: 0 1 auto; display: flex; align-items: center; gap: 6px; }
+.project-search-replace-bulk { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.project-search-replace li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+.project-search-replace li > label { grid-column: 1; min-width: 0; overflow-wrap: anywhere; }
+.project-search-replace li > label small { display: block; color: var(--muted, #94adbd); }
+.project-search-replace li > code { grid-column: 1 / -1; display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.project-search-replace li > button { grid-column: 2; grid-row: 1; }
+.project-search-replace del { opacity: 0.75; }
+.project-search-replace ins { text-decoration: none; font-weight: 600; }
+.project-search > footer button + button { margin-left: 0; }

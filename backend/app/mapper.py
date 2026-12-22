@@ -19,6 +19,9 @@ _OMIT = object()
 _PATH_MISSING = object()
 
 
+DEFAULT_MAX_STEPS = 10_000_000
+
+
 class MappingExecutionLimit(ValueError):
     """An execution-wide guard that field recovery must not suppress."""
 
@@ -468,11 +471,19 @@ def mapping_loop_bindings(rule):
         yield name, expression
 
 
-def resolve_loop_focus(text, frames):
+@lru_cache(maxsize=4096)
+def _focus_parts(text: str):
     match = _FOCUS_PATH.fullmatch(text)
-    if not match:
+    return match.group('head', 'tail') if match else None
+
+
+def resolve_loop_focus(text, frames):
+    # Called for every source of every record: parse each focus text once.
+    parts = _focus_parts(text) if isinstance(text, str) and len(text) <= 512 else (
+        (lambda match: match.group('head', 'tail') if match else None)(_FOCUS_PATH.fullmatch(text)))
+    if not parts:
         return False, None
-    head, tail = match.group('head', 'tail')
+    head, tail = parts
     if head == 'position()':
         return True, frames[-1][3] if frames and not tail else None
     if head == 'current-grouping-key()':
@@ -2373,16 +2384,25 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             for alias in (activity_id, name): document.setdefault(alias, record['output'])
     options = options or {}
     started = clock.monotonic(); steps = 0
-    maximum_steps = int(options.get('maxIterations') or 100000)
+    # The time limit stops runaway mappings; the step limit only bounds work per
+    # call. 100,000 steps failed ordinary 10,000-record mappings.
+    maximum_steps = int(options.get('maxIterations') or DEFAULT_MAX_STEPS)
     maximum_ms = int(options.get('maxExecutionMs') or 30000)
     if maximum_steps < 1 or maximum_ms < 1: raise ValueError('Execution limits must be positive')
+    cancelled = options.get('_cancelled')
+    cancelled = cancelled if callable(cancelled) else None
     def tick():
         nonlocal steps
         steps += 1
-        cancelled = options.get('_cancelled')
-        if callable(cancelled) and cancelled(): raise MappingExecutionLimit('Transformation cancelled')
-        if steps > maximum_steps: raise MappingExecutionLimit(f'Transformation exceeds {maximum_steps} evaluation steps')
-        if (clock.monotonic() - started) * 1000 > maximum_ms: raise MappingExecutionLimit('Transformation execution deadline exceeded')
+        if steps > maximum_steps:
+            raise MappingExecutionLimit(f'Transformation exceeds {maximum_steps} evaluation steps; '
+                                        'raise "Maximum evaluation steps" (maxIterations) in the mapping settings')
+        # Reading the clock and the cancel flag on every step cost 6% of large mappings.
+        if steps & 255 == 0 or steps == 1:
+            if cancelled is not None and cancelled(): raise MappingExecutionLimit('Transformation cancelled')
+            if (clock.monotonic() - started) * 1000 > maximum_ms:
+                raise MappingExecutionLimit(f'Transformation execution deadline of {maximum_ms} ms exceeded; '
+                                            'raise "Execution limit (ms)" (maxExecutionMs) in the mapping settings')
     xml_root = None
     source_types = options.get('sourceTypeOverrides') or {}
     if isinstance(source_types, str): source_types = json.loads(source_types)

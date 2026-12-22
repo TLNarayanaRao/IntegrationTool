@@ -11,6 +11,8 @@ import {
   type RefactorLocation, type RefactorProject, type VariableTarget,
 } from "./studioRefactor";
 import RefactorRenamePanel, { type RenameRequest } from "./RefactorRenamePanel";
+import { planReplace, type ReplaceProject } from "./projectReplace";
+import { unusedItems } from "./unusedItems";
 import "./project-search.css";
 import "./studio-refactor.css";
 
@@ -31,7 +33,7 @@ function Highlight({ text, query, matchCase }: { text: string; query: string; ma
 export default function ProjectSearch({ project, initialTarget, initialMode, onOpen, onOpenTaskVariables, onRefactor, onClose }: {
   project: SearchProject & { object_packages?: PackageCatalog };
   initialTarget?: ReferenceTarget;
-  initialMode?: "names" | "content";
+  initialMode?: "names" | "content" | "replace" | "unused";
   onOpen: (location: SearchLocation) => void;
   onOpenTaskVariables?: (taskId: string) => void;
   onRefactor?: (apply: (project: any) => any, summary: string) => void;
@@ -39,12 +41,31 @@ export default function ProjectSearch({ project, initialTarget, initialMode, onO
 }) {
   const refactorProject = project as unknown as RefactorProject;
   const [target, setTarget] = useState<Target | undefined>(initialTarget);
-  const [mode, setMode] = useState<"names" | "content">(initialMode ?? "names");
+  const [mode, setMode] = useState<"names" | "content" | "replace" | "unused">(initialMode === "replace" && !onRefactor ? "content" : initialMode ?? "names");
   const [rename, setRename] = useState<RenameRequest | null>(null);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");
   const [matchCase, setMatchCase] = useState(false);
+  const [wholeWord, setWholeWord] = useState(false);
+  const [replacement, setReplacement] = useState("");
+  const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const deferredQuery = useDeferredValue(query);
+  const replacing = mode === "replace" && !target;
+  const unused = useMemo(() => mode === "unused" && !target ? unusedItems(project) : null, [mode, target, project]);
+  const unusedShown = unused ? searchProject(unused, query, "") as typeof unused : [];
+  const replacePlan = useMemo(() => replacing && deferredQuery.length >= 1
+    ? planReplace(project as unknown as ReplaceProject, deferredQuery, replacement, { matchCase, wholeWord }) : null,
+  [replacing, project, deferredQuery, replacement, matchCase, wholeWord]);
+  const chosen = replacePlan ? replacePlan.matches.filter(match => !excluded.has(match.key)) : [];
+  const applyReplace = () => {
+    if (!onRefactor || !replacePlan || !chosen.length) return;
+    const keys = new Set(chosen.map(match => match.key));
+    const occurrences = chosen.reduce((sum, match) => sum + match.count, 0);
+    const options = { matchCase, wholeWord }, from = deferredQuery, to = replacement;
+    onRefactor(current => planReplace(current, from, to, options, keys).project,
+      `Replaced ${occurrences} occurrence${occurrences === 1 ? "" : "s"} of “${from}” in ${keys.size} setting${keys.size === 1 ? "" : "s"}. Undo (Ctrl+Z) restores them.`);
+    onClose();
+  };
   const rows = useMemo<Row[]>(() => [...projectSearchIndex(project, {
     tasks: packagePaths(project.object_packages?.tasks, project.tasks.filter(item => !item.library_origin)),
     resources: packagePaths(project.object_packages?.resources, project.resources.filter(item => !item.library_origin)),
@@ -70,7 +91,7 @@ export default function ProjectSearch({ project, initialTarget, initialMode, onO
     setQuery("");
   };
   const currentRename = renameRequest(target);
-  const title = rename ? "Rename and Update References" : target ? "Find References" : "Project Search";
+  const title = rename ? "Rename and Update References" : target ? "Find References" : replacing ? "Find and Replace" : unused ? "Unused Items" : "Project Search";
   return <ModalLayer><section className="project-search" role="dialog" aria-modal="true" aria-labelledby="project-search-title"
     onKeyDown={event => {
       if (event.key === "Escape") { event.stopPropagation(); if (rename) setRename(null); else onClose(); }
@@ -89,13 +110,20 @@ export default function ProjectSearch({ project, initialTarget, initialMode, onO
         {!target && <div className="project-search-modes" role="group" aria-label="Search in">
           <button type="button" aria-pressed={mode === "names"} onClick={() => setMode("names")}>Names</button>
           <button type="button" aria-pressed={mode === "content"} onClick={() => setMode("content")}>Contents</button>
+          {onRefactor && <button type="button" aria-pressed={mode === "replace"} onClick={() => setMode("replace")}>Replace</button>}
+          <button type="button" aria-pressed={mode === "unused"} onClick={() => setMode("unused")}>Unused</button>
         </div>}
-        <label><Search aria-hidden="true"/><input autoFocus aria-label={target ? "Filter references" : mode === "content" ? "Search project contents" : "Search project"}
-          placeholder={target ? "Filter references…" : mode === "content" ? "Text in mappings, conditions, settings, property values…" : "Search by name, folder, or activity type…"} value={query}
-          onChange={event => setQuery(event.target.value)}
+        <label><Search aria-hidden="true"/><input autoFocus aria-label={target ? "Filter references" : unused ? "Filter unused items" : replacing ? "Find text" : mode === "content" ? "Search project contents" : "Search project"}
+          placeholder={target ? "Filter references…" : unused ? "Filter unused items…" : replacing ? "Find text in settings, mappings, conditions, property values…" : mode === "content" ? "Text in mappings, conditions, settings, property values…" : "Search by name, folder, or activity type…"} value={query}
+          onChange={event => { setQuery(event.target.value); setExcluded(new Set()); }}
           onKeyDown={event => {
-            if (event.key === "Enter" && matching[0]) { event.preventDefault(); open(matching[0].location); }
+            if (event.key === "Enter" && !replacing && !unused && matching[0]) { event.preventDefault(); open(matching[0].location); }
           }}/></label>
+        {replacing && <label><input aria-label="Replace with" placeholder="Replace with…" value={replacement} onChange={event => setReplacement(event.target.value)}/></label>}
+        {replacing && <>
+          <label className="project-search-check"><input type="checkbox" checked={matchCase} onChange={event => { setMatchCase(event.target.checked); setExcluded(new Set()); }}/>Match case</label>
+          <label className="project-search-check"><input type="checkbox" checked={wholeWord} onChange={event => { setWholeWord(event.target.checked); setExcluded(new Set()); }}/>Whole word</label>
+        </>}
         {!target && mode === "names" && <select aria-label="Object type" value={kind} onChange={event => setKind(event.target.value)}>
           <option value="">All object types</option>
           {[...projectSearchKinds, "Variable"].map(value => <option key={value}>{value}</option>)}
@@ -103,7 +131,33 @@ export default function ProjectSearch({ project, initialTarget, initialMode, onO
         {!target && mode === "content" && <label className="project-search-check"><input type="checkbox" checked={matchCase}
           onChange={event => setMatchCase(event.target.checked)}/>Match case</label>}
       </div>
-      <div className="project-search-results">
+      {unused ? <div className="project-search-results">
+        <p role="status">{unused.length} unused item{unused.length === 1 ? "" : "s"}{query.trim() ? ` · ${unusedShown.length} shown` : ""}</p>
+        {!unused.length && <p>Every connection, schema, Subtask and property is referenced.</p>}
+        {unusedShown.length > 0 && <ul>{unusedShown.map(row => <li key={row.key}>
+          <button type="button" className="project-search-open" onClick={() => open(row.location)}>
+            <strong>{row.name}</strong><small>{row.kind} · {row.detail}</small><small>{row.reason}</small>
+          </button>
+          {row.target && <button type="button" aria-label={`Find references to ${row.name}`} onClick={() => switchTarget(row.target)}>Find References</button>}
+        </li>)}</ul>}
+      </div> : replacing ? <div className="project-search-results">
+        <p role="status">{!replacePlan ? "Type the text to find." : `${replacePlan.total} occurrence${replacePlan.total === 1 ? "" : "s"} in ${replacePlan.matches.length} setting${replacePlan.matches.length === 1 ? "" : "s"} · ${chosen.length} selected`}</p>
+        {replacePlan && !replacePlan.matches.length && <p>No matching text. Secrets, password properties, production properties, mapping constants and library objects are never changed.</p>}
+        {replacePlan && replacePlan.matches.length > 0 && <>
+          <div className="project-search-replace-bulk">
+            <button type="button" onClick={() => setExcluded(new Set())}>Select all</button>
+            <button type="button" onClick={() => setExcluded(new Set(replacePlan.matches.map(match => match.key)))}>Select none</button>
+          </div>
+          <ul className="project-search-replace">{replacePlan.matches.map(match => <li key={match.key}>
+            <label className="project-search-check"><input type="checkbox" checked={!excluded.has(match.key)} aria-label={`Replace in ${match.name} ${match.field}`}
+              onChange={event => setExcluded(current => { const next = new Set(current); if (event.target.checked) next.delete(match.key); else next.add(match.key); return next; })}/>
+              <span><strong>{match.name}</strong><small>{match.kind} · {match.where} · {match.field}{match.count > 1 ? ` · ${match.count}×` : ""}</small></span></label>
+            <code className="project-search-snippet"><del>{match.before.length > 240 ? `${match.before.slice(0, 240)}…` : match.before}</del></code>
+            <code className="project-search-snippet"><ins>{match.after.length > 240 ? `${match.after.slice(0, 240)}…` : match.after}</ins></code>
+            <button type="button" onClick={() => open(match.location as RefactorLocation)}>Open</button>
+          </li>)}</ul>
+        </>}
+      </div> : <div className="project-search-results">
         <p role="status">{content && query.trim().length < 2 ? "Type at least 2 characters to search inside the project."
           : `${total > RESULT_LIMIT ? `Showing ${RESULT_LIMIT} of ${total}` : total} ${target ? "references" : content ? "matches" : "results"}`}</p>
         {!matching.length && (!content || query.trim().length >= 2) && <p>{target ? "No matching configured references." : content ? "No matching text. Secrets and password properties are never searched." : "No matching project objects."}</p>}
@@ -117,12 +171,15 @@ export default function ProjectSearch({ project, initialTarget, initialMode, onO
           {onRefactor && renameRequest(row.target) && <button type="button" aria-label={`Rename ${row.name} and update references`}
             onClick={() => { setTarget(row.target); setRename(renameRequest(row.target)); }}>Rename…</button>}
         </li>)}</ul>}
-      </div>
+      </div>}
     </>}
     <footer>{!rename && target && <small>{target.kind === "activity" ? "Shows explicit references within this task. Implicit inputs such as last depend on the execution path."
       : target.kind === "variable" ? "Shows every activity, group and transition in this task that reads or writes the variable."
       : "Shows configured references. Runtime-generated targets require runtime inspection."}</small>}
       {rename && <small>Nothing changes until you apply. Undo (Ctrl+Z) restores the previous names.</small>}
-      <button type="button" onClick={onClose}>Close</button></footer>
+      {unused && !rename && <small>Conservative: anything whose id or key appears elsewhere in the project, including scripts and expressions, counts as used. Library objects are not listed.</small>}
+      {replacing && !rename && <small>Replaces plain text, including inside expressions. Review the preview; one Undo (Ctrl+Z) restores every replaced setting.</small>}
+      <button type="button" onClick={onClose}>Close</button>
+      {replacing && !rename && <button type="button" className="primary" disabled={!chosen.length} onClick={applyReplace}>Replace selected ({chosen.length})</button>}</footer>
   </section></ModalLayer>;
 }

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import copy
 import hashlib
 import hmac
@@ -39,7 +40,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from .time_utils import log_timestamp
 from .compat import env_value, application_environment, worker_environment
-from . import activity_metric_wire, activity_metrics, library_catalog
+from . import access, activity_metric_wire, activity_metrics, library_catalog, log_files
 from .deployment_health import check_workers, prepare_worker_heartbeat
 from .worker_process import owned_worker, process_usage, psutil, stop_recovered_worker
 from .worker_shutdown import GRACE_VARIABLE, WorkerStop, shutdown_grace, stop_workers
@@ -288,7 +289,14 @@ def safe(value: str) -> str:
     return result
 
 
+CURRENT_IDENTITY: contextvars.ContextVar[dict | None] = contextvars.ContextVar("mina_current_identity", default=None)
+
+
 def audit(action: str, target: str = "administrator", outcome: str = "success", detail: str = "", *, actor: str = "administrator", team_id: str = TECHNOLOGY_TEAM_ID) -> None:
+    current = CURRENT_IDENTITY.get()
+    if actor == "administrator" and current and current.get("sessionId"):
+        # Directory (LDAP) sign-ins: record the real person, not the generic owner label.
+        actor = str(current.get("name") or actor)
     with STATE_LOCK:
         events = read_json(AUDIT_FILE, [])
         events.append({"id": str(uuid4()), "time": now(), "actor": actor, "teamId": team_id, "action": action, "target": target, "outcome": outcome, "detail": detail})
@@ -400,10 +408,11 @@ def resolve_identity(request: Request) -> dict[str, Any] | None:
             if team:
                 return {"principalId":token.get("principalId"), "name":token.get("principalName") or token.get("name"), "teamId":team["id"], "teamKind":team.get("kind"), "controlPlaneAccess":bool(team.get("controlPlaneAccess")), "roles":token.get("roles") or ["Application Manager"], "tokenId":token.get("id")}
             return None
-        for resolver in IDENTITY_RESOLVERS:  # e.g. scoped service accounts (governance.py)
+        for resolver in IDENTITY_RESOLVERS:  # scoped service accounts (governance.py), directory sessions (realms.py)
             found = resolver(presented)
             if found:
-                return found
+                # Multi-team directory users: the console's team switcher picks the active team.
+                return access.select_active_team(found, (request.headers.get("x-mina-team") or "").strip())
         return None
     return technology_identity() if ALLOW_LOCAL_OWNER and not API_KEY and local_owner_request(request) else None
 
@@ -526,7 +535,7 @@ def reported_instance(row: dict) -> dict:
 def reported_logs(values: list) -> list[dict]:
     return [{"instanceId": reported_text(group.get("instanceId"), 160) or "",
              "lines": [str(line)[:4000] for line in group.get("lines", [])[-200:]] if isinstance(group.get("lines"), list) else []}
-            for group in values[-20:] if isinstance(group, dict)]
+            for group in values[-40:] if isinstance(group, dict)]  # a log and a console tail per worker
 
 
 def reported_telemetry(value: dict) -> dict:
@@ -548,13 +557,24 @@ def team_record(team_id: str) -> dict[str, Any]:
     return item
 
 
+def request_method(request: Any) -> str:
+    return str(getattr(request, "method", "GET") or "GET")
+
+
 def requested_asset_team(request: Request, requested: str | None = None) -> str:
     caller = identity(request)
     team_id = safe(requested or caller["teamId"])
-    if caller.get("teamId") != TECHNOLOGY_TEAM_ID and team_id != caller.get("teamId"):
+    allowed = access.caller_teams(caller, request_method(request))
+    if allowed is not None and team_id not in allowed:
         raise HTTPException(403, "A delivery team cannot create or access another team's assets")
     team_record(team_id)
     return team_id
+
+
+def guard_target_environment(request: Request, environment: str, plane_id: str | None, action: str) -> None:
+    """Freeze calendar and protected-environment policy for the environment a change moves a deployment into."""
+    from . import change_control
+    change_control.guard_environment_change(request, environment, plane_id, action)
 
 
 def require_application_manager(request: Request) -> dict[str, Any]:
@@ -566,14 +586,18 @@ def require_application_manager(request: Request) -> dict[str, Any]:
 
 def visible_assets(request: Request, values: list[dict], requested: str | None = None) -> list[dict]:
     caller = identity(request)
-    if caller.get("teamId") == TECHNOLOGY_TEAM_ID:
+    allowed = access.caller_teams(caller, request_method(request))
+    if allowed is None:
         return [item for item in values if not requested or item.get("teamId", TECHNOLOGY_TEAM_ID) == requested]
-    return [item for item in values if item.get("teamId", TECHNOLOGY_TEAM_ID) == caller.get("teamId")]
+    if requested:
+        allowed = allowed & {requested}
+    return [item for item in values if item.get("teamId", TECHNOLOGY_TEAM_ID) in allowed]
 
 
 def require_asset(request: Request, item: dict) -> dict:
     caller = identity(request)
-    if caller.get("teamId") != TECHNOLOGY_TEAM_ID and item.get("teamId", TECHNOLOGY_TEAM_ID) != caller.get("teamId"):
+    allowed = access.caller_teams(caller, request_method(request))
+    if allowed is not None and item.get("teamId", TECHNOLOGY_TEAM_ID) not in allowed:
         # Use 404 so asset identifiers cannot be probed across teams.
         raise HTTPException(404, "Asset not found")
     return item
@@ -581,7 +605,7 @@ def require_asset(request: Request, item: dict) -> dict:
 
 def require_application_write(request: Request, item: dict) -> dict:
     require_asset(request, item); caller = identity(request)
-    if caller.get("teamId") != TECHNOLOGY_TEAM_ID and "Application Manager" not in caller.get("roles", []):
+    if not access.can(caller, item.get("teamId", TECHNOLOGY_TEAM_ID), "write"):
         raise HTTPException(403, "Application Viewer access is read-only")
     return item
 
@@ -629,9 +653,20 @@ def record_auth_failure(client: str, credential: str) -> None:
         FAILED_AUTH.setdefault(client, {})[hashlib.sha256(credential.encode()).hexdigest()[:24]] = time.monotonic()
 
 
+# Routes that must answer without a credential: the health probe and the
+# directory sign-in form (realms.py throttles failed sign-ins by itself).
+PUBLIC_API_PATHS = frozenset({"/api/health", "/api/auth/login", "/api/auth/realms"})
+# The console is plain static files with inline event handlers, so scripts and
+# styles need 'unsafe-inline'. The policy still blocks every external script,
+# style, frame, plugin and form target, and stops other sites from framing it.
+CONSOLE_CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+               "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; "
+               "frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+
+
 @app.middleware("http")
 async def authenticate(request: Request, call_next):
-    if request.url.path.startswith("/api/") and request.url.path != "/api/health":
+    if request.url.path.startswith("/api/") and request.url.path not in PUBLIC_API_PATHS:
         credential = (request.headers.get("x-control-plane-key") or request.headers.get("x-admin-key") or "").strip()
         presented = bool(credential)
         client = request.client.host if request.client else "unknown"
@@ -646,7 +681,12 @@ async def authenticate(request: Request, call_next):
             if presented:
                 record_auth_failure(client, credential)
             return JSONResponse(status_code=401, content={"detail": "A valid Control Plane credential is required"})
+        CURRENT_IDENTITY.set(request.state.identity)  # audit() records directory users by name
     response = await call_next(request)
+    if not request.url.path.startswith("/api/") and "content-security-policy" not in response.headers:
+        response.headers["Content-Security-Policy"] = CONSOLE_CSP
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
     if request.url.path.startswith("/api/"):
         with METRICS_LOCK:  # never STATE_LOCK on the event loop
             REQUEST_METRICS["total"] += 1
@@ -1002,6 +1042,10 @@ class PrincipalRequest(BaseModel):
     type: str = "user"
     teamId: str = TECHNOLOGY_TEAM_ID
     permissions: list[dict[str, str]] = Field(default_factory=list)
+    # Directory group mappings (realms.py): enforced at sign-in and on every request.
+    realmId: str | None = None
+    groupDn: str | None = None
+    roles: list[str] | None = None
 
 
 class TeamTokenRequest(BaseModel):
@@ -1939,6 +1983,19 @@ def create_resource(payload: ResourceRequest, request: Request):
     return item
 
 
+@app.put("/api/resources/{resource_id}")
+@locked
+def update_resource(resource_id: str, payload: ResourceRequest, request: Request):
+    require_technology(request)
+    if payload.type not in {"observability", "ingress", "storage", "secret-provider", "service-account"}: raise HTTPException(400, "Unsupported control-plane resource type")
+    if payload.dataPlaneId != "*" and not any(item.get("id") == payload.dataPlaneId for item in data_plane_inventory()): raise HTTPException(404, "Data plane not found")
+    values = read_json(RESOURCES_FILE, []); item = next((value for value in values if value.get("id") == resource_id), None)
+    if not item: raise HTTPException(404, "Resource not found")
+    item.update(payload.model_dump(), updatedAt=now()); write_json(RESOURCES_FILE, values)
+    audit("resource.update", resource_id, detail=f"{payload.type} / {payload.dataPlaneId}")
+    return item
+
+
 @app.delete("/api/resources/{resource_id}")
 @locked
 def delete_resource(resource_id: str, request: Request):
@@ -2103,17 +2160,34 @@ def list_principals(request: Request):
     return read_json(PRINCIPALS_FILE, [])
 
 
+def checked_principal(payload: PrincipalRequest) -> dict[str, Any]:
+    """Validated principal fields. Directory group mappings (realmId + groupDn) are enforced by
+    realms.py; other principals are descriptive records (see docs/CONTROL_PLANE_ACCESS.md)."""
+    if payload.type not in {"user", "team", "idp-group"}: raise HTTPException(400, "Principal type must be user, team, or idp-group")
+    team = team_record(payload.teamId)
+    fields: dict[str, Any] = {"name": payload.name, "type": payload.type, "teamId": team["id"]}
+    if payload.realmId:
+        from . import realms
+        if payload.type != "idp-group": raise HTTPException(400, "Only idp-group principals map directory groups")
+        realms.realm_record(payload.realmId)
+        if not (payload.groupDn or "").strip(): raise HTTPException(400, "A directory group DN is required")
+        roles = realms.checked_roles(team["id"], payload.roles or [item.get("role") for item in payload.permissions if item.get("role")])
+        fields.update(realmId=payload.realmId, groupDn=payload.groupDn.strip(), roles=roles,
+                      permissions=[{"role": role, "scope": "team", "resourceId": team["id"]} for role in roles])
+        return fields
+    allowed = {"Owner", "Team Admin", "Capability Manager", "Application Manager", "Application Viewer", "Release Approver"}
+    invalid = [item.get("role") for item in payload.permissions if item.get("role") not in allowed]
+    if invalid: raise HTTPException(400, f"Unsupported permissions: {', '.join(map(str, invalid))}")
+    if team.get("kind") == "delivery" and any(item.get("role") in {"Owner", "Team Admin"} or item.get("scope") == "control-plane" for item in payload.permissions): raise HTTPException(403, "Delivery-team principals cannot receive Control Plane roles")
+    fields["permissions"] = payload.permissions
+    return fields
+
+
 @app.post("/api/access/principals")
 @locked
 def create_principal(payload: PrincipalRequest, request: Request):
     require_technology(request)
-    if payload.type not in {"user", "team", "idp-group"}: raise HTTPException(400, "Principal type must be user, team, or idp-group")
-    team = team_record(payload.teamId)
-    allowed = {"Owner", "Team Admin", "Capability Manager", "Application Manager", "Application Viewer"}
-    invalid = [item.get("role") for item in payload.permissions if item.get("role") not in allowed]
-    if invalid: raise HTTPException(400, f"Unsupported permissions: {', '.join(map(str, invalid))}")
-    if team.get("kind") == "delivery" and any(item.get("role") in {"Owner", "Team Admin"} or item.get("scope") == "control-plane" for item in payload.permissions): raise HTTPException(403, "Delivery-team principals cannot receive Control Plane roles")
-    item = payload.model_dump(); item.update(id=safe(payload.id or str(uuid4())), status="ACTIVE", createdAt=now())
+    item = {**checked_principal(payload), "id": safe(payload.id or str(uuid4())), "status": "ACTIVE", "createdAt": now()}
     values = read_json(PRINCIPALS_FILE, [])
     if any(value.get("id") == item["id"] for value in values): raise HTTPException(409, "Principal already exists")
     values.append(item); write_json(PRINCIPALS_FILE, values); audit("access.principal.create", item["id"], detail=payload.name)
@@ -2124,17 +2198,29 @@ def create_principal(payload: PrincipalRequest, request: Request):
 @locked
 def update_principal(principal_id: str, payload: PrincipalRequest, request: Request):
     require_technology(request)
-    if payload.type not in {"user", "team", "idp-group"}: raise HTTPException(400, "Principal type must be user, team, or idp-group")
-    team = team_record(payload.teamId)
-    allowed = {"Owner", "Team Admin", "Capability Manager", "Application Manager", "Application Viewer"}
-    invalid = [item.get("role") for item in payload.permissions if item.get("role") not in allowed]
-    if invalid: raise HTTPException(400, f"Unsupported permissions: {', '.join(map(str, invalid))}")
-    if team.get("kind") == "delivery" and any(item.get("role") in {"Owner", "Team Admin"} or item.get("scope") == "control-plane" for item in payload.permissions): raise HTTPException(403, "Delivery-team principals cannot receive Control Plane roles")
+    fields = checked_principal(payload)
     values = read_json(PRINCIPALS_FILE, []); item = next((value for value in values if value.get("id") == principal_id), None)
     if not item: raise HTTPException(404, "Principal not found")
-    item.update(name=payload.name, type=payload.type, teamId=payload.teamId, permissions=payload.permissions, updatedAt=now())
+    if item.get("realmId") and not fields.get("realmId"):
+        fields.update(realmId=item["realmId"], groupDn=item.get("groupDn"))
+        from . import realms
+        roles = realms.checked_roles(fields["teamId"], payload.roles or [value.get("role") for value in payload.permissions if value.get("role")])
+        fields.update(roles=roles, permissions=[{"role": role, "scope": "team", "resourceId": fields["teamId"]} for role in roles])
+    item.update(fields, updatedAt=now())
     write_json(PRINCIPALS_FILE, values); audit("access.principal.update", principal_id, detail=payload.name)
     return item
+
+
+@app.delete("/api/access/principals/{principal_id}")
+@locked
+def delete_principal(principal_id: str, request: Request):
+    require_technology(request)
+    values = read_json(PRINCIPALS_FILE, [])
+    if principal_id == "local-owner": raise HTTPException(409, "The local owner record describes the owner key and cannot be removed")
+    if not any(value.get("id") == principal_id for value in values): raise HTTPException(404, "Principal not found")
+    write_json(PRINCIPALS_FILE, [value for value in values if value.get("id") != principal_id])
+    audit("access.principal.delete", principal_id)
+    return {"deleted": True, "principalId": principal_id}
 
 
 def save_deployment_secrets(deployment_id: str, values: dict[str, str]) -> None:
@@ -2281,6 +2367,29 @@ def get_deployment(deployment_id: str, request: Request):
     return {**item, "health":deployment_health(item), "secrets": [{"name": name, "configured": name in configured} for name in item.get("requiredSecrets", [])]}
 
 
+def remove_worker_logs(deployment_id: str, deployments: list[dict]) -> int:
+    """Delete the localhost worker logs of a deleted deployment, rotated files included.
+
+    Instance files are named after the first 8 characters of the deployment id;
+    they are kept when another deployment shares that prefix."""
+    prefix = deployment_id[:8]
+    if any(value.get("id") != deployment_id and str(value.get("id") or "")[:8] == prefix for value in deployments):
+        return 0
+    removed = 0
+    root = LOGS_DIR.resolve()
+    for path in log_files.instance_files(LOGS_DIR, prefix):
+        try:
+            if path.is_symlink() or path.resolve().parent != root:
+                continue
+            path.unlink()
+            removed += 1
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            logging.getLogger(__name__).warning("Could not remove worker log %s: %s", path.name, error)
+    return removed
+
+
 @app.delete("/api/deployments/{deployment_id}")
 def delete_application(deployment_id: str, request: Request):
     with STATE_LOCK:
@@ -2300,6 +2409,7 @@ def delete_application_record(deployment_id: str, request: Request):
     for path in (remote_logs_path(deployment_id), state_backup_path(remote_logs_path(deployment_id))):
         path.unlink(missing_ok=True)
     REPORT_PERSISTED.pop(deployment_id, None)
+    remove_worker_logs(deployment_id, deployments)
     directory = lookup_path(item).parent
     if directory.is_dir() and not directory.is_symlink():
         for path in directory.glob('*.json'):
@@ -2431,6 +2541,9 @@ def create_deployment(payload: DeploymentRequest, request: Request):
         asset_team, package, plane, capability = resolve_deployment_target(payload, request)
         data_plane_id = plane["id"]
         required = required_secrets(package, payload.environment)
+        unknown = set(payload.secrets) - set(required)
+        if unknown:
+            raise HTTPException(400, f"Unknown secret keys: {', '.join(sorted(unknown))}")
         missing = [name for name in required if not payload.secrets.get(name)]
         if missing:
             raise HTTPException(422, f"Required secrets are missing: {', '.join(missing)}")
@@ -2776,20 +2889,40 @@ def rotate_worker_log(path: Path) -> None:
     """Keep one previous worker log (as the data-plane agents do).
 
     The instance log name is stable across restarts and was appended to
-    forever, so a long-lived deployment filled the Control Plane disk."""
+    forever, so a long-lived deployment filled the Control Plane disk.
+    Deployments now carry their own limits (app_logging.py); this is the
+    fallback with the MINA_ADMIN_WORKER_LOG_MAX_MB size and two files."""
+    rotate_worker_files(path, worker_log_limit(), 2)
+
+
+def rotate_worker_files(path: Path, limit: int, files: int) -> None:
     try:
-        if path.stat().st_size > worker_log_limit():
-            path.replace(path.with_name(path.name + ".1"))
-    except FileNotFoundError:
-        pass
+        log_files.rotate_at_start(path, limit, files)
     except OSError as error:
         logging.getLogger(__name__).warning("Could not rotate worker log %s: %s", path.name, error)
+
+
+def prepare_worker_logs(item: dict, log_path: Path) -> tuple[Path, dict[str, str], Path | None]:
+    """Apply the deployment's log limits to a localhost worker that is about to start.
+
+    Returns the stdout/stderr capture file, the worker log environment and the
+    console capture path shown separately (None when the capture is the log)."""
+    settings = _app_logging.effective(item)
+    limit = log_files.max_bytes(settings)
+    rotate_worker_files(log_path, limit, settings["maxFiles"])
+    python_archive = (item.get("pythonSource") or {}).get("entrypoint") == "application/main.py"
+    if not (python_archive and log_files.engine_rotates(deployment_package_path(item) / "application")):
+        return log_path, {}, None  # older engine or custom command: stdout is the log, rotated at start
+    console = log_files.console_path(log_path)
+    rotate_worker_files(console, limit, 2)
+    return console, log_files.engine_environment(log_path, settings), console
 
 
 def start_instance(item: dict, ordinal: int) -> dict:
     instance_id = f"{item['id'][:8]}-{ordinal}"
     log_path = LOGS_DIR / f"{instance_id}.log"
-    rotate_worker_log(log_path)
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    capture_path, log_environment, console_path = prepare_worker_logs(item, log_path)
     # SECURITY LIMITATION: localhost workers run as the Control Plane OS user,
     # with the package directory (below DATA_DIR) as their working directory.
     # worker_environment() strips Control Plane credentials and MINA_ADMIN_*
@@ -2813,8 +2946,9 @@ def start_instance(item: dict, ordinal: int) -> dict:
     environment.update(prepare_worker_heartbeat(log_path))
     for hook in WORKER_ENV_HOOKS:
         environment.update(hook(item, instance_id))
+    environment.update(log_environment)  # the deployment's log limits win over inherited MINA_LOG_* values
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
-    with log_path.open("ab") as log_handle:
+    with capture_path.open("ab") as log_handle:
         process = subprocess.Popen(runtime_arguments(item, instance_id), cwd=deployment_package_path(item), env=environment, stdout=log_handle, stderr=subprocess.STDOUT, creationflags=flags, start_new_session=os.name == 'posix')
     PROCESS_HANDLES[instance_id] = process
     try:
@@ -2823,7 +2957,7 @@ def start_instance(item: dict, ordinal: int) -> dict:
         created = None
     return {"id": instance_id, "deploymentId": item["id"], "ordinal": ordinal, "pid": process.pid,
             "processCreatedAt": created, "ownerRunId": RUN_ID, "state": "RUNNING", "startedAt": now(),
-            "stoppedAt": None, "log": str(log_path),
+            "stoppedAt": None, "log": str(log_path), "consoleLog": str(console_path) if console_path else None,
             # The worker drains for this long on a stop request (its own reading of the variable).
             "shutdownGraceSeconds": shutdown_grace(environment.get(GRACE_VARIABLE))}
 
@@ -3447,6 +3581,8 @@ def apply_deployment_configuration(deployment_id: str, payload: DeploymentConfig
         raise HTTPException(409, 'Select a version of the same application and deployment target for rolling upgrade')
     environment = payload.environment or item["environment"]
     if environment not in package_environments(package): raise HTTPException(400, "Environment is not available in this package")
+    if environment != item["environment"]:
+        guard_target_environment(request, environment, item.get("dataPlaneId") or item.get("machine"), "moving a deployment")
     required = required_secrets(package, environment)
     unknown = set(payload.secrets) - set(required)
     if unknown: raise HTTPException(400, f"Unknown secret keys: {', '.join(sorted(unknown))}")
@@ -3631,24 +3767,34 @@ def deployment_logs(deployment_id: str, request: Request, lines: int = 300):
         if isinstance(entry, dict) and isinstance(entry.get("lines"), list):
             output.append({"instanceId": entry.get("instanceId", "remote"), "lines": entry["lines"][-limit:]})
     for instance in item.get("instances", []):
-        log_path = Path(instance.get("log", ""))
-        if not log_path.is_file() or LOGS_DIR not in log_path.resolve().parents:
+        log_path = worker_log_path(instance.get("log"))
+        if log_path is None:
             continue
-        try:
-            with log_path.open('rb') as stream:
-                stream.seek(0, os.SEEK_END)
-                offset = max(0, stream.tell() - 2 * 1024 * 1024)
-                stream.seek(offset)
-                tail = stream.read(2 * 1024 * 1024).decode('utf-8', errors='replace')
-        except FileNotFoundError:
-            continue  # The worker may rotate this log after the existence check.
-        if offset: tail = tail.partition('\n')[2]
-        # Split on "\n" only: str.splitlines() also splits on U+2028/U+0085 that
-        # JSON records keep inside logged values, which let a logged value
-        # appear as a separate (forged) log record.
-        lines = [line.removesuffix("\r") for line in tail.removesuffix("\n").split("\n")] if tail else []
-        output.append({"instanceId": instance["id"], "lines": lines[-limit:]})
+        # The tail spans the rotated files (<log>.1, <log>.2 ...) when the
+        # active file is short. tail_lines splits on "\n" only: U+2028/U+0085
+        # inside logged JSON values must not appear as separate (forged) records.
+        lines = log_files.tail_lines(log_path, 2 * 1024 * 1024)
+        if lines or log_path.is_file():
+            output.append({"instanceId": instance["id"], "lines": lines[-limit:]})
+        console = worker_log_path(instance.get("consoleLog"))
+        if console is not None:
+            lines = log_files.tail_lines(console, 256 * 1024)
+            if any(line.strip() for line in lines):
+                output.append({"instanceId": f"{instance['id']} console", "stream": "console", "lines": lines[-limit:]})
     return output
+
+
+def worker_log_path(value: Any) -> Path | None:
+    """A localhost worker log path recorded on an instance, only if it lies in LOGS_DIR."""
+    if not value:
+        return None
+    path = Path(str(value))
+    try:
+        if path.is_symlink() or LOGS_DIR.resolve() not in path.resolve().parents:
+            return None
+    except OSError:
+        return None
+    return path
 
 
 def audit_inventory(limit: int = 250):
@@ -4060,6 +4206,8 @@ def apply_deployment_restore(deployment_id: str, request: Request, state: dict, 
     if (not all(isinstance(value, str) and value for value in (plane_id, namespace, environment))
             or type(replicas) is not int or not 1 <= replicas <= 100 or type(health) is not bool):
         raise HTTPException(400, "The backup has invalid environment, placement, instance count, or health settings")
+    if environment != item.get("environment") or plane_id != old_plane:
+        guard_target_environment(request, environment, plane_id, "restoring a backup")
     plane = next((value for value in data_plane_inventory() if value["id"] == plane_id), None)
     if not plane: raise HTTPException(404, "Data plane not found")
     if item.get("target") == "cloud" and plane.get("type") != "kubernetes":
@@ -4163,6 +4311,14 @@ _delivery.install(app, sys.modules[__name__])
 # escalation, status pages) and the shared status links /status/<token>. See administrator/app/reliability.py.
 from . import reliability as _reliability  # noqa: E402
 _reliability.install(app, sys.modules[__name__])
+# DIRECTORY REALMS: /api/realms/* (LDAP / Active Directory realms, group search and import as team mappings)
+# and /api/auth/* (directory sign-in sessions, sign-out, who am I). See administrator/app/realms.py.
+from . import realms as _realms  # noqa: E402
+_realms.install(app, sys.modules[__name__])
+# APPLICATION LOG LIMITS: /api/app-logging/defaults and /api/deployments/{id}/logging (log file size in MB and
+# files kept per worker, applied at worker start; agents get them as runtimeLogging). See administrator/app/app_logging.py.
+from . import app_logging as _app_logging  # noqa: E402
+_app_logging.install(app, sys.modules[__name__])
 
 
 # LIFECYCLE ROUTE: keep this after every specific POST /api/deployments/{id}/<name> route.

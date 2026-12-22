@@ -1,0 +1,105 @@
+name: MINA Studio desktop build
+
+# Builds the Studio installers on each operating system they run on:
+#   Windows  -> MINAStudio-<version>-Setup.exe (NSIS, with the transport choice page)
+#   macOS    -> .dmg and .zip, separately for Apple silicon (arm64) and Intel (x64)
+#   Linux    -> .AppImage, .deb and .rpm
+#
+# macOS signing and notarization run only when these repository secrets exist:
+#   MAC_CSC_LINK (base64 .p12), MAC_CSC_KEY_PASSWORD, APPLE_ID,
+#   APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID.
+# Without them the macOS build is unsigned: fine for testing, but Gatekeeper
+# blocks it on other Macs.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (semantic, e.g. 2.4.0). Empty uses frontend/package.json.'
+        required: false
+  push:
+    tags: ['studio-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-2025, platform: windows}
+          - {os: macos-14, platform: mac}      # Apple silicon
+          - {os: macos-13, platform: mac}      # Intel
+          - {os: ubuntu-24.04, platform: linux}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      MINA_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Linux build tools
+        if: matrix.platform == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y rpm cmake build-essential libssl-dev unixodbc-dev
+      - name: macOS build tools
+        if: matrix.platform == 'mac'
+        run: brew install cmake openssl@3 unixodbc
+      - name: Install npm packages
+        working-directory: frontend
+        run: npm ci
+      - name: npm dependency audit
+        working-directory: frontend
+        run: npm run audit:deps
+
+      - name: Build (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          MINA_JAVA_HOME: ${{ env.JAVA_HOME }}
+          MINA_BUILD_PYTHON: python
+        run: ./scripts/build-studio.ps1 -Target nsis
+      - name: Build (macOS)
+        if: matrix.platform == 'mac'
+        env:
+          MINA_JAVA_HOME: ${{ env.JAVA_HOME }}
+          MINA_BUILD_PYTHON: python3.11
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$CSC_LINK" ]; then export CSC_IDENTITY_AUTO_DISCOVERY=false; echo "No signing certificate: building unsigned."; fi
+          bash scripts/build-studio.sh mac
+      - name: Build (Linux)
+        if: matrix.platform == 'linux'
+        env:
+          MINA_JAVA_HOME: ${{ env.JAVA_HOME }}
+          MINA_BUILD_PYTHON: python3.11
+          # Repository variable; .deb/.rpm are built only when it is set.
+          MINA_HOMEPAGE: ${{ vars.MINA_HOMEPAGE }}
+        run: bash scripts/build-studio.sh linux
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mina-studio-${{ matrix.platform }}-${{ runner.arch }}
+          if-no-files-found: error
+          path: |
+            frontend/release/MINAStudio-*.exe
+            frontend/release/MINAStudio-*.dmg
+            frontend/release/MINAStudio-*.zip
+            frontend/release/MINAStudio-*.AppImage
+            frontend/release/MINAStudio-*.deb
+            frontend/release/MINAStudio-*.rpm

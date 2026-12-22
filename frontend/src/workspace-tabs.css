@@ -1,5 +1,16 @@
 .studio-workspace { min-width:0; }
-.studio-workspace.has-workspace-tabs { --workspace-bar-size:36px; }
+/* With projects open the top of Studio is one bar: the MINA logo, then Home + project tabs
+   beside it; below it the menu bar, ribbon and breadcrumb (which no longer carry a logo). */
+.studio-workspace.has-workspace-tabs { --workspace-bar-size:50px; }
+.workspace-brandbar { height:var(--workspace-bar-size); display:flex; align-items:center; gap:12px; padding:0 8px 0 14px;
+  box-sizing:border-box; background:var(--panel); border-bottom:1px solid var(--line); }
+.workspace-brand-art { flex:none; height:40px; max-width:min(240px,40vw); }
+/* The tabs sit inside the logo bar: no bar of their own. */
+.workspace-brandbar > .workspace-tabs { flex:1; height:auto; min-width:0; padding:0; background:transparent; border:0; }
+.studio-workspace.has-workspace-tabs .home-brand-art { display:none; } /* one logo: the bar above */
+/* The breadcrumb row only held the 50px logo's height; it now fits its own controls. */
+.studio-workspace.has-workspace-tabs > .app { grid-template-rows:30px auto 40px minmax(0,1fr) 25px!important; }
+.studio-workspace.has-workspace-tabs > .app > header { min-height:0; align-items:center; }
 .studio-workspace.has-workspace-tabs > .app { height:calc(100dvh - var(--workspace-bar-size)); }
 .studio-workspace.has-workspace-tabs > .project-home { min-height:calc(100dvh - var(--workspace-bar-size)); }
 .workspace-tabs { height:var(--workspace-bar-size); display:flex; min-width:0; align-items:center; gap:5px; padding:0 8px;
@@ -9,10 +20,19 @@
   border:1px solid transparent; background:transparent; color:var(--text); padding:3px 7px; border-radius:4px; }
 .workspace-tabs button:hover,.workspace-tabs button[aria-pressed=true],.workspace-home-actions > button:hover { background:var(--panel2); border-color:var(--line); }
 .workspace-tabs button:disabled { opacity:.45; cursor:default; }
-.workspace-tab { display:flex; align-items:center; flex:0 0 auto; max-width:min(17rem,100%); }
-.workspace-tab > button:first-child { min-width:0; }
+/* A project tab is one pill. Its × sits inside the tab, on the right, and shows on
+   hover, for the active tab and when the tab has keyboard focus. */
+.workspace-tab { position:relative; display:flex; align-items:center; flex:0 0 auto; max-width:min(17rem,100%);
+  border:1px solid transparent; border-radius:4px; }
+.workspace-tab:hover,.workspace-tab[data-active=true] { background:var(--panel2); border-color:var(--line); }
+.workspace-tabs .workspace-tab > button,.workspace-tabs .workspace-tab > button:hover,
+.workspace-tabs .workspace-tab > button[aria-pressed=true] { background:transparent; border-color:transparent; }
+.workspace-tab > button:first-child { min-width:0; padding-right:24px; }
 .workspace-tab > button:first-child > span:first-of-type { overflow:hidden; text-overflow:ellipsis; }
-.workspace-tab button:last-child { padding:2px 5px; }
+.workspace-tabs .workspace-tab > button:last-child { position:absolute; right:3px; top:50%; transform:translateY(-50%);
+  padding:0 5px; line-height:18px; opacity:0; pointer-events:none; transition:opacity .12s; }
+.workspace-tab:is(:hover,:focus-within,[data-active=true]) > button:last-child { opacity:1; pointer-events:auto; }
+.workspace-tabs .workspace-tab > button:last-child:hover:not(:disabled) { background:color-mix(in srgb, var(--text) 14%, transparent); }
 .workspace-tabs svg { width:15px; height:15px; flex:none; }
 .workspace-dirty,.workspace-tab small { color:var(--accent); }
 .workspace-home-actions { display:flex; align-items:center; flex-wrap:wrap; justify-content:flex-end; gap:7px; }

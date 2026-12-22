@@ -108,31 +108,44 @@
 .live-indicator > button:hover { border-color: var(--accent); }
 .live-indicator > button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* Shared supplied Integration Studio artwork for the two product headers.  The
-   artwork is clipped to the header height, while the overlay particle keeps
-   the requested motion without adding a second logo or duplicate wording. */
-.integration-brand-art{position:relative;display:block;flex:0 0 auto;overflow:hidden;background:#061126;border:1px solid #1559a0;border-radius:5px;box-shadow:0 0 18px #0874e833,inset 0 0 14px #00143d99}
-.integration-brand-art img{display:block;width:100%;height:100%;object-fit:contain;object-position:left center}
-.integration-brand-motion{position:absolute;left:0;top:0;width:auto;height:100%;aspect-ratio:2002 / 786;pointer-events:none;overflow:visible}
-.integration-brand-motion-path{fill:none;stroke:transparent;stroke-width:1}
-.integration-brand-static-track-mask{fill:none;stroke:#061126;stroke-width:44;stroke-linecap:round;stroke-linejoin:round}
-.integration-brand-static-track-mask.artwork-alignment{stroke-width:34}
-.integration-brand-live-track{fill:none;stroke:#36a8ff;stroke-width:8;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:1;stroke-dashoffset:1;filter:drop-shadow(0 0 5px #0874e8)}
-.integration-brand-myna{filter:drop-shadow(0 0 9px #36a8ff)}
-.myna-body,.myna-head{fill:#312719;stroke:#f8c72e;stroke-width:4}
-.myna-tail{fill:#171a1d;stroke:#d9efff;stroke-width:3}
-.myna-wing{fill:#151a20;stroke:#e8f7ff;stroke-width:3;transform-box:fill-box;transform-origin:center}
-.myna-wing-lower{opacity:.92}
-.myna-wing-mark{fill:#f6fbff;stroke:#8fd6ff;stroke-width:2}
-.myna-eye-patch,.myna-beak{fill:#f6c72e;stroke:#fff1a1;stroke-width:2}
-.myna-eye{fill:#07101b;stroke:#fff;stroke-width:2}
-.home-brand-art{width:min(520px,48vw);height:60px;border:0;border-radius:0;box-shadow:none;background:transparent}
-.studio-brand-art{width:276px;height:50px;border:0;border-radius:0;box-shadow:none;background:transparent}
-@media(max-width:900px){.studio-brand-art{width:230px}.home-brand-art{width:min(440px,55vw)}}
-@media(max-width:650px){.home-brand-art{width:280px;height:54px}.studio-brand-art{width:190px;height:46px}}
-
+/* MINA phoenix logo for the two product headers.  The lockup (phoenix + silver
+   MINA) sits on its own dark badge so it reads the same on light, dark and
+   seasonal themes. */
+.integration-brand-art{position:relative;display:inline-flex;align-items:center;flex:0 0 auto;box-sizing:border-box;overflow:hidden;padding:3px 12px 3px 6px;background:radial-gradient(circle at 18% 45%,#2a1a1c,#070506 72%);border:1px solid #6b5125;border-radius:8px;box-shadow:0 0 14px #d6a93f22}
+.integration-brand-art img{display:block;height:100%;width:auto;max-width:100%;object-fit:contain;object-position:left center}
+.home-brand-art{height:60px;max-width:min(520px,48vw)}
+.studio-brand-art{height:50px;max-width:276px}
+@media(max-width:650px){.home-brand-art{height:54px}.studio-brand-art{height:46px;max-width:190px}}
 .integration-brand-svg{display:block;width:min(520px,100%);height:52px;object-fit:contain;object-position:left center}.mina-launch-home .integration-brand-svg{width:520px;height:58px}
 .launch-actions h1{margin-bottom:25px;font-size:clamp(34px,3.2vw,50px)}
 .mina-home-title{display:flex;flex-direction:column;align-items:flex-start;max-width:100%!important;line-height:.98!important}
 .mina-home-title>span{display:block;white-space:normal}
 .mina-home-title .mina-name{margin-bottom:10px;color:var(--accent2);font-size:.72em;letter-spacing:.04em}
+/* MINA phoenix in the menu bar and at the centre of the home map. */
+.menu-mark img{width:18px;height:18px;display:block}
+.mina-core img{width:40px;height:40px;margin-bottom:4px;filter:drop-shadow(0 2px 6px #0008)}
+/* "DESIGN · CONNECT · RUN" follows the lower inside of the hub ring instead of a straight line that overflowed it. */
+.mina-core>svg.mina-core-arc{position:absolute;inset:0;width:100%;height:100%;margin:0;overflow:visible;pointer-events:none;color:var(--muted)}
+.mina-core-arc text{fill:currentColor;font:600 8.5px "DM Mono",ui-monospace,monospace;letter-spacing:1.6px;dominant-baseline:middle}
+.mina-core>span{transform:translateY(-9px)}
+/* Small hubs (phones, narrow panes): too little room for the curved tagline, as before. */
+@container (max-width:480px){.mina-core>svg.mina-core-arc{display:none}.mina-core>span{transform:none}}
+@media(max-width:650px){.mina-core>svg.mina-core-arc{display:none}.mina-core>span{transform:none}}
+/* Faint MINA phoenix behind the integration map. */
+/* The faded phoenix behind the map flies: the image is cut into left wing, body and right wing.
+   The wings flap about their roots while the bird drifts up and down. Opacity sits on the
+   container, so the overlapping layers never look darker than the still bird did. */
+.mina-live-map>.home-watermark{grid-area:2/1/3/2;position:relative;pointer-events:none;opacity:.09;overflow:hidden}
+.home-watermark-bird{position:absolute;left:50%;top:50%;height:min(92%,520px);aspect-ratio:1;transform:translate(-50%,-50%);animation:mina-bird-glide 3.2s ease-in-out infinite}
+.home-watermark-bird>i{position:absolute;inset:0;background:url(/branding/mina-watermark.png?v=1) center/100% 100% no-repeat}
+.home-watermark-bird>.body{clip-path:polygon(35% 0,67% 0,67% 46%,58% 46%,58% 100%,43% 100%,43% 42%,35% 36%)}
+.home-watermark-bird>.wing.left{clip-path:polygon(0 0,35.5% 0,35.5% 36%,43.5% 42%,43.5% 100%,0 100%);transform-origin:43% 50%;animation:mina-wing-left 1.6s ease-in-out infinite}
+.home-watermark-bird>.wing.right{clip-path:polygon(66.5% 0,100% 0,100% 100%,57.5% 100%,57.5% 46%,66.5% 46%);transform-origin:58% 50%;animation:mina-wing-right 1.6s ease-in-out infinite}
+@keyframes mina-wing-left{0%,100%{transform:rotate(9deg) scaleX(1)}50%{transform:rotate(-12deg) scaleX(.9)}}
+@keyframes mina-wing-right{0%,100%{transform:rotate(-9deg) scaleX(1)}50%{transform:rotate(12deg) scaleX(.9)}}
+@keyframes mina-bird-glide{0%,100%{transform:translate(-50%,calc(-50% + 10px)) rotate(-1.5deg)}50%{transform:translate(-50%,calc(-50% - 14px)) rotate(1.5deg)}}
+/* Holds still with the map's Pause route animation button, and with reduced motion (rule above). */
+.mina-live-map:has(.mina-routes[data-playing="false"]) .home-watermark-bird,
+.mina-live-map:has(.mina-routes[data-playing="false"]) .home-watermark-bird>i{animation-play-state:paused}
+@media(prefers-reduced-motion:reduce){.home-watermark-bird,.home-watermark-bird>i{animation:none!important}.home-watermark-bird{transform:translate(-50%,-50%)}}
+body[data-plain-mode="light"] .mina-live-map>.home-watermark{opacity:.12}

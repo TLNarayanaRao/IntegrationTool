@@ -72,6 +72,10 @@ class RouteSweepTests(TwoTeams):
                 checked += 1
                 if route.path == "/api/health":
                     self.assertEqual(response.status_code, 200)
+                elif route.path in main.PUBLIC_API_PATHS:
+                    # Directory sign-in: the realm list and the login form itself (see test_realms_ldap).
+                    self.assertIn(route.path, {"/api/auth/login", "/api/auth/realms"})
+                    self.assertNotEqual(response.status_code, 500)
                 else:
                     self.assertEqual(response.status_code, 401, f"{method} {route.path} answered {response.status_code}")
         self.assertGreater(checked, 120)

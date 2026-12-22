@@ -108,7 +108,9 @@ SUPPORTED = {
     *((('basic', operation) for operation in ('edi_parse', 'edi_split', 'edi_render', 'edi_ack_create', 'edi_ack_read', 'as2_send', 'as2_receive', 'as2_receipt', 'as2_lookup', 'as2_mdn_receive', 'as2_mdn_deliver'))),
     *((('basic', operation) for operation in TOOLKIT_OPERATIONS)), ('basic', 'odata_query'),
     *((('basic', operation) for operation in ('hl7_parse', 'hl7_render', 'hl7_ack', 'mllp_send', 'mqtt_publish', 'mqtt_receive',
-                                              'yaml_parse', 'yaml_render', 'signal_wait', 'signal_notify'))),
+                                              'yaml_parse', 'yaml_render', 'signal_wait', 'signal_notify',
+                                              'copybook_parse', 'copybook_render', 'copybook_layout',
+                                              'protobuf_parse', 'protobuf_render', 'grpc_invoke'))),
     ('basic', 'get_shared_variable'), ('basic', 'set_shared_variable'), ('basic', 'external_command'),
     ('basic', 'get_context'), ('basic', 'set_context'),
     *((('file', operation) for operation in ('read', 'write', 'list', 'delete', 'rename', 'copy', 'poll', 'checksum', 'mkdir', 'exists',
@@ -139,7 +141,9 @@ SUPPORTED = {
 NEW_PROTOCOL_MODULES = {'hl7_parse': 'hl7', 'hl7_render': 'hl7', 'hl7_ack': 'hl7', 'mllp_send': 'hl7',
                         'mqtt_publish': 'mqtt_connector', 'mqtt_receive': 'mqtt_connector',
                         'yaml_parse': 'yaml_documents', 'yaml_render': 'yaml_documents',
-                        'signal_wait': 'signals', 'signal_notify': 'signals'}
+                        'signal_wait': 'signals', 'signal_notify': 'signals',
+                        'copybook_parse': 'copybook', 'copybook_render': 'copybook', 'copybook_layout': 'copybook',
+                        'protobuf_parse': 'protobuf_grpc', 'protobuf_render': 'protobuf_grpc', 'grpc_invoke': 'protobuf_grpc'}
 # Email, GraphQL and LDAP activities: shared connection type and engine module.
 CONNECTIVITY_RESOURCE_TYPES = {'email_send': 'smtp', 'email_receive': 'imap', 'graphql_invoke': 'http', 'odata_query': 'http',
                                'ldap_search': 'ldap', 'ldap_modify': 'ldap'}
@@ -538,6 +542,10 @@ def raw_python_requirements(project: dict, *, mode: str = 'engine') -> tuple[lis
         add('AsyncAPI event validation', ['yaml', 'jsonschema', 'regex'], 'python -m pip install PyYAML jsonschema regex')
     if any(kind == 'basic' and operation in ('yaml_parse', 'yaml_render') for kind, operation in activity_pairs):
         add('YAML documents', ['yaml'], 'python -m pip install PyYAML')
+    if any(kind == 'basic' and operation in ('protobuf_parse', 'protobuf_render') for kind, operation in activity_pairs):
+        add('Protocol Buffers', ['google.protobuf'], 'python -m pip install "protobuf>=5,<8"')
+    if ('basic', 'grpc_invoke') in activity_pairs:
+        add('gRPC client', ['google.protobuf', 'grpc'], 'python -m pip install "protobuf>=5,<8" "grpcio>=1.66,<2"')
     if any(kind == 'basic' and operation in ('jwt_sign', 'jwt_verify') for kind, operation in activity_pairs):
         add('JWT activities', ['jwt', 'cryptography'], 'python -m pip install "PyJWT[crypto]>=2.15,<3" "cryptography>=50"')
     if any(kind == 'basic' and operation in ('encrypt_payload', 'decrypt_payload', 'sign_payload', 'verify_signature')

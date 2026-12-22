@@ -1078,7 +1078,376 @@ FLYING = [
          why="The side-view flying myna in flat black, yellow and white on ivory, lifting off a gold data line. The cleanest, most modern of the flying set."),
 ]
 
-CONCEPTS = FLYING + STYLES + ROUND4 + [
+# ---------------------------------------------------------------- royal emblem: refined spread-wing myna (drawn in a 200 box)
+EM_WING = ("M88 84C72 64 52 46 32 36Q24 40 20 48Q26 49 30 52Q20 56 16 64Q22 66 28 68Q18 72 16 80Q22 82 30 84"
+           "Q22 89 22 96Q30 96 38 98Q32 104 34 110Q42 108 50 110Q48 116 52 120Q58 116 66 118Q66 122 70 124Q78 120 84 118L90 112Z")
+EM_WING_COVERT = "M88 84C72 64 52 46 32 36L46 56C60 66 74 80 88 98Z"
+EM_BODY = "M100 70C110 70 114 84 114 100C114 116 108 128 100 134C92 128 86 116 86 100C86 84 90 70 100 70Z"
+EM_HOOD = "M100 70C108 70 113 78 114 88C108 92 92 92 86 88C87 78 92 70 100 70Z"
+EM_TAIL = "M94 128L86 160Q93 156 100 164Q107 156 114 160L106 128Z"
+EM_HEAD = "M88 62C86 48 96 40 106 40C116 40 122 47 123 54L123 64C121 72 112 76 102 76C94 76 89 70 88 62Z"
+EM_BEAK = "M121 49.5Q136 52 147 58.5Q136 63.5 121.5 64.5Z"
+EM_PATCH = "M118 52C116 46 107 45 103 49C99 53 99 59 101 62C107 62 113 60 116 57C118 55.5 118.5 53.5 118 52Z"
+
+
+def myna_emblem_bird(p: str, outline: str, ow: float = 4.5) -> str:
+    mirror = 'transform="translate(200 0) scale(-1 1)"'
+    defs = (f'<defs><linearGradient id="{p}wg" x1="1" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#3f2717"/>'
+            f'<stop offset="1" stop-color="#160e09"/></linearGradient>'
+            f'<linearGradient id="{p}wgr" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#3f2717"/>'
+            f'<stop offset="1" stop-color="#160e09"/></linearGradient>'
+            f'<radialGradient id="{p}bd" cx=".4" cy=".35" r=".8"><stop offset="0" stop-color="#6a4129"/>'
+            f'<stop offset="1" stop-color="#3a2315"/></radialGradient>'
+            f'<radialGradient id="{p}hd" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#3a3a46"/>'
+            f'<stop offset="1" stop-color="#0b0b10"/></radialGradient>'
+            f'<clipPath id="{p}wc"><path d="{EM_WING}"/></clipPath>'
+            f'<clipPath id="{p}tc"><path d="{EM_TAIL}"/></clipPath></defs>')
+    sil = (f'<path d="{EM_WING}"/><path d="{EM_WING}" {mirror}/><path d="{EM_TAIL}"/><path d="{EM_BODY}"/>'
+           f'<path d="{EM_HEAD}"/><path d="{EM_BEAK}"/>')
+    wing_one = (f'<path d="{EM_WING}" fill="url(#{p}wg)"/>'
+                f'<path d="{EM_WING_COVERT}" fill="#5a3823" opacity=".55"/>'
+                f'<g clip-path="url(#{p}wc)"><path d="M41 44Q33 66 37 96L45 95Q41 68 49 47Z" fill="#f3efe7"/></g>'
+                f'<path d="M84 92Q62 72 48 60M84 100Q62 86 48 78M82 106Q62 98 48 94" fill="none" stroke="#120b07" stroke-width="1.3" opacity=".55"/>')
+    return (defs
+            + f'<g fill="{outline}" stroke="{outline}" stroke-width="{ow}" stroke-linejoin="round">{sil}'
+              f'<path d="{EM_WING}" {mirror}/></g>'
+            + wing_one + f'<g {mirror}>{wing_one}</g>'
+            + f'<path d="{EM_TAIL}" fill="#24160d"/>'
+            + f'<g clip-path="url(#{p}tc)"><rect x="70" y="151" width="60" height="20" fill="#f3efe7"/></g>'
+            + f'<path d="{EM_BODY}" fill="url(#{p}bd)"/>'
+            + f'<path d="{EM_HOOD}" fill="#141118"/>'
+            + f'<path d="{EM_HEAD}" fill="url(#{p}hd)"/>'
+            + f'<path d="{EM_BEAK}" fill="{BEAK}"/><path d="M122 57Q135 58 146 58.5" stroke="#b9800a" stroke-width="1.2" fill="none"/>'
+            + f'<path d="{EM_PATCH}" fill="{YELLOW}"/>'
+            + f'<circle cx="112.5" cy="52.5" r="3.6" fill="{INK}"/><circle cx="113.8" cy="51.2" r="1.2" fill="#fff"/>')
+
+
+def emblem(p: str, field: tuple[str, str], ring: str = "gold", frame: str = "circle", light: bool = False) -> str:
+    """Royal emblem in a 200 box, scaled to the 128 icon box."""
+    top, bottom = field
+    ring_paint = f"url(#{p}gold)" if ring == "gold" else ring
+    node_fill = f"url(#{p}gold)"
+    edge = INDIGO_D if light else bottom
+    defs = (f"<defs>{gold_defs(p)}<radialGradient id=\"{p}fld\" cx=\".4\" cy=\".3\" r=\".85\">"
+            f'<stop offset="0" stop-color="{top}"/><stop offset="1" stop-color="{bottom}"/></radialGradient></defs>')
+    if frame == "circle":
+        base = (f'<circle cx="100" cy="100" r="96" fill="url(#{p}fld)"/>'
+                f'<circle cx="100" cy="100" r="92" fill="none" stroke="{ring_paint}" stroke-width="6"/>'
+                f'<circle cx="100" cy="100" r="83" fill="none" stroke="{GOLD}" stroke-width="1.2" opacity=".55"/>')
+        nodes = [(35, 35), (165, 35), (100, 190)]
+        tail_link = f'<path d="M100 162V183" stroke="{GOLD}" stroke-width="3"/>'
+        crown_svg = crown(100, 18, 26, 13, f"url(#{p}gold)", edge)
+    else:  # shield
+        shield = "M18 22H182V96C182 146 146 176 100 194C54 176 18 146 18 96Z"
+        base = (f'<path d="{shield}" fill="url(#{p}fld)" stroke="{ring_paint}" stroke-width="7" stroke-linejoin="round"/>'
+                f'<path d="M28 32H172V96C172 140 140 166 100 182C60 166 28 140 28 96Z" fill="none" stroke="{GOLD}" stroke-width="1.2" opacity=".55"/>')
+        nodes = [(35, 35), (165, 35), (100, 190)]
+        tail_link = f'<path d="M100 162V183" stroke="{GOLD}" stroke-width="3"/>'
+        crown_svg = ""
+    node_svg = "".join(f'<circle cx="{x}" cy="{y}" r="8.2" fill="{node_fill}" stroke="{edge}" stroke-width="3"/>'
+                       f'<circle cx="{x}" cy="{y}" r="3" fill="{edge}"/>' for x, y in nodes)
+    return (defs + '<g transform="scale(.64)">' + base + tail_link
+            + myna_emblem_bird(p, GOLD, 4.5) + node_svg + crown_svg + "</g>")
+
+
+def icon_em_indigo(p: str) -> str:
+    return emblem(p, (INDIGO_L, INDIGO_D))
+
+
+def icon_em_black(p: str) -> str:
+    return emblem(p, ("#2a2a33", "#07070a"))
+
+
+def icon_em_maroon(p: str) -> str:
+    return emblem(p, (MAROON_L, MAROON_D))
+
+
+def icon_em_shield(p: str) -> str:
+    return emblem(p, (INDIGO_L, INDIGO_D), frame="shield")
+
+
+def icon_em_ivory(p: str) -> str:
+    return emblem(p, ("#fffaf0", SAFFRON), ring=INDIGO, light=True)
+
+
+EMBLEM = [
+    dict(key="emblem-royal-blue", name="Royal Seal, blue and gold", icon=icon_em_indigo, ink=INDIGO, dark_bg=INDIGO_D, series="emblem",
+         why="A newly drawn myna in flight, wings fully spread, inside a gold seal under a small crown. Its two wing tips and its tail each plug into a node on the ring: the myna connects three systems."),
+    dict(key="emblem-black-gold", name="Royal Seal, black and gold", icon=icon_em_black, ink=INK, dark_bg="#07070a", series="emblem",
+         why="The same seal in the myna's own colours, black with gold: the most premium and the strongest contrast for the yellow beak and eye patch."),
+    dict(key="emblem-maroon", name="Royal Seal, maroon and gold", icon=icon_em_maroon, ink=MAROON, dark_bg=MAROON_D, series="emblem",
+         why="The same seal on a deep maroon field: warmer and more traditionally Indian-royal."),
+    dict(key="emblem-shield", name="Royal Shield", icon=icon_em_shield, ink=INDIGO, dark_bg=INDIGO_D, series="emblem",
+         why="The spread-wing myna on a heraldic shield, wing tips plugged into the shield's top corners and the tail into its point. A crest rather than a seal."),
+    dict(key="emblem-ivory", name="Royal Seal, ivory", icon=icon_em_ivory, ink=INDIGO, dark_bg=INDIGO_D, series="emblem",
+         why="A light version of the seal (ivory field, indigo ring) for documents, light web pages and print."),
+]
+
+# ---------------------------------------------------------------- royal emblem, more frames (same redrawn bird, 200 box)
+def emblem_bird_simple(outline: str, ow: float, solid: str | None = None, head_color: bool = True) -> str:
+    """The emblem myna without fine detail (for small sizes or a one-colour silhouette)."""
+    mirror = 'transform="translate(200 0) scale(-1 1)"'
+    sil = (f'<path d="{EM_WING}"/><path d="{EM_WING}" {mirror}/><path d="{EM_TAIL}"/><path d="{EM_BODY}"/>'
+           f'<path d="{EM_HEAD}"/><path d="{EM_BEAK}"/>')
+    wing = solid or "#2a190f"
+    out = [f'<g fill="{outline}" stroke="{outline}" stroke-width="{ow}" stroke-linejoin="round">{sil}</g>',
+           f'<path d="{EM_WING}" fill="{wing}"/><path d="{EM_WING}" fill="{wing}" {mirror}/>',
+           f'<path d="{EM_TAIL}" fill="{solid or "#24160d"}"/><path d="{EM_BODY}" fill="{solid or BROWN}"/>']
+    if not solid:
+        out.append(f'<path d="{EM_HOOD}" fill="#141118"/>')
+    if head_color:
+        out.append(f'<path d="{EM_HEAD}" fill="{INK}"/><path d="{EM_BEAK}" fill="{BEAK}"/><path d="{EM_PATCH}" fill="{YELLOW}"/>'
+                   f'<circle cx="112.5" cy="52.5" r="3.8" fill="{INK}"/>')
+    return "".join(out)
+
+
+def emblem_wrap(p: str, top: str, bottom: str, body: str) -> str:
+    return (f"<defs>{gold_defs(p)}<radialGradient id=\"{p}fld\" cx=\".4\" cy=\".3\" r=\".85\">"
+            f'<stop offset="0" stop-color="{top}"/><stop offset="1" stop-color="{bottom}"/></radialGradient></defs>'
+            + '<g transform="scale(.64)">' + body + "</g>")
+
+
+def em_nodes(p: str, pts, edge: str, r: float = 8.2) -> str:
+    return "".join(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r}" fill="url(#{p}gold)" stroke="{edge}" stroke-width="3"/>'
+                   f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r * .36:.1f}" fill="{edge}"/>' for x, y in pts)
+
+
+def icon_em_arch(p: str) -> str:
+    arch = "M30 194V98C30 72 52 58 68 48C84 38 94 26 100 8C106 26 116 38 132 48C148 58 170 72 170 98V194Z"
+    body = (f'<path d="{arch}" fill="url(#{p}fld)" stroke="url(#{p}gold)" stroke-width="6" stroke-linejoin="round"/>'
+            f'<path d="M40 186V100C40 78 60 66 74 57C88 48 96 38 100 26C104 38 112 48 126 57C140 66 160 78 160 100V186" '
+            f'fill="none" stroke="{GOLD}" stroke-width="1.2" opacity=".55"/>'
+            f'<rect x="20" y="186" width="160" height="10" rx="3" fill="url(#{p}gold)"/>'
+            f'<path d="M100 150V176" stroke="{GOLD}" stroke-width="3"/>'
+            + '<g transform="translate(20 22) scale(.8)">' + myna_emblem_bird(p, GOLD, 5.5) + "</g>"
+            + em_nodes(p, [(48, 50), (152, 50), (100, 176)], MAROON_D, 7.5))
+    return emblem_wrap(p, MAROON_L, MAROON_D, body)
+
+
+def icon_em_surya(p: str) -> str:
+    import math
+    rays, ends = [], []
+    for k in range(16):
+        a = math.radians(k * 22.5 - 90)
+        if k in (0, 8):
+            continue  # keep the head and tail areas clear
+        x0, y0 = 100 + 44 * math.cos(a), 100 + 44 * math.sin(a)
+        x1, y1 = 100 + 80 * math.cos(a), 100 + 80 * math.sin(a)
+        rays.append(f"M{x0:.1f} {y0:.1f}L{x1:.1f} {y1:.1f}")
+        ends.append((x1, y1))
+    body = (f'<circle cx="100" cy="100" r="96" fill="url(#{p}fld)"/>'
+            f'<circle cx="100" cy="100" r="92" fill="none" stroke="url(#{p}gold)" stroke-width="6"/>'
+            f'<path d="{"".join(rays)}" stroke="{GOLD}" stroke-width="2.6" opacity=".9"/>'
+            + "".join(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4.2" fill="{GOLD_HI}" stroke="{INDIGO_D}" stroke-width="1.5"/>' for x, y in ends)
+            + f'<circle cx="100" cy="98" r="40" fill="url(#{p}gold)" opacity=".95"/>'
+            + f'<circle cx="100" cy="98" r="35" fill="none" stroke="{GOLD_LO}" stroke-width="1.2"/>'
+            + myna_emblem_bird(p, GOLD_HI, 4.5))
+    return emblem_wrap(p, INDIGO_L, INDIGO_D, body)
+
+
+def icon_em_star(p: str) -> str:
+    import math
+    pts = []
+    for k in range(16):
+        r = 97 if k % 2 == 0 else 97 * 0.7654
+        a = math.radians(k * 22.5 - 90)
+        pts.append(f"{100 + r * math.cos(a):.2f} {100 + r * math.sin(a):.2f}")
+    star = "M" + "L".join(pts) + "Z"
+    inner = []
+    for k in range(16):
+        r = 86 if k % 2 == 0 else 86 * 0.7654
+        a = math.radians(k * 22.5 - 90)
+        inner.append(f"{100 + r * math.cos(a):.2f} {100 + r * math.sin(a):.2f}")
+    body = (f'<path d="{star}" fill="url(#{p}fld)" stroke="url(#{p}gold)" stroke-width="5.5" stroke-linejoin="round"/>'
+            f'<path d="M{"L".join(inner)}Z" fill="none" stroke="{GOLD}" stroke-width="1.2" opacity=".55"/>'
+            f'<path d="M100 160V180" stroke="{GOLD}" stroke-width="3"/>'
+            + myna_emblem_bird(p, GOLD, 4.5)
+            + em_nodes(p, [(33.5, 33.5), (166.5, 33.5), (100, 182)], EMERALD_D)
+            + "".join(f'<circle cx="{x}" cy="{y}" r="4.5" fill="{GOLD_HI}"/>' for x, y in ((100, 9), (191, 100), (9, 100), (166.5, 166.5), (33.5, 166.5))))
+    return emblem_wrap(p, EMERALD_L, EMERALD_D, body)
+
+
+def icon_em_lotus(p: str) -> str:
+    import math
+    petals = []
+    for k in range(16):
+        a = k * 22.5
+        petals.append(f'<path d="M100 12C106 18 107 24 100 30C93 24 94 18 100 12Z" transform="rotate({a} 100 100)"/>')
+    body = (f'<circle cx="100" cy="100" r="96" fill="url(#{p}fld)"/>'
+            f'<g fill="url(#{p}gold)">{"".join(petals)}</g>'
+            f'<circle cx="100" cy="100" r="96" fill="none" stroke="url(#{p}gold)" stroke-width="3"/>'
+            f'<circle cx="100" cy="100" r="68" fill="none" stroke="{GOLD}" stroke-width="1.2" opacity=".5"/>'
+            f'<path d="M100 162V178" stroke="{GOLD}" stroke-width="3"/>'
+            + '<g transform="translate(10 12) scale(.9)">' + myna_emblem_bird(p, GOLD, 5) + "</g>"
+            + em_nodes(p, [(41.5, 43.5), (158.5, 43.5), (100, 180)], "#07070a", 7.5))
+    return emblem_wrap(p, "#2a2a33", "#07070a", body)
+
+
+def icon_em_gold(p: str) -> str:
+    body = (f'<circle cx="100" cy="100" r="96" fill="url(#{p}fld)"/>'
+            f'<circle cx="100" cy="100" r="92" fill="none" stroke="url(#{p}gold)" stroke-width="5"/>'
+            f'<path d="M100 162V183" stroke="{GOLD}" stroke-width="3"/>'
+            + emblem_bird_simple(NIGHT_D, 3, solid=f"url(#{p}gold)")
+            + em_nodes(p, [(35, 35), (165, 35), (100, 190)], NIGHT_D)
+            + crown(100, 18, 26, 13, f"url(#{p}gold)", NIGHT_D))
+    return emblem_wrap(p, NIGHT_L, NIGHT_D, body)
+
+
+def icon_em_small(p: str) -> str:
+    body = (f'<circle cx="100" cy="100" r="97" fill="url(#{p}fld)"/>'
+            f'<circle cx="100" cy="100" r="90" fill="none" stroke="url(#{p}gold)" stroke-width="12"/>'
+            + '<g transform="translate(-6 -4) scale(1.06)">' + emblem_bird_simple(GOLD, 8) + "</g>"
+            + em_nodes(p, [(32, 33), (168, 33)], INDIGO_D, 12))
+    return emblem_wrap(p, INDIGO_L, INDIGO_D, body)
+
+
+EMBLEM2 = [
+    dict(key="emblem-jharokha", name="Jharokha Arch", icon=icon_em_arch, ink=MAROON, dark_bg=MAROON_D, series="emblem2",
+         why="The spread-wing myna bursts out of a Mughal jharokha arch in maroon and gold; its wing tips and tail plug into three nodes."),
+    dict(key="emblem-surya", name="Surya Sun", icon=icon_em_surya, ink=INDIGO, dark_bg=INDIGO_D, series="emblem2",
+         why="A Rajput sun disc behind the myna, its rays ending in nodes: one platform radiating connections in every direction."),
+    dict(key="emblem-mughal-star", name="Mughal Star", icon=icon_em_star, ink=EMERALD, dark_bg=EMERALD_D, series="emblem2",
+         why="The eight-pointed star of Mughal tilework in emerald and gold, with the myna's wing tips and tail plugged into its points."),
+    dict(key="emblem-lotus", name="Lotus Seal", icon=icon_em_lotus, ink=INK, dark_bg="#07070a", series="emblem2",
+         why="A black seal ringed by sixteen gold lotus petals, with the connected myna inside: Indian, regal and very premium."),
+    dict(key="emblem-gold-silhouette", name="Gold Silhouette Seal", icon=icon_em_gold, ink=NIGHT, dark_bg=NIGHT_D, series="emblem2",
+         why="The myna cast in solid gold with only its head in colour, under a crown, on midnight blue: the boldest seal and the easiest to emboss or print in one colour."),
+    dict(key="emblem-small", name="Small-size Seal", icon=icon_em_small, ink=INDIGO, dark_bg=INDIGO_D, series="emblem2",
+         why="A simplified companion for 16-32 px (favicon, tray, taskbar): a thicker ring, a slightly larger bird without fine feather detail, big wing-tip nodes and no crown."),
+]
+
+# ---------------------------------------------------------------- phoenix (200 box): rising, flame-tipped wings, plume tail
+PX_WING = ("M90 88C80 70 66 52 54 28C51 21 47 16 40 13C45 21 43 29 36 34C42 39 39 46 30 52"
+           "C37 57 33 64 24 70C33 74 30 82 22 88C32 92 34 99 29 106C41 104 49 108 56 113"
+           "C67 111 79 110 92 106Z")
+PX_WING_LINES = "M88 94C70 76 56 56 44 28M86 98C66 84 50 66 34 46M84 102C64 92 46 80 28 68M84 106C64 100 46 94 28 88"
+PX_BODY = "M100 76C108 76 112 88 112 102C112 116 106 126 100 132C94 126 88 116 88 102C88 88 92 76 100 76Z"
+PX_HEAD = "M93 70C91 56 97 45 107 44C115 43 121 49 122 55L121 62C118 68 111 71 105 72C99 73 94 73 93 70Z"
+PX_BEAK = "M120 50.5Q133 52 141 58Q132 62.5 120.5 62Z"
+PX_CREST = ["M103 45C99 33 92 27 82 25", "M107 44C107 31 102 21 95 14", "M112 45C116 33 115 23 110 15"]
+PX_PLUMES = ["M95 127C85 149 70 161 52 175C71 167 89 156 100 134Z",
+             "M97 130C95 150 97 168 100 183C103 168 105 150 103 130Z",
+             "M105 127C115 149 130 161 148 175C129 167 111 156 100 134Z"]
+PX_PATCH = "M117 52C115 47.5 108 47 105 50C102 53 102 57.5 103.5 60C108 60 113 58.5 115.5 56C117 54.5 117.5 53.2 117 52Z"
+
+
+def phoenix(p: str, style: str = "fire", outline: str = GOLD, ow: float = 4) -> str:
+    """style: fire (crimson-to-gold), gold (all gold), myna (myna head and dark wings with fiery tips)."""
+    mirror = 'transform="translate(200 0) scale(-1 1)"'
+    if style == "fire":
+        wing_stops, body_stops = ("#ffe08a", "#f08a24", "#a8231c"), ("#ffd36a", "#f39a2c", "#c2321f")
+        head_fill, line_col = "url(#%sbd)" % p, "#7a1712"
+    elif style == "gold":
+        wing_stops, body_stops = (GOLD_HI, GOLD, GOLD_LO), (GOLD_HI, GOLD, GOLD_LO)
+        head_fill, line_col = "url(#%sbd)" % p, "#7a5414"
+    else:  # myna
+        wing_stops, body_stops = ("#f3b33a", "#5a3420", "#1c120c"), ("#6a4129", "#4a2c1b", "#2a190f")
+        head_fill, line_col = INK, "#0f0905"
+    defs = (f'<defs><linearGradient id="{p}pw" x1="0" y1="0" x2="1" y2="1">'
+            f'<stop offset="0" stop-color="{wing_stops[0]}"/><stop offset=".55" stop-color="{wing_stops[1]}"/>'
+            f'<stop offset="1" stop-color="{wing_stops[2]}"/></linearGradient>'
+            f'<linearGradient id="{p}bd" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{body_stops[0]}"/>'
+            f'<stop offset=".55" stop-color="{body_stops[1]}"/><stop offset="1" stop-color="{body_stops[2]}"/></linearGradient>'
+            f'<linearGradient id="{p}pl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{body_stops[2]}"/>'
+            f'<stop offset="1" stop-color="{wing_stops[0]}"/></linearGradient></defs>')
+    sil = (f'<path d="{PX_WING}"/><path d="{PX_WING}" {mirror}/>' + "".join(f'<path d="{d}"/>' for d in PX_PLUMES)
+           + f'<path d="{PX_BODY}"/><path d="{PX_HEAD}"/><path d="{PX_BEAK}"/>')
+    crest = "".join(f'<path d="{d}"/>' for d in PX_CREST)
+    out = [defs,
+           f'<g fill="none" stroke="{outline}" stroke-width="{3.2 + ow}" stroke-linecap="round">{crest}</g>',
+           f'<g fill="none" stroke="url(#{p}pw)" stroke-width="3.2" stroke-linecap="round">{crest}</g>',
+           f'<g fill="{outline}" stroke="{outline}" stroke-width="{ow}" stroke-linejoin="round">{sil}</g>',
+           "".join(f'<path d="{d}" fill="url(#{p}pl)"/>' for d in PX_PLUMES),
+           f'<path d="{PX_WING}" fill="url(#{p}pw)"/><path d="{PX_WING}" fill="url(#{p}pw)" {mirror}/>',
+           f'<g fill="none" stroke="{line_col}" stroke-width="1.3" opacity=".45"><path d="{PX_WING_LINES}"/>'
+           f'<path d="{PX_WING_LINES}" {mirror}/></g>',
+           f'<path d="{PX_BODY}" fill="url(#{p}bd)"/>',
+           f'<path d="{PX_HEAD}" fill="{head_fill}"/>',
+           f'<path d="{PX_BEAK}" fill="{BEAK if style == "myna" else GOLD_HI}"/>']
+    for x, y in ((82, 25), (95, 14), (110, 15)):
+        out.append(f'<circle cx="{x}" cy="{y}" r="3.4" fill="{GOLD_HI}" stroke="{outline}" stroke-width="1.2"/>')
+    if style == "myna":
+        out.append(f'<path d="{PX_PATCH}" fill="{YELLOW}"/>')
+    out.append(f'<circle cx="111.5" cy="53.5" r="3.2" fill="{INK}"/><circle cx="112.6" cy="52.4" r="1" fill="#fff"/>')
+    return "".join(out)
+
+
+def px_seal(p: str, top: str, bottom: str, style: str, crown_on: bool = False, ring_w: float = 6) -> str:
+    body = (f'<circle cx="100" cy="100" r="96" fill="url(#{p}fld)"/>'
+            f'<circle cx="100" cy="100" r="92" fill="none" stroke="url(#{p}gold)" stroke-width="{ring_w}"/>'
+            f'<circle cx="100" cy="100" r="83" fill="none" stroke="{GOLD}" stroke-width="1.2" opacity=".5"/>'
+            + phoenix(p, style)
+            + em_nodes(p, [(51, 176), (100, 186), (149, 176)], bottom, 7.5)
+            + (crown(100, 18, 24, 12, f"url(#{p}gold)", bottom) if crown_on else ""))
+    return emblem_wrap(p, top, bottom, body)
+
+
+def icon_px_seal(p: str) -> str:
+    return px_seal(p, INDIGO_L, INDIGO_D, "fire")
+
+
+def icon_px_myna(p: str) -> str:
+    return px_seal(p, MAROON_L, MAROON_D, "myna")
+
+
+def icon_px_gold(p: str) -> str:
+    return px_seal(p, "#2a2a33", "#07070a", "gold")
+
+
+def icon_px_rising(p: str) -> str:
+    import math
+    flames = []
+    for k, (x, h) in enumerate(((40, 26), (58, 36), (78, 46), (100, 52), (122, 46), (142, 36), (160, 26))):
+        flames.append(f"M{x - 11} 190C{x - 10} {190 - h * .5} {x - 3} {190 - h * .7} {x} {190 - h}"
+                      f"C{x + 3} {190 - h * .7} {x + 10} {190 - h * .5} {x + 11} 190Z")
+    body = (f'<path d="M100 4L190 50V150L100 196L10 150V50Z" fill="url(#{p}fld)" stroke="url(#{p}gold)" stroke-width="6" stroke-linejoin="round"/>'
+            f'<defs><linearGradient id="{p}fl" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#a8231c"/>'
+            f'<stop offset=".6" stop-color="#f08a24"/><stop offset="1" stop-color="#ffe08a"/></linearGradient>'
+            f'<clipPath id="{p}hx"><path d="M100 4L190 50V150L100 196L10 150V50Z"/></clipPath></defs>'
+            f'<g clip-path="url(#{p}hx)"><g fill="url(#{p}fl)" opacity=".85">{"".join(f"<path d=\"{d}\"/>" for d in flames)}</g>'
+            f'<path d="M20 188H180" stroke="{GOLD}" stroke-width="3"/></g>'
+            + '<g transform="translate(14 -2) scale(.86)">' + phoenix(p, "fire") + "</g>"
+            + em_nodes(p, [(57.9, 149.4), (100, 158), (142.1, 149.4)], MAROON_D, 6.5))
+    return emblem_wrap(p, NIGHT_L, NIGHT_D, body)
+
+
+def icon_px_shield(p: str) -> str:
+    shield = "M16 20H184V96C184 148 146 178 100 196C54 178 16 148 16 96Z"
+    body = (f'<path d="{shield}" fill="url(#{p}fld)" stroke="url(#{p}gold)" stroke-width="7" stroke-linejoin="round"/>'
+            f'<path d="M27 31H173V96C173 141 140 167 100 183C60 167 27 141 27 96Z" fill="none" stroke="{GOLD}" stroke-width="1.2" opacity=".5"/>'
+            + '<g transform="translate(8 10) scale(.92)">' + phoenix(p, "fire") + "</g>"
+            + em_nodes(p, [(54.9, 171.9), (100, 181), (145.1, 171.9)], EMERALD_D, 7))
+    return emblem_wrap(p, EMERALD_L, EMERALD_D, body)
+
+
+def icon_px_small(p: str) -> str:
+    mirror = 'transform="translate(200 0) scale(-1 1)"'
+    body = (f'<circle cx="100" cy="100" r="97" fill="url(#{p}fld)"/>'
+            f'<circle cx="100" cy="100" r="90" fill="none" stroke="url(#{p}gold)" stroke-width="12"/>'
+            f'<g transform="translate(-8 -2) scale(1.08)"><g fill="url(#{p}gold)" stroke="{INDIGO_D}" stroke-width="3" stroke-linejoin="round">'
+            f'<path d="{PX_WING}"/><path d="{PX_WING}" {mirror}/>' + "".join(f'<path d="{d}"/>' for d in PX_PLUMES)
+            + f'<path d="{PX_BODY}"/><path d="{PX_HEAD}"/></g>'
+            f'<path d="{PX_BEAK}" fill="{GOLD_HI}" stroke="{INDIGO_D}" stroke-width="2"/>'
+            f'<circle cx="111.5" cy="53.5" r="4" fill="{INDIGO_D}"/></g>')
+    return emblem_wrap(p, INDIGO_L, INDIGO_D, body)
+
+
+PHOENIX = [
+    dict(key="phoenix-seal", name="Phoenix Seal", icon=icon_px_seal, ink=INDIGO, dark_bg=INDIGO_D, series="phoenix",
+         why="A fiery phoenix rising inside a gold seal on royal blue, wing tips breaking out of the ring; its three tail plumes flow into three nodes, connecting systems."),
+    dict(key="phoenix-myna", name="Myna Phoenix", icon=icon_px_myna, ink=MAROON, dark_bg=MAROON_D, series="phoenix",
+         why="A hybrid that keeps the name: the myna's black head, yellow beak and eye patch on a phoenix body, dark wings glowing gold at the tips, on maroon."),
+    dict(key="phoenix-gold", name="Gold Phoenix", icon=icon_px_gold, ink=INK, dark_bg="#07070a", series="phoenix",
+         why="The phoenix cast entirely in gold on black: the most premium and the easiest to emboss or print in one colour."),
+    dict(key="phoenix-rising", name="Phoenix Rising", icon=icon_px_rising, ink=NIGHT, dark_bg=NIGHT_D, series="phoenix",
+         why="The phoenix rises from a row of flames inside a hexagonal badge, its plumes linked to three nodes: renewal and resilience for a platform that keeps integrations running."),
+    dict(key="phoenix-shield", name="Phoenix Shield", icon=icon_px_shield, ink=EMERALD, dark_bg=EMERALD_D, series="phoenix",
+         why="A heraldic shield in emerald and gold with the fiery phoenix displayed on it and its plumes plugged into three nodes."),
+    dict(key="phoenix-small", name="Phoenix Small-size Seal", icon=icon_px_small, ink=INDIGO, dark_bg=INDIGO_D, series="phoenix",
+         why="A simplified solid-gold phoenix in a thick ring for 16-32 px (favicon, tray, taskbar)."),
+]
+
+CONCEPTS = PHOENIX + EMBLEM2 + EMBLEM + FLYING + STYLES + ROUND4 + [
     dict(key="hub-mesh", name="Hub Mesh", icon=icon_hub, ink=INDIGO, dark_bg=INDIGO_D, series="integration",
          why="The myna sits at the hub of a service mesh, spokes carrying messages to six connected systems: hub-and-spoke integration at a glance."),
     dict(key="message-pipeline", name="Message Pipeline", icon=icon_pipeline, ink=MAROON, dark_bg=MAROON_D, series="integration",
@@ -1162,9 +1531,72 @@ def uri(text: str) -> str:
     return "data:image/svg+xml;base64," + base64.b64encode(text.encode()).decode()
 
 
+def png_uri(path: Path) -> str:
+    return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode()
+
+
+def phoenix_kit_section() -> str:
+    """The user's own phoenix artwork, cut into a logo kit by build_phoenix_assets.py."""
+    kit = OUT / "mina-phoenix"
+    if not (kit / "mina-phoenix-icon-16.png").exists():
+        return ""
+    u = {n: png_uri(kit / f"mina-phoenix-{n}.png") for n in (
+        "lockup-horizontal-light", "lockup-horizontal-dark", "lockup-stacked-light", "lockup-stacked-dark",
+        *(f"icon-{s}" for s in (16, 24, 32, 48, 64, 128)), *(f"app-icon-{s}" for s in (16, 24, 32, 48, 64, 128)))}
+
+    def sizes(kind: str) -> str:
+        return "".join(f'<figure><img src="{u[f"{kind}-{s}"]}" width="{s}" height="{s}" alt=""><figcaption>{s}</figcaption></figure>'
+                       for s in (128, 64, 48, 32, 24, 16))
+    swatches = "".join(f'<div class="sw"><i style="background:{c}"></i><b>{n}</b><code>{c}</code></div>' for n, c in (
+        ("Crimson highlight", "#E92F33"), ("Crimson", "#C8161E"), ("Crimson shadow", "#620707"),
+        ("Gold highlight", "#F3D47B"), ("Gold", "#D4A843"), ("Gold shadow", "#8F611D"),
+        ("Silver", "#DADADA"), ("Charcoal (light bg text)", "#1D1D24"), ("Black", "#000000")))
+    return f"""
+<h3 class="series">Selected logo: MINA Phoenix <span>your artwork, cut into a full logo kit (PNG, ICO) in images/logos/mina-phoenix</span></h3>
+<section class="concept phoenix-kit">
+  <header><span class="num">★</span><div><h2>MINA Phoenix</h2>
+  <p>A phoenix rises with its wings raised and spread, built from broad, curved strips of brushed metal in
+  <b>crimson red</b> and <b>royal gold</b>, above <b>MINA</b> in wide-spaced silver capitals. Each wing is three layered feathers
+  (red, gold, red) curving up and out like a crest. One gold S-curve forms the neck and the crested head, which faces right, toward the
+  future. A red ribbon sweeps down into the tail and ends in <b>three slanted gold bars</b>.</p>
+  <p><b>The integration story:</b> the phoenix stands for resilience, with integrations that retry, self-heal and keep running, and legacy systems reborn
+  as modern APIs. The spread wings stand for one platform reaching across many systems and partners. The three gold bars stand for data in motion: message lanes
+  moving fast and in step through the connect, transform and deliver pipeline. Red and gold give it a royal, premium feel
+  with Indian roots, and the engineered silver wordmark keeps it enterprise-grade.</p>
+  <code>mina-phoenix/ · icon-*.png · app-icon-*.png · favicon.ico · lockup-stacked-* · lockup-horizontal-* · wordmark-* · README.md</code></div></header>
+  <div class="row">
+    <div class="tile light lockup"><img src="{u['lockup-horizontal-light']}" alt="MINA Phoenix horizontal lockup on light"></div>
+    <div class="tile lockup" style="background:#050505"><img src="{u['lockup-horizontal-dark']}" alt="MINA Phoenix horizontal lockup on dark"></div>
+  </div>
+  <div class="row">
+    <div class="tile light lockup"><img src="{u['lockup-stacked-light']}" style="max-width:260px" alt="MINA Phoenix stacked lockup on light"></div>
+    <div class="tile lockup" style="background:#050505"><img src="{u['lockup-stacked-dark']}" style="max-width:260px" alt="MINA Phoenix stacked lockup on dark"></div>
+  </div>
+  <div class="row">
+    <div class="tile light sizes">{sizes('icon')}</div>
+    <div class="tile dark sizes">{sizes('icon')}</div>
+  </div>
+  <div class="row">
+    <div class="tile light sizes">{sizes('app-icon')}</div>
+    <div class="tile dark sizes">{sizes('app-icon')}</div>
+  </div>
+  <div class="row chrome">
+    <div class="tab"><img src="{u['icon-16']}" width="16" height="16" alt=""> MINA Studio</div>
+    <div class="tab darktab"><img src="{u['icon-16']}" width="16" height="16" alt=""> MINA Control Plane</div>
+    <div class="tray"><img src="{u['app-icon-24']}" width="20" height="20" alt=""><span>tray 20 px</span></div>
+  </div>
+  <div class="swatches">{swatches}</div>
+  <p class="note">The kit is raster (PNG), cut from a 1254 px image, so the 1024 px icon is slightly upscaled. For print or large signage,
+  and for a one-colour version, the mark should be redrawn as a vector. See mina-phoenix/README.md for the files, usage rules and caveats.</p>
+</section>"""
+
+
 def gallery(files: dict[str, str]) -> str:
     headings = {
-        "flying": "Flying myna, wings spread <span>new: heraldic spread, gold silhouette, side flight, messenger and flat</span>",
+        "phoenix": "Phoenix emblems <span>a royal phoenix whose three tail plumes connect three nodes</span>",
+        "emblem2": "Royal emblem, more frames <span>arch, sun, Mughal star, lotus, gold silhouette and a small-size seal</span>",
+        "emblem": "Royal emblem, flying myna <span>a redrawn spread-wing myna whose wings and tail connect three nodes</span>",
+        "flying": "Flying myna, wings spread <span>heraldic spread, gold silhouette, side flight, messenger and flat</span>",
         "styles": "Different design styles <span>flat geometric, modular, lettermark, calligraphic and wordmark-led</span>",
         "orbit2": "Orbit, new looks <span>new: the same orbit idea in seven different styles</span>",
         "orbit": "Orbit, polished <span>the chosen direction refined, with colour, crown, three-path and small-size versions</span>",
@@ -1224,12 +1656,13 @@ figcaption{{font:11px ui-monospace,Consolas,monospace;color:#8a8a96;margin-top:6
 .tab{{display:flex;gap:8px;align-items:center;font:13px system-ui,Segoe UI,sans-serif;background:#eceef3;border-radius:8px 8px 0 0;padding:7px 12px;border:1px solid #d8dbe3}}
 .darktab{{background:#23252f;color:#e6e7ee;border-color:#33364a}}
 .series{{font-size:20px;margin:34px 0 14px;font-weight:600}} .series span{{font-size:14px;color:var(--muted);font-weight:400;margin-left:8px}}
+.swatches{{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}} .sw{{display:flex;align-items:center;gap:8px;font:12px system-ui,sans-serif;border:1px solid var(--line);border-radius:8px;padding:6px 10px}} .sw i{{width:22px;height:22px;border-radius:5px;border:1px solid #0002}} .note{{color:var(--muted);font-size:13px;margin:14px 0 0}} .phoenix-kit{{border-color:#d6a93f;box-shadow:0 0 0 3px #f7df9355}}
 .tray{{display:flex;gap:8px;align-items:center;background:#202020;color:#bbb;border-radius:6px;padding:6px 10px;font:11px system-ui,sans-serif}}
 @media (max-width:760px){{.row,.chrome{{grid-template-columns:1fr}}}}
 </style></head><body><main>
 <h1>MINA · logo concepts</h1>
-<p class="lede">Logo concepts for MINA built around the Indian myna (dark body, yellow beak, yellow eye patch) in royal indigo, maroon, teal and gold. Newest first: five flying-myna designs with wings spread (01-05), five concepts in different design styles (06-10), then round 4 (11-16) and round 2 (17-21), which lead with an integration symbol and carry an INTEGRATION PLATFORM tagline, and the original royal round 1 (22-26). Each has a square icon (shown at 128, 64, 32 and 16 px) and full lockups for light and dark backgrounds.</p>
-{''.join(cards)}
+<p class="lede">At the top is the selected MINA Phoenix logo, built from your artwork as a full kit with icon sizes, favicon and lockups. Below it are the earlier logo concepts for MINA, built around the Indian myna (dark body, yellow beak, yellow eye patch) in royal indigo, maroon, teal and gold. Newest first: phoenix emblems (01-06), more royal emblems with the redrawn flying myna (07-12), the first royal emblems (13-17), the first flying-myna designs (18-22), five concepts in different design styles (23-27), then round 4 (28-33) and round 2 (34-38), which lead with an integration symbol and carry an INTEGRATION PLATFORM tagline, and the original royal round 1 (39-43). Each has a square icon (shown at 128, 64, 32 and 16 px) and full lockups for light and dark backgrounds.</p>
+{phoenix_kit_section()}{''.join(cards)}
 </main></body></html>
 """
 

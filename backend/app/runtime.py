@@ -73,6 +73,7 @@ def interpolation_text(value) -> str:
 
 
 _SNAPSHOT_ATOMS = (str, int, float, bool, type(None), bytes)
+from marshal import dumps as _marshal_dumps, loads as _marshal_loads  # noqa: E402
 
 
 def snapshot_value(value, memo: dict | None = None):
@@ -86,6 +87,15 @@ def snapshot_value(value, memo: dict | None = None):
     if isinstance(value, _SNAPSHOT_ATOMS):
         return value
     if memo is None:
+        kind = type(value)
+        if kind is dict or kind is list:
+            # Plain dict/list/str/number trees copy about 3.5x faster in C.
+            # marshal refuses other types (Decimal, datetime, subclasses), and
+            # then the walk below keeps deepcopy's exact behaviour.
+            try:
+                return _marshal_loads(_marshal_dumps(value))
+            except (ValueError, TypeError, RecursionError):
+                pass
         memo = {}
     key = id(value)
     if key in memo:
@@ -1537,7 +1547,7 @@ class WorkflowRuntime(DataFormats):
         if activities:
             for node in task.activities:
                 activities.pop(node.id, None)
-        state = {'name': task.name, 'input': copy.deepcopy(initial), 'activities': {}}
+        state = {'name': task.name, 'input': snapshot_value(initial), 'activities': {}}
         tasks[task.id] = state
         return state
 
@@ -1584,13 +1594,13 @@ class WorkflowRuntime(DataFormats):
     @staticmethod
     def record_activity_output(activity: Activity, result, ctx: dict, input_value: Any = _NO_EVENT_OUTPUT):
         """Retain every executed activity result for downstream mappings and debugging."""
-        # One memo for input and output: a pass-through payload (the common
-        # case) is snapshotted once instead of twice per step.
-        memo = {}
-        record = {'activityId': activity.id, 'name': activity.name, 'type': activity.type, 'output': snapshot_value(result, memo)}
+        # A pass-through payload (the common case) is snapshotted once and the
+        # record's input and output share that copy, as they share the object.
+        output = snapshot_value(result)
+        record = {'activityId': activity.id, 'name': activity.name, 'type': activity.type, 'output': output}
         input_value = ctx.get('_resolvedActivityInputs', {}).pop(activity.id, input_value)
         if input_value is not _NO_EVENT_OUTPUT:
-            record['input'] = snapshot_value(input_value, memo)
+            record['input'] = output if input_value is result else snapshot_value(input_value)
         if activity.type in ('xml', 'flat') and activity.config.get('operation') == 'parse' and isinstance(result, dict) and result.get('xml'):
             record['displayOutput'] = result['xml']
         record.update(ctx.pop('_activityMetadata', {}))
@@ -1689,8 +1699,171 @@ class WorkflowRuntime(DataFormats):
                 return activity
         return None
 
+    # A long-running job (a loop with a Log inside) must not grow without bound:
+    # keep the first entries and the most recent ones, and say how many were dropped.
+    MAX_JOB_LOG_ENTRIES = 5000
+
+    # Optional callable(entry) that sees each entry as it is written (the
+    # exported engine uses it to write Log activity output immediately).
+    log_sink = None
+
     def log(self, logs, level, message, activity_id=None, **details):
-        logs.append({'time': log_timestamp(), 'level': level, 'message': message, 'activityId': activity_id, **trace_fields(), **details})
+        entry = {'time': log_timestamp(), 'level': level, 'message': message, 'activityId': activity_id, **trace_fields(), **details}
+        logs.append(entry)
+        sink = self.log_sink
+        if sink is not None:
+            try: sink(entry)
+            except Exception:  # noqa: BLE001 - a log sink must never fail the job
+                pass
+        limit = self.MAX_JOB_LOG_ENTRIES
+        if isinstance(logs, list) and len(logs) > limit:
+            # Keep the first tenth (how the job started) and the newest entries;
+            # one marker entry in between counts what was dropped.
+            head = limit // 10
+            marker = logs[head]
+            if not (isinstance(marker, dict) and marker.get('kind') == 'log_truncated'):
+                marker = {'time': log_timestamp(), 'level': 'WARN', 'kind': 'log_truncated', 'dropped': 1, 'activityId': None}
+                logs[head] = marker
+            del logs[head + 1]
+            marker['dropped'] = int(marker.get('dropped', 0)) + 1
+            marker['message'] = f"{marker['dropped']} log entries were dropped to bound memory."
+
+    # ------------------------------------------------------------ Log activity
+    _LOG_LEVELS = {'TRACE': 'DEBUG', 'DEBUG': 'DEBUG', 'INFO': 'INFO', 'WARN': 'WARN', 'WARNING': 'WARN',
+                   'ERROR': 'ERROR', 'CRITICAL': 'ERROR', 'FATAL': 'ERROR'}
+    # Field names whose values are masked in logged payloads.
+    _LOG_SENSITIVE_KEY = re.compile(
+        r'(?i)^(?:.*[-_])?(password|passwd|pwd|passphrase|secret|client[-_]?secret|private[-_]?key|api[-_]?key|access[-_]?key|'
+        r'token|access[-_]?token|refresh[-_]?token|id[-_]?token|authorization|cookie|set[-_]?cookie|credentials?|'
+        r'card[-_]?number|cardnumber|pan|cvv|cvc|ssn|sas[-_]?key)$')
+    _LOG_MASK = '****'
+    LOG_PAYLOAD_LIMIT = 65536  # characters; logPayloadLimit on the activity overrides it
+
+    @staticmethod
+    def _log_secret_values(ctx) -> list[str]:
+        """Values of password-typed properties in effect for this run."""
+        project = ctx.get('project')
+        environment = (ctx.get('context') or {}).get('environment') or getattr(project, 'active_environment', '') or ''
+        groups = getattr(project, 'properties', None) or {}
+        secret_keys = set()
+        if isinstance(groups, dict):
+            for name, items in groups.items():
+                if environment and name not in (environment, 'local', 'default', 'common', 'global'):
+                    continue
+                for item in items or []:
+                    data_type = getattr(item, 'data_type', None) or (item.get('data_type') if isinstance(item, dict) else None)
+                    key = getattr(item, 'key', None) or (item.get('key') if isinstance(item, dict) else None)
+                    if data_type == 'password' and key: secret_keys.add(key)
+        values = []
+        for key in secret_keys:
+            value = (ctx.get('properties') or {}).get(key)
+            if isinstance(value, str) and len(value) >= 3:
+                values.append(value)
+        return sorted(set(values), key=len, reverse=True)
+
+    def _mask_log_value(self, value, secrets, depth=0):
+        if depth > 64:
+            return value
+        if isinstance(value, dict):
+            return {key: (self._LOG_MASK if isinstance(key, str) and self._LOG_SENSITIVE_KEY.search(key) and value[key] not in (None, '')
+                          else self._mask_log_value(item, secrets, depth + 1)) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._mask_log_value(item, secrets, depth + 1) for item in value]
+        if isinstance(value, str) and secrets:
+            for secret in secrets:
+                if secret in value: value = value.replace(secret, self._LOG_MASK)
+        return value
+
+    def _log_template(self, message: str, ctx) -> str:
+        """Fill ${...} references left in a Log message; a missing field shows as <missing: path>."""
+        def replace(match):
+            reference = match.group(1).strip()
+            exists = True
+            try:
+                if '[' in reference:
+                    exists, value = self.input_mapping_source('${' + reference + '}', ctx, omit_missing=True)
+                else:
+                    value = self.resolve('${' + reference + '}', ctx)
+                    head, *rest = reference.split('.')
+                    current = ctx.get(head) if head in ('input', 'last', 'vars', 'activities', 'tasks', 'context', 'properties') else None
+                    if current is not None:
+                        for part in rest:
+                            if isinstance(current, dict) and part in current: current = current[part]
+                            elif isinstance(current, list) and part.isdigit() and int(part) < len(current): current = current[int(part)]
+                            else: exists = False; break
+            except Exception:  # noqa: BLE001 - a bad reference is shown, not fatal
+                return f'<invalid: {reference}>'
+            if not exists:
+                return f'<missing: {reference}>'
+            return value if isinstance(value, str) else self.payload_text(value)
+        return re.sub(r'\$\{([^{}]+)\}', replace, message)
+
+    def _log_activity(self, activity, cfg, ctx):
+        mappings = activity.config.get('inputMappings', {}) or {}
+        raw_level = str(cfg.get('level') or 'INFO').strip().upper()
+        level = self._LOG_LEVELS.get(raw_level, 'INFO')
+        message = cfg.get('message')
+        if message in (None, ''):
+            # A mapped message that resolved to nothing is a broken mapping, not "no message".
+            message = (f'{activity.name}: the message mapping resolved to no value ({mappings.get("message")})'
+                       if mappings.get('message') not in (None, '') else f'{activity.name} payload')
+        if not isinstance(message, str): message = self.payload_text(message)
+        if '${' in message: message = self._log_template(message, ctx)
+        payload = cfg.get('payload', ctx['last'])
+        # Treat an untouched empty payload editor as "current activity
+        # payload". This keeps a Log activity useful after an inbound
+        # listener/parser without requiring a redundant mapping, while
+        # still honoring an explicit payload mapping.
+        if payload in (None, '') and 'payload' not in mappings:
+            payload = ctx['last']
+        # Existing projects commonly mapped a parser branch such as
+        # `${activities.<id>.output.SAPIDoc.ARTMAS05}`. That branch is the
+        # JSON view of the IDoc, while the parser also publishes IDocXML
+        # as the canonical XML view. Preserve the old mapping and log the
+        # requested IDoc in the configured output format.
+        payload_mapping = mappings.get('payload')
+        if isinstance(payload_mapping, str) and '.output.' in payload_mapping and isinstance(payload, dict):
+            match = re.search(r'\$\{activities\.([^\.}]+)\.output(?:\.|\})', payload_mapping)
+            source_record = ctx.get('activities', {}).get(match.group(1)) if match else None
+            source_output = source_record.get('output') if isinstance(source_record, dict) else None
+            if isinstance(source_output, dict) and str(source_output.get('format', '')).upper() == 'XML' and source_output.get('IDocXML'):
+                payload = source_output['IDocXML']
+        # The "Include payload" checkbox decides when it is set. Activities saved
+        # before it existed include the payload when they map one.
+        include_payload = (self.as_bool(activity.config.get('includePayload')) if 'includePayload' in activity.config
+                           else 'payload' in mappings)
+        # Secrets never reach a log: password-typed property values and
+        # sensitive field names are masked, unless masking is switched off.
+        if self.as_bool(activity.config.get('maskSensitive', True), True):
+            secrets = self._log_secret_values(ctx)
+            message = self._mask_log_value(message, secrets)
+            if include_payload: payload = self._mask_log_value(payload, secrets)
+        payload_format = None
+        details = {}
+        if include_payload:
+            payload_format = 'XML' if isinstance(payload, str) and payload.lstrip().startswith('<') else 'JSON' if isinstance(payload, (dict, list)) else 'TEXT'
+            try: limit = int(activity.config.get('logPayloadLimit', self.LOG_PAYLOAD_LIMIT))
+            except (TypeError, ValueError): limit = self.LOG_PAYLOAD_LIMIT
+            payload, truncated = self._limit_log_payload(payload, limit)
+            details = {'payload': payload, 'payloadFormat': payload_format, **({'payloadTruncated': True} if truncated else {})}
+        fields = cfg.get('fields')
+        if isinstance(fields, dict) and fields:
+            # Business fields (orderId, customer ...) attached to this entry for search.
+            details['fields'] = self._mask_log_value(fields, self._log_secret_values(ctx)) if self.as_bool(activity.config.get('maskSensitive', True), True) else fields
+        event = {'level': level, 'message': message, 'activityId': activity.id, 'activityName': activity.name, **details}
+        self.log(ctx.setdefault('logs', []), level, message, activity.id, activityName=activity.name,
+                 **({'kind': 'library_log'} if getattr(ctx.get('_process'), 'library_origin', None) and cfg.get('message') not in (None, '') else {}),
+                 **details)
+        ctx['_activityMetadata'] = {'logEvent': event}
+        return ctx['last']
+
+    def _limit_log_payload(self, payload, limit):
+        if limit <= 0:
+            return payload, False
+        text = payload if isinstance(payload, str) else self.payload_text(payload)
+        if len(text) <= limit:
+            return payload, False
+        return text[:limit] + f'… [{len(text) - limit} more characters not logged]', True
 
     @staticmethod
     def _next_cron_time(expression: str, now: datetime) -> datetime:
@@ -1989,6 +2162,12 @@ class WorkflowRuntime(DataFormats):
             if operation in {'yaml_parse', 'yaml_render'}:
                 from .yaml_documents import execute
                 return await asyncio.to_thread(execute, operation, cfg, cfg.get('payload', ctx['last']))
+            if operation in {'copybook_parse', 'copybook_render', 'copybook_layout'}:
+                from .copybook import execute
+                return await asyncio.to_thread(execute, operation, cfg, cfg.get('payload', ctx['last']))
+            if operation in {'protobuf_parse', 'protobuf_render', 'grpc_invoke'}:
+                from .protobuf_grpc import execute
+                return await asyncio.to_thread(execute, operation, cfg, cfg.get('payload', ctx['last']))
             if operation in {'compress_payload', 'decompress_payload', 'transcode_payload_text', 'pack_zip_payload', 'unpack_zip_payload'}:
                 from .payload_codecs import execute
                 return await asyncio.to_thread(execute, operation, cfg, cfg.get('payload', ctx['last']))
@@ -2166,40 +2345,12 @@ class WorkflowRuntime(DataFormats):
             from .http_messages import response_message
             return {'__httpResponse': True, **response_message(cfg,ctx.get('last'))}
         if activity.type == 'log':
-            level = str(cfg.get('level') or 'INFO').upper()
-            if level not in ('DEBUG', 'INFO', 'WARN', 'ERROR'): level = 'INFO'
-            message = cfg.get('message')
-            if message in (None, ''): message = f'{activity.name} payload'
-            if not isinstance(message, str): message = self.payload_text(message)
-            payload = cfg.get('payload', ctx['last'])
-            # Treat an untouched empty payload editor as "current activity
-            # payload". This keeps a Log activity useful after an inbound
-            # listener/parser without requiring a redundant mapping, while
-            # still honoring an explicit payload mapping.
-            if payload in (None, '') and 'payload' not in activity.config.get('inputMappings', {}):
-                payload = ctx['last']
-            # Existing projects commonly mapped a parser branch such as
-            # `${activities.<id>.output.SAPIDoc.ARTMAS05}`. That branch is the
-            # JSON view of the IDoc, while the parser also publishes IDocXML
-            # as the canonical XML view. Preserve the old mapping and log the
-            # requested IDoc in the configured output format.
-            payload_mapping = activity.config.get('inputMappings', {}).get('payload')
-            if isinstance(payload_mapping, str) and '.output.' in payload_mapping and isinstance(payload, dict):
-                match = re.search(r'\$\{activities\.([^\.}]+)\.output(?:\.|\})', payload_mapping)
-                source_record = ctx.get('activities', {}).get(match.group(1)) if match else None
-                source_output = source_record.get('output') if isinstance(source_record, dict) else None
-                if isinstance(source_output, dict) and str(source_output.get('format', '')).upper() == 'XML' and source_output.get('IDocXML'):
-                    payload = source_output['IDocXML']
-            include_payload = self.as_bool(cfg.get('includePayload', False)) or 'payload' in activity.config.get('inputMappings', {})
-            event = {'level': level, 'message': message, 'activityId': activity.id, 'activityName': activity.name}
-            if include_payload:
-                event['payload'] = payload
-                event['payloadFormat'] = 'XML' if isinstance(payload, str) and payload.lstrip().startswith('<') else 'JSON' if isinstance(payload, (dict, list)) else 'TEXT'
-            self.log(ctx.setdefault('logs', []), level, message, activity.id, activityName=activity.name,
-                     **({'kind': 'library_log'} if getattr(ctx.get('_process'), 'library_origin', None) and cfg.get('message') not in (None, '') else {}),
-                     **({'payload': payload, 'payloadFormat': event['payloadFormat']} if include_payload else {}))
-            ctx['_activityMetadata'] = {'logEvent': event}
-            return ctx['last']
+            try:
+                return self._log_activity(activity, cfg, ctx)
+            except MinaFault:
+                raise
+            except Exception as error:  # noqa: BLE001 - surfaced as the documented LOGGING fault
+                raise MinaFault(f'{activity.name} could not write its log entry: {error}', fault_type='LOGGING') from error
         if activity.type == 'confirm':
             # SAP IDoc listeners carry their transaction handle out-of-band in
             # the workflow transport.  An explicit Confirm activity can close
@@ -2809,6 +2960,9 @@ class WorkflowRuntime(DataFormats):
             raise MinaFault(f'{technology.upper()} activity requires a shared {technology.upper()} connection',
                             fault_type={'kafka': 'KafkaConnectionException', 'pubsub': 'GooglePubSubConnectionException'}.get(technology, 'JMSConnectionException'))
         rcfg = self.resolve(resource.config, ctx)
+        if technology == 'jms' and rcfg.get('mode') != 'memory':
+            from .java_bridge import jboss_config
+            rcfg = jboss_config(rcfg)  # JBoss providers: JNDI defaults for blank settings
         execution_scope = str(ctx.get('context', {}).get('executionId') or ctx.get('context', {}).get('debugSessionId') or '')
         if technology in ('ems', 'jms'):
             execution_scope = str(ctx.get('context', {}).get('debugSessionId') or ctx.get('context', {}).get('jmsSenderScope') or execution_scope)

@@ -1261,7 +1261,7 @@ export function activityContract(n: any): Contract {
     };
   }
   if (n.type === "ems" || n.type === "jms") {
-    const jms = n.type === "jms", destinationKey = op.includes("queue") || op === "send" ? "queue" : op.includes("topic") || op === "publish" ? "topic" : "destination", resource = { ...f("resourceId", jms ? "JMS connection" : "EMS connection", "resource"), resourceType: n.type, required: true },
+    const jms = n.type === "jms", destinationKey = op.includes("queue") || op === "send" ? "queue" : op.includes("topic") || op === "publish" ? "topic" : "destination", jboss = jms && n.config?.variant === "jboss", resource = { ...f("resourceId", jboss ? "JBoss MQ connection" : jms ? "JMS connection" : "EMS connection", "resource"), resourceType: n.type, ...(jboss ? { resourceTypes: ["jboss"] } : {}), required: true },
       messageType = { ...f("messageType", "Message type", "select"), options: ["Text", "Bytes", "Map", "Object", "Object Ref", "Simple", "Stream", "XML Text"] },
       style = { ...f("messagingStyle", "Messaging style", "select"), options: ["Queue", "Topic", "Generic"] },
       ack = { ...f("acknowledgeMode", "Acknowledge mode", "select"), options: ["Auto", "Client", "Dups OK", "Explicit Client", "Explicit Client Dups OK", "Transactional"] },
@@ -1656,16 +1656,19 @@ export function activityContract(n: any): Contract {
         },
         f("message", "Message template"),
         f("includePayload", "Include payload", "boolean"),
+        f("maskSensitive", "Mask secrets and sensitive fields", "boolean"),
+        f("logPayloadLimit", "Payload size limit (characters, 0 = no limit)", "number"),
       ],
       input: [
         d("message", "Message expression"),
         d("payload", "Payload", "any", false, "Map a value or enter a text/expression; objects are rendered into the log as structured JSON."),
+        d("fields", "Business fields", "object", false, "Searchable fields attached to this log entry, such as orderId or customer."),
       ],
       output: [d("payload", "Unchanged payload", "object")],
       errors: [
         {
           type: "LOGGING",
-          description: "The runtime logger rejected the event.",
+          description: "The message or payload could not be written to the log, for example a value that cannot be converted to text.",
         },
       ],
     };
@@ -1996,7 +1999,25 @@ export function activityContract(n: any): Contract {
       {type:"MQTT_CONNECTION", description:"The broker could not be reached, TLS failed, or the broker refused the connection (for example bad user name or password)."},
       {type:"MQTT_TIMEOUT", description:"The broker did not answer the connect, publish or subscribe in time."},
       {type:"MQTT_SUBSCRIBE", description:"The broker refused the subscription."}, {type:"MQTT_PROTOCOL", description:"The broker sent a malformed packet."}];
-    const yamlErrors = [{type:"YAML_PARSE", description:"The text is not valid YAML (details give line and column), is not UTF-8 or is larger than 20 MB. Tags that construct objects are refused."},
+    const copybookErrors = [{type:"COPYBOOK_CONFIGURATION", description:"The copybook cannot be read (the message gives the line), uses an unsupported clause such as COMP-1, COMP-2, SYNC or RENAMES, or a setting is invalid."},
+  {type:"COPYBOOK_PARSE", description:"The data does not fit the layout: a record is short, a number field holds bytes that are not zoned, packed or binary digits, or OCCURS DEPENDING ON is out of range. The message gives the record, byte offset and field."},
+  {type:"COPYBOOK_RENDER", description:"A value does not fit its field: text longer than the PIC, a number with too many digits or decimals, a negative number in an unsigned field, or too many table entries."}];
+const protobufErrors = [{type:"PROTOBUF_CONFIGURATION", description:"The descriptor set cannot be read or lacks an imported file, or the message type, service or method is not in it."},
+  {type:"PROTOBUF_PARSE", description:"The bytes are not base64 or are not a valid message of the chosen type."},
+  {type:"PROTOBUF_RENDER", description:"The object has a field the message does not define or a value of the wrong type."}];
+const grpcErrors = [...protobufErrors,
+  {type:"GRPC_STATUS", description:"The server returned a non-OK gRPC status. Details give the status name (for example NOT_FOUND), its code and message."},
+  {type:"GRPC_UNAVAILABLE", description:"The server could not be reached or closed the connection."},
+  {type:"GRPC_TIMEOUT", description:"The call did not complete within the timeout."}];
+const descriptorFields = [f("descriptorSetFile", "Descriptor set file", "text", "A FileDescriptorSet (.desc/.pb) made with protoc --include_imports --descriptor_set_out=api.desc api.proto. Google's well-known types resolve without it."),
+  f("descriptorSet", "Descriptor set (base64)", "textarea", "Alternative to the file: the descriptor set as base64 text, so the project carries it.")];
+const copybookFields = [f("copybook", "Copybook", "textarea", "The COBOL record layout: levels 01-49 and 77, PIC X/A/9 with S and V, COMP-3, COMP/COMP-4/BINARY/COMP-5, OCCURS (including DEPENDING ON), REDEFINES and level-88 conditions. Sequence numbers in columns 1-6 are ignored."),
+  f("copybookRecord", "Record name", "text", "When the copybook has several 01 records, the one to use."),
+  {...f("copybookEncoding", "Encoding", "select", "EBCDIC code page of mainframe data (cp037 US/Canada, cp1047 Open Systems, cp500 international, cp273 Germany, cp285 UK ...) or ascii/utf-8 for data already converted."),
+    options:["cp037", "cp1047", "cp500", "cp273", "cp277", "cp278", "cp280", "cp284", "cp285", "cp297", "cp875", "cp1140", "ascii", "latin-1", "cp1252", "utf-8"]},
+  {...f("copybookRecordFormat", "Record format", "select", "fixed: records follow each other (RECFM=F/FB); rdw: each record starts with a 4-byte record descriptor word (RECFM=V/VB transferred in binary); lines: one record per text line (ASCII only)."),
+    options:["fixed", "rdw", "lines"]}];
+const yamlErrors = [{type:"YAML_PARSE", description:"The text is not valid YAML (details give line and column), is not UTF-8 or is larger than 20 MB. Tags that construct objects are refused."},
       {type:"YAML_RENDER", description:"The data cannot be written as YAML, or the indent or document settings are invalid."}];
     const signalKey = {...f("signalKey", "Signal key", "text", "Correlation value that pairs a wait with its notification, for example ${input.orderId}. Signals are scoped to this application and environment."), required:true};
     const signalErrors = [{type:"SIGNAL_TIMEOUT", description:"No notification arrived within the timeout."}, {type:"SIGNAL_CONFIG", description:"The signal key or a time setting is invalid."},
@@ -2032,6 +2053,44 @@ export function activityContract(n: any): Contract {
           {...f("encoding", "Message encoding", "select", "base64 returns binary messages unchanged."), options:["utf-8", "base64"]}, f("cleanSession", "Clean session", "boolean", "Off lets the broker keep QoS 1 messages for this client id between runs.")],
         input:[], output:[d("count", "Messages received", "integer"), d("messages", "Messages", "array"), d("messages.topic", "Message topic"), d("messages.payload", "Message payload", "any"),
           d("messages.qos", "Message QoS", "integer"), d("messages.retain", "Retained message", "boolean"), d("messages.duplicate", "Redelivered", "boolean")], errors:mqttErrors},
+      copybook_parse:{configuration:[...copybookFields, f("copybookTrimText", "Trim text", "boolean", "Remove trailing spaces and low-values from text fields."),
+          {...f("copybookDecimals", "Decimals", "select", "text keeps every digit exactly (\"123.45\"); number returns a JSON number, which can round very long values."), options:["text", "number"]},
+          f("copybookStrictNumbers", "Strict numbers", "boolean", "Fail on number fields that hold invalid digits. Off returns null for them instead. Blank (all-space) number fields are always null."),
+          f("copybookIncludeRedefines", "Include REDEFINES views", "boolean", "Return every REDEFINES view of the same bytes; a view that does not fit them is null."),
+          f("copybookIncludeFiller", "Include FILLER", "boolean", "Return FILLER fields as FILLER_offset.")],
+        input:[d("copybookData", "Mainframe data", "any", false, "Bytes or base64 text, as read in binary mode. Defaults to the previous activity output.")],
+        output:[d("records", "Records", "array"), d("recordCount", "Record count", "integer"), d("recordLength", "Record length (bytes)", "integer"), d("recordName", "Record name"), d("bytes", "Bytes read", "integer")], errors:copybookErrors},
+      copybook_render:{configuration:[...copybookFields],
+        input:[d("copybookRecords", "Records", "array", false, "Objects keyed by COBOL field name; tables (OCCURS) are lists. Defaults to the previous activity output.")],
+        output:[d("payload", "Data (base64)"), d("text", "Text (lines format only)"), d("bytes", "Bytes written", "integer"), d("recordCount", "Record count", "integer"), d("recordLength", "Record length (bytes)", "integer")], errors:copybookErrors},
+      copybook_layout:{configuration:[copybookFields[0], copybookFields[1]],
+        input:[], output:[d("recordName", "Record name"), d("recordLength", "Record length (bytes)", "integer"), d("fields", "Fields", "array"), d("fields.path", "Field path"), d("fields.offset", "Offset", "integer"),
+          d("fields.length", "Length", "integer"), d("fields.type", "Field type"), d("fields.picture", "Picture")], errors:copybookErrors.slice(0, 1)},
+      protobuf_parse:{configuration:[...descriptorFields, f("messageType", "Message type", "text", "Full message name, for example acme.orders.v1.Order."),
+          f("protobufProtoFieldNames", "Use .proto field names", "boolean", "On returns order_id as written in the .proto; off returns the JSON name orderId."),
+          f("protobufIncludeDefaults", "Include default values", "boolean", "Return fields that hold their default (0, empty, false)."),
+          f("protobufEnumsAsNumbers", "Enums as numbers", "boolean", "Return enum values as numbers instead of names.")],
+        input:[d("protobufData", "Binary message", "any", false, "Bytes or base64 text. Defaults to the previous activity output.")],
+        output:[d("message", "Message", "object"), d("messageType", "Message type"), d("size", "Bytes", "integer")], errors:protobufErrors},
+      protobuf_render:{configuration:[...descriptorFields, f("messageType", "Message type", "text", "Full message name, for example acme.orders.v1.Order."),
+          f("protobufIgnoreUnknownFields", "Ignore unknown fields", "boolean", "Drop fields the message does not define instead of failing.")],
+        input:[d("protobufMessage", "Message", "object", false, "Fields by name; 64-bit integers may be text. Defaults to the previous activity output.")],
+        output:[d("payload", "Binary message (base64)"), d("size", "Bytes", "integer"), d("messageType", "Message type")], errors:protobufErrors},
+      grpc_invoke:{configuration:[...descriptorFields, f("grpcTarget", "Target", "text", "host:port of the gRPC server, for example orders.internal:443."),
+          f("grpcMethod", "Method", "text", "package.Service/Method. Unary and server-streaming methods are supported."),
+          f("grpcUseTls", "Use TLS", "boolean", "Off sends plaintext (h2c), for local test servers only."),
+          f("caFile", "CA certificate file", "text", "PEM bundle that signs the server certificate. Defaults to the system roots."),
+          f("clientCertificateFile", "Client certificate file", "text", "PEM certificate for mutual TLS."),
+          f("clientKeyFile", "Client key file", "text", "PEM private key for mutual TLS."),
+          f("grpcAuthority", "Server name override", "text", "TLS server name and :authority when they differ from the target host."),
+          f("grpcMetadata", "Metadata (JSON)", "textarea", "Request headers as a JSON object; keys ending in -bin take base64 values. Bind secrets with ${properties...}."),
+          f("timeoutSeconds", "Timeout (seconds)", "number", "Deadline for the whole call, from 0.1 to 3600. Defaults to 30."),
+          f("grpcMaxMessages", "Maximum stream messages", "number", "Server-streaming calls stop after this many messages and report truncated. Defaults to 1000."),
+          f("grpcMaxMessageMb", "Maximum message size (MB)", "number", "Largest message sent or received, from 1 to 64. Defaults to 16."),
+          f("protobufProtoFieldNames", "Use .proto field names", "boolean", "On returns order_id as written in the .proto; off returns the JSON name orderId.")],
+        input:[d("grpcRequest", "Request", "object", false, "Request message fields. Defaults to the previous activity output.")],
+        output:[d("response", "Response", "object"), d("responses", "Stream responses", "array"), d("count", "Stream message count", "integer"), d("truncated", "Stream truncated", "boolean"),
+          d("status", "Status"), d("trailers", "Trailing metadata", "object"), d("method", "Method path")], errors:grpcErrors},
       yaml_parse:{configuration:[f("yamlMultiDocument", "Several documents", "boolean", "Read every document separated by --- and return them as a list.")],
         input:[d("yamlText", "YAML text", "string", false, "Defaults to the previous activity output.")], output:[d("data", "Parsed data", "any"), d("documentCount", "Document count", "integer")], errors:yamlErrors},
       yaml_render:{configuration:[f("yamlIndent", "Indent", "number", "Spaces per level, from 2 to 9. Defaults to 2."), f("yamlSortKeys", "Sort keys", "boolean"),
@@ -3155,8 +3214,8 @@ export default function ActivityEditor({
     return (
       <div className="activity-tab contract-config">
         <div className="contract-heading activity-configuration-heading">
-          <SettingsTitle title={builtInName} iconAsset={iconAsset}/>
-          <strong className="activity-display-name">{node.name}</strong>
+          {/* One heading: the activity's own (unique) name; its type shows on hover. */}
+          <span className="activity-display-name" title={`${builtInName} activity`}><SettingsTitle title={node.name} iconAsset={iconAsset}/></span>
           {node.type === "basic" && cfg.operation === "get_shared_variable" &&
             <RenameReadOnlyActivity node={node} task={task} update={update}/>}
         </div>
@@ -3887,7 +3946,7 @@ function LookupSources({query,source,item}:any) {
   </>;
 }
 
-export function DataSourcePane({ properties, sources = [], customFunctions = [], updateCustomFunctions, runtimeVariables = [], mappingIterationPaths = [], coercions = {}, xpathFunctions = true, onInsert, initialInputFields }: any) {
+export function DataSourcePane({ properties, sources = [], customFunctions = [], updateCustomFunctions, runtimeVariables = [], mappingIterationPaths = [], coercions = {}, xpathFunctions = true, onInsert, initialInputFields, dataOnly = false, insertLabel = "Insert selected" }: any) {
   customFunctions = customFunctions.length ? customFunctions : properties?.customFunctions || [];
   updateCustomFunctions = updateCustomFunctions || properties?.updateCustomFunctions;
   const [tab, setTab] = useState<"data" | "functions" | "constants">("data"), [search, setSearch] = useState(""), [selectedSource, setSelectedSource] = useState("");
@@ -3962,7 +4021,7 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
   const propertyFields = properties.filter((property: any) => property.key.toLowerCase().includes(query)).map((property: any) => d(property.key, property.key.split(".").pop() || property.key, property.data_type));
   const renderData = () => <div className="source-list">
     {iterationSources.length > 0 && <><h4>ITERATION CONTEXT</h4>{iterationSources.map(({ label, expression }) => item(label, expression, "any"))}</>}
-    <LookupSources query={query} source={selectedSource} item={item}/>
+    {!dataOnly && <LookupSources query={query} source={selectedSource} item={item}/>}
     <h4>EXECUTION PATH OUTPUTS · {visibleSources.length}</h4>
     {!query && item("Initial task input", "${input}", "object", false, 0, !!inputRows.length, true, "input")}
     {inputRows.filter(field => query ? field.path.toLowerCase().includes(query) || field.label.toLowerCase().includes(query)
@@ -3996,10 +4055,10 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
     {!visibleSources.length && <p className="source-empty">No connected upstream activity matches this search.</p>}
     {runtimeVariables.length > 0 && <><h4 className="resource-icon-label"><TaskVariableIcon aria-hidden="true"/>TASK AND GROUP VARIABLES</h4>{runtimeVariables.filter((variable: any) => !query || `${variable.name} ${variable.label}`.toLowerCase().includes(query)).map((variable: any) => variable.fields?.length ? <details className="activity-source group-variable-source" key={variable.name} open><summary><span className="tree-disclosure"/>{taskVariableNames.has(variable.name) ? <TaskVariableIcon aria-hidden="true"/> : <Braces aria-hidden="true"/>}<span><b>{variable.label || variable.name}</b><small>{variable.scope || "Current group"} · ${variable.name}</small></span><code>{variable.fields.length}</code></summary>{item("Current element", `\${vars.${variable.name}}`, variable.type || "object", false)}{dataTreeRows(variable.fields).map((field) => item(field.label, `\${vars.${variable.name}.${field.path}}`, field.type, false, field.depth + 1, field.group, true, `${variable.name}.${field.path}`, field.repeating))}</details> : item(variable.label || variable.name, `\${vars.${variable.name}}`, variable.type || "any", true))}</>}
     <h4>PROCESS CONTEXT</h4>{item("Task ID", "${context.taskId}", "string", false)}{item("Environment", "${context.environment}", "string", false)}{item("Current activity ID", "${context.activityId}", "string", false)}
-    <h4 className="resource-icon-label"><PropertiesIcon aria-hidden="true"/>ENVIRONMENT PROPERTIES</h4>{dataTreeRows(propertyFields).map((property) => { const path = `properties.${property.path}`; return !query && !tree.visible(path) ? null : item(property.label, `\${properties.${property.path}}`, property.type, false, property.depth, property.group, property.explicit, path); })}
+    {!dataOnly && <h4 className="resource-icon-label"><PropertiesIcon aria-hidden="true"/>ENVIRONMENT PROPERTIES</h4>}{!dataOnly && dataTreeRows(propertyFields).map((property) => { const path = `properties.${property.path}`; return !query && !tree.visible(path) ? null : item(property.label, `\${properties.${property.path}}`, property.type, false, property.depth, property.group, property.explicit, path); })}
   </div>;
-  return <aside className="source-pane"><div className="source-tabs"><button className={tab === "data" ? "active" : ""} onClick={() => setTab("data")}>Data</button><button className={tab === "functions" ? "active" : ""} onClick={() => setTab("functions")}>Functions</button><button className={tab === "constants" ? "active" : ""} onClick={() => setTab("constants")}>Constants</button></div><input className="source-search" aria-label={`Search ${tab}`} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Search ${tab}…`}/>{tab === "data" ? renderData() : tab === "functions" ? <div className="source-list function-list"><div className="custom-function-heading"><h4>PROJECT FUNCTIONS · {customFunctions.length}</h4><button type="button" disabled={!updateCustomFunctions} onClick={() => setCreatingFunction(true)}><Plus/> New</button></div>{customFunctions.filter((fn: any) => fn.name.toLowerCase().includes(query)).map((fn: any) => functionRow(fn.name, projectSignature(fn), projectSignature(fn), "project"))}{xpathFunctions && <XPathFunctionPalette search={search} onSelect={setSelectedSource}/>}<h4>BUILT-IN FUNCTIONS · {functionItems.length}</h4>{mapperFunctionCategories.map((category) => { const definitions = functionItems.filter((item) => item.category === category); return definitions.length ? <details className="function-category" key={category} open={!!query || category === "String"}><summary><span className="tree-disclosure"/><b>{category}</b><code>{definitions.length}</code></summary>{definitions.map(functionItem)}</details> : null; })}</div> : <div className="source-list constants-list"><h4>TYPED CONSTANTS</h4>{constantItem("Empty string", "", "string")}{constantItem("True", true, "boolean")}{constantItem("False", false, "boolean")}{constantItem("Zero", 0, "integer")}{constantItem("Empty object", {}, "object")}{constantItem("Empty array", [], "array")}{constantItem("Null", null, "null")}</div>}{creatingFunction && <CreateFunctionDialog names={customFunctions.map((fn: any) => fn.name)} close={() => setCreatingFunction(false)} create={createFunction}/>}
-    {onInsert && <div className="condition-source-actions"><button type="button" disabled={!selectedSource} onClick={() => onInsert(selectedSource)}>Insert selected</button></div>}
+  return <aside className="source-pane">{!dataOnly && <div className="source-tabs"><button className={tab === "data" ? "active" : ""} onClick={() => setTab("data")}>Data</button><button className={tab === "functions" ? "active" : ""} onClick={() => setTab("functions")}>Functions</button><button className={tab === "constants" ? "active" : ""} onClick={() => setTab("constants")}>Constants</button></div>}<input className="source-search" aria-label={`Search ${tab}`} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Search ${tab}…`}/>{tab === "data" ? renderData() : tab === "functions" ? <div className="source-list function-list"><div className="custom-function-heading"><h4>PROJECT FUNCTIONS · {customFunctions.length}</h4><button type="button" disabled={!updateCustomFunctions} onClick={() => setCreatingFunction(true)}><Plus/> New</button></div>{customFunctions.filter((fn: any) => fn.name.toLowerCase().includes(query)).map((fn: any) => functionRow(fn.name, projectSignature(fn), projectSignature(fn), "project"))}{xpathFunctions && <XPathFunctionPalette search={search} onSelect={setSelectedSource}/>}<h4>BUILT-IN FUNCTIONS · {functionItems.length}</h4>{mapperFunctionCategories.map((category) => { const definitions = functionItems.filter((item) => item.category === category); return definitions.length ? <details className="function-category" key={category} open={!!query || category === "String"}><summary><span className="tree-disclosure"/><b>{category}</b><code>{definitions.length}</code></summary>{definitions.map(functionItem)}</details> : null; })}</div> : <div className="source-list constants-list"><h4>TYPED CONSTANTS</h4>{constantItem("Empty string", "", "string")}{constantItem("True", true, "boolean")}{constantItem("False", false, "boolean")}{constantItem("Zero", 0, "integer")}{constantItem("Empty object", {}, "object")}{constantItem("Empty array", [], "array")}{constantItem("Null", null, "null")}</div>}{creatingFunction && <CreateFunctionDialog names={customFunctions.map((fn: any) => fn.name)} close={() => setCreatingFunction(false)} create={createFunction}/>}
+    {onInsert && <div className="condition-source-actions"><button type="button" disabled={!selectedSource} onClick={() => onInsert(selectedSource)}>{insertLabel}</button></div>}
     {builtInHelp && <FunctionHelpDialog {...builtInHelp} onClose={() => setFunctionHelp(null)}/>}
     {projectHelp && <FunctionHelpDialog name={projectHelp.name} category="Project function" signature={projectSignature(projectHelp)}
       description={projectHelp.description || "A reusable expression defined in this project. Supply arguments in signature order."}

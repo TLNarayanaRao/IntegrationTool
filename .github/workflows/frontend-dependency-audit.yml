@@ -1,6 +1,16 @@
 name: Frontend dependency audit
 
+# Any npm advisory, of any severity and including build-only tools, fails this
+# check. Local installer builds run the same command (npm run audit:deps).
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'frontend/package.json'
+      - 'frontend/package-lock.json'
+      - 'frontend/.npmrc'
+      - 'frontend/vendor/**'
+      - '.github/workflows/frontend-dependency-audit.yml'
   pull_request:
     paths:
       - 'frontend/package.json'
@@ -25,4 +35,4 @@ jobs:
           persist-credentials: false
       - name: Audit the frontend lockfile, including build dependencies
         working-directory: frontend
-        run: npm audit --package-lock-only --include=dev --audit-level=moderate
+        run: npm audit --package-lock-only --include=dev --audit-level=low

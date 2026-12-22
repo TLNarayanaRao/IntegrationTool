@@ -39,6 +39,10 @@ try {
     $archive = "$admin\release\MinaAdministrator-$Version-Windows-x64.zip"
     if (Test-Path $archive) { Remove-Item -LiteralPath $archive -Force }
     Compress-Archive -Path "$admin\dist\MinaAdministrator\*" -DestinationPath $archive
+    # One-step setup ships beside the ZIP: run it elevated with -Archive <zip>.
+    $setupScript = Join-Path (Split-Path -Parent $admin) 'scripts\control-plane-setup.ps1'
+    Copy-Item -LiteralPath $setupScript -Destination "$admin\release\control-plane-setup.ps1" -Force
     Write-Host "Windows Administrator $Version ready: $admin\dist\MinaAdministrator\MinaAdministrator.exe"
     Write-Host "Windows distribution: $archive"
+    Write-Host "One-step setup (elevated PowerShell): .\control-plane-setup.ps1 -Archive .\$(Split-Path -Leaf $archive)"
 } finally { Pop-Location }
