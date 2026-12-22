@@ -16,7 +16,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "desktop:dev": "concurrently -k \"vite\" \"wait-on http://127.0.0.1:5173 && cross-env MINA_DEV_URL=http://127.0.0.1:5173 electron .\"",
+    "desktop:dev": "concurrently -k \"vite\" \"node scripts/wait-for-url.mjs http://127.0.0.1:5173 && cross-env MINA_DEV_URL=http://127.0.0.1:5173 electron .\"",
     "desktop:prepare": "powershell -ExecutionPolicy Bypass -File ../scripts/build-electron-sidecar.ps1",
     "desktop:installer": "powershell -ExecutionPolicy Bypass -File ../scripts/build-studio.ps1 -Target nsis",
     "desktop:unpacked": "powershell -ExecutionPolicy Bypass -File ../scripts/build-studio.ps1 -Target dir",
@@ -52,8 +52,7 @@
     "swagger-ui-dist": "5.34.1",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.68.0",
-    "vite": "^8.3.7",
-    "wait-on": "^9.1.0"
+    "vite": "^8.3.7"
   },
   "build": {
     "appId": "io.mina.studio",
