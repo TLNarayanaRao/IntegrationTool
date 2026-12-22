@@ -438,6 +438,121 @@ TEMPLATES = [
     {'id': 'security', 'category': 'Security', 'title': 'Signed and encrypted exchange',
      'requirement': 'Receive orders on POST /secure/orders, verify the JWT, decrypt the payload, and publish the order to '
                     'the Kafka topic orders.secure. Respond with HTTP 202.'},
+    {'id': 'excel-mapping', 'category': 'Transformation & mapping', 'title': 'Map orders with an Excel sheet',
+     'requirement': 'Consume JSON orders from the Kafka topic orders.created. Skip orders where status is CANCELLED '
+                    'and reject orders without an orderId. Map the orders into the target structure provided in the '
+                    'Excel sheet and send them to the GCP Pub/Sub topic orders.sales. Retry 3 times every 10 seconds '
+                    'on timeouts. Send failures to the dead letter topic orders.dlq.'},
+    {'id': 'xml-to-canonical', 'category': 'Transformation & mapping', 'title': 'XML to a canonical structure',
+     'requirement': 'Receive XML invoices from the EMS queue INVOICE.IN. Transform each invoice into the canonical '
+                    'structure defined in the attached schema and send it to the EMS queue INVOICE.CANONICAL.'},
+    {'id': 'field-mapping', 'category': 'Transformation & mapping', 'title': 'Rename and format fields',
+     'requirement': 'Receive JSON customers from the RabbitMQ queue customers.in. Map custId to customerId, map '
+                    'fullName to name, uppercase the country and format birthDate as yyyy-MM-dd. Publish the '
+                    'customers to the Kafka topic customers.clean.'},
+    {'id': 'partner-layout', 'category': 'Transformation & mapping', 'title': 'Convert to a partner layout',
+     'requirement': 'When a CSV file lands in the folder /data/pricelist, convert the rows to the partner layout '
+                    'using the attached mapping workbook and write the file to the SFTP server folder '
+                    '/partner/inbound.'},
+    {'id': 'kafka-to-kafka', 'category': 'Event streaming', 'title': 'Filter one topic into another',
+     'requirement': 'Consume JSON payments from the Kafka topic payments.all. Only keep payments where amount > 1000 '
+                    'and publish them to the Kafka topic payments.large.'},
+    {'id': 'kafka-to-s3', 'category': 'Event streaming', 'title': 'Archive events to S3',
+     'requirement': 'Consume JSON events from the Kafka topic audit.events and store each event in the S3 bucket '
+                    'audit-archive. Send failures to the dead letter topic audit.dlq.'},
+    {'id': 'pubsub-to-db', 'category': 'Event streaming', 'title': 'Pub/Sub events to database',
+     'requirement': 'Subscribe to the Pub/Sub subscription inventory-sub, reject messages without a sku and insert '
+                    'each record into the Postgres table inventory.'},
+    {'id': 'jms-to-kafka', 'category': 'Messaging', 'title': 'JMS queue to Kafka',
+     'requirement': 'Receive JSON messages from the JMS queue ORDERS.IN and publish them to the Kafka topic '
+                    'orders.events. Retry 5 times every 30 seconds on connection errors.'},
+    {'id': 'ems-to-rest', 'category': 'Messaging', 'title': 'EMS queue to REST API',
+     'requirement': 'Receive XML shipments from the EMS queue SHIPMENT.OUT and post each shipment to the carrier REST '
+                    'API. Retry 3 times every 10 seconds on timeouts and 503.'},
+    {'id': 'sqs-to-db', 'category': 'Messaging', 'title': 'SQS queue to database',
+     'requirement': 'Receive JSON messages from the SQS queue returns-queue, skip duplicates and insert each return '
+                    'into the MySQL table returns.'},
+    {'id': 'rabbit-to-email', 'category': 'Messaging', 'title': 'Queue message to email',
+     'requirement': 'Receive JSON alerts from the RabbitMQ queue alerts.high. Only process alerts where severity is '
+                    'CRITICAL and send an email for each alert.'},
+    {'id': 'api-to-queue', 'category': 'APIs & webhooks', 'title': 'REST API to message queue',
+     'requirement': 'Expose POST /orders as a REST API, reject requests without a customerId, publish the order to '
+                    'the RabbitMQ queue orders.new and respond with HTTP 202.'},
+    {'id': 'api-to-db', 'category': 'APIs & webhooks', 'title': 'REST API to database',
+     'requirement': 'Host POST /customers with an HTTP listener, reject requests without a customerName, insert the '
+                    'customer into the Oracle table CUSTOMERS and respond with HTTP 201.'},
+    {'id': 'soap-to-rest', 'category': 'APIs & webhooks', 'title': 'SOAP service to REST',
+     'requirement': 'Expose a SOAP service that receives quote requests and forward each request to the pricing REST '
+                    'API.'},
+    {'id': 'stripe-webhook', 'category': 'APIs & webhooks', 'title': 'Payment webhook to Kafka',
+     'requirement': 'Receive Stripe webhooks, verify the webhook signature and publish each payment event to the '
+                    'Kafka topic stripe.payments.'},
+    {'id': 'hourly-db-to-file', 'category': 'Files & batch', 'title': 'Database extract to SFTP',
+     'requirement': 'Every hour, query the Oracle table SHIPMENTS and upload the rows as a CSV file to the SFTP '
+                    'server folder /outbound/shipments.'},
+    {'id': 's3-to-warehouse', 'category': 'Files & batch', 'title': 'S3 object to Snowflake',
+     'requirement': 'When a JSON file arrives in the S3 bucket sales-landing, load its records into the Snowflake '
+                    'table SALES. Email data-ops@example.com when the load fails.'},
+    {'id': 'excel-intake', 'category': 'Files & batch', 'title': 'Excel workbook to database',
+     'requirement': 'Every weekday at 6am, read the Excel workbook of new products and insert each row into the '
+                    'Postgres table products.'},
+    {'id': 'ftp-to-s3', 'category': 'Files & batch', 'title': 'FTP files to cloud storage',
+     'requirement': 'Every 30 minutes, download the files from the FTP server folder /exports and store them in the '
+                    'S3 bucket partner-exports.'},
+    {'id': 'priority-router', 'category': 'Routing', 'title': 'Route by priority',
+     'requirement': 'Receive JSON tickets from the Kafka topic tickets.new. If priority is HIGH send to Kafka topic '
+                    'tickets.urgent, otherwise send to Kafka topic tickets.normal.'},
+    {'id': 'region-router', 'category': 'Routing', 'title': 'Route by region',
+     'requirement': 'Receive JSON orders from the RabbitMQ queue orders.in. If region is EU send to Kafka topic '
+                    'orders.eu, otherwise send to Kafka topic orders.world.'},
+    {'id': 'fan-out', 'category': 'Routing', 'title': 'Send to several destinations',
+     'requirement': 'Consume JSON orders from the Kafka topic orders.approved, insert each order into the Postgres '
+                    'table orders and also publish it to the Pub/Sub topic orders-analytics.'},
+    {'id': 'sap-rfc', 'category': 'ERP', 'title': 'REST orders to SAP',
+     'requirement': 'Expose POST /sap/orders as a REST API, reject requests without a customerNumber and send each '
+                    'order to SAP as an ORDERS05 IDoc. Respond with HTTP 202.'},
+    {'id': 'idoc-to-kafka', 'category': 'ERP', 'title': 'SAP IDoc to Kafka',
+     'requirement': 'When SAP sends a MATMAS IDoc, publish the material to the Kafka topic materials.changed. Retry 3 '
+                    'times every 60 seconds on connection errors.'},
+    {'id': 'erp-invoices', 'category': 'ERP', 'title': 'NetSuite invoices to database',
+     'requirement': 'Every 4 hours, pull new invoices from NetSuite and insert them into the SQL Server table '
+                    'invoices.'},
+    {'id': 'crm-to-db', 'category': 'Data sync', 'title': 'Salesforce accounts to database',
+     'requirement': 'Every night at 1am, pull changed accounts from Salesforce and upsert them into the Postgres '
+                    'table accounts.'},
+    {'id': 'cdc-to-kafka', 'category': 'Data sync', 'title': 'Database changes to Kafka',
+     'requirement': 'Capture changes from the Postgres orders table with CDC and publish each change to the Kafka '
+                    'topic orders.changes.'},
+    {'id': 'hr-to-directory', 'category': 'Data sync', 'title': 'New hires to directory',
+     'requirement': 'Every morning at 5am, pull new hires from Workday and create the users in LDAP.'},
+    {'id': 'edi-outbound', 'category': 'B2B / EDI', 'title': 'EDI invoice outbound',
+     'requirement': 'Receive JSON invoices from the Kafka topic invoices.approved, generate EDI and send it over AS2 '
+                    'to our trading partner.'},
+    {'id': 'sftp-edi', 'category': 'B2B / EDI', 'title': 'EDI files from SFTP',
+     'requirement': 'Every 10 minutes, get the EDI files from the SFTP server folder /edi/in, parse the EDI and '
+                    'publish the orders to the Kafka topic edi.orders.'},
+    {'id': 'slack-alert', 'category': 'Email & collaboration', 'title': 'Declined payments to Slack',
+     'requirement': 'Consume JSON payments from the Kafka topic payments.declined and send each payment to Slack.'},
+    {'id': 'daily-report', 'category': 'Email & collaboration', 'title': 'Daily report by email',
+     'requirement': 'Every day at 7am, query the Postgres table daily_sales and email the results to '
+                    'sales@example.com.'},
+    {'id': 'mask-pii', 'category': 'Security', 'title': 'Mask personal data',
+     'requirement': 'Consume JSON customers from the Kafka topic customers.raw, mask the ssn field and publish the '
+                    'customers to the Kafka topic customers.masked.'},
+    {'id': 'encrypt-file', 'category': 'Security', 'title': 'Encrypt a file for a partner',
+     'requirement': 'When a file lands in the folder /data/payroll, encrypt the file and upload it to the SFTP server '
+                    'folder /bank/inbound.'},
+    {'id': 'retry-dlq', 'category': 'Reliability', 'title': 'Retry, then dead-letter',
+     'requirement': 'Consume JSON orders from the Kafka topic orders.in and post each order to the fulfilment REST '
+                    'API. Retry 5 times every 20 seconds with exponential backoff on timeouts and 503. Send failures '
+                    'to the dead letter topic orders.dlq.'},
+    {'id': 'dedupe', 'category': 'Reliability', 'title': 'Drop duplicate messages',
+     'requirement': 'Receive JSON payments from the JMS queue PAY.IN, remove duplicates and publish each payment to '
+                    'the Kafka topic payments.unique.'},
+    {'id': 'story-refund', 'category': 'User stories', 'title': 'Refund approval story',
+     'requirement': 'As a finance manager, I want refunds from the Kafka topic refunds.requested to be written to the '
+                    'Postgres table refunds, so that I can approve them. Given a refund without a refundId, when it '
+                    'arrives, then it must be rejected.'},
 ]
 
 

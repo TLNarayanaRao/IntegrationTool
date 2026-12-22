@@ -122,6 +122,8 @@ FunctionEnd
   !define /math _MINA_Y ${_MINA_Y0} + 36
   ${NSD_CreateCheckbox} ${_MINA_X}u ${_MINA_Y}u 148u 10u "${LABEL}"
   Pop $MinaGroupBox_${ID}
+  ; Record each click at once: Back skips the page's leave function.
+  ${NSD_OnClick} $MinaGroupBox_${ID} MinaGroupClicked
   ${If} $MinaGroupOn_${ID} == 1
     ${NSD_Check} $MinaGroupBox_${ID}
   ${EndIf}
@@ -156,6 +158,11 @@ FunctionEnd
 !macroend
 
 Function MinaLeaveGroupsPage
+  !insertmacro MinaPaletteGroups MinaReadGroupBox
+FunctionEnd
+
+Function MinaGroupClicked
+  Pop $0 ; the clicked checkbox
   !insertmacro MinaPaletteGroups MinaReadGroupBox
 FunctionEnd
 

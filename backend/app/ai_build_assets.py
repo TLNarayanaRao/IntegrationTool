@@ -32,6 +32,7 @@ from .mapper_assistant import fields, plan
 from .schema_import import XSD_TAG, import_schema_document
 from .xsd_catalog import SELECTION, SchemaGraph, asset_path
 from .xsd_openapi import XsdProjection
+from .ai_rule_fields import MAX_FIELDS, RuleFieldError, choose, review, unique
 
 
 MAX_ASSET = 2 * 1024 * 1024
@@ -252,6 +253,31 @@ def _rule_paths(source_shape, structures):
     return paths
 
 
+def rule_field_choices(source_shape):
+    """The schema fields a rule can read, for the dialog's field picker."""
+    return sorted(_rule_paths(source_shape, False))[:MAX_FIELDS]
+
+
+def _field_words(value):
+    return re.findall(r'[a-z]+|\d+', re.sub(r'([a-z0-9])([A-Z])', r'\1 \2', value).casefold())
+
+
+def _qualified_matches(path, paths):
+    """Match "status" to order_status or orderStatus, preferring the name qualified by its parent record."""
+    wanted = _field_words(path)
+    if not wanted:
+        return []
+    matches, qualified = [], []
+    for key in paths:
+        *parents, leaf = key.split('.')
+        words = _field_words(leaf)
+        if len(words) > len(wanted) and words[-len(wanted):] == wanted:
+            matches.append(key)
+            if parents and words[:-len(wanted)] == _field_words(parents[-1]):
+                qualified.append(key)
+    return sorted(qualified or matches)
+
+
 def _check_rule_fields(condition, source_shape, location, *, infer=False, structures=False):
     paths = None
 
@@ -273,12 +299,15 @@ def _check_rule_fields(condition, source_shape, location, *, infer=False, struct
                         return re.sub(r'[_-]', '', value.casefold())
                     suffix = normalized(path)
                     matches = sorted(key for key in paths if normalized(key) == suffix or normalized(key).endswith('.' + suffix))
+                if not matches:
+                    matches = _qualified_matches(path, paths)
                 if len(matches) > 1:
-                    raise ValueError(f'{location}: ambiguous field {path}. Use a full path such as {matches[0]} or {matches[1]}.')
+                    raise RuleFieldError(f'{location}: ambiguous field {path}. Use a full path such as {matches[0]} or {matches[1]}.',
+                                         path, matches, _rule_paths(source_shape, False))
                 if matches:
                     return prefix + matches[0] + '}'
             if _closed_path_missing(source_shape, path.split('.')):
-                raise ValueError(f'{location}: request field {path} is not in the source schema.')
+                raise RuleFieldError(f'{location}: request field {path} is not in the source schema.', path, (), _rule_paths(source_shape, False))
         return reference
 
     if source_shape:
@@ -644,7 +673,7 @@ def inline_field_mappings(requirement):
 
 
 def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=None, *, declared_rules=(), file_roles=None,
-                   inline_mappings=(), inline_tables=None):
+                   inline_mappings=(), inline_tables=None, rule_fields=None):
     stage_rules = {name: [] for name in RULE_SHEETS.values()}
     delivery = []
     destinations = []
@@ -653,12 +682,22 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
         if len(stage_rules[stage]) > 250:
             raise ValueError(f'{location}: use at most 250 rules per stage.')
     def bind_rules(shape):
+        rule_review.clear()
         for stage in stage_rules:
             stage_rules[stage].clear()
         for stage, condition, reason, location in declared_rules:
+            written = condition
+            if location.endswith('(inferred rule)'):
+                condition = choose(condition, rule_fields)
             bound = _check_rule_fields(condition, shape, location, infer=location.endswith('(inferred rule)'))
             stage_rules[stage].append((bound, reason))
+            if shape and location.endswith('(inferred rule)'):
+                known = _rule_paths(shape, True)
+                rule_review.extend(review(written, bound, known, reason))
+                unknown_rule_fields.extend(path for path in re.findall(r'\$\{input\.request\.([\w.-]+)\}', bound)
+                                           if path not in known and path not in unknown_rule_fields)
 
+    unknown_rule_fields, rule_review = [], []
     mentioned = references(requirement)
     if not uploads and not mentioned and not file_roles and not inline_mappings:
         return {'stageRules': stage_rules} if declared_rules else None
@@ -825,7 +864,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
         if books and not any(stage_rules.values()) and not destinations and not delivery:
             raise ValueError('Attach a target schema or provide a filter or validation rule.')
         schemas = [document] + [catalog[k] for k in sorted(source[-1]) if catalog[k]['id'] != document['id']]
-        return {'stageRules': stage_rules, 'source': source, 'filterSchemas': schemas,
+        return {'stageRules': stage_rules, 'source': source, 'filterSchemas': schemas, 'ruleFields': unique(rule_review),
                 'delivery': next(iter(delivery), None), 'destinations': destinations}
     if len(roles) == 2:
         primary = [roles['source'], roles['target']]
@@ -994,6 +1033,8 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     for rule in rules:
         rule.pop('workbookSource', None)
     rules = preserve_choice_order(rules, known_source, known_target)
+    findings.extend(f'The rule field {path} is not in the source schema, so the rule cannot match. Correct the field name.'
+                    for path in unknown_rule_fields)
     if len(rules) > 5000:
         raise ValueError('The generated mapping exceeds 5,000 rules. Narrow the selected schema or collection.')
     for rule in rules:
@@ -1001,6 +1042,9 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
         if field and field.get('nullable') and (field['required'] or collection(field)) and field['type'] != 'object':
             rule.setdefault('nullPolicy', 'preserve')
     if not rules:
+        unused = [schema_paths[name] for name in selected if suffix(name) == '.xlsx' and name not in books]
+        if unused:
+            raise ValueError(f'{unused[0]} is attached but not included. Check it under Design file roles to use its field mappings.')
         raise ValueError('No unambiguous field mappings were found. Supply a mapping workbook with explicit paths.')
     errors = validate_mapping_rules(rules, target_mapping)
     if errors:
@@ -1045,7 +1089,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     return {'schemas': schemas, 'contracts': contracts, 'source': source, 'target': target,
             'sourceMapping': source_mapping, 'targetMapping': target_mapping, 'rules': rules, 'decisions': decisions,
             'mappingRows': len(reviewed), 'workbookRows': workbook_rows, 'findings': findings, 'mappingReview': mapping_review,
-            'stageRules': stage_rules, 'sourceSample': source_sample, 'delivery': next(iter(delivery), None),
+            'stageRules': stage_rules, 'ruleFields': unique(rule_review), 'sourceSample': source_sample, 'delivery': next(iter(delivery), None),
             'destinations': destinations,
             'lookupTables': used_tables}
 
@@ -1211,7 +1255,9 @@ def attach_mapping(proposal, assets, requirement=''):
             break
     json_on_xsd = source_kind == 'xml' and (
         prior_parser is not None and prior_parser['type'] == 'json'
-        or re.search(r'(?im)^\s*source\s+(?:payload\s+)?format\s*[:=]\s*JSON\s*\.?\s*$', requirement))
+        or re.search(r'(?im)^\s*source\s+(?:payload\s+)?format\s*[:=]\s*JSON\s*\.?\s*$', requirement)
+        or prior_parser is None and re.search(
+            r'\b(?:receive|consume|ingest|read|accept|listen for|subscribe to)\s+(?:(?:an?|the|incoming|inbound)\s+)*json\b', requirement, re.I))
     parser_kind = 'json' if json_on_xsd else source_kind
     collapsed = _collapse_schema_parser(main, marker, parser_kind)
     if collapsed:

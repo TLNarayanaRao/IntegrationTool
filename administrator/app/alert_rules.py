@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from datetime import timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -70,6 +71,35 @@ class RuleRequest(BaseModel):
 
 class AckRequest(BaseModel):
     comment: str = Field(default="", max_length=1000)
+
+
+class AssignRequest(BaseModel):
+    assignee: str = Field(default="", max_length=200)  # blank: unassign
+    comment: str = Field(default="", max_length=1000)
+
+
+class NoteRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class ResolveRequest(BaseModel):
+    rootCause: str = Field(min_length=3, max_length=4000)
+    comment: str = Field(default="", max_length=1000)
+
+
+TIMELINE_LIMIT = 100  # entries per incident; the oldest are dropped
+CHANGES_LOOKBACK_SECONDS = 3600
+CHANGES_LIMIT = 200
+# Set by people through the API; evaluate() never writes them, so the stored copy wins.
+OPERATOR_FIELDS = ("acknowledgedAt", "acknowledgedBy", "acknowledgeComment", "assignee", "assignedAt", "assignedBy",
+                   "timeline", "rootCause", "resolvedBy")
+
+
+def add_timeline(incident: dict[str, Any], identity: dict[str, Any], kind: str, text: str) -> dict[str, Any]:
+    entry = {"id": pc.new_id(), "at": pc.stamp(), "by": pc.text(identity.get("name") or "unknown", 200), "kind": kind,
+             "text": pc.text(text, 4000)}
+    incident["timeline"] = pc.bounded([*(incident.get("timeline") or []), entry], TIMELINE_LIMIT)
+    return entry
 
 
 def rules() -> list[dict[str, Any]]:
@@ -230,6 +260,10 @@ def evaluate() -> dict[str, Any]:
                 series = states.get(key) or {"ruleId": rule["id"], "targetId": target_id, "state": "OK"}
                 series.update(targetName=target_name, value=value, evaluatedAt=pc.stamp(), scope=scope)
                 incident = by_id.get(series.get("incidentId") or "")
+                if series["state"] == "FIRING" and incident is not None and incident.get("status") != "FIRING":
+                    # Resolved by an operator: a breach that continues opens a new incident.
+                    series.update(state="OK", since=None, incidentId=None)
+                    incident = None
                 breach = value is not None and compare(float(value), rule["operator"], float(rule["threshold"]))
                 if value is None and series["state"] != "FIRING":
                     series["state"] = "NO_DATA"
@@ -286,8 +320,12 @@ def evaluate() -> dict[str, Any]:
             stored = {incident["id"]: incident for incident in pc.load(INCIDENTS_FILE, [])}
             for incident in incidents:
                 previous = stored.get(incident["id"])
-                if previous and previous.get("acknowledgedAt") and not incident.get("acknowledgedAt"):
-                    incident.update({key: previous[key] for key in ("acknowledgedAt", "acknowledgedBy", "acknowledgeComment") if key in previous})
+                if not previous:
+                    continue
+                # Acknowledgements, assignment, notes and manual resolutions made while this pass ran.
+                incident.update({key: previous[key] for key in OPERATOR_FIELDS if key in previous})
+                if previous.get("resolvedBy") and previous.get("status") == "RESOLVED" and incident.get("status") == "FIRING":
+                    incident.update({key: previous.get(key) for key in ("status", "resolvedAt", "resolution")})
             if len(incidents) > INCIDENT_LIMIT:  # keep every firing incident, drop the oldest resolved ones
                 firing = [value for value in incidents if value.get("status") == "FIRING"]
                 resolved = [value for value in incidents if value.get("status") != "FIRING"]
@@ -302,6 +340,52 @@ def resolve(rule: dict[str, Any], incident: dict[str, Any], value: Any, scope: d
     incident.update(status="RESOLVED", resolvedAt=pc.stamp(), lastValue=value)
     if rule.get("notifyResolved", True):
         send(rule, incident, "resolved", rule.get("channelIds") or [], scope)
+
+
+def incident_deployments(incident: dict[str, Any]) -> list[dict[str, Any]]:
+    """Deployments an incident affects: its deployment, or every deployment on its machine."""
+    scope = incident.get("scope") or {}
+    every = pc.core().read_json(pc.core().DEPLOYMENTS_FILE, [])
+    if scope.get("deploymentId"):
+        return [item for item in every if item.get("id") == scope["deploymentId"]]
+    if scope.get("dataPlaneId"):
+        return [item for item in every if pc.plane_of(item) == scope["dataPlaneId"] and item.get("state") != "UNDEPLOYED"]
+    return []
+
+
+def what_changed(incident: dict[str, Any], lookback_seconds: int = CHANGES_LOOKBACK_SECONDS) -> dict[str, Any]:
+    """Audit events and deployment revisions for the affected deployments (and machine) in the hour before firing."""
+    core = pc.core()
+    fired = pc.parse_time(incident.get("firingSince")) or pc.parse_time(incident.get("startedAt")) or pc.utcnow()
+    since = fired - timedelta(seconds=max(60, int(lookback_seconds)))
+    deployments = incident_deployments(incident)
+    names = {item["id"]: item.get("application") or item["id"] for item in deployments}
+    plane = (incident.get("scope") or {}).get("dataPlaneId")
+    targets = set(names) | ({plane} if plane else set())
+
+    def inside(value: Any) -> bool:
+        moment = pc.parse_time(value)
+        return moment is not None and since <= moment <= fired
+
+    changes = []
+    for event in core.read_json(core.AUDIT_FILE, []):
+        if event.get("target") in targets and inside(event.get("time")):
+            changes.append({"source": "audit", "time": event.get("time"), "action": event.get("action"), "target": event.get("target"),
+                            "application": names.get(event.get("target")), "actor": event.get("actor"),
+                            "outcome": event.get("outcome"), "detail": pc.text(event.get("detail"), 500)})
+    for revision in core.read_json(core.REVISIONS_FILE, []):
+        if revision.get("assetType") == "deployment" and revision.get("assetId") in names and inside(revision.get("time")):
+            snapshot = revision.get("snapshot") or {}
+            changes.append({"source": "revision", "time": revision.get("time"), "action": revision.get("action"),
+                            "target": revision.get("assetId"), "application": names.get(revision.get("assetId")),
+                            "actor": revision.get("actor"), "revision": revision.get("revision"),
+                            "detail": pc.text(revision.get("detail") or ", ".join(f"{key}={snapshot[key]}" for key in
+                                                                                  ("packageId", "environment", "instances", "state")
+                                                                                  if snapshot.get(key) is not None), 500)})
+    changes.sort(key=lambda value: pc.parse_time(value.get("time")) or fired, reverse=True)
+    return {"incidentId": incident.get("id"), "since": since.isoformat(), "until": fired.isoformat(),
+            "deployments": [{"id": key, "application": value} for key, value in names.items()], "dataPlaneId": plane,
+            "changes": changes[:CHANGES_LIMIT], "truncated": len(changes) > CHANGES_LIMIT}
 
 
 def firing_for_deployments(deployment_ids: list[str]) -> list[dict[str, Any]]:
@@ -416,6 +500,96 @@ def register(router: APIRouter) -> None:
             if incident.get("status") != "FIRING":
                 raise HTTPException(409, "Only firing incidents can be acknowledged")
             incident.update(acknowledgedAt=pc.stamp(), acknowledgedBy=identity.get("name"), acknowledgeComment=payload.comment)
+            add_timeline(incident, identity, "acknowledge", payload.comment or "Acknowledged")
             pc.save(INCIDENTS_FILE, values)
         pc.audit("alert-incident.acknowledge", incident_id, payload.comment, identity=identity)
+        return incident
+
+    def change_incident(incident_id: str, mutate) -> dict[str, Any]:
+        with pc.core().STATE_LOCK:
+            values = pc.load(INCIDENTS_FILE, [])
+            incident = next((value for value in values if value.get("id") == incident_id), None)
+            if incident is None:
+                raise HTTPException(404, "Incident not found")
+            mutate(incident)
+            pc.save(INCIDENTS_FILE, values)
+            return incident
+
+    @router.get("/alert-incidents/{incident_id}")
+    def get_incident(incident_id: str, request: Request):
+        pc.require_technology(request)
+        incident = next((value for value in pc.load(INCIDENTS_FILE, []) if value.get("id") == incident_id), None)
+        if incident is None:
+            raise HTTPException(404, "Incident not found")
+        return incident
+
+    @router.get("/alert-incidents/{incident_id}/changes")
+    def incident_changes(incident_id: str, request: Request, lookbackMinutes: int = 60):
+        """What changed: audit events and revisions of the affected deployments before the incident fired."""
+        pc.require_technology(request)
+        incident = next((value for value in pc.load(INCIDENTS_FILE, []) if value.get("id") == incident_id), None)
+        if incident is None:
+            raise HTTPException(404, "Incident not found")
+        return what_changed(incident, max(1, min(lookbackMinutes, 24 * 60)) * 60)
+
+    @router.post("/alert-incidents/{incident_id}/assign")
+    def assign(incident_id: str, payload: AssignRequest, request: Request):
+        identity = pc.require_technology(request)
+        assignee = pc.text(payload.assignee, 200)
+
+        def apply(incident: dict[str, Any]) -> None:
+            if incident.get("status") != "FIRING":
+                raise HTTPException(409, "Only firing incidents can be assigned")
+            if assignee:
+                incident.update(assignee=assignee, assignedAt=pc.stamp(), assignedBy=identity.get("name"))
+            else:
+                for key in ("assignee", "assignedAt", "assignedBy"):
+                    incident.pop(key, None)
+            add_timeline(incident, identity, "assign", (f"Assigned to {assignee}" if assignee else "Unassigned")
+                         + (f": {payload.comment}" if payload.comment else ""))
+
+        incident = change_incident(incident_id, apply)
+        pc.audit("alert-incident.assign", incident_id, assignee or "unassigned", identity=identity)
+        return incident
+
+    @router.post("/alert-incidents/{incident_id}/notes")
+    def add_note(incident_id: str, payload: NoteRequest, request: Request):
+        """Append a note to the incident timeline (firing or resolved; notes are never edited)."""
+        identity = pc.require_technology(request)
+        if not payload.text.strip():
+            raise HTTPException(422, "A note needs text")
+        incident = change_incident(incident_id, lambda value: add_timeline(value, identity, "note", payload.text))
+        pc.audit("alert-incident.note", incident_id, pc.text(payload.text, 200), identity=identity)
+        return incident
+
+    @router.post("/alert-incidents/{incident_id}/resolve")
+    def resolve_manually(incident_id: str, payload: ResolveRequest, request: Request):
+        """Resolve a firing incident with its root cause. A breach that continues opens a new incident."""
+        identity = pc.require_technology(request)
+        root_cause = payload.rootCause.strip()
+        if len(root_cause) < 3:
+            raise HTTPException(422, "Describe the root cause")
+
+        def apply(incident: dict[str, Any]) -> None:
+            if incident.get("status") != "FIRING":
+                raise HTTPException(409, "Only firing incidents can be resolved")
+            incident.update(status="RESOLVED", resolvedAt=pc.stamp(), resolvedBy=identity.get("name"),
+                            resolution="Resolved manually", rootCause=root_cause)
+            add_timeline(incident, identity, "resolve", f"Root cause: {root_cause}" + (f" — {payload.comment}" if payload.comment else ""))
+
+        incident = change_incident(incident_id, apply)
+        with pc.core().STATE_LOCK:
+            states = pc.load(STATE_FILE, {})
+            for series in states.values():
+                if series.get("incidentId") == incident_id:
+                    series.update(state="OK", since=None, incidentId=None)
+            pc.save(STATE_FILE, states)
+        rule = next((value for value in rules() if value.get("id") == incident.get("ruleId")), None)
+        if rule is not None and rule.get("notifyResolved", True) and rule.get("metric") in METRICS:
+            try:  # closes the PagerDuty/Opsgenie incident the trigger opened
+                send(rule, incident, "resolved", rule.get("channelIds") or [], incident.get("scope") or {})
+                change_incident(incident_id, lambda value: value.update(notifications=incident.get("notifications")))
+            except Exception:
+                LOG.exception("Resolve notification failed for incident %s", incident_id)
+        pc.audit("alert-incident.resolve", incident_id, root_cause, identity=identity)
         return incident

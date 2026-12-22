@@ -30,7 +30,7 @@ export default defineConfig({
             { name: "styles", test: /\.css$/ },
             { name: "vendor", test: /node_modules/ },
             { name: "icons", test: /\.svg(?:\?|$)/ },
-            { name: "mapping", test: /[\\/]src[\\/](?:mapper|[tT]ransformation|[sS]chema|[xX]path)/ },
+            { name: "mapping", test: /[\\/]src[\\/](?:mapper|mappingSourceTrace|MappingConnections|[tT]ransformation|[sS]chema|[xX]path)/ },
             // Activity-specific panels live in their own module so the
             // activity-editor chunk stays under the 450 kB per-chunk budget.
             // Listed first: a group also captures its dependencies.

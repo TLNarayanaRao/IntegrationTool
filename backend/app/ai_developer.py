@@ -35,7 +35,7 @@ from .ai_build_service import build_design
 from .ai_build_transports import broker_instructions, broker_name, named_destination, starter_operation, subscriber_topic, transport_intent
 from .ai_language import understand
 from .ai_redaction import redact_value
-from .ai_understanding_build import apply_understanding, render
+from .ai_understanding_build import add_requested_failure_steps, apply_understanding, render
 from .ai_understanding_features import should_interpret, summary_line
 from .integration_libraries import SECRET, validate_credentials
 from .models import AIBuildInputs, AIBuildRequest, Project
@@ -310,7 +310,9 @@ def make_plan(request: DeveloperRequest, base: dict | None, ledger: ai_autonomy.
         source = ', '.join(step[2] for step in sources) or 'a manual Start or source placeholder'
         flows.append(f'Router receives from {source}, parses the request and calls Main.')
         flows.append('Main runs Filters, Validation, Enrichment, Transformation and Publication in order.')
-        flows.append('Router catches faults and rethrows them so the source can redeliver.')
+        parked = 'dead_letter' in ((understood or understand(request.requirement)).get('onError') or [])
+        flows.append('Router sends a failed message to the dead-letter destination and confirms it at the source.' if parked
+                     else 'Router catches faults and rethrows them so the source can redeliver.')
     else:
         flows.append('One task: ' + (' → '.join(step[2] for step in operations) or 'model-planned activities') + '.')
     connections = sorted({row['resource'] for kind, op, _ in operations
@@ -629,6 +631,9 @@ def _failure(kind, message, *, task=None, activity=None, field=None, expected=No
 def _field_strategies(item, key):
     """Repairs for an unset required field, most specific first."""
     strategies = [('requirement-setting', key), ('assume-default', key)]
+    if key in ('data', 'message', 'body') and any((item['config'].get('inputMappings') or {}).get(name)
+                                                  for name in ('data', 'message', 'body')):
+        strategies.insert(0, ('rename-payload', key))
     if key == 'source' and item['type'] in ('mapper', 'transform', 'ai_transform') and not item['config'].get('streamEnabled'):
         # The mapper input contract is the arriving document.
         strategies.insert(0, ('bind-document', key))
@@ -1046,6 +1051,11 @@ def apply_fix(state: DesignState, failure: dict, strategy: tuple, requirement: s
             return None
         bindings[strategy[1]] = '${last}'
         return f'Bound {where} {strategy[1]} to the arriving document (${{last}}) as its input contract requires.'
+    if name == 'rename-payload' and activity:
+        bindings = activity['config']['inputMappings']
+        old = next(field for field in ('data', 'message', 'body') if bindings.get(field))
+        bindings[strategy[1]] = bindings.pop(old)
+        return f'Moved the message content of {where} from {old} to {strategy[1]}, the field this activity sends.'
     if name == 'replace-value' and activity and strategy[2]:
         activity['config'][strategy[1]] = strategy[2]
         return f'Changed {where} {strategy[1]} from “{failure.get("actual")}” to “{strategy[2]}”.'
@@ -1351,7 +1361,7 @@ async def _load_base(request: DeveloperRequest):
 
 
 def _build_request(request: DeveloperRequest, base: dict | None) -> AIBuildRequest:
-    shared = dict(design_assets=request.design_assets, design_file_roles=request.design_file_roles,
+    shared = dict(design_assets=request.design_assets, design_file_roles=request.design_file_roles, rule_fields=request.rule_fields,
                   samples=request.samples, sample_input=request.sample_input, requirement=request.requirement,
                   project_id=request.project_id if request.mode == 'improve' else None)
     if request.mode == 'improve' and request.change == 'replace_task':
@@ -1380,20 +1390,36 @@ async def _build_once(job, request, base, understood, requirement=None, router_f
         data['requirement'] = requirement
     if router_framework is not None and data.get('scope') == 'project':
         data['router_framework'] = router_framework
-    rendered = render(understood) if understood is not None else None
-    if rendered:
-        data.update(requirement=rendered['requirement'], design_assets=data['design_assets'] or rendered['designAssets'],
-                    design_file_roles=data['design_file_roles'] or rendered['designFileRoles'])
+    rendered = None
+    if understood is not None:
+        from .ai_transformation import file_context
+        files = file_context(understood, build.design_assets, build.design_file_roles, build.project_id, build.rule_fields)
+        rendered = render(understood, files)
+        data.update(requirement=rendered['requirement'], design_assets=rendered['designAssets'],
+                    design_file_roles=rendered['designFileRoles'])
     build = AIBuildRequest(**data)
     proposal = await _wait(job, _in_thread(_run_coroutine, lambda: build_design(build, isolated_checks=False)))
     if rendered:
         apply_understanding(proposal, understood, rendered)
+    elif build.scope == 'project' and build.router_framework and not os.getenv('OPENAI_API_KEY'):
+        add_requested_failure_steps(proposal, build.requirement)
     return proposal
 
 
 # Rejections about phrasing or stage order, which an equivalent request can avoid.
 RECOVERABLE_BUILD = re.compile(r'out of order|on its own line|could not identify any supported activities|'
-                               r'Describe source, enrichment|one clause per line', re.I)
+                               r'Describe source, enrichment|one clause per line|Use a field comparison such as|'
+                               r'schemas when the workbook contains field mappings', re.I)
+
+
+def _plain_reading(request, error) -> dict | None:
+    """The plain-English reading of a requirement whose wording the literal dialect does not cover."""
+    from .ai_understanding_api import RETRY_AS_ENGLISH
+    if os.getenv('OPENAI_API_KEY') or not request.router_framework or request.change == 'replace_task' and request.mode == 'improve' \
+            or not any(text in str(error) for text in RETRY_AS_ENGLISH):
+        return None
+    reading = understand(request.requirement)
+    return reading if not reading.get('openQuestions') and reading.get('sources') and reading.get('destinations') else None
 
 
 async def _build_with_recovery(job, request, base, understood, recovery: list):
@@ -1402,6 +1428,12 @@ async def _build_with_recovery(job, request, base, understood, recovery: list):
         return await _build_once(job, request, base, understood)
     except ValueError as exc:
         first = exc
+    if understood is None and (reading := _plain_reading(request, first)):
+        # Ordinary wording outside the literal dialect. AI Build reads it the same way, so nothing was repaired.
+        try:
+            return await _build_once(job, request, base, reading)
+        except ValueError:
+            pass
     if not RECOVERABLE_BUILD.search(str(first)):
         # Contradictions, credentials and unsupported requests stay with the user.
         raise first
@@ -1627,7 +1659,7 @@ async def develop(request: DeveloperRequest, job: DeveloperJob) -> dict:
     try:
         understood = defaulted_understanding if defaulted_understanding is not None else understanding_for(request)
         proposal = await _build_with_recovery(job, request, base, understood, report['buildRecovery'])
-        if understood is None and not report['buildRecovery']:
+        if understood is None and not report['buildRecovery'] and not proposal.get('understanding'):
             proposal, understood = await _coverage_rebuild(job, request, base, proposal, report['buildRecovery'])
     except ValueError as exc:
         message = str(exc)[:500]
@@ -1779,6 +1811,11 @@ async def develop(request: DeveloperRequest, job: DeveloperJob) -> dict:
     report['regressions'] = [{k: row[k] for k in ('suite', 'name', 'mode', 'status', 'errors')} for row in current_regressions]
     questions = [f for f in (verification or {}).get('failures', []) if f['severity'] == 'question']
     remaining = issue_lines([*blocking, *questions, *[f for f in (verification or {}).get('failures', []) if f['kind'] == 'incomplete']])
+    coverage = ai_autonomy.requirement_coverage(understood, state.project, request.requirement)
+    # Passing tests cannot show a rule that was never built, so the draft is not verified without it.
+    missing_rules = [row['clause'] for row in coverage if row['clause'].startswith('Rule on ') and not row['covered']]
+    remaining.extend(f'{clause}: no condition in the design applies it. Add it in the Filters or Validation subtask, '
+                     'or read the source with a listener, queue, topic or file.' for clause in missing_rules)
     if base is not None and baseline_failures:
         report['preExistingIssues'] = len(baseline_failures)
     report['remainingIssues'] = remaining
@@ -1794,10 +1831,10 @@ async def develop(request: DeveloperRequest, job: DeveloperJob) -> dict:
     _sync_generated_properties(state, base)
     report['changeSummary'] = change_summary(base, state.project, sorted(state.owned_suites))
     deliverable = state.deliverable(proposal)
-    status = _status([], tests, current_regressions, questions, not blocking)
+    status = _status([], tests, current_regressions, questions, not blocking and not missing_rules)
     report['quality'] = ai_autonomy.scorecard(
         status=status, tests=tests, ledger=ledger, hardening=[h for h in report['hardening'] if not h.get('skipped')],
-        options=options, coverage=ai_autonomy.requirement_coverage(understood, state.project, request.requirement),
+        options=options, coverage=coverage,
         regressions=current_regressions, remaining=remaining, edge_findings=report['edgeCaseFindings'])
     job.package_project = deepcopy(state.project)
     deliverable['summary'] = (f'Autonomous developer · {status}. ' + (proposal.get('summary') or '')).strip()

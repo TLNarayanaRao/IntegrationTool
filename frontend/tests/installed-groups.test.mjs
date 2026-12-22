@@ -53,3 +53,37 @@ test('the palette hides transports, and the Java Activity without a Java transpo
   assert.match(groups.missingActivityGroup(packs, kafkaOnly, 'java', 'invoke'), /Java-based transport/);
   assert.equal(groups.installedPaletteGroups('not a list'), null);
 });
+
+test('connections and samples of left-out transports are hidden', () => {
+  const installed = new Set(['JMS', 'Kafka']);
+  assert.equal(groups.connectionInstalled('trading_partner', installed), false);
+  assert.equal(groups.connectionInstalled('snowflake', installed), false);
+  assert.equal(groups.connectionInstalled('jms', installed), true);
+  assert.equal(groups.connectionInstalled('jms', new Set(['JBoss MQ'])), true, 'JBoss MQ needs a JMS connection');
+  assert.equal(groups.connectionInstalled('http', installed), true, 'HTTP is always installed');
+  assert.equal(groups.connectionInstalled('trading_partner', null), true, 'no setup choice: everything');
+  const packs = [
+    { name: 'General', items: [{ type: 'log', label: 'Log' }] },
+    { name: 'Trading Partners', items: [{ type: 'basic', operation: 'edi_parse', label: 'Parse and Validate EDI' }] },
+    { name: 'Kafka', items: [{ type: 'kafka', operation: 'send', label: 'Kafka Send Message' }] },
+  ];
+  assert.equal(groups.sampleInstalled(['Parse and Validate EDI', 'Log'], packs, installed), false);
+  assert.equal(groups.sampleInstalled(['Kafka Send Message', 'Log', 'Something else'], packs, installed), true);
+  assert.equal(groups.sampleInstalled(['Parse and Validate EDI'], packs, null), true);
+});
+
+test('a JBoss MQ activity needs the JBoss MQ group, a JMS activity the JMS group', () => {
+  const packs = [
+    { name: 'JMS', items: [{ type: 'jms', operation: 'send_message' }] },
+    { name: 'JBoss MQ', items: [{ type: 'jms', operation: 'send_message', variant: 'jboss' }] },
+  ];
+  assert.equal(groups.missingActivityGroup(packs, new Set(['JMS']), 'jms', 'send_message', 'jboss'), 'JBoss MQ');
+  assert.equal(groups.missingActivityGroup(packs, new Set(['JBoss MQ']), 'jms', 'send_message'), 'JMS');
+  assert.equal(groups.missingActivityGroup(packs, new Set(['JBoss MQ']), 'jms', 'send_message', 'jboss'), null);
+});
+
+test('setup records each checkbox click, so Back keeps the choice', async () => {
+  const installer = await read('../build/installer-groups.nsh');
+  assert.match(installer, /\$\{NSD_OnClick\} \$MinaGroupBox_\$\{ID\} MinaGroupClicked/);
+  assert.match(installer, /Function MinaGroupClicked\s+Pop \$0[^\n]*\s+!insertmacro MinaPaletteGroups MinaReadGroupBox\s+FunctionEnd/);
+});

@@ -803,7 +803,8 @@ class AIBuildAssetsTests(unittest.TestCase):
         project = Project.model_validate_json((folder / 'project.json').read_text(encoding='utf-8'))
         starter, mapper_task = project.tasks
         generated_rules = next(item['config']['mappings'] for item in transformation['activities'] if item['type'] == 'mapper')
-        self.assertEqual(mapper_task.activities[2].config['mappings'], generated_rules)
+        # Generated rules name the Start activity; the older sample project still reads the same value through last.
+        self.assertEqual(json.loads(json.dumps(mapper_task.activities[2].config['mappings']).replace('${last.', '${Transformation-Start.')), generated_rules)
         self.assertEqual(len(generated_rules), 30)
         self.assertEqual(starter.activities[1].config['inputMappings'], {'payload': '${last.body}'})
         schema_validator = etree.XMLSchema(etree.parse(str(folder / 'order-settlement.xsd')))

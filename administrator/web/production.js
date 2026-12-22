@@ -8,6 +8,11 @@ const PROD_TABS=[
   ['overview','Overview',false],['rollouts','Rollouts',false],['promotions','Promotions',false],['alerts','Alerts',true],
   ['channels','Notification channels',true],['maintenance','Maintenance',false],['slos','SLOs',false],['tracking','Tracking',false],
   ['expiry','Certificates & secrets',true],['drift','Drift',false],['ledger','Audit ledger',true],['backups','Backups',true]];
+// Notification event kinds a channel can subscribe to (notifications.EVENT_KINDS); the
+// last seven are opt-in lifecycle events, so they are not pre-selected for new channels.
+const PROD_EVENT_KINDS=[['alert','Alerts'],['rollout','Rollouts'],['promotion','Promotions'],['change','Change requests'],['release','Releases'],['report','Scheduled reports'],['backup','Backups'],['test','Tests'],
+  ['deployment','Deployment lifecycle (deploy, start, stop, undeploy, failures)'],['drift','New drift findings'],['approval','Waiting for approval'],['expiry','Certificates and secrets expiring'],['agent','Agents offline / back online'],['recovery','Automatic restarts of failed applications'],['anomaly','Unusual application behaviour']];
+const PROD_DEFAULT_EVENTS=['alert','rollout','promotion','change','release','report','backup','test'];
 function prodTech(){return state.session?.teamId==='technology-team'}
 function prodCanManage(){return prodTech()||(state.session?.roles||[]).includes('Application Manager')}
 function prodTabs(){return PROD_TABS.filter(([, ,tech])=>!tech||prodTech())}
@@ -46,6 +51,13 @@ function formValue(form,name){return form.elements[name]?.value?.trim()??''}
 function formNumber(form,name){const value=formValue(form,name);return value===''?null:Number(value)}
 function formChecked(form,name){return Boolean(form.elements[name]?.checked)}
 function formList(form,name){return [...form.querySelectorAll(`input[name="${CSS.escape(name)}"]:checked`)].map(x=>x.value)}
+
+function prodExpiryManaged(item){return ['team-token','service-account'].includes(item?.source)||/^(token|service-account):/.test(String(item?.id||''))}
+function prodExpiryForm(item={}){
+  const kinds=[['certificate','Certificate'],['secret','Secret'],['api-key','API key'],['password','Password'],['license','License'],['other','Other']];
+  return `<div class="form-grid">${field('Name',input('name',item.name||'','text','required maxlength="160"'))}${field('Kind',select('kind',kinds,item.kind||'certificate'))}${field(item.id?'New expiry date':'Expires',input('expiresAt','','datetime-local'),'Or paste a certificate below')}${field('Warn days before',input('warningDays',item.warningDays||30,'number','min="1" max="365"'))}${field('Owner',input('owner',item.owner||'','text','maxlength="160"'))}</div>${field('PEM certificate (optional, not stored)',`<textarea name="certificatePem" rows="6" class="prod-code" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----"></textarea>`)}${field('Notes',`<textarea name="notes" rows="2" maxlength="1000">${esc(item.notes||'')}</textarea>`)}`;
+}
+function prodExpiryPayload(form){return {name:formValue(form,'name'),kind:formValue(form,'kind'),expiresAt:prodIso(formValue(form,'expiresAt'))||null,certificatePem:formValue(form,'certificatePem')||null,warningDays:formNumber(form,'warningDays')||30,owner:formValue(form,'owner'),notes:formValue(form,'notes')}}
 
 async function prodDownload(url,fallbackName){
   const headers={};if(controlPlaneKey)headers['X-Admin-Key']=controlPlaneKey;
@@ -106,7 +118,7 @@ const PROD_RENDER={
 
   async channels(){
     const [channels,deliveries]=await Promise.all([api('/api/production/notification-channels'),api('/api/production/notification-deliveries?limit=50')]);prod.cache.channels=channels;
-    const rows=channels.map(c=>`<tr><td><b>${esc(c.name)}</b><small>${esc(c.target)}</small></td><td>${esc(c.type)}${c.config?.signed?' <em class="prod-tag">signed</em>':''}</td><td>${esc((c.events||[]).join(', '))}<small>min ${esc(c.minSeverity)}</small></td><td>${c.enabled?status('ENABLED'):status('DISABLED')}</td><td class="prod-row-actions">${prodButton('Send test','channel-test',c.id)}${prodButton('Delete','channel-delete',c.id,'','danger')}</td></tr>`);
+    const rows=channels.map(c=>`<tr><td><b>${esc(c.name)}</b><small>${esc(c.target)}</small></td><td>${esc(c.type)}${c.config?.signed?' <em class="prod-tag">signed</em>':''}</td><td>${esc((c.events||[]).join(', '))}<small>min ${esc(c.minSeverity)}</small></td><td>${c.enabled?status('ENABLED'):status('DISABLED')}</td><td class="prod-row-actions">${prodButton('Send test','channel-test',c.id)}${prodButton('Events','channel-events',c.id)}${prodButton('Delete','channel-delete',c.id,'','danger')}</td></tr>`);
     const deliveryRows=deliveries.map(d=>`<tr><td>${esc(d.channelName)}<small>${esc(d.channelType)}</small></td><td>${esc(d.title)}<small>${esc(d.eventKind)} · ${esc(d.severity)}</small></td><td>${status(d.status)}</td><td>${esc(d.attempts)}</td><td>${esc(d.error||d.responseCode||'')}</td><td>${fmt(d.queuedAt)}</td></tr>`);
     return panel('Notification channels','Webhook URLs, signing secrets and SMTP passwords are encrypted and never shown again',prodTable(['Channel','Type','Events','State','Actions'],rows,'No channels. Add a webhook, Slack, Teams, PagerDuty, Opsgenie or email channel.'),prodButton('New channel','channel-new','','','primary'))
       +panel('Recent deliveries','Retried with backoff; bounded to the latest 500',prodTable(['Channel','Notification','Status','Attempts','Result','Queued'],deliveryRows,'No deliveries yet.'),prodButton('Refresh','refresh'));
@@ -138,8 +150,9 @@ const PROD_RENDER={
 
   async expiry(){
     const values=await api('/api/production/expiry');
-    const rows=values.map(i=>`<tr><td><b>${esc(i.name)}</b><small>${esc(i.subject||i.owner||'')}</small></td><td>${esc(i.kind)}<small>${esc(i.source||'')}</small></td><td>${fmt(i.expiresAt)}</td><td>${esc(prodNumber(i.daysRemaining,1))}</td><td>${status(i.status)}</td><td class="prod-row-actions">${String(i.id).startsWith('token:')?'':prodButton('Stop tracking','expiry-delete',i.id,'','danger')}</td></tr>`);
-    return panel('Certificates, secrets and credentials','Delivery-team access tokens are tracked automatically; add a certificate-expiry alert rule to be notified',prodTable(['Item','Kind','Expires','Days left','Status','Actions'],rows,'Nothing tracked yet.'),prodButton('Track item','expiry-new','','','primary'));
+    prod.cache.expiry=values;
+    const rows=values.map(i=>`<tr><td><b>${esc(i.name)}</b><small>${esc(i.subject||i.owner||'')}</small></td><td>${esc(i.kind)}<small>${esc(i.source||'')}</small></td><td>${fmt(i.expiresAt)}${i.renewedAt?`<small>renewed ${fmt(i.renewedAt)}</small>`:''}</td><td>${esc(prodNumber(i.daysRemaining,1))}</td><td>${status(i.status)}</td><td class="prod-row-actions">${prodExpiryManaged(i)?'<small>Renew where it is issued</small>':prodButton('Edit / renew','expiry-edit',i.id)+prodButton('Stop tracking','expiry-delete',i.id,'','danger')}</td></tr>`);
+    return panel('Certificates, secrets and credentials','Delivery-team access tokens and service accounts are tracked automatically; add a certificate-expiry alert rule, or subscribe a channel to expiry events, to be notified',prodTable(['Item','Kind','Expires','Days left','Status','Actions'],rows,'Nothing tracked yet.'),prodButton('Track item','expiry-new','','','primary'));
   },
 
   async drift(){
@@ -237,7 +250,7 @@ const PROD_ACTIONS={
 
   async 'channel-new'(){
     const body=`<div class="form-grid">${field('Name',input('name','','text','required maxlength="120"'))}${field('Type',select('type',[['webhook','Webhook (HMAC signed)'],['slack','Slack incoming webhook'],['teams','Microsoft Teams incoming webhook'],['pagerduty','PagerDuty (Events API v2)'],['opsgenie','Opsgenie (Alert API)'],['email','Email (SMTP)']],'webhook','data-prod-channel-type'))}${field('Minimum severity',select('minSeverity',[['info','Info'],['warning','Warning'],['critical','Critical']],'info'))}</div>`
-      +`<fieldset class="prod-fieldset"><legend>Events</legend>${checklist('events',[['alert','Alerts'],['rollout','Rollouts'],['promotion','Promotions'],['backup','Backups'],['test','Tests']],['alert','rollout','promotion','backup','test'])}</fieldset>`
+      +`<fieldset class="prod-fieldset"><legend>Events</legend>${checklist('events',PROD_EVENT_KINDS,PROD_DEFAULT_EVENTS)}</fieldset>`
       +`<div data-channel-kind="http">${field('Webhook URL',input('url','','url','maxlength="2048" autocomplete="off" placeholder="https://hooks.example.com/…"'),'Stored encrypted and never shown again')}${field('Signing secret (webhook only)',input('signingSecret','','password','autocomplete="new-password" maxlength="512"'),'Receivers verify X-MINA-Signature = sha256=HMAC(secret, timestamp + "." + body)')}</div>`
       +`<div data-channel-kind="incident" hidden><div class="form-grid">${field('Integration key',input('integrationKey','','password','autocomplete="off" maxlength="256"'),'PagerDuty routing key or Opsgenie API key; stored encrypted and never shown again')}${field('Region',select('region',[['us','US'],['eu','EU']],'us'))}</div><p class="notice">Firing alerts open an incident; the resolve event closes the same incident (deduplicated per rule and target).</p></div>`
       +`<div data-channel-kind="email" hidden><div class="form-grid">${field('SMTP host',input('smtpHost','','text','maxlength="255"'))}${field('Port',input('smtpPort','','number','min="1" max="65535" placeholder="587"'))}${field('Security',select('smtpSecurity',[['starttls','STARTTLS'],['ssl','TLS (SMTPS)'],['none','None (trusted relay only)']],'starttls'))}${field('Username',input('smtpUsername','','text','autocomplete="off"'))}${field('Password',input('smtpPassword','','password','autocomplete="new-password"'))}${field('From',input('fromAddress','','email'))}</div>${field('To (comma separated)',input('toAddresses','','text'))}</div>`;
@@ -248,6 +261,12 @@ const PROD_ACTIONS={
       else Object.assign(payload,{url:formValue(form,'url'),signingSecret:type==='webhook'?(form.elements.signingSecret.value||null):null});
       return prodJson('/api/production/notification-channels',payload)}});
     if(result)await prodAfter('Channel created');
+  },
+  async 'channel-events'(id){
+    const c=(prod.cache.channels||[]).find(x=>x.id===id);if(!c)return;
+    const body=`<div class="form-grid">${field('Minimum severity',select('minSeverity',[['info','Info'],['warning','Warning'],['critical','Critical']],c.minSeverity||'info'))}</div>${checkbox('enabled','Enabled',c.enabled!==false)}<fieldset class="prod-fieldset"><legend>Events</legend>${checklist('events',PROD_EVENT_KINDS,c.events||[])}</fieldset><p class="prod-muted">The target, secrets and SMTP settings are kept.</p>`;
+    const result=await prodDialog(`Events for ${c.name}`,body,{submit:'Save',wide:true,onSubmit:form=>prodJson(`/api/production/notification-channels/${encodeURIComponent(id)}/subscriptions`,{events:formList(form,'events'),minSeverity:formValue(form,'minSeverity'),enabled:formChecked(form,'enabled')},'PUT')});
+    if(result)await prodAfter('Channel events saved');
   },
   async 'channel-test'(id){try{await prodJson(`/api/production/notification-channels/${encodeURIComponent(id)}/test`,{});toast('Test notification queued');setTimeout(prodLoad,2000)}catch(error){toast(error.message,true)}},
   async 'channel-delete'(id){if(!confirm('Delete this notification channel?'))return;try{await api(`/api/production/notification-channels/${encodeURIComponent(id)}`,{method:'DELETE'});await prodAfter('Channel deleted')}catch(error){toast(error.message,true)}},
@@ -275,9 +294,14 @@ const PROD_ACTIONS={
   },
 
   async 'expiry-new'(){
-    const body=`<div class="form-grid">${field('Name',input('name','','text','required maxlength="160"'))}${field('Kind',select('kind',[['certificate','Certificate'],['secret','Secret'],['api-key','API key'],['password','Password'],['license','License'],['other','Other']],'certificate'))}${field('Expires',input('expiresAt','','datetime-local'),'Or paste a certificate below')}${field('Warn days before',input('warningDays','30','number','min="1" max="365"'))}${field('Owner',input('owner','','text','maxlength="160"'))}</div>${field('PEM certificate (optional, not stored)',`<textarea name="certificatePem" rows="6" class="prod-code" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----"></textarea>`)}${field('Notes',`<textarea name="notes" rows="2" maxlength="1000"></textarea>`)}`;
-    const result=await prodDialog('Track expiry',body,{submit:'Track',wide:true,onSubmit:form=>prodJson('/api/production/expiry',{name:formValue(form,'name'),kind:formValue(form,'kind'),expiresAt:prodIso(formValue(form,'expiresAt'))||null,certificatePem:formValue(form,'certificatePem')||null,warningDays:formNumber(form,'warningDays')||30,owner:formValue(form,'owner'),notes:formValue(form,'notes')})});
+    const result=await prodDialog('Track expiry',prodExpiryForm(),{submit:'Track',wide:true,onSubmit:form=>prodJson('/api/production/expiry',prodExpiryPayload(form))});
     if(result)await prodAfter('Tracking started');
+  },
+  async 'expiry-edit'(id){
+    const item=(prod.cache.expiry||[]).find(x=>x.id===id);if(!item||prodExpiryManaged(item))return;
+    const result=await prodDialog(`Edit or renew ${item.name}`,`<p class="prod-muted">Currently expires ${esc(fmt(item.expiresAt))}. Enter a new date or paste the renewed certificate to renew; leave both empty to keep the date.</p>`+prodExpiryForm(item),
+      {submit:'Save',wide:true,onSubmit:form=>prodJson(`/api/production/expiry/${encodeURIComponent(id)}`,prodExpiryPayload(form),'PUT')});
+    if(result)await prodAfter(result.expiresAt!==item.expiresAt?'Renewed':'Saved');
   },
   async 'expiry-delete'(id){if(!confirm('Stop tracking this item?'))return;try{await api(`/api/production/expiry/${encodeURIComponent(id)}`,{method:'DELETE'});await prodAfter('Tracking stopped')}catch(error){toast(error.message,true)}},
 

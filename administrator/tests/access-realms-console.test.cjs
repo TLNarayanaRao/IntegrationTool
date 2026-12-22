@@ -8,16 +8,17 @@ const hostile='<img src=x onerror=alert(1)>';
 
 function context(responses={}){
   const content={innerHTML:'',addEventListener(){}};
+  const pageActions={buttons:[],append(button){this.buttons.push(button)}};
   const state={view:'realms',session:{teamId:'technology-team',roles:['Owner']},teams:[{id:'technology-team',name:'Technology',status:'ACTIVE'},{id:'t1',name:hostile,kind:'delivery',status:'ACTIVE',namespaceScopes:[]}],
     dataPlanes:[{id:'p',name:hostile,namespaces:['n']}],capabilities:[],resources:[{id:'r"><script>',name:hostile,type:'storage',scope:'global',dataPlaneId:'*',tags:[hostile]}],
     principals:[{id:'m1',name:hostile,type:'idp-group',realmId:'corp',groupDn:hostile,teamId:'t1',roles:['Application Viewer']},{id:'legacy',name:hostile,type:'user',teamId:'t1',permissions:[{role:hostile,scope:'x'}]}]};
   const c=vm.createContext({state,esc,fmt:x=>String(x??''),status:x=>`<span>${esc(x)}</span>`,tags:v=>(v||[]).map(esc).join(''),
     panel:(t,s,b,a='')=>`<section><h2>${esc(t)}</h2><small>${esc(s)}</small>${a}${b}</section>`,metric:(v,l)=>`<b>${esc(v)}</b>${esc(l)}`,
-    setStats(){},noAction(){},action(){},toast(){},q:s=>s==='#content'?content:null,pageMeta:{},render(){return 'base'},
+    setStats(){},noAction(){},action(){},toast(){},q:s=>s==='#content'?content:s==='#pageActions'?pageActions:null,pageMeta:{},render(){return 'base'},
     renderTeams(){},renderDataPlanes(){},renderCapabilities(){},renderAccess(){},renderResources(){},details:async()=>{},applicationActions:async()=>{},
     teamName:id=>state.teams.find(team=>team.id===id)?.name||id,planeName:id=>id,limitedRows:(k,rows)=>({rows,more:''}),load:async()=>{},
     controlPlaneKey:'',URLSearchParams,setInterval:()=>0,setTimeout,CSS:{escape:x=>x},confirm:()=>true,
-    document:{addEventListener(){},querySelector:()=>null,querySelectorAll:()=>[],visibilityState:'visible'},
+    document:{addEventListener(){},querySelector:()=>null,querySelectorAll:()=>[],visibilityState:'visible',createElement:tag=>({tagName:tag})},
     api:async url=>{const key=Object.keys(responses).sort((a,b)=>b.length-a.length).find(k=>url.startsWith(k));if(!key)throw Error(`unexpected ${url}`);return responses[key]}});
   vm.runInContext(fs.readFileSync(__dirname+'/../web/production.js','utf8'),c);
   vm.runInContext(fs.readFileSync(__dirname+'/../web/access-realms.js','utf8'),c);

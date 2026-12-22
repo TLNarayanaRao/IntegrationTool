@@ -1,11 +1,11 @@
 {
-  "fingerprint": "f114e7cb50233ee2db67195378a0465ab873e8fd2e507dfea55ebaebb5abbbb9",
+  "fingerprint": "da65bf4d805f9fa70d2368f9a94fa46826dcada4e626a317d6f6296c51ea9b17",
   "files": {
-    "documentation-data.json": "e7d6b11b6a604a3f5cb99999aa8a8cbb7b66b6007c1d45a7516c347e5e307fb6",
-    "documentation-data.js": "685a2e120ba016dbf13eede45a4aa0bd66cadb551ed74b56c78733f67b67d68f",
-    "MINA-Documentation.pdf": "70518e460832cf4a5ff6905614e9957afa4b4ee87a053038573e3c5eacad1899",
-    "developer-data.json": "903d400f4cb9f078b1c42e712e6171e47db8d61e9d50bb13b6ac6aba36753296",
-    "MINA-Developer-Guide.pdf": "0eea75ab63d717e7557bfd0e97680402f17416d33b6d1422ba04541657d64c1d",
+    "documentation-data.json": "ae0d2ba7efed2bd0875754a8e10ba83a749249b109a60c7fefec3b8e4f61cb1c",
+    "documentation-data.js": "ac645ffaa872383d90f5a9a27f2188d4f63863bc79dc6a680386b18bf2b78768",
+    "MINA-Documentation.pdf": "76fc8356c4f01d4fd26edc0f3e62f741b7c2c95c9df5742fe7a5e9329b8813fb",
+    "developer-data.json": "aaf07087a953dc74222dc8fe67a7470c6e9bd9cdaaddc873427f7604ff2339c2",
+    "MINA-Developer-Guide.pdf": "7a29499d7b75cb4564a713784aa5c4c9cd431beefcd4463420210249016f9a8f",
     "activity-icons/f3a93a6e7102-start-play.png": "b5224c82d6600f4066260aaf7a163411a394b2445fc3ecadf3584c7be0299e6f",
     "activity-icons/8ef29f8110cc-scheduler.svg": "8ef29f8110cc4993a5c1a3a635444a6cb0c957fdf1b8725e50278d30c3edb8a9",
     "activity-icons/8ef29f8110cc-scheduler.svg.png": "7d42664f162d20872a44faa3b07a9ea2f33660a9f2ad3811f955a0f7e71c6df5",

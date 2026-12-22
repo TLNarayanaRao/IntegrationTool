@@ -52,3 +52,5 @@ dialog.prod-dialog .prod-error{margin:0 20px 8px;color:var(--red)}
 .prod-events time{color:var(--muted);margin-right:6px}
 .prod-event.error{color:var(--red)}.prod-event.warning{color:var(--amber)}
 @media (max-width:700px){.prod-search .prod-field{flex-basis:100%}.prod-detail{grid-template-columns:1fr}}
+/* Table headings follow the theme; the fixed dark background made them unreadable in the light theme. */
+html[data-cp-theme] .prod-table th{background:var(--ops-raised);color:var(--ops-muted)}

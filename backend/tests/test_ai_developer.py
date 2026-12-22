@@ -14,7 +14,7 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
-from app import ai_developer
+from app import ai_developer, ai_understanding_build
 from app.ai_build_service import build_design as real_build_design
 from app.main import app
 from app.models import AIBuildRequest
@@ -121,8 +121,9 @@ class RepairTests(unittest.TestCase):
                                         {**edge, 'source': 'Map-Order', 'id': 'e2'}]
 
         started = time.perf_counter()
+        # The build binds an unset Transform source itself; leave it unset for the repair loop.
         with patch.dict(os.environ, OFFLINE), patch.object(ai_developer, 'build_design', injecting(defects)), \
-                TestClient(app) as client:
+                patch.object(ai_understanding_build, '_bind_transform_sources'), TestClient(app) as client:
             view = develop(client)
         elapsed = time.perf_counter() - started
         result = view['result']

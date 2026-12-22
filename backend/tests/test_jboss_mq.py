@@ -111,5 +111,43 @@ class JbossConnectionTestEndpointTests(unittest.TestCase):
         tested.assert_not_called()
 
 
+class JbossAiBuildTests(unittest.TestCase):
+    def test_requirement_names_the_jboss_version(self):
+        from app.ai_autonomy import jboss_provider
+        self.assertIsNone(jboss_provider('send orders to the activemq queue'))
+        self.assertEqual(jboss_provider('publish to the wildfly queue orders'), WILDFLY)
+        self.assertEqual(jboss_provider('read from jboss eap 7 queue'), WILDFLY)
+        self.assertEqual(jboss_provider('send to the hornetq queue on jboss'), 'JBoss EAP 6 (HornetQ)')
+        self.assertEqual(jboss_provider('legacy jboss mq queue on jboss 4'), 'JBoss AS 4/5 (JBoss MQ)')
+
+    def test_hardening_makes_a_jboss_connection_and_jboss_activities(self):
+        from app.ai_autonomy import Ledger, _connection_steps
+
+        class State:
+            owned_resources = {'ai-jms-connection'}
+            project = {'properties': {'LOCAL': []},
+                       'resources': [{'id': 'ai-jms-connection', 'type': 'jms', 'config': {}}],
+                       'tasks': [{'name': 'T', 'activities': [{'id': 'a', 'type': 'jms', 'config': {'resourceId': 'ai-jms-connection', 'operation': 'send_message'}},
+                                                              {'id': 'b', 'type': 'log', 'config': {}}]}]}
+        state = State()
+        _connection_steps(state, 'Send each order to the WildFly queue Orders.', Ledger(), [])
+        config = state.project['resources'][0]['config']
+        self.assertEqual(config['provider'], WILDFLY)
+        self.assertEqual(config['connectionFactoryType'], 'JNDI')
+        self.assertEqual(set(config), {'provider', 'connectionFactoryType', 'jndiProviderUrl', 'username', 'password'})
+        self.assertTrue(config['jndiProviderUrl'].startswith('${properties.'))
+        self.assertEqual(state.project['tasks'][0]['activities'][0]['config']['variant'], 'jboss')
+        self.assertNotIn('variant', state.project['tasks'][0]['activities'][1]['config'])
+        keys = {row['key']: row['data_type'] for row in state.project['properties']['LOCAL']}
+        self.assertEqual(sorted(keys.values()), ['password', 'string', 'string'])
+
+    def test_deployment_summary_shows_the_naming_url(self):
+        from app.main import _connector_endpoint
+        summary = _connector_endpoint('jms', {'provider': WILDFLY, 'serverUrl': 'tcp://localhost:61613', 'jndiProviderUrl': 'http-remoting://jboss-qa:8080', 'password': 'x'})
+        self.assertEqual(summary, {'protocol': 'jboss-mq', 'provider': WILDFLY, 'url': 'http-remoting://jboss-qa:8080', 'connectionFactory': 'jms/RemoteConnectionFactory'})
+        self.assertEqual(_connector_endpoint('jms', {'connectionFactoryType': 'JNDI', 'jndiProviderUrl': 'ldap://n', 'connectionFactory': 'CF'})['url'], 'ldap://n')
+        self.assertEqual(_connector_endpoint('jms', {'serverUrl': 'tcp://b:61616'})['url'], 'tcp://b:61616')
+
+
 if __name__ == '__main__':
     unittest.main()

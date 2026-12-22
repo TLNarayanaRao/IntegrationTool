@@ -264,5 +264,5 @@ if(typeof document!=='undefined') {
   });
   q('#nav').addEventListener('click',opsScheduleRefresh);
   document.addEventListener('visibilitychange',opsScheduleRefresh);
-  document.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'&&!document.querySelector('dialog[open]')){event.preventDefault();deskNavigate('applications');q('#deskSearch')?.focus();}});
+  document.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'&&!document.querySelector('dialog[open]')){event.preventDefault();if(typeof opdSearch==='function')return opdSearch();deskNavigate('applications');q('#deskSearch')?.focus();}});
 }

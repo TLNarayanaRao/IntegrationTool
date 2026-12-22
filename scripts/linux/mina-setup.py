@@ -91,13 +91,14 @@ def bundle(output):
                         or relative == 'administrator/bin/minaadmin'):
                     files.append(path)
     files.extend(SOFTWARE / 'docs' / name for name in
-                 ('LINUX_SETUP.md', 'CONTROL_PLANE_SETUP.md', 'SAP_INTEGRATION.md', 'sap-soak-config.example.json')
+                 ('LINUX_SETUP.md', 'CONTROL_PLANE_SETUP.md', 'LINUX_NO_SUDO.md', 'SAP_INTEGRATION.md', 'sap-soak-config.example.json')
                  if (SOFTWARE / 'docs' / name).is_file())
     output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(Path(__file__), '__main__.py')
         archive.write(Path(__file__).with_name('linux_config.py'), 'linux_config.py')
         archive.write(Path(__file__).with_name('control_plane_install.py'), 'control_plane_install.py')
+        archive.write(Path(__file__).with_name('user_run.py'), 'user_run.py')
         if version := product_version():
             archive.writestr('software/VERSION', version + '\n')
         for path in files:
@@ -108,13 +109,17 @@ def bundle(output):
             info = zipfile.ZipInfo('software/' + relative.as_posix())
             info.external_attr = (0o100755 if path.suffix == '.sh' else 0o100644) << 16
             archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
-    # The one-step wrapper travels next to the ZIP: sudo bash mina-cp-setup.sh.
+    # The wrappers travel next to the ZIP: ./mina-control-plane.sh and ./mina-data-plane.sh
+    # (own account), or sudo bash mina-cp-setup.sh (systemd service).
     wrapper = output.with_name('mina-cp-setup.sh')
-    wrapper.write_bytes(Path(__file__).with_name('mina-cp-setup.sh').read_bytes()
-                        .removeprefix(b'\xef\xbb\xbf').replace(b'\r\n', b'\n'))
+    for name, origin in ((wrapper.name, 'mina-cp-setup.sh'), ('mina-control-plane.sh', 'mina-user-run.sh'),
+                         ('mina-data-plane.sh', 'mina-user-run.sh')):
+        output.with_name(name).write_bytes(Path(__file__).with_name(origin).read_bytes()
+                                           .removeprefix(b'\xef\xbb\xbf').replace(b'\r\n', b'\n'))
     print(f'Linux transfer bundle: {output}')
     print(f'One-step Control Plane setup: copy {output.name} and {wrapper.name} to the host, then run '
           f'sudo bash {wrapper.name}')
+    print('Without sudo: copy the ZIP with mina-control-plane.sh (and mina-data-plane.sh), then run ./mina-control-plane.sh &')
 
 
 def product_version():
@@ -509,6 +514,8 @@ def data_plane(config, config_file, action, root, source, env):
         store_agent_key(installed_ini, key_to_store)
         installed_ini.chmod(0o600)
     env['MINA_CONFIG_FILE'] = str(installed_ini)
+    if action == 'prepare':  # user_run.py runs the agent itself
+        return [env['MINA_PYTHON_EXECUTABLE'], '-u', str(agent), '--config', str(installed_ini)]
     if not env.get('MINA_AGENT_KEY') and not key_to_store:
         # Upgrade path: a plane installed before agent keys. The Control Plane
         # accepts the admin key only until a key is issued for this plane.
@@ -529,6 +536,12 @@ def data_plane(config, config_file, action, root, source, env):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ['user']:
+        # Own account, no root or systemd (mina-control-plane.sh, mina-data-plane.sh).
+        import user_run
+        entry = Path(sys.argv[0]).resolve()
+        return user_run.main(argv[1:], entry=entry, from_bundle=zipfile.is_zipfile(entry), extract=install_bundled_source,
+                             normalize=normalize_scripts, setup=sys.modules[__name__])
     if argv[:1] == ['install']:
         # One-step systemd installation (control_plane_install.py).
         import control_plane_install
@@ -581,7 +594,7 @@ def main(argv=None):
 
 if __name__ == '__main__':
     try:
-        main()
+        sys.exit(main())
     except (ValueError, OSError, tarfile.TarError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
         print(f'ERROR: {error}', file=sys.stderr)
         sys.exit(1)

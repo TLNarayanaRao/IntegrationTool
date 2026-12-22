@@ -563,3 +563,53 @@
 .picker-card-grid>button span{max-width:100%}
 .picker-card-grid>button b,.picker-card-grid>button small{max-width:100%;overflow:hidden;text-overflow:ellipsis;overflow-wrap:break-word;word-break:normal;hyphens:none}
 .picker-browser>aside>button>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* AI Build: recent requirements, token usage, changes to the project and the partial-verification confirmation. */
+.ai-builder-dialog .ai-history select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.ai-builder-dialog .ai-usage { display: block; opacity: .75; font-variant-numeric: tabular-nums; }
+.ai-builder-dialog .ai-changes ul { max-height: 220px; overflow: auto; padding-left: 0; list-style: none; margin: 6px 0; }
+.ai-builder-dialog .ai-changes li { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; padding: 2px 0; overflow-wrap: anywhere; }
+.ai-builder-dialog .ai-changes li b { min-width: 64px; text-transform: capitalize; font-weight: 600; }
+.ai-builder-dialog .ai-changes li small { opacity: .7; }
+.ai-builder-dialog .ai-change-added b { color: var(--success, #2e9d5b); }
+.ai-builder-dialog .ai-change-changed b { color: var(--warning, #c98a12); }
+.ai-builder-dialog .ai-change-removed b { color: var(--danger, #d64545); }
+.runtime-modal .ai-accept-partial { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-weight: 500; }
+/* The preview heading grows with its summary instead of overlapping the panel above or scrolling sideways. */
+.runtime-modal .ai-preview > header { height: auto; min-height: 50px; margin-top: 10px; padding-top: 10px; }
+.runtime-modal .ai-preview > header > span { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.ai-accept-partial > span, .ai-understanding-checks > label > span { min-width: 0; }
+/* ".runtime-modal input" styles text boxes (full width, padded, block); a checkbox or radio keeps its own size beside its label. */
+.runtime-modal input:is([type="checkbox"], [type="radio"]) { display: inline-block; flex: none; width: 16px; min-width: 16px; height: 16px; margin: 0; padding: 0; box-shadow: none; accent-color: var(--accent); }
+/* Attached design files: the checkbox, file name and Remove share one line; the worksheet picker sits below. */
+.ai-design-file-roles .ai-file-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.ai-design-file-roles .ai-file-list li > span { align-self: center; }
+.ai-design-file-roles .ai-workbook-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.ai-design-file-roles .ai-workbook-choice { min-height: 28px; color: var(--text); }
+.ai-file-list li button { min-height: 28px; padding: 4px 10px; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.ai-file-list li button:disabled { opacity: .45; cursor: default; }
+
+/* AI Build footer: what still keeps Create project unavailable, each linking to its step. */
+.ai-builder-dialog > footer:has(.ai-apply-blockers) { flex-wrap: wrap; height: auto; }
+.ai-apply-blockers { flex: 1 1 320px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-right: auto; font-size: 13px; color: var(--text); }
+.runtime-modal > footer .ai-apply-blockers > button { display: inline-flex; align-items: center; gap: 6px; height: auto; min-height: 30px; padding: 5px 10px; border: 1px solid var(--warning, #c98a12); border-radius: 6px; background: color-mix(in srgb, var(--warning, #c98a12) 14%, transparent); color: var(--text); white-space: normal; text-align: left; }
+.ai-apply-blockers > button > svg { flex: none; }
+.ai-step-highlight { outline: 2px solid var(--warning, #c98a12); outline-offset: 4px; border-radius: 6px; animation: ai-step-pulse .6s ease-in-out 3; }
+@keyframes ai-step-pulse { 50% { outline-color: transparent; } }
+@media (prefers-reduced-motion: reduce) { .ai-step-highlight { animation: none; } }
+
+/* Failed rule tests: choose the source field a rule reads and test again. */
+.ai-builder-dialog .ai-rule-fields { display: grid; gap: 10px; min-width: 0; margin: 10px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.ai-builder-dialog .ai-rule-fields > p { margin: 0; }
+.ai-builder-dialog .ai-rule-fields > label { display: grid; grid-template-columns: minmax(110px, 1fr) minmax(0, 2fr); align-items: center; gap: 6px 12px; margin: 0; }
+.ai-builder-dialog .ai-rule-fields > label > span { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.ai-builder-dialog .ai-rule-field-open small { color: var(--warning, #c98a12); }
+.ai-builder-dialog .ai-rule-field-open select { border-color: var(--warning, #c98a12); }
+.ai-builder-dialog .ai-rule-fields select { width: 100%; min-width: 0; margin: 0; }
+.ai-builder-dialog .ai-rule-fields > button { justify-self: start; display: inline-flex; align-items: center; gap: 6px; }
+.ai-builder-dialog .ai-fix-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ai-builder-dialog .ai-rule-fields { grid-template-columns: minmax(0, 1fr); }
+.ai-builder-dialog .ai-preview :is(.ai-rule-fields > button, .ai-fix-actions > button), .ai-builder-dialog .ai-requirement .ai-rule-fields > button { min-height: 34px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.ai-builder-dialog .ai-rule-fields > button.primary:not(:disabled) { border-color: transparent; background: var(--accent); color: var(--accent-contrast, #04121f); font-weight: 600; }
+.ai-builder-dialog .ai-rule-fields > button:disabled { opacity: .55; cursor: not-allowed; }
+.runtime-modal.ai-builder-dialog main .ai-rule-fields > :not(legend) { grid-column: 1; }

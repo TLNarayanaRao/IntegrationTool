@@ -580,7 +580,7 @@ def health_check(plan, api_key, cert_file, log_file, timeout=HEALTH_TIMEOUT_SECO
                 except (OSError, http.client.HTTPException):
                     pass
             raise ValueError(f'The Control Plane did not become healthy within {timeout} s; inspect '
-                             f'{log_file} and `journalctl -u {plan["name"]}`')
+                             f'{log_file}' + (f' and `journalctl -u {plan["name"]}`' if plan.get('user') else ''))
         time.sleep(1)
     if health.get('status') != 'ok' or health.get('component') != 'mina-control-plane':
         raise ValueError(f'Port {plan["port"]} answers, but not as the MINA Control Plane')
@@ -752,11 +752,14 @@ def install_binaries(archive, plan, runner):
 
 
 def prepare_tls(plan, state, runner, regenerate=False):
+    # plan['user'] is None for an installation by an ordinary account (user_run.py): files stay with that account.
+    owner = ('root', plan['user']) if plan['user'] else None
+    key_mode = 0o640 if owner else 0o600
     if plan['tls_mode'] == 'off':
         return None
     tls_dir = Path(plan['config_dir']) / 'tls'
     cert, key = tls_dir / 'control-plane.crt', tls_dir / 'control-plane.key'
-    runner.directory(tls_dir, 0o750, ('root', plan['user']))
+    runner.directory(tls_dir, 0o750 if owner else 0o700, owner)
     if plan['tls_mode'] == 'supplied':
         cert_source, key_source = Path(plan['tls_cert_source']), Path(plan['tls_key_source'])
         for label, path in (('certificate', cert_source), ('private key', key_source)):
@@ -768,14 +771,16 @@ def prepare_tls(plan, state, runner, regenerate=False):
             raise ValueError(f'The TLS certificate and key do not form a usable pair (an encrypted key is not supported): {error}') from None
         runner.step('Installing the supplied TLS certificate')
         if cert_source.resolve() != cert.resolve():
-            runner.write(cert, cert_source.read_text(encoding='ascii'), 0o644, ('root', plan['user']))
+            runner.write(cert, cert_source.read_text(encoding='ascii'), 0o644, owner)
         if key_source.resolve() != key.resolve():
-            runner.write(key, key_source.read_text(encoding='ascii'), 0o640, ('root', plan['user']), secret=True)
+            runner.write(key, key_source.read_text(encoding='ascii'), key_mode, owner, secret=True)
         return str(cert), str(key)
     if cert.is_file() and key.is_file() and not regenerate and state.get('tls_mode') == 'self-signed':
         runner.step(f'Reusing the self-signed certificate {cert}')
         if not runner.dry_run:
-            shutil.chown(key, 'root', plan['user']); os.chmod(key, 0o640)
+            if owner:
+                shutil.chown(key, *owner)
+            os.chmod(key, key_mode)
         return str(cert), str(key)
     if not shutil.which('openssl'):
         raise ValueError('openssl is required to generate the self-signed certificate (or pass --tls-cert/--tls-key)')
@@ -785,8 +790,10 @@ def prepare_tls(plan, state, runner, regenerate=False):
         with tempfile.TemporaryDirectory(dir=tls_dir) as work:
             new_cert, new_key = Path(work) / 'cert.pem', Path(work) / 'key.pem'
             subprocess.run(openssl_command(new_cert, new_key, dns, ips), check=True, capture_output=True)
-            shutil.chown(new_key, 'root', plan['user']); os.chmod(new_key, 0o640)
-            shutil.chown(new_cert, 'root', plan['user']); os.chmod(new_cert, 0o644)
+            for path, mode in ((new_key, key_mode), (new_cert, 0o644)):
+                if owner:
+                    shutil.chown(path, *owner)
+                os.chmod(path, mode)
             os.replace(new_key, key)
             os.replace(new_cert, cert)
     return str(cert), str(key)
@@ -822,10 +829,10 @@ def unit_path(plan):
 def install(args, context):
     runner = Runner(args.dry_run)
     if os.geteuid() != 0 and not args.dry_run:
-        raise ValueError('Run the setup as root (sudo)')
+        raise ValueError('Run the setup as root (sudo), or without sudo run ./mina-control-plane.sh &')
     if not systemd_available():
         if not args.dry_run:
-            raise ValueError('systemd is required for the service installation (use mina-setup.py control-plane on hosts without it)')
+            raise ValueError('systemd is required for the service installation; without it run ./mina-control-plane.sh & with your own account')
         print('WARNING: systemd was not detected', file=sys.stderr)
     answers = answer_values(args.answer_file) if args.answer_file else {}
     config_dir = Path(args.config_dir or answers.get('config_dir') or f'/etc/{args.name or answers.get("name") or DEFAULT_NAME}')

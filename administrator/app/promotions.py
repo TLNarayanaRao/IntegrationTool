@@ -236,6 +236,12 @@ def request_promotion(identity: dict[str, Any], team: str, package_id: str, to_s
     pc.audit("promotion.request", promotion["id"], f"{package_id} -> {stage['name']}", identity=identity, team_id=team)
     notify(promotion, f"Promotion requested: {package_id} → {stage['name']}",
            "warning" if promotion["status"] == "PENDING_APPROVAL" else "info")
+    if promotion["status"] == "PENDING_APPROVAL":
+        notifications.notify(
+            "approval", f"Approval needed: promote {package_id} to {stage['name']}", severity="warning",
+            text=f"{promotion['requiredApprovals']} approval(s) required. Change control → My approvals.",
+            fields={"Promotion": promotion["id"], "Team": team, "Requested by": identity.get("name"), "Comment": comment},
+            approval={"type": "promotion", "id": promotion["id"], "teamId": team})
     return promotion
 
 

@@ -42,6 +42,7 @@ fi
 
 if [[ $EUID -ne 0 && "$PREREQ_ONLY_CHECK" != true && " ${ARGS[*]-} " != *" --help "* && " ${ARGS[*]-} " != *" -h "* ]]; then
   echo "Run as root: sudo bash $0 ${ARGS[*]-}" >&2
+  echo "No sudo access? Run ./mina-control-plane.sh & instead: it installs in your home folder." >&2
   exit 1
 fi
 

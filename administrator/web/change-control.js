@@ -6,13 +6,16 @@
 // attributes and one delegated click handler (no inline script). Dialogs reuse
 // prodDialog() from production.js (scrollable body, actions always visible),
 // so this file must load after production.js.
-const chg={tab:'overview',serial:0,status:'',release:{deploymentId:'',from:'',to:'current'},
+const chg={tab:'overview',serial:0,status:'',inbox:[],release:{deploymentId:'',from:'',to:'current'},
   compare:{packageId:'',environments:'',from:'',to:'',left:'',right:''},result:{diff:null,envs:null,versions:null,deployments:null}};
-const CHG_TABS=[['overview','Overview',false],['changes','Change requests',false],['calendar','Freeze calendar',false],['releases','Release history',false],
+const CHG_TABS=[['overview','Overview',false],['inbox','My approvals',false],['changes','Change requests',false],['calendar','Freeze calendar',false],['releases','Release history',false],
   ['compare','Compare',false],['conflicts','Conflicts',false],['policy','Policy',true]];
 const CHG_ACTIONS=[['start','Start'],['stop','Stop'],['restart','Restart'],['redeploy','Redeploy saved configuration'],['upgrade','Upgrade to a package version'],['revert','Roll back to a revision'],['undeploy','Undeploy']];
 const CHG_DAYS=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 const CHG_STATUSES=['PENDING_APPROVAL','APPROVED','EXECUTING','COMPLETED','PARTIALLY_FAILED','FAILED','REJECTED','CANCELLED','EXPIRED'];
+const CHG_INBOX_TYPES={change:'Change request',promotion:'Promotion',release:'Release',rollout:'Rollout wave'};
+// Inbox actions only call the existing approve/reject endpoints.
+const CHG_INBOX_PATH=/^\/api\/(change-control\/requests|production\/promotions|production\/rollouts)\/[A-Za-z0-9_.:-]+\/(approve|reject|promote|abort)$/;
 function chgTech(){return state.session?.teamId==='technology-team'}
 function chgCanManage(){return chgTech()||(state.session?.roles||[]).includes('Application Manager')}
 function chgTabs(){return CHG_TABS.filter(([, ,tech])=>!tech||chgTech())}
@@ -53,7 +56,7 @@ const CHG_RENDER={
     const policy=prodDetail([['Protected environments',esc((p.protectedEnvironments||[]).join(', ')||'None')],['Approvals for protected changes',esc(p.requiredApprovals)],
       ['Approvals for other changes',esc(p.unprotectedApprovals)],['Requester may approve',esc(p.allowSelfApproval?'Yes':'No (four-eyes)')],['Change ticket',esc(p.requireTicket?`Required for protected changes${p.ticketPattern?` (pattern ${p.ticketPattern})`:''}`:'Optional')],
       ['Direct changes to protected environments',p.enforceDirectChanges?'<span class="prod-bad">Refused: use a change request</span>':'<span>Allowed (not enforced)</span>']]);
-    const tiles=[['changes','Change requests','Bundle start, stop, restart, redeploy, upgrade and rollback actions with a ticket and release notes. Dry run, approve, schedule and execute.'],
+    const tiles=[['inbox','My approvals','Everything waiting for your decision in one list: change requests, promotions, releases and rollout waves.'],['changes','Change requests','Bundle start, stop, restart, redeploy, upgrade and rollback actions with a ticket and release notes. Dry run, approve, schedule and execute.'],
       ['calendar','Freeze calendar','Recurring weekly and dated freezes per environment or machine. Deployment changes in scope are refused; emergency overrides are audited.'],
       ['releases','Release history','Every revision of a deployment with the full state, diffs between any two revisions and one-click rollback.'],
       ['compare','Compare','Environment profiles side by side with missing and blank values, package version diffs and deployment comparison.'],
@@ -63,6 +66,15 @@ const CHG_RENDER={
       +panel('Scheduled changes','Run automatically at the planned time unless a freeze is active',chgTable(['Change','Status','Risk','Applications','Approvals','Schedule','Requested','Actions'],chgSummaryRows(o.scheduled||[]),'No scheduled changes.'))
       +panel('Freezes in the next 14 days',o.maintenanceFreezeActive?'A maintenance-window change freeze is also active now':'Calendar freezes',chgTable(['Freeze','When','Scope'],chgFreezeRows(o.upcomingFreezes||[]),'No freezes in the next 14 days.'))
       +`<div class="prod-tiles">${tiles.map(([id,title,text])=>`<button type="button" class="prod-tile" data-chg="tab" data-id="${esc(id)}"><b>${esc(title)}</b><small>${esc(text)}</small></button>`).join('')}</div>`;
+  },
+
+  async inbox(){
+    const data=await api('/api/change-control/inbox');chg.inbox=data.items||[];
+    const counts=data.counts||{};
+    setStats([metric(data.count||0,'AWAITING YOU','Items you can approve now'),metric(counts.change||0,'CHANGE REQUESTS'),metric((counts.promotion||0)+(counts.release||0),'PROMOTIONS & RELEASES'),metric(counts.rollout||0,'ROLLOUT WAVES')]);
+    const rows=chg.inbox.map((item,index)=>`<tr><td class="chg-inbox-type">${esc(CHG_INBOX_TYPES[item.type]||item.type)}</td><td><b>${esc(item.title)}</b><small>${esc(item.detail||'')}${item.ticket?` · ${esc(item.ticket)}`:''}${item.packageId?` · ${esc(item.packageId)}`:''}${item.source?` · ${esc(item.source)}`:''}</small>${(item.failedChecks||[]).length?`<small class="prod-bad">Checks failing: ${esc(item.failedChecks.join(', '))}</small>`:''}</td><td>${esc((item.applications||[]).join(', ')||'')}<small>${esc((item.environments||[]).filter(Boolean).join(', '))}</small>${item.risk?chgRisk(item.risk):''}</td><td>${item.requiredApprovals!=null?`${esc(item.approvals??0)}/${esc(item.requiredApprovals)}`:'—'}</td><td>${esc(item.requestedBy||'')}<small>${fmt(item.requestedAt)}</small>${chgTech()&&item.teamId?`<small>${esc(teamName(item.teamId))}</small>`:''}</td><td class="prod-row-actions"><div class="chg-inbox-actions">${chgButton(item.type==='rollout'?'Promote':'Approve','inbox-approve',String(index),'primary')}${chgButton(item.rejectLabel||'Reject','inbox-reject',String(index),'danger')}${item.type==='change'?chgButton('Open','change-open',item.id):''}</div></td></tr>`);
+    return panel('Awaiting my approval','Change requests, promotions, releases and rollout waves you can decide on now. Your own requests and items you already decided are not listed (four-eyes).',
+      chgTable(['Type','Item','Scope','Approvals','Requested','Actions'],rows,'Nothing is waiting for your approval.'),chgButton('Refresh','refresh'));
   },
 
   async changes(){
@@ -236,6 +248,19 @@ async function chgDecision(id,button,decision){
     {submit:reject?'Reject':'Approve',onSubmit:form=>prodJson(`/api/change-control/requests/${encodeURIComponent(id)}/${decision}`,{comment:formValue(form,'comment')})});
   if(result){chgCloseDialogOf(button);await chgAfter(`Change ${result.status==='APPROVED'?'approved':reject?'rejected':'approval recorded'}`);chgOpen(id)}
 }
+async function chgInboxDecision(index,approve){
+  const item=(chg.inbox||[])[Number(index)];if(!item)return;
+  const path=approve?item.approvePath:item.rejectPath;
+  if(!CHG_INBOX_PATH.test(String(path||'')))throw Error('This item cannot be decided here');
+  const label=approve?(item.type==='rollout'?'Promote':'Approve'):(item.rejectLabel||'Reject');
+  const needsReason=!approve&&item.rejectNeedsReason;
+  const body=`<p><b>${esc(item.title)}</b></p>${item.detail?`<p class="prod-muted">${esc(item.detail)}</p>`:''}`+field(needsReason?'Reason (required)':'Comment (optional)',`<textarea name="comment" rows="3" maxlength="2000" ${needsReason?'required minlength="3"':''}></textarea>`)
+    +(item.type==='rollout'&&!approve?checkbox('rollback','Roll back the waves already upgraded',true):'');
+  const result=await prodDialog(`${label}: ${CHG_INBOX_TYPES[item.type]||item.type}`,body,{submit:label,onSubmit:form=>{
+    const payload={comment:formValue(form,'comment')};if(item.type==='rollout'&&!approve)payload.rollback=formChecked(form,'rollback');
+    return prodJson(path,payload)}});
+  if(result)await chgAfter(`${label}: ${item.title}`);
+}
 async function chgFreezeDialog(existing){
   const r=existing||{name:'',kind:'weekly',days:[4],start:'16:00',end:'08:00',environments:['production'],dataPlaneIds:[],reason:'',enabled:true};
   const planes=(state.dataPlanes||[]).map(p=>[p.id,p.name||p.id]);
@@ -265,6 +290,8 @@ const CHG_HANDLERS={
     try{const plan=await prodJson('/api/change-control/plan',{actions:chgActionsFrom(form),scheduledFor:prodIso(formValue(form,'scheduledFor'))||null});target.innerHTML=chgRenderPlan(plan)}
     catch(error){target.innerHTML=`<p class="notice failure">${esc(error.message)}</p>`}
   },
+  async 'inbox-approve'(index){await chgInboxDecision(index,true)},
+  async 'inbox-reject'(index){await chgInboxDecision(index,false)},
   async 'change-approve'(id,button){await chgDecision(id,button,'approve')},
   async 'change-reject'(id,button){await chgDecision(id,button,'reject')},
   async 'change-execute'(id,button){
@@ -321,7 +348,7 @@ document.addEventListener('submit',event=>{
   Promise.resolve(chgSubmit(form)).catch(error=>toast(error.message,true));
 });
 // Overview and the change list refresh while visible; never while a dialog is open.
-setInterval(()=>{if(state.view==='changeControl'&&['overview','changes','calendar','conflicts'].includes(chg.tab)&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]'))chgLoad()},20000);
+setInterval(()=>{if(state.view==='changeControl'&&['overview','inbox','changes','calendar','conflicts'].includes(chg.tab)&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]'))chgLoad()},20000);
 
 pageMeta.changeControl=['RUN & DELIVER','Change control','Approved, ticketed and scheduled deployment changes, freeze calendar, release history and rollback, and environment comparison.'];
 const previousChangeControlRender=render;

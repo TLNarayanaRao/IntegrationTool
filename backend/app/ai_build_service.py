@@ -194,7 +194,8 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
     assets = await asyncio.to_thread(prepare_assets, requirement, request.design_assets,
                                      saved.schemas if saved else (), project_dir(saved.id) if saved else None,
                                      declared_rules=declared_rules, file_roles=request.design_file_roles,
-                                     inline_mappings=explicit_mappings, inline_tables=reference_tables) if has_files or declared_rules else None
+                                     inline_mappings=explicit_mappings, inline_tables=reference_tables,
+                                     rule_fields=request.rule_fields) if has_files or declared_rules else None
     if totals:
         assets = assets or {}
         assets['controlTotals'] = ai_control_totals.bind(totals, assets['source'][0] if assets.get('source') else None)
@@ -296,6 +297,8 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
         if staged:
             from .ai_task_contracts import infer_custom_inputs
             infer_custom_inputs(checked)
+            from .ai_schema_links import link
+            link(checked['project'], assets, bool(request.design_file_roles and request.design_file_roles.infer_workbook_contracts))
         if declared_rules:
             checked.setdefault('planningDecisions', []).append(f'Compile {len(declared_rules)} inline rule(s) before workbook rules in each stage.')
         # Inline rules precede workbook rules in each stage, including schema-qualified fields.
@@ -307,6 +310,9 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
                 inferred.append({'stage': stage, 'condition': bound, 'description': reason, 'location': location})
         if inferred:
             checked['inferredRules'] = inferred
+        if assets and assets.get('ruleFields'):
+            from .ai_build_assets import rule_field_choices
+            checked['ruleFields'], checked['sourceFields'] = assets['ruleFields'], rule_field_choices(assets['source'][0])
         checked.setdefault('planningDecisions', []).append(graph_check)
         return checked
 
@@ -328,12 +334,14 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
             from .ai_builder import local_proposal
             checked = finalize(local_proposal('Transform the source document into the target document.', 'project'))
         else:
-            checked = await generate(prompt, request.scope, request.current_task, design_context=context, finalize=finalize)
+            checked = await generate(prompt, request.scope, request.current_task, design_context=context, finalize=finalize,
+                                     excluded_groups=request.excluded_groups)
     except NoBuildActivities:
         if not has_mapping:
             raise
         checked = await generate('Transform the source document into the target document.\n' + prompt,
-                                 request.scope, request.current_task, design_context=context, finalize=finalize)
+                                 request.scope, request.current_task, design_context=context, finalize=finalize,
+                                 excluded_groups=request.excluded_groups)
     checked['activityReview'] = activity_review(checked['project'])
     if request.database_tables is not None and automation:
         ids = ['ai-step-'+name for name, action in automation['steps'].items()
@@ -382,6 +390,8 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
         if use_properties or deadline:
             from .ai_resilience import configure_retry_options
             configure_retry_options(checked, use_properties, deadline)
+        from .ai_mapping_sources import name_sources
+        name_sources(checked['project'])
         add_routing_suite(checked, stage_rules, route[1] if route else None)
         ai_automation.branch_tests(checked['project'], automation)
         if isolated_checks:

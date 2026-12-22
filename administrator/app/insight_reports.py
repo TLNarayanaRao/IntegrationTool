@@ -178,9 +178,12 @@ def generate(schedule: dict[str, Any], *, now: datetime | None = None, trigger: 
         pc.save(INDEX_FILE, values[-MAX_STORED:])
     for old in dropped:
         pc.data_path(f"{REPORT_DIR}/{old['id']}.csv").unlink(missing_ok=True)
-    if schedule.get("channelIds"):
+    # The schedule names its channels, so they get the report whatever kinds they
+    # subscribe to (force); a channel an operator disabled still gets nothing.
+    targets = notifications.enabled_ids(list(schedule.get("channelIds") or []))
+    if targets:
         totals = report["totals"]
-        notifications.enqueue(list(schedule["channelIds"]), {
+        notifications.enqueue(targets, {
             "kind": "report", "severity": "warning" if totals["slosBreached"] else "info",
             "title": f"MINA report: {schedule.get('name')}",
             "text": f"Usage and SLA report for {report['since'][:16]} to {report['until'][:16]} UTC is ready in the Control Plane (Insight hub, Reports).",

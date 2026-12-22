@@ -74,3 +74,20 @@
   font: 9px "DM Mono";
   font-style: normal;
 }
+
+/* Where each value comes from, and fields filled by copying their parent. */
+.source-list .task-input-origin { display: block; padding: 0 10px 6px 30px; color: var(--muted, #7896aa); font-size: 11px; overflow-wrap: anywhere; }
+.target-tree-field small.mapping-origin, .tree-field small.mapping-origin { color: var(--accent, #57d9ff); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.target-tree-field small.mapping-missing { color: #e0a030; }
+.input-tree-row .target-tree-field > button.map-each-field { position: static; display: inline-block; align-self: flex-start; width: auto; height: auto; margin-top: 4px; padding: 3px 8px; font: inherit; font-size: 11px; white-space: nowrap; cursor: pointer; }
+.mapping-binding.inherited-binding { border-style: dashed; box-shadow: none; }
+.mapping-binding.inherited-binding :is(input, code) { opacity: .72; font-style: italic; }
+.mapping-binding.inherited-binding code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.field-mapping-lines .inherited-mapping-line path { stroke-dasharray: 5 4; opacity: .6; }
+.field-mapping-lines .inherited-mapping-line .mapping-line-glow { display: none; }
+
+/* Connected Mapping: the chosen fields and their arrow stand out until the next click. */
+[data-connected-mapping] { outline: 2px solid #ffc857 !important; outline-offset: -2px; background: color-mix(in srgb, #ffc857 20%, transparent) !important; }
+.field-mapping-lines.has-connected-mapping g:not(.connected-mapping-line) { opacity: .15; }
+.field-mapping-lines .connected-mapping-line path { stroke: #ffc857; stroke-width: 3; stroke-dasharray: none; opacity: 1; }
+.connected-mapping-note { position: absolute; z-index: 8; bottom: 10px; left: 50%; transform: translateX(-50%); max-width: 80%; margin: 0; padding: 7px 12px; border: 1px solid #ffc857; border-radius: 8px; background: var(--panel, #13212d); color: var(--text, #eaf6fc); font-size: 11px; }

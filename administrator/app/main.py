@@ -3562,6 +3562,9 @@ def same_application(package: dict[str, Any], item: dict[str, Any]) -> bool:
     return bool(artifact(package.get("packageId"))) and artifact(package.get("packageId")) == artifact(item.get("packageId"))
 
 
+LIVE_DEPLOYMENT_STATES = {"RUNNING", "DEGRADED", "STARTING"}
+
+
 def apply_deployment_configuration(deployment_id: str, payload: DeploymentConfigurationRequest, request: Request,
                                    rollout: dict[str, Any] | None = None, allow_version_change: bool = False):
     require_application_manager(request)
@@ -3590,7 +3593,9 @@ def apply_deployment_configuration(deployment_id: str, payload: DeploymentConfig
     secret_values = {**old_secrets, **payload.secrets}
     missing = [key for key in required if not secret_values.get(key)]
     if missing: raise HTTPException(422, f"Required secrets are missing: {', '.join(missing)}")
-    was_running = item.get("state") == "RUNNING"
+    # DEGRADED/STARTING deployments have live workers too: a redeploy must replace
+    # them (drift reconcile), not just clear configurationPending.
+    was_running = item.get("state") in LIVE_DEPLOYMENT_STATES
     current_slots = int(item.get("desiredInstances") or 1)
     local = (item.get('dataPlaneId') or item.get('machine')) == 'localhost'
     if payload.restartOnFailure and not local:
@@ -3607,7 +3612,7 @@ def apply_deployment_configuration(deployment_id: str, payload: DeploymentConfig
         if plane is None: raise HTTPException(409, "The deployment machine is no longer registered")
         require_namespace(item.get("teamId") or TECHNOLOGY_TEAM_ID, plane, item.get("namespace", "default"))
         check_machine_capacity(plane, environment, payload.instances or current_slots,
-                               reserved_by_deployment=current_slots if item["state"] in {"RUNNING", "DEPLOYED"} else 0)
+                               reserved_by_deployment=current_slots if item["state"] in LIVE_DEPLOYMENT_STATES | {"DEPLOYED"} else 0)
     if payload.instances is not None and payload.instances != current_slots:
         run_deployment_guards(item.get("teamId") or TECHNOLOGY_TEAM_ID, item, payload.instances)
     previous = copy.deepcopy(item)
@@ -4319,6 +4324,11 @@ _realms.install(app, sys.modules[__name__])
 # files kept per worker, applied at worker start; agents get them as runtimeLogging). See administrator/app/app_logging.py.
 from . import app_logging as _app_logging  # noqa: E402
 _app_logging.install(app, sys.modules[__name__])
+
+# OPERATIONS DESK: /api/operations/* (search, automatic recovery, unusual behaviour, shift logbook and handover,
+# application ownership, audit forwarding to a SIEM). See administrator/app/operations_desk.py.
+from . import operations_desk as _operations_desk  # noqa: E402
+_operations_desk.install(app, sys.modules[__name__])
 
 
 # LIFECYCLE ROUTE: keep this after every specific POST /api/deployments/{id}/<name> route.

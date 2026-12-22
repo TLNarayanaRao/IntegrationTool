@@ -34,7 +34,15 @@ CHANNEL_TYPES = {"webhook", "slack", "teams", "pagerduty", "opsgenie", "email"}
 # Incident-management services: the integration key is the secret; the endpoint is fixed per region.
 PAGERDUTY_URLS = {"us": "https://events.pagerduty.com/v2/enqueue", "eu": "https://events.eu.pagerduty.com/v2/enqueue"}
 OPSGENIE_URLS = {"us": "https://api.opsgenie.com/v2/alerts", "eu": "https://api.eu.opsgenie.com/v2/alerts"}
-EVENT_KINDS = {"alert", "rollout", "promotion", "test", "backup"}
+# Every kind a channel can subscribe to. "change" (change requests), "release"
+# (release API) and "report" (scheduled Insight reports) were sent before they
+# could be subscribed to, so no channel ever received them. The lifecycle kinds
+# (deployment, drift, approval, expiry, agent, recovery, anomaly) are opt-in.
+EVENT_KINDS = {"alert", "rollout", "promotion", "test", "backup", "change", "release", "report",
+               "deployment", "drift", "approval", "expiry", "agent", "recovery", "anomaly"}
+# What a channel saved without an explicit list receives. Stored channels keep
+# the list they were saved with, so new kinds never add noise to them.
+DEFAULT_EVENTS = {"alert", "rollout", "promotion", "test", "backup", "change", "release", "report"}
 CHANNELS_FILE = "notification-channels.json"
 DELIVERIES_FILE = "notification-deliveries.json"
 DELIVERY_LIMIT = 500
@@ -163,7 +171,7 @@ class ChannelRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     type: Literal["webhook", "slack", "teams", "pagerduty", "opsgenie", "email"]
     enabled: bool = True
-    events: list[str] = Field(default_factory=lambda: sorted(EVENT_KINDS))
+    events: list[str] = Field(default_factory=lambda: sorted(DEFAULT_EVENTS))
     minSeverity: Literal["info", "warning", "critical"] = "info"
     url: str | None = Field(default=None, max_length=2048)
     signingSecret: str | None = Field(default=None, max_length=512)
@@ -179,6 +187,29 @@ class ChannelRequest(BaseModel):
     region: Literal["us", "eu"] = "us"
 
 
+class SubscriptionRequest(BaseModel):
+    events: list[str] = Field(max_length=len(EVENT_KINDS))
+    minSeverity: Literal["info", "warning", "critical"] | None = None
+    enabled: bool | None = None
+
+
+EVENT_DESCRIPTIONS = {
+    "alert": "Alert rule incidents (firing, repeat, escalation, resolved)",
+    "rollout": "Staged rollout progress and results",
+    "promotion": "Promotion requests and results",
+    "test": "Test notifications",
+    "backup": "Control Plane state backups",
+    "change": "Change requests (requested, approved, executed, expired)",
+    "release": "Release API results",
+    "report": "Scheduled Insight reports",
+    "deployment": "Deployment lifecycle: deployed, started, stopped, undeployed, redeployed, rolled back, and failures",
+    "drift": "New configuration drift findings and reconciles",
+    "approval": "Change requests, promotions and rollout waves waiting for approval",
+    "expiry": "Tracked certificates, secrets and credentials entering their warning window or expiring",
+    "agent": "Data plane agents going offline and coming back",
+    "recovery": "Automatic restarts of failed applications and their result (giving up is sent as an alert)",
+    "anomaly": "Applications behaving differently from their normal: no traffic, spikes, errors, slow runs",
+}
 SEVERITY_ORDER = {"info": 0, "warning": 1, "critical": 2}
 
 
@@ -433,10 +464,37 @@ def ensure_worker() -> None:
         _WORKER["threads"] = threads
 
 
+def subscribed_kinds(channel: dict[str, Any]) -> set[str]:
+    events = channel.get("events")
+    return set(events) if isinstance(events, list) else set(DEFAULT_EVENTS)
+
+
 def wants(channel: dict[str, Any], event: dict[str, Any]) -> bool:
-    if not channel.get("enabled", True) or event.get("kind") not in channel.get("events", EVENT_KINDS):
+    if not channel.get("enabled", True) or event.get("kind") not in subscribed_kinds(channel):
         return False
     return SEVERITY_ORDER.get(str(event.get("severity") or "info"), 0) >= SEVERITY_ORDER.get(channel.get("minSeverity", "info"), 0)
+
+
+def subscribed(kind: str) -> bool:
+    """Whether any enabled channel receives ``kind`` (lets watchers skip work nobody is notified of)."""
+    return any(channel.get("enabled", True) and kind in subscribed_kinds(channel) for channel in channels())
+
+
+def enabled_ids(channel_ids: list[str]) -> list[str]:
+    """The enabled channels among ``channel_ids`` (explicitly chosen targets still respect a disabled channel)."""
+    enabled = {value.get("id") for value in channels() if value.get("enabled", True)}
+    return [value for value in channel_ids if value in enabled]
+
+
+def notify(kind: str, title: str, *, severity: str = "info", text: str = "", fields: dict[str, Any] | None = None,
+           **extra: Any) -> list[str]:
+    """Best-effort broadcast of one event to every channel subscribed to ``kind``; never raises."""
+    try:
+        return enqueue(None, {"kind": kind, "severity": severity, "title": pc.text(title, 300), "text": pc.text(text),
+                              "fields": {key: value for key, value in (fields or {}).items() if value not in (None, "")}, **extra})
+    except Exception:
+        LOG.exception("%s notification failed", kind)
+        return []
 
 
 def enqueue(channel_ids: list[str] | None, event: dict[str, Any], *, force: bool = False) -> list[str]:
@@ -509,6 +567,34 @@ def register(router: APIRouter) -> None:
             item.update(build_channel(payload, item), updatedAt=pc.stamp())
             pc.save(CHANNELS_FILE, values)
         pc.audit("notification.channel.update", channel_id, f"{item['type']} {item['name']}", identity=identity)
+        return public(item)
+
+    @router.get("/notification-event-kinds")
+    def list_event_kinds(request: Request):
+        pc.require_technology(request)
+        return [{"kind": kind, "description": EVENT_DESCRIPTIONS.get(kind, ""), "default": kind in DEFAULT_EVENTS}
+                for kind in sorted(EVENT_KINDS)]
+
+    @router.put("/notification-channels/{channel_id}/subscriptions")
+    def update_subscriptions(channel_id: str, payload: SubscriptionRequest, request: Request):
+        """Change which events a channel receives without re-entering its target or secrets."""
+        identity = pc.require_technology(request)
+        unknown = set(payload.events) - EVENT_KINDS
+        if unknown:
+            raise HTTPException(422, f"Unknown event kinds: {', '.join(sorted(unknown))}")
+        with pc.core().STATE_LOCK:
+            values = channels()
+            item = next((value for value in values if value.get("id") == channel_id), None)
+            if item is None:
+                raise HTTPException(404, "Notification channel not found")
+            item.update(events=sorted(set(payload.events)), updatedAt=pc.stamp())
+            if payload.minSeverity is not None:
+                item["minSeverity"] = payload.minSeverity
+            if payload.enabled is not None:
+                item["enabled"] = payload.enabled
+            pc.save(CHANNELS_FILE, values)
+        pc.audit("notification.channel.subscriptions", channel_id,
+                 f"{item.get('name')}: {', '.join(item['events']) or 'none'} min {item.get('minSeverity')}", identity=identity)
         return public(item)
 
     @router.delete("/notification-channels/{channel_id}")

@@ -23,3 +23,5 @@ dialog.prod-dialog .chg-subtitle{margin:14px 0 6px}
 #chgRevisionDiff,#chgEnvResult,#chgVersionResult,#chgDeploymentResult{padding-bottom:6px}
 .chg-tabs button:focus-visible,.chg-actions button:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
 @media (max-width:700px){.chg-filter .prod-field{min-width:100%}}
+.chg-inbox-actions{display:flex;flex-wrap:wrap;gap:6px}
+.chg-inbox-type{white-space:nowrap}

@@ -6,7 +6,7 @@ import { BookOpen, CircleHelp, LoaderCircle, Plus, Trash2, WandSparkles } from "
 import { aiRequestError, readJsonBody } from "./aiRequestErrors";
 import {
   ERROR_ACTIONS, RULE_OPERATORS, TRIGGERS, confidenceLabel, cronIsValid, editUnderstanding, endpointLabel,
-  openAnswers, parseRuleValue, understandingProblems, valueText,
+  mappingSummary, openAnswers, parseRuleValue, understandingProblems, valueText,
   type RuleOp, type UnderstandResponse, type Understanding, type UnderstandingEdit, type UnderstoodEndpoint,
 } from "./aiUnderstanding";
 import "./ai-developer.css";
@@ -15,9 +15,15 @@ type Props = {
   requirement: string;
   projectId?: string;
   disabled?: boolean;
+  /** Names the attached design files and their roles; a change means the interpretation is out of date. */
+  filesKey?: string;
+  /** The attached workbook and schemas, in the shape the build endpoints accept. */
+  collectInputs?: () => Promise<Record<string, unknown>>;
   /** A built proposal goes through the dialog's normal preview and apply path. */
   onBuilt: (proposal: any) => void;
   onBusyChange?: (busy: boolean) => void;
+  /** Each new value builds again from the current interpretation. */
+  rebuild?: number;
 };
 
 const DETAIL_KEYS = ["topic", "queue", "table", "bucket", "path", "url"] as const;
@@ -29,7 +35,7 @@ async function post(url: string, body: unknown, signal: AbortSignal, fallback: s
   return result;
 }
 
-export default function AIUnderstandingPanel({ requirement, projectId, disabled, onBuilt, onBusyChange }: Props) {
+export default function AIUnderstandingPanel({ requirement, projectId, disabled, filesKey = "", collectInputs, onBuilt, onBusyChange, rebuild = 0 }: Props) {
   const [state, setState] = useState<UnderstandResponse | null>(null);
   const [draft, setDraft] = useState<Understanding | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -38,6 +44,7 @@ export default function AIUnderstandingPanel({ requirement, projectId, disabled,
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [changes, setChanges] = useState<string[]>([]);
+  const [readFiles, setReadFiles] = useState("");
   const [impact, setImpact] = useState<UnderstandResponse["impact"]>();
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
@@ -57,24 +64,26 @@ export default function AIUnderstandingPanel({ requirement, projectId, disabled,
       if (!controller.signal.aborted) setBusy("");
     }
   };
+  const files = async () => ({ project_id: projectId, ...(collectInputs ? await collectInputs() : {}) });
   const accept = (result: UnderstandResponse) => {
     setState(result);
+    setReadFiles(filesKey);
     setDraft(result.understanding);
     setAnswers({});
   };
   const explain = () => run("Reading the requirement…", async signal => {
-    accept(await post("/api/ai/understand", { requirement: requirement.trim() }, signal, "AI Build could not read the requirement."));
+    accept(await post("/api/ai/understand", { requirement: requirement.trim(), ...await files() }, signal, "AI Build could not read the requirement."));
     setChanges([]);
     setImpact(undefined);
     setLastProposal(null);
   });
   const answer = () => draft && run("Applying your answers…", async signal => {
-    accept(await post("/api/ai/understand/answer", { understanding: draft, answers: openAnswers(draft.openQuestions, answers) }, signal,
+    accept(await post("/api/ai/understand/answer", { understanding: draft, answers: openAnswers(draft.openQuestions, answers), ...await files() }, signal,
       "AI Build could not apply the answers."));
   });
   const refine = () => draft && instruction.trim() && run("Applying the change…", async signal => {
     const result: UnderstandResponse = await post("/api/ai/understand/refine", {
-      understanding: draft, instruction: instruction.trim(), rebuild: !!lastProposal, proposal: lastProposal ?? undefined,
+      understanding: draft, instruction: instruction.trim(), rebuild: !!lastProposal, proposal: lastProposal ?? undefined, ...await files(),
     }, signal, "AI Build could not apply the change.");
     accept(result);
     setChanges(result.changes ?? []);
@@ -87,13 +96,18 @@ export default function AIUnderstandingPanel({ requirement, projectId, disabled,
   });
   const build = () => draft && run("Building and verifying…", async signal => {
     const proposal = await post("/api/ai/understand/build", { understanding: draft, answers: openAnswers(draft.openQuestions, answers),
-      project_id: projectId }, signal, "AI Build could not build from this understanding.");
+      ...await files() }, signal, "AI Build could not build from this understanding.");
     setLastProposal(proposal);
     onBuilt(proposal);
   });
+  const buildAgain = useRef(build);
+  buildAgain.current = build;
+  useEffect(() => { if (rebuild) void buildAgain.current(); }, [rebuild]);
   const edit = (change: UnderstandingEdit) => draft && setDraft(editUnderstanding(draft, change));
   const problems = draft ? understandingProblems(draft) : [];
   const systems = state?.systems ?? [];
+  const mapping = state?.mapping;
+  const mappingText = draft ? mappingSummary(draft, mapping) : "";
   const locked = !!busy || !!disabled;
 
   const endpointRows = (list: "sources" | "destinations", title: string) => draft && <fieldset className="ai-understanding-block">
@@ -136,6 +150,7 @@ export default function AIUnderstandingPanel({ requirement, projectId, disabled,
     </div>
     {disabled && !busy && <p className="ai-understanding-muted">Enter the project name to continue.</p>}
     {error && <p className="ai-builder-error" role="alert">{error}</p>}
+    {state && readFiles !== filesKey && <p className="ai-understanding-stale" role="status">The design files changed. Select <b>Read the requirement again</b> to see their mappings.</p>}
     {state && draft && <>
       <p className="ai-understanding-summary"><b>{state.summary}</b></p>
       {!!draft.corrections?.length && <p className="ai-understanding-muted">Read as: {draft.corrections.map(item => `“${item.from}” → ${item.to}`).join(", ")}</p>}
@@ -175,8 +190,9 @@ export default function AIUnderstandingPanel({ requirement, projectId, disabled,
         </div>
         <p className="ai-understanding-muted">{draft.trigger.description}</p>
       </fieldset>
-      <fieldset className="ai-understanding-block">
+      <fieldset className="ai-understanding-block" data-ai-step="understanding-rules">
         <legend>Rules and conditions</legend>
+        {!!mapping?.sourceFields?.length && <datalist id="ai-understanding-source-fields">{mapping.sourceFields.map(field => <option key={field} value={field}/>)}</datalist>}
         {!draft.rules.length && <p className="ai-understanding-muted">No filters or validations.</p>}
         {draft.rules.map((rule, index) => <div className="ai-understanding-row" key={`rule-${index}`}>
           <label>Kind
@@ -184,7 +200,7 @@ export default function AIUnderstandingPanel({ requirement, projectId, disabled,
               <option value="filter">Keep when</option><option value="validate">Reject unless</option>
             </select>
           </label>
-          <label>Field<input value={rule.field} disabled={locked} maxLength={120}
+          <label>Field<input value={rule.field} disabled={locked} maxLength={120} list="ai-understanding-source-fields"
             onChange={event => edit({ type: "set-rule", index, rule: { ...rule, field: event.target.value } })}/></label>
           <label>Operator
             <select value={rule.op} disabled={locked} onChange={event => {
@@ -200,8 +216,16 @@ export default function AIUnderstandingPanel({ requirement, projectId, disabled,
         <button type="button" className="ai-understanding-link" disabled={locked} onClick={() => edit({ type: "add-rule" })}><Plus size={14}/> Add rule</button>
       </fieldset>
       <fieldset className="ai-understanding-block">
-        <legend>Field mappings</legend>
-        {!draft.mappings.length && <p className="ai-understanding-muted">No field mappings stated. Fields pass through.</p>}
+        <legend>Transformation and field mappings</legend>
+        {mappingText && <p className="ai-understanding-muted">{mappingText}</p>}
+        {mapping?.error && <p className="ai-builder-error" role="alert">{mapping.error}</p>}
+        {!!mapping?.rows?.length && <div className="ai-understanding-table"><table>
+          <thead><tr><th scope="col">Source field</th><th scope="col">Target field</th><th scope="col">Rule</th></tr></thead>
+          <tbody>{mapping.rows.map(row => <tr key={row.target}><td>{row.source}</td><td>{row.target}</td><td>{row.rule}</td></tr>)}</tbody>
+        </table></div>}
+        {!!mapping?.rows && (mapping.total ?? 0) > mapping.rows.length && <p className="ai-understanding-muted">And {mapping.total! - mapping.rows.length} more.</p>}
+        {Object.entries(mapping?.workbookRules ?? {}).map(([stage, count]) => <p key={stage} className="ai-understanding-muted">{stage} worksheet · {count} {count === 1 ? "rule" : "rules"}</p>)}
+        {[...(mapping?.findings ?? []), ...(mapping?.notes ?? [])].map(note => <p key={note} className="ai-understanding-muted">{note}</p>)}
         {draft.mappings.map((mapping, index) => <div className="ai-understanding-row" key={`map-${index}`}>
           <label>Source field<input value={mapping.source} disabled={locked} maxLength={120}
             onChange={event => edit({ type: "set-mapping", index, mapping: { ...mapping, source: event.target.value } })}/></label>
@@ -218,7 +242,7 @@ export default function AIUnderstandingPanel({ requirement, projectId, disabled,
         <legend>Errors and retries</legend>
         <div className="ai-understanding-checks">
           {ERROR_ACTIONS.map(action => <label key={action.id}><input type="checkbox" disabled={locked} checked={draft.onError.includes(action.id)}
-            onChange={() => edit({ type: "toggle-error", action: action.id })}/> {action.label}</label>)}
+            onChange={() => edit({ type: "toggle-error", action: action.id })}/> <span>{action.label}</span></label>)}
         </div>
         <div className="ai-understanding-row">
           {draft.onError.includes("email") && <label>Failure email<input type="email" value={draft.errorDetails.email ?? ""} disabled={locked} maxLength={200}

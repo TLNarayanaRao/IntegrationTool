@@ -451,6 +451,7 @@ PATTERNS = {
     'assume-default': ('Unstated setting', 'The requirement leaves the value open. A safe default (a derived value or an '
                        'empty environment property) is recorded in the assumption ledger and can be overridden.'),
     'bind-document': ('Unbound mapper source', 'A mapper with no source maps nothing. Its input contract is the arriving document.'),
+    'rename-payload': ('Message content in the wrong field', 'The content was mapped, but to a field this broker does not send.'),
     'replace-value': ('Wrong name', 'The value names something that does not exist; the closest existing name is used.'),
     'replace-fault': ('Retry on a fault the runtime never raises', 'A retry filter that matches no runtime fault never '
                       'retries. It is aligned with the fault name the connector actually raises.'),
@@ -658,6 +659,17 @@ def _logging_steps(owned, applied):
                             'detail': f'{task["name"]} logs every caught fault at ERROR before rethrowing it.'})
 
 
+def jboss_provider(lowered: str) -> str | None:
+    """The JBoss provider preset a requirement names (JBoss, WildFly, EAP, HornetQ), else None."""
+    if not re.search(r'\b(jboss|wildfly|hornetq)\b', lowered):
+        return None
+    if re.search(r'\b(hornetq|eap ?6)\b', lowered):
+        return 'JBoss EAP 6 (HornetQ)'
+    if re.search(r'\b(jboss ?mq|jboss (?:as )?[45])\b', lowered) and not re.search(r'\b(wildfly|eap ?[78])\b', lowered):
+        return 'JBoss AS 4/5 (JBoss MQ)'
+    return 'JBoss EAP 7/8 or WildFly (ActiveMQ Artemis)'
+
+
 def _connection_steps(state, requirement, ledger, applied):
     data = state.project
     lowered = requirement.lower()
@@ -677,6 +689,14 @@ def _connection_steps(state, requirement, ledger, applied):
         if resource['type'] == 'amqp' and 'service bus' in lowered:
             config['brokerType'] = 'AzureSB-1-0'
             fields = [('connectionString', 'password')]
+        if resource['type'] == 'jms' and (provider := jboss_provider(lowered)):
+            # JBoss MQ connects through the JBoss naming service; the rest comes from the provider preset.
+            config.update(provider=provider, connectionFactoryType='JNDI')
+            fields = [('jndiProviderUrl', 'string'), ('username', 'string'), ('password', 'password')]
+            for task in data.get('tasks', []):
+                for activity in task.get('activities', []):
+                    if activity.get('type') == 'jms' and (activity.get('config') or {}).get('resourceId') == resource['id']:
+                        activity['config']['variant'] = 'jboss'
         for key, data_type in fields:
             prop = _camel(base, key)
             config[key] = ensure_property(data, prop, data_type=data_type)
@@ -886,9 +906,16 @@ def requirement_coverage(understood: dict | None, project: dict, requirement: st
         covered = trigger['cron'].lower() in texts
         rows.append({'clause': f'Schedule {trigger["cron"]}', 'covered': covered,
                      'evidence': 'Scheduler cron' if covered else 'cron not found'})
+    conditions = ' '.join(str(e.get('condition') or '') for t in project.get('tasks', []) for e in t.get('transitions', [])).lower()
+    # A subtask's own outcome is not the business field "status".
+    conditions = re.sub(r'\.output\.status\b', '', conditions)
+    # A mapping or schema that merely names the field does not apply the rule.
+    deciding = json.dumps([a.get('config') for a in activities if a['type'] not in
+                           ('mapper', 'call_task', 'start', 'end', 'log', 'catch', 'rethrow', 'json', 'xml')], default=str).lower()
     for rule in understood.get('rules') or []:
         field = str(rule.get('field') or '').lower()
-        covered = bool(field) and field in texts
+        # The schema may spell the field differently: orderId is order_id.
+        covered = bool(field) and (field in deciding or re.sub(r'[^a-z0-9]', '', field) in re.sub(r'[^a-z0-9]', '', conditions))
         rows.append({'clause': f'Rule on {rule.get("field")}', 'covered': covered,
                      'evidence': 'a condition references the field' if covered else 'field not referenced'})
     if understood.get('retry'):

@@ -54,7 +54,12 @@ def classify(item: dict[str, Any]) -> dict[str, Any]:
     return {**item, "daysRemaining": days, "status": "EXPIRED" if days <= 0 else "EXPIRING" if days <= warning else "OK"}
 
 
+MANAGED_SOURCES = {"team-token", "service-account"}  # tracked automatically; renewed where they are issued
+
+
 def inventory() -> list[dict[str, Any]]:
+    from .governance import ACCOUNTS_FILE  # noqa: PLC0415 - governance is a large module; read its file only
+
     values = [classify(item) for item in pc.load(ITEMS_FILE, [])]
     for token in pc.core().read_json(pc.core().TOKENS_FILE, []):
         if token.get("status") != "ACTIVE" or not token.get("expiresAt"):
@@ -62,7 +67,25 @@ def inventory() -> list[dict[str, Any]]:
         values.append(classify({"id": f"token:{token.get('id')}", "name": f"Access token {token.get('name') or token.get('id')}",
                                 "kind": "api-key", "expiresAt": token.get("expiresAt"), "owner": token.get("teamId"),
                                 "source": "team-token", "warningDays": 14}))
+    for account in pc.load(ACCOUNTS_FILE, []):
+        if account.get("status") != "ACTIVE" or not account.get("expiresAt"):
+            continue
+        values.append(classify({"id": f"service-account:{account.get('id')}",
+                                "name": f"Service account {account.get('name') or account.get('id')}",
+                                "kind": "api-key", "expiresAt": account.get("expiresAt"), "owner": account.get("teamId"),
+                                "source": "service-account", "warningDays": 14}))
     return sorted(values, key=lambda item: (item["daysRemaining"] is None, item["daysRemaining"] or 0))
+
+
+def expiry_facts(payload: ExpiryRequest, current: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Expiry date (and certificate details) from a PEM, an explicit date, or the current item."""
+    if payload.certificatePem:
+        return {**certificate_facts(payload.certificatePem), "source": "certificate"}
+    if payload.expiresAt:
+        return {"expiresAt": pc.require_time(payload.expiresAt, "expiresAt").isoformat(), "source": "manual"}
+    if current is not None and current.get("expiresAt"):
+        return {}
+    raise HTTPException(422, "Provide expiresAt or a PEM certificate")
 
 
 def register(router: APIRouter) -> None:
@@ -74,16 +97,9 @@ def register(router: APIRouter) -> None:
     @router.post("/expiry")
     def create_item(payload: ExpiryRequest, request: Request):
         identity = pc.require_technology(request)
-        facts: dict[str, Any] = {}
-        if payload.certificatePem:
-            facts = certificate_facts(payload.certificatePem)
-        elif payload.expiresAt:
-            facts = {"expiresAt": pc.require_time(payload.expiresAt, "expiresAt").isoformat()}
-        else:
-            raise HTTPException(422, "Provide expiresAt or a PEM certificate")
+        facts = expiry_facts(payload)
         item = {"id": pc.new_id(), **payload.model_dump(exclude={"certificatePem", "expiresAt"}), **facts,
-                "source": "certificate" if payload.certificatePem else "manual", "createdBy": identity.get("name"),
-                "createdAt": pc.stamp()}
+                "createdBy": identity.get("name"), "createdAt": pc.stamp()}
         with pc.core().STATE_LOCK:
             values = pc.load(ITEMS_FILE, [])
             if len(values) >= 2000:
@@ -91,6 +107,38 @@ def register(router: APIRouter) -> None:
             values.append(item)
             pc.save(ITEMS_FILE, values)
         pc.audit("expiry.track", item["id"], f"{item['kind']} {item['name']} expires {item['expiresAt']}", identity=identity)
+        return classify(item)
+
+    @router.put("/expiry/{item_id}")
+    def update_item(item_id: str, payload: ExpiryRequest, request: Request):
+        """Edit a tracked item or renew it: a new PEM or expiresAt replaces the expiry date;
+        without either the current date is kept. Access tokens and service accounts are
+        renewed where they are issued (Teams, Governance) and show up here automatically."""
+        identity = pc.require_technology(request)
+        if any(item_id.startswith(f"{prefix}:") for prefix in ("token", "service-account")):
+            raise HTTPException(409, "Access tokens and service accounts are tracked automatically; "
+                                     "rotate or renew them in Teams or Governance")
+        with pc.core().STATE_LOCK:
+            values = pc.load(ITEMS_FILE, [])
+            item = next((value for value in values if value.get("id") == item_id), None)
+            if item is None:
+                raise HTTPException(404, "Tracked item not found")
+            facts = expiry_facts(payload, item)
+            previous = item.get("expiresAt")
+            if payload.expiresAt and not payload.certificatePem:
+                # A typed date replaces the certificate: its details described the old one.
+                for key in ("subject", "issuer", "fingerprintSha256", "serialNumber"):
+                    item.pop(key, None)
+            # Fields the request leaves out (dataPlaneId, deploymentId, ...) keep their values.
+            item.update(**payload.model_dump(exclude={"certificatePem", "expiresAt"}, exclude_unset=True), **facts,
+                        updatedAt=pc.stamp(), updatedBy=identity.get("name"))
+            if item.get("expiresAt") != previous:
+                item.update(renewedAt=pc.stamp(), renewedBy=identity.get("name"), previousExpiresAt=previous)
+            pc.save(ITEMS_FILE, values)
+        renewed = item.get("expiresAt") != previous
+        pc.audit("expiry.renew" if renewed else "expiry.update", item_id,
+                 f"{item['kind']} {item['name']} expires {item['expiresAt']}" + (f" (was {previous})" if renewed else ""),
+                 identity=identity)
         return classify(item)
 
     @router.delete("/expiry/{item_id}")

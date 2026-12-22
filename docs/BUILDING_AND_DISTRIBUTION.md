@@ -96,7 +96,7 @@ After the install folder, setup shows **Transports and connectors**: one checkbo
 
 Flow control (Starters & Tasks, General), Data, File, HTTP & APIs, Integration Patterns, Security and Data Quality and Data Toolkit are always installed. The Java Activity needs the bundled Java runtime, so it is shown only while EMS, JMS, JBoss MQ, SAP or JDBC is selected.
 
-Cleared transports are hidden from the activity palette and the quick-add picker. A project that already uses one still opens; the Problems panel marks those activities as not installed on this computer. To add or remove transports later, run the same (or a newer) Setup.exe again: it starts with the previous choice. The choice is stored in `HKLM\SOFTWARE\MINA\Studio\PaletteGroups` and in `resources\palette-groups.json` in the install folder.
+Cleared transports are hidden from the activity palette, the quick-add picker, the **Create shared connection** menu, the sample projects gallery and the Router template's starter list. AI Build is not offered them either: a model-assisted build is told they are not installed, and a draft that still uses one lists it under the validation findings. A project that already uses one still opens; the Problems panel marks those activities as not installed on this computer. To add or remove transports later, run the same (or a newer) Setup.exe again: it starts with the previous choice. The choice is stored in `HKLM\SOFTWARE\MINA\Studio\PaletteGroups` and in `resources\palette-groups.json` in the install folder.
 
 For an unattended install, pass `/GROUPS=` with a comma list of ids, or `all`:
 

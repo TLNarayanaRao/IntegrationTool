@@ -1,6 +1,7 @@
 import { savedArchiveFormat, archiveName } from "./archiveFormats";
 import { deleteGroup, groupsWithinSelection, pasteGroups, pruneGroupMembers } from "./groupEditing";
-import { installedPacks, installedPaletteGroups, missingActivityGroup, paletteGroupsUserManaged } from "./installedGroups";
+import { connectionInstalled, groupInstalled, installedPacks, installedPaletteGroups, missingActivityGroup, paletteGroupsUserManaged, sampleInstalled, TRANSPORT_PALETTE_GROUPS } from "./installedGroups";
+import { aiDraftChanges, historyLabel, loadAiHistory, rememberAiRequirement } from "./aiBuildHistory";
 import { applyJmsProvider, DEFAULT_JBOSS_PROVIDER, preferredJmsConnection } from "./jbossMq";
 import TransportsDialog from "./TransportsDialog";
 import { securityActivityDefaults, securityActivityIssues } from "./securityActivities";
@@ -25,6 +26,8 @@ import StudioDiagnosticsDialog from "./StudioDiagnosticsDialog";
 import { recordStudioDiagnostic } from "./studioDiagnostics";
 import StudioMenu from "./StudioMenu";
 import ViewportMenu from "./ViewportMenu";
+import { aiApplyBlockers, jumpToAIStep } from "./aiApplyBlockers";
+import AIRuleFields, { type AIRuleField } from "./AIRuleFields";
 import { projectTabCloseTargets, type TabCloseMode } from "./projectTabClose";
 import "./workspace-tabs.css";
 import IntegrationLibraries, { type LibraryDialogMode, type LibraryOrigin, type LibraryPin } from "./IntegrationLibraries";
@@ -965,8 +968,8 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
 const installedGroupNames = installedPaletteGroups();
 const visiblePacks = installedPacks(packs, installedGroupNames);
 /** The setup choice an activity needs on this computer, or null when it is installed. */
-const activityInstallIssue = (type: string, operation?: string) => missingActivityGroup(packs, installedGroupNames, type, operation);
-const routerStarterChoices = packs.flatMap(pack => pack.items)
+const activityInstallIssue = (type: string, operation?: string, variant?: string) => missingActivityGroup(packs, installedGroupNames, type, operation, variant);
+const routerStarterChoices = visiblePacks.flatMap(pack => pack.items)
   .filter(item => ["http", "schedule", "listener"].includes(starterMode(item) || ""));
 const routerStarterKey = (starter: Def) => `${starter.type}:${starter.operation ?? ""}`;
 const canvasDefinitions = new Map<string, Def[]>();
@@ -1822,7 +1825,7 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
     }
     if (item.type === "amqp" && !item.config.resourceId) add("error", "AMQP", `${item.name} has no AMQP connection.`, "Select an AMQP shared connection.", item.id);
     if (item.type === "basic" && ["email_send", "email_receive", "ldap_search", "ldap_modify"].includes(operation) && !item.config.resourceId) add("error", "Connections", `${item.name} has no ${operation.startsWith("email_send") ? "SMTP" : operation.startsWith("email_") ? "IMAP" : "LDAP"} connection.`, "Select or create the shared connection in Configuration.", item.id);
-    const missingGroup = activityInstallIssue(item.type, operation);
+    const missingGroup = activityInstallIssue(item.type, operation, item.config?.variant);
     if (missingGroup)
       add("error", "Installation", `${item.name} needs ${missingGroup}, which is not installed on this computer.`,
         `Run MINA Studio setup again and select ${missingGroup}, or open this project where it is installed.`, item.id);
@@ -6456,6 +6459,7 @@ type AIProposal = {
   databaseBindings?: string[];
   selectedDatabase?: string;
   verification?: {status: string; passed: number; attempted: number; total: number; issues: string[]; adjustments: string[]};
+  usage?: {model: string; requests: number; inputTokens: number; outputTokens: number};
   scope: "task" | "project";
   provider: string;
   summary: string;
@@ -6470,6 +6474,9 @@ type AIProposal = {
   generatedRuleTests?: (AISampleResult & { name: string; expectedOutcome: AIRuleOutcome; fixture: string })[];
   mappingReview?: {origin: string; source: string; target: string; rule: string}[];
   ruleCoverageGaps?: { outcome: AIRuleOutcome; message: string }[];
+  /** Field names written in the rules, the source field each one reads, and the fields to choose from. */
+  ruleFields?: AIRuleField[];
+  sourceFields?: string[];
   activityReview?: {
     total: number; draftable: number; contextual: number; manual: number;
     setup: { task: string; activity: string; fields: string[] }[];
@@ -6781,10 +6788,12 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   const templateMode = buildMethod === "template";
   const name = studioObjectName(projectName);
   const [requirement, setRequirement] = useState(jiraSeed?.story ?? "");
+  const [history, setHistory] = useState(loadAiHistory);
+  const [acceptPartial, setAcceptPartial] = useState(false);
   const [database, setDatabase] = useState("");
   const [scope, setScope] = useState<AIProjectDraft["scope"]>(newProject ? "project" : "append");
   const [destination, setDestination] = useState(packagePath(currentTask.package_path));
-  const [generated, setPreview] = useState<{ proposal: AIProposal; draft: AIProjectDraft; base: Project } | null>(null);
+  const [generated, setPreview] = useState<{ proposal: AIProposal; draft: AIProjectDraft; base: Project; explained?: boolean; fromWorkbook?: boolean } | null>(null);
   const preview = generated?.base === project ? generated : null;
   const [status, setStatus] = useState<{ provider: string; model?: string;
     activities?: {label: string; kind: string; eligibility: string}[] } | null>(null);
@@ -6817,6 +6826,11 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
     });
     return () => request.abort();
   }, []);
+  // Source fields chosen for rule field names; kept until the design files change.
+  const ruleFields = useRef<Record<string, string>>({});
+  const [fieldIssue, setFieldIssue] = useState<{ field: string; suggested: string[]; fields: string[]; message: string; fromWorkbook: boolean } | null>(null);
+  const [panelBuild, setPanelBuild] = useState(0);
+  useEffect(() => { ruleFields.current = {}; }, [designFiles, sourceSchema, sourceRoot]);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
   const isWorkbook = (file: File) => /\.xlsx$/i.test(file.name);
@@ -6887,6 +6901,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
     request.current = controller;
     setBusy(true);
     setError("");
+    setFieldIssue(null);
     setPreview(null);
     try {
       const designAssets = await readAIDesignFiles(designFiles);
@@ -6922,25 +6937,34 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
       const inputs = { database_tables, scope: scope === "task" ? "task" : "project", project_id: contextProjectId, design_assets: designAssets,
           ...(!jiraSeed && {router_framework: true}),
           current_task: scope === "task" ? currentTask : undefined, samples,
-          design_file_roles: designFileRoles(fromWorkbook) };
+          design_file_roles: designFileRoles(fromWorkbook), rule_fields: ruleFields.current,
+          excluded_groups: TRANSPORT_PALETTE_GROUPS.filter(group => !groupInstalled(group, installedGroupNames)) };
       const response = await fetch(jiraSeed ? "/api/ai/jira/design" : "/api/ai/generate", {
         method: "POST", headers: { "content-type": "application/json" }, signal: controller.signal,
         body: JSON.stringify(jiraSeed ? { ...inputs, story: requirement.trim(), name, issue_key: jiraSeed.issueKey }
           : { ...inputs, requirement: requirement.trim() || (fromWorkbook ? "Transform the source document into the target document." : "") }),
       });
       const result = await readJsonBody(response);
+      if (!response.ok && result?.ruleField) setFieldIssue({ ...result.ruleField, fromWorkbook });
       if (!response.ok || !result) throw new Error(aiRequestError(response.status, result, "AI Build could not generate a design."));
       if (!result.project?.tasks?.length) throw new Error(result.summary || "The requirements did not produce a design.");
       const output: AIProposal = newProject ? { ...result, project: { ...result.project, name } } : result;
       if (database_tables) output.selectedDatabase = database;
       const draft = prepare(output, scope, destination);
       if (newProject) draft.project.name = name;
-      setPreview({ proposal: output, draft, base: project });
+      setPreview({ proposal: output, draft, base: project, fromWorkbook });
+      setAcceptPartial(false);
+      if (!jiraSeed) setHistory(rememberAiRequirement(requirement));
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "AI Build could not generate a design.");
     } finally {
       if (!controller.signal.aborted) setBusy(false);
     }
+  };
+  const useRuleFields = (chosen: Record<string, string>) => {
+    ruleFields.current = { ...ruleFields.current, ...chosen };
+    if (preview?.explained) setPanelBuild(count => count + 1);
+    else void generate(fieldIssue?.fromWorkbook ?? preview?.fromWorkbook ?? false);
   };
   // Cancel an in-flight generation without closing the dialog or losing the inputs.
   const stopGenerating = () => {
@@ -7023,6 +7047,14 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   const coverageGaps = preview?.proposal.ruleCoverageGaps ?? [];
   const generatedFailures = generatedTests.some(result => result.status === "failed");
   const provider = preview?.proposal.provider ?? status?.provider;
+  const partialVerification = preview?.proposal.verification?.status === "partial";
+  const changes = useMemo(() => preview && !newProject ? aiDraftChanges(preview.base, preview.draft.project) : null, [preview, newProject]);
+  const blockers = developer && !templateMode || busy || developerBusy ? [] : aiApplyBlockers({
+    newProject, templateMode, hasName: !!name, hasTemplateStarter: !!templateStarter,
+    requirementLength: requirement.trim().length, workbookOnly: !jiraSeed && hasWorkbooks && !uploadedSchemas.length,
+    explaining: explain && !jiraSeed && scope !== "task", fieldIssue: !!error && fieldIssue?.message === error, hasPreview: !!preview, stale: !!generated && !preview,
+    sampleFailures, ruleTestFailures: generatedTests.filter(result => result.status === "failed").length,
+    partial: partialVerification, accepted: acceptPartial, openChecks: preview?.proposal.verification?.issues.length ?? 0 });
   const content = <div className={`runtime-modal ai-builder-dialog${templateMode ? " ai-builder-template" : ""}`}
     role={newProject ? undefined : "dialog"} aria-modal={newProject ? undefined : true} aria-labelledby={newProject ? undefined : "ai-builder-title"}>
       {!newProject && <header>
@@ -7032,7 +7064,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
       <main>
         <section className="ai-requirement">
           {newProject && <div className="home-build-fields">
-            <label>Project name
+            <label data-ai-step="name">Project name
               <input required value={projectName} disabled={busy} maxLength={160} placeholder="Order-Integration"
                 onChange={event => { setProjectName(event.target.value); setPreview(null); setError(""); }}/>
             </label>
@@ -7050,7 +7082,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
           {templateMode ? <div className="home-build-template">
             <h3>Router–Main Integration Template</h3>
             <p>Router parses JSON, calls Main, and confirms when a delivery handle is available. Main runs Filters, Validation, Enrichment, Transformation, and Publication.</p>
-            <label>Router starter
+            <label data-ai-step="starter">Router starter
               <select required value={templateStarter} disabled={busy} onChange={event => {setTemplateStarter(event.target.value); setError("");}}>
                 <option value="" disabled>Choose a task starter</option>
                 {routerStarterChoices.map(starter => <option key={routerStarterKey(starter)} value={routerStarterKey(starter)}>{starter.label}</option>)}
@@ -7079,8 +7111,17 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               {[...new Set([destination, ...packages])].map(path => <option key={path}>{path}</option>)}
             </select>
           </label>}
+          {!jiraSeed && history.length > 0 && <label className="ai-history">Recent requirements
+            <select value="" disabled={busy || developerBusy} onChange={event => {
+              const picked = history[Number(event.target.value)];
+              if (picked) { setRequirement(picked); setPreview(null); setError(""); }
+            }}>
+              <option value="" disabled>Reuse a requirement you generated before…</option>
+              {history.map((item, index) => <option key={index} value={index} title={item}>{historyLabel(item)}</option>)}
+            </select>
+          </label>}
           <label>Describe the integration requirement
-            <textarea autoFocus={!newProject} disabled={busy || developerBusy} maxLength={20000} value={requirement}
+            <textarea data-ai-step="requirement" autoFocus={!newProject} disabled={busy || developerBusy} maxLength={20000} value={requirement}
               onChange={event => { setRequirement(event.target.value); setPreview(null); setError(""); }}
               placeholder="Host POST /orders using a REST receiver, parse JSON, log, and send an HTTP response."/>
           </label>
@@ -7297,7 +7338,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             </ul>
           </fieldset>}
           {scope !== "task" && <div className="ai-sample-input">
-            <label>Add samples for local mapping or rule tests (optional)
+            <label data-ai-step="sample-files">Add samples for local mapping or rule tests (optional)
               <input type="file" multiple accept=".json,.xml,.txt" disabled={busy} onChange={event =>
                 addFiles(event.currentTarget, sampleFiles, setSampleFiles, 5, 256 * 1024,
                   "Select up to five nonempty sample payloads, each at most 256 KiB.")}/>
@@ -7335,7 +7376,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               </li>)}
             </ul>}
           </div>}
-          {!jiraSeed && hasWorkbooks && !uploadedSchemas.length && <div>
+          {!jiraSeed && hasWorkbooks && !uploadedSchemas.length && <div data-ai-step="workbook">
             <button type="button" className="generate-workbook-design primary" disabled={busy || (newProject && !name) || !mappingWorkbooks.length ||
               (!!requirement.trim() && requirement.trim().length < 10) || !fileOptions || scope === "task"} onClick={() => generate(true)}>
               <WandSparkles size={16}/> Build from workbook
@@ -7343,18 +7384,21 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             <p>Generate JSON schemas from Source, Target and Transformation Rule. Use <code>items[].qty</code> for repeats. Add Source Type, Target Type, Sample Input and Sample Output for automatic checks.</p>
             <small>Describe the transports above or leave the prompt empty for a reusable transformation. Review the generated design before applying.</small>
           </div>}
-          {!developer && <button className="generate-ai-design" disabled={busy || (newProject && !name) || requirement.trim().length < 10} onClick={() => generate()}>
+          {!developer && <button data-ai-step="generate" className="generate-ai-design" disabled={busy || (newProject && !name) || requirement.trim().length < 10} onClick={() => generate()}>
             <WandSparkles/> {busy ? "Generating…" : "Generate design preview"}
           </button>}
           {busy && <button type="button" className="stop-ai-design" onClick={stopGenerating}>Stop generating</button>}
           {(error || generated && !preview) && <p className="ai-builder-error" role="alert">
             {error || "The project changed after generation. Generate a new preview before applying."}
-          </p>}</>}
+          </p>}
+          {error && fieldIssue?.message === error && !developer && <div data-ai-step="rule-field">
+            <AIRuleFields key={fieldIssue.field} fields={[{ field: fieldIssue.field, known: false }]} choices={fieldIssue.fields}
+              suggested={fieldIssue.suggested} disabled={busy} onApply={useRuleFields}/></div>}</>}
         </section>
         {!templateMode && developer && <section className="ai-preview" aria-live="polite">
           <AIDeveloperPanel mode={newProject ? "new" : scope} requirement={requirement} project={project}
             projectId={contextProjectId} taskId={currentTask.id} disabled={newProject && !name} onBusyChange={setDeveloperBusy}
-            collectInputs={async () => ({ design_assets: await readAIDesignFiles(designFiles), design_file_roles: designFileRoles(false) })}
+            collectInputs={async () => ({ design_assets: await readAIDesignFiles(designFiles), design_file_roles: designFileRoles(false), rule_fields: ruleFields.current })}
             onApply={(proposal, mode) => {
               const output = proposal as AIProposal;
               const draft = prepare(newProject ? { ...output, project: { ...output.project, name } } : output,
@@ -7365,20 +7409,35 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
         </section>}
         {!templateMode && !developer && <section className="ai-preview" aria-live="polite">
           {explain && !jiraSeed && scope !== "task" && <React.Suspense fallback={<p role="status">Opening the interpretation…</p>}>
-            <AIUnderstandingPanel requirement={requirement} projectId={contextProjectId} disabled={busy || (newProject && !name)}
-              onBusyChange={setDeveloperBusy} onBuilt={(result: AIProposal) => {
+            <div data-ai-step="understanding"><AIUnderstandingPanel requirement={requirement} projectId={contextProjectId} disabled={busy || (newProject && !name)}
+              filesKey={JSON.stringify([designFiles.map(file => [file.name, file.size, file.lastModified]), designFileRoles(false)])}
+              collectInputs={async () => ({ design_assets: await readAIDesignFiles(designFiles), design_file_roles: designFileRoles(false), rule_fields: ruleFields.current })}
+              rebuild={panelBuild} onBusyChange={setDeveloperBusy} onBuilt={(result: AIProposal) => {
                 const output: AIProposal = newProject ? { ...result, project: { ...result.project, name } } : result;
                 const draft = prepare(output, scope, destination);
                 if (newProject) draft.project.name = name;
-                setPreview({ proposal: output, draft, base: project });
-              }}/>
+                setPreview({ proposal: output, draft, base: project, explained: true });
+                setAcceptPartial(false);
+              }}/></div>
           </React.Suspense>}
           {preview ? <>
-            <header><span><b>Design preview</b><small>{preview.proposal.summary}</small></span></header>
+            <header><span><b>Design preview</b><small>{preview.proposal.summary}</small>
+              {preview.proposal.usage && <small className="ai-usage">{preview.proposal.usage.model} · {preview.proposal.usage.inputTokens.toLocaleString()} input + {preview.proposal.usage.outputTokens.toLocaleString()} output tokens{preview.proposal.usage.requests > 1 ? ` · ${preview.proposal.usage.requests} requests` : ""}</small>}
+            </span></header>
+            {changes && <details className="ai-changes" open={changes.removed > 0}>
+              <summary>Changes to this project · {changes.added} added · {changes.changed} changed · {changes.removed} removed</summary>
+              {changes.removed > 0 && <p role="alert">Applying removes {changes.removed} {changes.removed === 1 ? "item" : "items"} from this project. Review them before applying; Edit › Undo restores them.</p>}
+              <ul>{changes.changes.slice(0, 60).map(change => <li key={change.key} className={`ai-change-${change.change}`}>
+                <b>{change.change}</b> {change.kind} <span>{change.name}</span> <small>{change.where}</small></li>)}</ul>
+              {changes.changes.length > 60 && <p>And {changes.changes.length - 60} more.</p>}
+            </details>}
             {preview.proposal.verification && <details open>
               <summary>Verification · {preview.proposal.verification.status}</summary>
               <p>{preview.proposal.verification.passed} of {preview.proposal.verification.total} generated tests passed · {preview.proposal.verification.attempted} attempted with isolated dependencies. Live connections require separate checks.</p>
               {!!preview.proposal.verification.issues.length && <ul>{preview.proposal.verification.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>}
+              {partialVerification && <label className="ai-accept-partial" data-ai-step="accept">
+                <input type="checkbox" checked={acceptPartial} onChange={event => setAcceptPartial(event.target.checked)}/>
+                <span>I reviewed the checks that did not pass and want to apply this draft.</span></label>}
             </details>}
             {!!preview.proposal.mappingReview?.length && <MappingReview rows={preview.proposal.mappingReview}/>}
             {preview.proposal.project.test_suites && <details open>
@@ -7396,8 +7455,9 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               {!!preview.proposal.activityReview.setup.length && <ul>{preview.proposal.activityReview.setup.map((item, index) => <li key={index}>
                 <b>{item.task} / {item.activity}</b> · {item.fields.join(", ")}
               </li>)}</ul>}
+              {preview.proposal.activityReview.setup.length > 0 && <p>Fill these in after {newProject ? "creating the project" : "applying the draft"}: connection settings are under Resources › Connections in Project Explorer; other fields are on the activity's Configuration tab.</p>}
             </details>}
-            {preview.proposal.databaseBindings?.length && <details open>
+            {!!preview.proposal.databaseBindings?.length && <details open>
               <summary>Discovered database · review SQL</summary>
               {preview.draft.project.tasks.flatMap(t=>t.activities.filter(a=>a.type==="jdbc" && a.config.resourceId===preview.proposal.selectedDatabase).map(a=>
                 <p key={t.id+a.id}><b>{t.name}</b> <code style={{overflowWrap:"anywhere"}}>{String(a.config.sql)}</code></p>))}
@@ -7416,8 +7476,15 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
                 <b>{rule.stage}</b> · {rule.description}<br/><code>{rule.condition}</code>
               </li>)}</ul>
             </details>}
-            {(generatedTests.length > 0 || coverageGaps.length > 0) && <details open>
+            {(generatedTests.length > 0 || coverageGaps.length > 0) && <details open data-ai-step="rule-tests">
               <summary>Generated rule tests</summary>
+              {generatedFailures && <p role="alert">A test sample did not get the result its rule describes. {preview.proposal.sourceFields?.length
+                ? "Usually the rule reads the wrong field: choose the right one below. Otherwise correct the rule in the requirement."
+                : "Correct the rule in the requirement, or attach the source schema so its fields can be matched."}</p>}
+              <AIRuleFields key={JSON.stringify(preview.proposal.ruleFields)} fields={preview.proposal.ruleFields ?? []} choices={preview.proposal.sourceFields ?? []}
+                disabled={busy || developerBusy} onApply={useRuleFields}/>
+              {generatedFailures && <p className="ai-fix-actions"><button type="button" onClick={event => jumpToAIStep(event.currentTarget.closest(".ai-builder-dialog"), preview.explained ? "understanding-rules" : "requirement")}>
+                {preview.explained ? "Correct the rule in the understanding" : "Correct the rule in the requirement"}</button></p>}
               {generatedTests.map(test => <details key={test.name}>
                 <summary>{aiRuleOutcomeLabels[test.expectedOutcome]} · {test.status === "passed" ? "Passed" : "Failed"}</summary>
                 {"reason" in test && test.reason && <p>{test.reason}</p>}
@@ -7426,7 +7493,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               </details>)}
               {coverageGaps.map(gap => <p key={gap.outcome}>{aiRuleOutcomeLabels[gap.outcome]} · {gap.message}</p>)}
             </details>}
-            {!!sampleResults.length && <details open>
+            {!!sampleResults.length && <details open data-ai-step="samples">
               <summary>Local sample tests · {sampleResults.length - sampleFailures} of {sampleResults.length} passed</summary>
               {sampleResults.map(test => <details key={test.name} open={test.status === "failed" || sampleResults.length === 1}>
                 <summary>{test.name} · {test.status === "passed" ? "Passed" : "Failed"}</summary>
@@ -7444,7 +7511,9 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
                   </>}
                 </>}
               </details>)}
-              {sampleFailures > 0 && <p>Review the failing tests and generate the preview again before applying.</p>}
+              {sampleFailures > 0 && <><p>Correct the sample or the requirement, then generate the preview again.</p>
+                <p className="ai-fix-actions">{sampleFiles.length > 0 && <button type="button" data-ai-fix="" onClick={event => jumpToAIStep(event.currentTarget.closest(".ai-builder-dialog"), "sample-files")}>Change the samples</button>}
+                  <button type="button" onClick={event => jumpToAIStep(event.currentTarget.closest(".ai-builder-dialog"), "requirement")}>Edit the requirement</button></p></>}
             </details>}
             {Boolean(preview.proposal.assetFindings?.length) && <details open>
               <summary>Schema mapping findings</summary>
@@ -7467,10 +7536,16 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
       <footer>
         {!newProject && preview && <span>{scope === "append" ? `Adds ${preview.draft.tasks.length} ${preview.draft.tasks.length === 1 ? "task" : "tasks"} to ${destination}.` :
           scope === "task" ? `Applying replaces the current flow and adds ${preview.draft.tasks.length - 1} supporting tasks.` : "Applying replaces the current project design."}</span>}
+        {blockers.length > 0 && <div className="ai-apply-blockers" role="status">
+          <span>{newProject ? "To create the project:" : "To apply the draft:"}</span>
+          {blockers.map(blocker => <button type="button" key={blocker.target}
+            onClick={event => jumpToAIStep(event.currentTarget.closest(".ai-builder-dialog"), blocker.target)}>{blocker.text} <ArrowRight size={14} aria-hidden="true"/></button>)}
+        </div>}
         <button onClick={onClose}>Cancel</button>
         {templateMode
           ? <button className="primary" disabled={!name || !templateStarter || busy} onClick={() => void loadTemplate()}>{busy ? "Loading template…" : "Create project"}</button>
-          : !developer && <button className="primary" disabled={!preview || busy || sampleFailures > 0 || generatedFailures}
+          : !developer && <button className="primary" disabled={!preview || busy || sampleFailures > 0 || generatedFailures || (partialVerification && !acceptPartial)}
+              title={blockers.length ? blockers.map(blocker => blocker.text).join(" · ") : undefined}
               onClick={() => preview && onApply(preview.draft)}>{newProject ? "Create project" : "Apply draft"}</button>}
       </footer>
     </div>;
@@ -7771,7 +7846,7 @@ function SampleGallery({ onClose, onImport, onTryTool }: {
       sampleRequest.current?.controller.abort();
     };
   }, []);
-  const visible = samples.filter((sample) => `${sample.name} ${sample.category} ${sample.description} ${sample.activities.join(" ")}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const visible = samples.filter((sample) => sampleInstalled(sample.activities, packs, installedGroupNames) && `${sample.name} ${sample.category} ${sample.description} ${sample.activities.join(" ")}`.toLowerCase().includes(search.trim().toLowerCase()));
   const visibleTests = mypyUnitSampleCards.filter(card => [card.title, card.description, ...card.cases].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
   const closeGallery = () => {
     if (sampleRequest.current?.importing) return;
@@ -8086,7 +8161,7 @@ function Context({
               "imap",
               "ldap",
             ] as const
-          ).map((t) => (
+          ).filter((t) => connectionInstalled(t, installedGroupNames)).map((t) => (
             <button
               key={t}
               onClick={() => {

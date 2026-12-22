@@ -22,8 +22,19 @@ from . import prod_common as pc
 WINDOWS_FILE = "maintenance-windows.json"
 RETAIN_EXPIRED_DAYS = 30
 MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
-# Mitigations stay allowed during a freeze: stopping, killing and rolling back.
-FREEZE_EXEMPT_ACTIONS = {"stop", "kill", "activity-metrics"}
+# Mitigations stay allowed during a freeze: stopping, killing and rolling back
+# (POST /api/deployments/{id}/revert restores an earlier revision).
+FREEZE_EXEMPT_ACTIONS = {"stop", "kill", "revert", "activity-metrics"}
+# Change control (calendar freezes, protected environments) keeps governing a
+# direct revert: it can move a deployment into a protected environment.
+POLICY_EXEMPT_ACTIONS = FREEZE_EXEMPT_ACTIONS - {"revert"}
+# Bulk actions (POST /api/deployments/bulk) name the action in the body.
+BULK_EXEMPT_ACTIONS = {"stop"}
+BULK_PATH = re.compile(r"/api/deployments/bulk/?")
+
+
+def bulk_exempt(body: Any) -> bool:
+    return isinstance(body, dict) and body.get("action") in BULK_EXEMPT_ACTIONS
 
 
 class WindowRequest(BaseModel):
@@ -75,13 +86,18 @@ def freezing(*, deployment_id: str | None = None, plane_id: str | None = None, g
     return None
 
 
-def freeze_target(method: str, path: str) -> dict[str, Any] | None:
+def freeze_target(method: str, path: str, body: Any = None, *,
+                  exempt: set[str] | frozenset[str] = frozenset(FREEZE_EXEMPT_ACTIONS)) -> dict[str, Any] | None:
     """Return the scope a mutating request touches, or None when it is not guarded.
 
     ``{"deploymentId": id}`` is checked against scoped and global freezes;
     ``{"global": True}`` (new deployments, bulk actions, profile redeploys,
     rollout and promotion starts) only against freezes without a scope. Staged
-    rollouts also re-check each deployment's scope before every wave."""
+    rollouts also re-check each deployment's scope before every wave.
+
+    A bulk request is guarded unless ``body`` shows an exempt action (a bulk
+    stop, like a single stop); callers that have not read the body get
+    ``{"global": True, "bulk": True}`` and decide after reading it."""
     if method not in MUTATING:
         return None
     if re.fullmatch(r"/api/deployments/?", path):
@@ -91,10 +107,12 @@ def freeze_target(method: str, path: str) -> dict[str, Any] | None:
         first, rest = match[1], (match[2] or "").strip("/")
         if first == "preflight":
             return None
+        if first == "bulk" and not rest:
+            return None if bulk_exempt(body) else {"global": True, "bulk": True}
         if first == "bulk":
             return {"global": True}
         action = rest.split("/")[-1] if rest else ""
-        if action in FREEZE_EXEMPT_ACTIONS:
+        if action in exempt:
             return None
         return {"deploymentId": first}
     if re.fullmatch(r"/api/packages/[^/]+/[^/]+/environments/[^/]+", path):
@@ -128,6 +146,12 @@ def blocking_window(target: dict[str, Any]) -> dict[str, Any] | None:
 
 async def freeze_middleware(request: Request, call_next):
     target = freeze_target(request.method, request.url.path)
+    if target is not None and target.get("bulk"):
+        try:
+            if bulk_exempt(await pc.read_json_body(request)):
+                target = None
+        except pc.UninspectableBody:
+            pass  # fail closed: an unreadable bulk body is treated as a change
     if target is not None:
         window = await asyncio.to_thread(blocking_window, target)
         if window is not None:

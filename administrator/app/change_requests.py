@@ -532,6 +532,14 @@ def register(router: APIRouter) -> None:
                  f"{record['title']} [{record['ticket'] or 'no ticket'}] {len(rows)} action(s), approvals {record['requiredApprovals']}"
                  + (f", scheduled {record['scheduledFor']}" if record["scheduledFor"] else ""), identity=identity, team_id=team)
         notify(record, f"Change requested: {record['title']}", "warning" if record["status"] == "PENDING_APPROVAL" else "info")
+        if record["status"] == "PENDING_APPROVAL":
+            notifications.notify(
+                "approval", f"Approval needed: change {record['title']}", severity="warning",
+                text=f"{len(rows)} action(s) on {', '.join(summary(record)['applications']) or 'deployments'}; "
+                     f"{record['requiredApprovals']} approval(s) required. Change control → My approvals.",
+                fields={"Change": record["id"], "Ticket": record["ticket"], "Risk": record["risk"], "Team": team,
+                        "Requested by": identity.get("name"), "Environments": ", ".join(summary(record)["environments"])},
+                approval={"type": "change", "id": record["id"], "teamId": team})
         return get_request(record["id"], request)
 
     def decide(change_id: str, decision: str, payload: DecisionRequest, request: Request) -> dict[str, Any]:

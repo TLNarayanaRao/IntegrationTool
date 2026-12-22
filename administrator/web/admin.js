@@ -420,7 +420,7 @@ async function load() {
     renderIdentity(session,me);
     document.body.toggleAttribute('data-delivery-readonly', delivery && !(session.roles||[]).includes('Application Manager'));
     const selected = q(`#nav [data-view="${state.view}"]`);
-    for (const button of document.querySelectorAll('#nav [data-view]')) button.hidden = delivery && !['applications','teams','workers','production','runtimeOps','insight','changeControl','governance','reliability','apiManagement','delivery'].includes(button.dataset.view);
+    for (const button of document.querySelectorAll('#nav [data-view]')) button.hidden = delivery && !['applications','operationsDesk','teams','workers','production','runtimeOps','insight','changeControl','governance','reliability','apiManagement','delivery'].includes(button.dataset.view);
     q('#nav [data-view="teams"]').textContent=delivery?((me?.teams||[]).length>1?'Your teams':'Your team'):'Delivery teams';
     const health=state.health||{};
     q('#health').textContent = failed.some(item=>item.name==='health') ? 'HEALTH UNKNOWN' : `ONLINE · v${health.version}`;

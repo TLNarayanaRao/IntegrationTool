@@ -5,8 +5,10 @@
 // data-rel attributes and one delegated click handler (no inline script). Dialogs reuse
 // prodDialog() and the form helpers from production.js (viewport-sized, scrollable body,
 // actions always visible), so this file must load after production.js.
-const rel={tab:'scorecards',serial:0,cache:{},score:{environment:'',grade:''},deps:{environment:'',sharedOnly:false},impact:null};
-const REL_TABS=[['scorecards','Health scorecards'],['impact','Dependencies & impact'],['oncall','On-call'],['status','Status pages']];
+const rel={tab:'scorecards',serial:0,cache:{},score:{environment:'',grade:''},deps:{environment:'',sharedOnly:false},impact:null,incidentStatus:'FIRING'};
+// [id, label, Technology Team only]
+const REL_TABS=[['scorecards','Health scorecards',false],['incidents','Incidents',true],['impact','Dependencies & impact',false],['oncall','On-call',false],['status','Status pages',false]];
+function relTabs(){return REL_TABS.filter(([, ,tech])=>!tech||relTech())}
 const REL_STATUS_LABEL={operational:'Operational',maintenance:'Maintenance',degraded:'Degraded','partial-outage':'Partial outage','major-outage':'Major outage',unknown:'No data'};
 const REL_NOTICE_STATES=['investigating','identified','monitoring','scheduled','in-progress','resolved','completed'];
 function relTech(){return state.session?.teamId==='technology-team'}
@@ -25,8 +27,9 @@ function relList(text){return String(text||'').split(',').map(x=>x.trim()).filte
 
 // ------------------------------------------------------------------- render
 function renderReliability(){
+  if(!relTabs().some(([id])=>id===rel.tab))rel.tab='scorecards';
   setStats([]);noAction();
-  q('#content').innerHTML=`<div class="prod-tabs" role="tablist" aria-label="Reliability">${REL_TABS.map(([id,label])=>`<button type="button" role="tab" aria-selected="${id===rel.tab}" class="${id===rel.tab?'active':''}" data-rel="tab" data-id="${esc(id)}">${esc(label)}</button>`).join('')}</div><div id="relPanel"><div class="empty">Loading…</div></div>`;
+  q('#content').innerHTML=`<div class="prod-tabs" role="tablist" aria-label="Reliability">${relTabs().map(([id,label])=>`<button type="button" role="tab" aria-selected="${id===rel.tab}" class="${id===rel.tab?'active':''}" data-rel="tab" data-id="${esc(id)}">${esc(label)}</button>`).join('')}</div><div id="relPanel"><div class="empty">Loading…</div></div>`;
   relLoad();
 }
 async function relLoad(){
@@ -63,6 +66,16 @@ const REL_RENDER={
     const rows=data.scorecards.map(c=>`<tr><td>${relGrade(c.grade)}</td><td>${relScore(c.score)}</td><td><b>${esc(c.application||c.deploymentId)}</b><small>${esc(c.environment||'')} · ${esc(c.dataPlaneId||'')} · ${esc(c.state||'')}${c.health?` · ${esc(c.health)}`:''}</small></td><td>${c.note?`<span class="rel-muted">${esc(c.note)}</span>`:relFactors((c.factors||[]).slice(0,3))}</td><td class="prod-row-actions">${relButton('Details','score-details',c.deploymentId)}${relButton('Impact','impact-deployment',c.deploymentId)}</td></tr>`);
     return panel('Health scorecards','One score per running deployment (100 = nothing to fix). Penalties come from runtime health, firing alerts, SLO error budgets, failed jobs waiting for replay, runtime residue, drift, expiring certificates and secrets, unreachable endpoints and the last hour\'s error rate. Grades: A ≥ 90, B ≥ 75, C ≥ 60, D ≥ 40, F below.',
       filters+relTable(['Grade','Score','Deployment','Top findings','Actions'],rows,'No deployments.'),relButton('Refresh','refresh'));
+  },
+
+  async incidents(){
+    const values=await api('/api/production/alert-incidents'+prodQuery({status:rel.incidentStatus,limit:300}));rel.cache.incidents=values;
+    const firing=values.filter(i=>i.status==='FIRING');
+    setStats([metric(firing.length,'FIRING'),metric(firing.filter(i=>!i.acknowledgedAt).length,'UNACKNOWLEDGED'),metric(firing.filter(i=>!i.assignee).length,'UNASSIGNED'),metric(values.length,'SHOWN')]);
+    const filters=`<form class="dlv-filters" data-rel-incidents aria-label="Filter incidents"><label>Status${select('status',[['FIRING','Firing'],['RESOLVED','Resolved'],['','All']],rel.incidentStatus)}</label><button type="submit">Filter</button></form>`;
+    const rows=values.map(i=>`<tr><td>${relSeverity(i.severity)} <b>${esc(i.ruleName)}</b><small>${esc(i.targetName||'')} · ${esc(i.metric||'')}</small></td><td>${status(i.status)}${i.silenced?' <em class="prod-tag">silenced</em>':''}${i.acknowledgedAt?`<small>ack ${esc(i.acknowledgedBy||'')}</small>`:''}</td><td>${i.assignee?esc(i.assignee):'<span class="rel-muted">unassigned</span>'}</td><td>${esc(fmt(i.startedAt))}${i.resolvedAt?`<small>resolved ${esc(fmt(i.resolvedAt))}${i.resolvedBy?` by ${esc(i.resolvedBy)}`:''}</small>`:''}</td><td>${esc((i.timeline||[]).length)}</td><td class="prod-row-actions">${relButton('Details','incident-view',i.id)}${relIncidentButtons(i)}</td></tr>`);
+    return panel('Incidents','Alert rule incidents. Acknowledge stops repeats, escalation and on-call pages; assign an owner, keep a notes timeline, see what changed on the affected deployments in the hour before it fired, and resolve with the root cause. A breach that continues after a manual resolve opens a new incident.',
+      filters+relTable(['Incident','Status','Assignee','When','Notes','Actions'],rows,'No incidents.'),relButton('Refresh','refresh'));
   },
 
   async impact(){
@@ -167,11 +180,40 @@ function relStatusView(v){
   const notices=(v.notices||[]).map(n=>`<article class="rel-component"><div class="rel-row"><b>${esc(n.title)}</b><span>${esc(n.impact)} · ${esc(n.status)}</span></div><ul class="dlv-events">${(n.updates||[]).slice().reverse().map(u=>`<li><small>${esc(fmt(u.at))} · ${esc(u.status)} · ${esc(u.by||'')}</small>${esc(u.message||'')}</li>`).join('')}</ul>${relCanManage()&&!['resolved','completed'].includes(n.status)?relButton('Add update','notice-update',`${v.id}|${n.id}`):''}</article>`).join('');
   return `<p>${relStatus(v.status)} <small>${esc(v.environment)} · evaluated ${esc(fmt(v.evaluatedAt))}</small></p>${v.description?`<p>${esc(v.description)}</p>`:''}<h3>Components</h3>${components||'<div class="empty">No components.</div>'}<h3>Notices (30 days)</h3>${notices||'<div class="empty">No notices.</div>'}`;
 }
+function relIncidentButtons(i){
+  if(i.status!=='FIRING')return relButton('Add note','incident-note',i.id);
+  return (i.acknowledgedAt?'':relButton('Acknowledge','incident-ack',i.id))+relButton(i.assignee?'Reassign':'Assign','incident-assign',i.id)+relButton('Add note','incident-note',i.id)+relButton('Resolve','incident-resolve',i.id,'primary');
+}
+function relIncidentView(i,changes){
+  const timeline=(i.timeline||[]).slice().reverse().map(t=>`<li><small>${esc(fmt(t.at))} · ${esc(t.kind)} · ${esc(t.by||'')}</small>${esc(t.text||'')}</li>`).join('');
+  const changeRows=(changes?.changes||[]).map(c=>`<tr><td>${esc(fmt(c.time))}</td><td><b>${esc(c.action)}</b><small>${esc(c.source)}${c.revision?` · revision ${esc(c.revision)}`:''}${c.outcome&&c.outcome!=='success'?` · ${esc(c.outcome)}`:''}</small></td><td>${esc(c.application||c.target||'')}</td><td>${esc(c.actor||'')}</td><td>${esc(c.detail||'')}</td></tr>`);
+  return `<dl class="dlv-facts"><dt>Status</dt><dd>${status(i.status)} ${relSeverity(i.severity)}</dd><dt>Rule</dt><dd>${esc(i.ruleName)} <small>${esc(i.metric||'')} ${esc(i.operator||'')} ${esc(i.threshold??'')}</small></dd><dt>Target</dt><dd>${esc(i.targetName||i.targetId||'')}</dd><dt>Value</dt><dd>last ${esc(i.lastValue??'—')} · peak ${esc(i.peakValue??'—')}</dd><dt>Started</dt><dd>${esc(fmt(i.startedAt))}</dd><dt>Assignee</dt><dd>${esc(i.assignee||'—')}${i.assignedBy?` <small>by ${esc(i.assignedBy)}</small>`:''}</dd><dt>Acknowledged</dt><dd>${i.acknowledgedAt?`${esc(fmt(i.acknowledgedAt))} by ${esc(i.acknowledgedBy||'')}`:'—'}</dd>${i.resolvedAt?`<dt>Resolved</dt><dd>${esc(fmt(i.resolvedAt))}${i.resolvedBy?` by ${esc(i.resolvedBy)}`:''} <small>${esc(i.resolution||'')}</small></dd>`:''}${i.rootCause?`<dt>Root cause</dt><dd>${esc(i.rootCause)}</dd>`:''}</dl>`
+    +`<div class="rel-incident-actions" role="group" aria-label="Incident actions">${relIncidentButtons(i)}</div>`
+    +`<h3>Timeline</h3>${timeline?`<ul class="dlv-events">${timeline}</ul>`:'<div class="empty">No notes yet.</div>'}`
+    +`<h3>What changed in the hour before it fired</h3>${changes?`<p class="rel-muted">${esc((changes.deployments||[]).map(d=>d.application).join(', ')||'No deployment in scope')}${changes.dataPlaneId?` · machine ${esc(changes.dataPlaneId)}`:''} · ${esc(fmt(changes.since))} – ${esc(fmt(changes.until))}</p>`+relTable(['Time','Change','Deployment','By','Detail'],changeRows,'No audited changes or revisions in that hour.'):'<div class="empty">Not available.</div>'}`;
+}
+function relCloseDialogOf(button){button?.closest?.('dialog')?.close()}
+async function relIncidentAction(id,button,title,body,submit,path,payload,message){
+  const r=await prodDialog(title,body,{submit,onSubmit:form=>prodJson(`/api/production/alert-incidents/${encodeURIComponent(id)}/${path}`,payload(form))});
+  if(r){relCloseDialogOf(button);await relAfter(message)}
+  return r;
+}
 async function relChannels(){if(!relTech()){rel.cache.channels=[];return []}const values=await api('/api/production/notification-channels');rel.cache.channels=values;return values}
 
 const REL_ACTIONS={
   async tab(id){rel.tab=id;renderReliability()},
   async refresh(){await relLoad()},
+  async 'incident-view'(id){
+    const [i,changes]=await Promise.all([api(`/api/production/alert-incidents/${encodeURIComponent(id)}`),api(`/api/production/alert-incidents/${encodeURIComponent(id)}/changes`).catch(()=>null)]);
+    await prodDialog(`Incident: ${i.ruleName||id}`,relIncidentView(i,changes),{wide:true});
+  },
+  async 'incident-ack'(id,button){await relIncidentAction(id,button,'Acknowledge incident',field('Comment (optional)','<textarea name="comment" rows="2" maxlength="1000"></textarea>'),'Acknowledge','acknowledge',form=>({comment:formValue(form,'comment')}),'Incident acknowledged')},
+  async 'incident-assign'(id,button){
+    const i=(rel.cache.incidents||[]).find(x=>x.id===id)||{};
+    await relIncidentAction(id,button,'Assign incident',field('Assignee',`<input name="assignee" maxlength="200" value="${esc(i.assignee||'')}" placeholder="Name of the person who owns it">`,'Leave empty to unassign.')+field('Comment (optional)','<textarea name="comment" rows="2" maxlength="1000"></textarea>'),'Assign','assign',form=>({assignee:formValue(form,'assignee'),comment:formValue(form,'comment')}),'Incident assigned');
+  },
+  async 'incident-note'(id,button){await relIncidentAction(id,button,'Add a note',field('Note','<textarea name="text" rows="4" required maxlength="2000"></textarea>','Notes are appended to the timeline and cannot be edited.'),'Add note','notes',form=>({text:formValue(form,'text')}),'Note added')},
+  async 'incident-resolve'(id,button){await relIncidentAction(id,button,'Resolve incident',field('Root cause (required)','<textarea name="rootCause" rows="4" required minlength="3" maxlength="4000"></textarea>')+field('Comment (optional)','<textarea name="comment" rows="2" maxlength="1000"></textarea>')+'<p class="rel-muted">If the rule still breaches, the next evaluation opens a new incident.</p>','Resolve','resolve',form=>({rootCause:formValue(form,'rootCause'),comment:formValue(form,'comment')}),'Incident resolved')},
   async 'score-details'(id){const c=await api(`/api/reliability/scorecards/${encodeURIComponent(id)}`);await prodDialog(`Scorecard: ${c.application||id}`,relScoreDetails(c),{wide:true})},
   async 'impact-deployment'(id){const r=await prodJson('/api/reliability/impact',{deploymentId:id,action:'deploy'});await prodDialog('Change impact',relImpactHtml(r),{wide:true})},
   async 'impact-endpoint'(id){const r=await prodJson('/api/reliability/impact',{endpointId:id});await prodDialog('Endpoint outage impact',relImpactHtml(r),{wide:true})},
@@ -226,6 +268,7 @@ document.addEventListener('click',event=>{
 document.addEventListener('submit',event=>{
   const form=event.target;
   if(form?.matches?.('[data-rel-score]')){event.preventDefault();rel.score={environment:formValue(form,'environment'),grade:formValue(form,'grade')};relLoad()}
+  else if(form?.matches?.('[data-rel-incidents]')){event.preventDefault();rel.incidentStatus=formValue(form,'status');relLoad()}
   else if(form?.matches?.('[data-rel-deps]')){event.preventDefault();rel.deps={environment:formValue(form,'environment'),sharedOnly:formChecked(form,'sharedOnly')};relLoad()}
   else if(form?.matches?.('[data-rel-impact]')){
     event.preventDefault();const kind=formValue(form,'kind');let payload;

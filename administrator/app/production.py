@@ -13,8 +13,8 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request
 
-from . import (alert_rules, audit_ledger, cp_backup, drift, expiry, maintenance, notifications, prod_common as pc,
-               promotions, rollouts, slo, tracking)
+from . import (alert_rules, audit_ledger, cp_backup, drift, expiry, lifecycle_events, maintenance, notifications,
+               prod_common as pc, promotions, rollouts, slo, tracking)
 
 SETTINGS = {"loops": True}
 # Extra work for the production runner after rollouts and promotions advance
@@ -53,6 +53,7 @@ def runner_tick() -> None:
     rollouts.tick()
     promotions.sync()
     run_tick_hooks()
+    lifecycle_events.tick()  # throttled; drift, expiry and agent notifications
 
 
 def run_tick_hooks() -> None:
@@ -90,12 +91,20 @@ def install(app: FastAPI, core: Any) -> None:
         run_tick_hooks()
         return {"steps": steps}
 
+    @router.post("/event-watch/tick")
+    def event_watch_now(request: Request):
+        """Check drift, expiry and agents now and notify subscribed channels (Technology Team)."""
+        pc.require_technology(request)
+        return lifecycle_events.tick(force=True) or {"skipped": True}
+
     for module in (audit_ledger, notifications, maintenance, expiry, alert_rules, slo, tracking, rollouts, promotions, drift, cp_backup):
         module.register(router)
     app.include_router(router)
     app.middleware("http")(maintenance.freeze_middleware)
     if audit_ledger.on_audit not in core.AUDIT_LISTENERS:
         core.AUDIT_LISTENERS.append(audit_ledger.on_audit)
+    if lifecycle_events.on_audit not in core.AUDIT_LISTENERS:
+        core.AUDIT_LISTENERS.append(lifecycle_events.on_audit)
 
     async def start() -> None:
         if not SETTINGS["loops"]:

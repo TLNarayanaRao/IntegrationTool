@@ -15,7 +15,8 @@ import json
 import re
 from typing import Any
 
-from .ai_language import NAMES, OPERATION_ACTIVITIES, SYSTEMS, VENDOR_SYSTEMS, describe_cron
+from .ai_activity_catalog import definition, setup_gaps
+from .ai_language import NAMES, OPERATION_ACTIVITIES, SYSTEMS, VENDOR_SYSTEMS, describe_cron, understand
 
 # Source activity used when the system starts the flow (event/listener), and
 # the activity that fetches from it when a timer or manual start drives the flow.
@@ -60,6 +61,7 @@ EARLY_OPERATIONS = ('webhook_verify', 'schedule_window', 'decompress', 'unzip', 
 UNDECLARED_TARGETS = {'GraphQL Invoke', 'Write Excel Workbook'}
 BROKER_TARGETS = {'kafka': 'Kafka topic', 'pubsub': 'Pub/Sub topic', 'ems': 'EMS queue', 'jms': 'JMS queue', 'amqp': 'AMQP queue'}
 FIRST_RUN = '2026-01-01T00:00:00Z'
+TRANSFORM_STEP = 'Transform the source document into the target document.'
 TRANSIENT_FAULTS = ['timeouts', 'connection errors', '429', '500', '502', '503', '504']
 
 
@@ -236,9 +238,13 @@ def mapping_contracts(mappings: list[dict]) -> tuple[list[dict], dict, list[str]
     return assets, roles, lines
 
 
-def render(understanding: dict) -> dict:
-    """Return the buildable requirement, design files and notes for an understanding."""
-    u = understanding
+def render(understanding: dict, files: dict | None = None) -> dict:
+    """Return the buildable requirement, design files and notes for an understanding.
+
+    ``files`` (``ai_transformation.file_context``) are the user's own workbook and schemas. They define the
+    mapping, so no example contracts are synthesized for the stated fields.
+    """
+    u = files['understanding'] if files else understanding
     sources, targets = list(u.get('sources') or []), list(u.get('destinations') or [])
     trigger = u.get('trigger') or {'type': 'manual'}
     lines, notes = [], []
@@ -317,6 +323,8 @@ def render(understanding: dict) -> dict:
             if details.get('bucket') and fetch in ('S3 Read Object', 'S3 List Objects'):
                 lines.append(f'Source bucket: "{details["bucket"]}".')
     formats = u.get('formats') or []
+    if files and files['sourceKind'] == 'xml' and not {'json', 'xml'} & set(formats):
+        formats = ['xml', *formats]  # the attached source structure is XML and the text names no format
     parsed = False
     if primary and starter_label and starter_label not in ('Scheduler',) and not fetch:
         if 'xml' in formats or primary['system'] in ('soap',):
@@ -386,6 +394,14 @@ def render(understanding: dict) -> dict:
         lines.append(f'Use {OPERATION_LABELS[op]}.')
     if 'edi_ack' in operations:
         lines.append(f'Use {OPERATION_LABELS["edi_ack"]}.')
+    transformation = u.get('transformation') or {}
+    if transformation.get('requested') and not transformation.get('formatOnly') and not u.get('mappings') and not (files and files['mapped']):
+        # The text asks for a transformation without saying which field goes where: keep the step in the flow.
+        lines.append(TRANSFORM_STEP)
+        missing = {'workbook': 'The mapping workbook is not attached. Attach it', 'schema': 'The target schema is not attached. Attach it',
+                   'file': 'The mapping document is not attached. Attach it'}.get(transformation.get('document') or '',
+                   'The requirement asks for a transformation without field mappings. Attach a mapping workbook')
+        notes.append(missing + ' under Add design files, or map the fields in the Transformation step in Studio.')
     routes = u.get('routes') or []
     routed = False
     if routes and len(routes) == 1:
@@ -438,9 +454,12 @@ def render(understanding: dict) -> dict:
         status = re.search(r'\b([1-5]\d\d)\b', u.get('requirement') or '')
         lines.append(f'Respond with HTTP {status[1] if status else 200}.')
     assets, roles, mapping_lines = mapping_contracts(u.get('mappings') or [])
+    if files:
+        assets, roles = files['assets'], files['roles']
+        notes.extend(files['notes'])
     unmapped = [f'{m.get("source")} → {m.get("target")}' for m in u.get('mappings') or []
                 if not all(re.fullmatch(r'[\w@][\w.@-]*', str(m.get(k) or '')) for k in ('source', 'target'))]
-    if mapping_lines and fetch and fetch not in MAPPABLE_FETCHES:
+    if mapping_lines and not files and fetch and fetch not in MAPPABLE_FETCHES:
         # The fetched document has no declared contract; DataCompose maps it after the first run.
         unmapped = [f'{m.get("source")} → {m.get("target")}' for m in u.get('mappings') or []]
         assets, roles, mapping_lines = [], {}, []
@@ -448,7 +467,7 @@ def render(understanding: dict) -> dict:
         notes.append('Map these fields in DataCompose once the source structure is known: ' + ', '.join(unmapped) + '.')
     lines.extend(mapping_lines)
     if not lines:
-        lines.append('Transform the source document into the target document.')
+        lines.append(TRANSFORM_STEP)
     if trigger.get('type') == 'schedule' and trigger.get('cron'):
         notes.append('Schedule: ' + describe_cron(trigger['cron']) + f' (cron {trigger["cron"]}).')
     return {'requirement': '\n'.join(lines), 'designAssets': assets, 'designFileRoles': roles or None, 'notes': notes}
@@ -473,9 +492,10 @@ def apply_understanding(proposal: dict, understanding: dict, rendered: dict) -> 
         if activity.get('type') == 'timer' and trigger.get('intervalSeconds') and not config.get('interval'):
             config.update(repeatEnabled=True, interval=int(trigger['intervalSeconds']), unit='seconds')
     handled = _error_handling(project, understanding)
+    _bind_transform_sources(project)
     proposal['understanding'] = {key: understanding.get(key) for key in (
         'sources', 'destinations', 'trigger', 'rules', 'routes', 'retry', 'onError', 'enrichment', 'operations', 'mappings',
-        'formats', 'ack', 'assumptions', 'openQuestions', 'missingDetails', 'confidence')}
+        'formats', 'ack', 'transformation', 'assumptions', 'openQuestions', 'missingDetails', 'confidence')}
     proposal['understanding']['compiledRequirement'] = rendered['requirement']
     decisions = proposal.setdefault('planningDecisions', [])
     for note in rendered.get('notes') or []:
@@ -486,6 +506,34 @@ def apply_understanding(proposal: dict, understanding: dict, rendered: dict) -> 
         if assumption not in decisions:
             decisions.append(assumption)
     return proposal
+
+
+def add_requested_failure_steps(proposal: dict, requirement: str) -> dict:
+    """Add the failure steps a requirement asks for to a design built from its literal wording."""
+    project = proposal.get('project') or {}
+    _bind_transform_sources(project)
+    reading = understand(requirement)
+    if not {'dead_letter', 'email', 'alert', 'file'} & set(reading.get('onError') or []):
+        return proposal
+    for task in project.get('tasks', []):
+        kinds = {a['id']: a['type'] for a in task['activities']}
+        if any(kinds.get(e['source']) == 'catch' and kinds.get(e['target']) == 'rethrow' for e in task['transitions']):
+            proposal.setdefault('planningDecisions', []).extend(_error_handling(project, reading))
+            break
+    return proposal
+
+
+def _bind_transform_sources(project):
+    """A Transform without a source maps nothing: read the output of the one activity before it."""
+    for task in project.get('tasks', []):
+        for activity in task['activities']:
+            config = activity['config']
+            bindings = config.setdefault('inputMappings', {}) if activity['type'] == 'mapper' else None
+            if not isinstance(bindings, dict) or config.get('streamEnabled') or config.get('source') or bindings.get('source') \
+                    or not any(gap[0] == 'source' for gap in setup_gaps(task, activity, {})):
+                continue
+            before = [e['source'] for e in task['transitions'] if e['target'] == activity['id']]
+            bindings['source'] = f'${{activities.{before[0]}.output}}' if len(before) == 1 else '${last}'
 
 
 def _mock_failure_steps(project, router, added):
@@ -501,6 +549,103 @@ def _mock_failure_steps(project, router, added):
             for activity in added:
                 if (router['id'], activity['id']) not in present:
                     mocks.append({'task': router['id'], 'activity': activity['id'], 'output': {'accepted': True}})
+
+
+# Payload field and message-property field of each broker's publish activity.
+DEAD_LETTER_FIELDS = {'kafka': ('message', 'headers'), 'pubsub': ('data', 'attributes'), 'ems': ('message', 'dynamicProperties'),
+                      'jms': ('message', 'dynamicProperties'), 'amqp': ('body', 'userProperties')}
+
+
+def _received_payload(router) -> str:
+    """The message as the source delivered it, so a dead letter can be corrected and replayed."""
+    targets = {edge.get('target') for edge in router.get('transitions', [])}
+    source = next((a for a in router['activities'] if a['id'] not in targets and a.get('type') != 'catch'), None)
+    if source is None:
+        return '${last}'
+    for activity in router['activities']:
+        for key in ('jsonString', 'xmlString', 'text', 'source', 'value'):
+            bound = (activity.get('config', {}).get('inputMappings') or {}).get(key)
+            if activity.get('config', {}).get('operation') == 'parse' and isinstance(bound, str) and re.fullmatch(r'\$\{(?!last\b)[^}]+\}', bound):
+                return bound
+    path = {'kafka': '.messages.0.data', 'pubsub': '.messages.0.data', 'jms': '.messages.0.data', 'ems': '.messages.0.data',
+            'amqp': '.body', 'http': '.body'}.get(source['type'], '')
+    return f'${{activities.{source["id"]}.output{path}}}'
+
+
+def _connect(project, config, kind):
+    """Give a failure step the shared connection its activity needs."""
+    row = definition(kind, config['operation'])
+    resource = row.get('resource') if row else None
+    if not resource:
+        return
+    settings = {'connectorMode': 'client'} if resource == 'http' else {}
+    resources = project.setdefault('resources', [])
+    found = next((r for r in resources if r['type'] == resource
+                  and (not settings or (r.get('config') or {}).get('connectorMode') == 'client')), None)
+    if found is None:
+        identifier = base = f'ai-{resource}-{"client-" if settings else ""}connection'
+        number = 2
+        while any(r['id'].casefold() == identifier for r in resources):
+            identifier, number = f'{base}-{number}', number + 1
+        found = {'id': identifier, 'type': resource, 'config': settings,
+                 'name': f'{resource.upper()} {"client " if settings else ""}Connection'}
+        resources.append(found)
+    config['resourceId'] = found['id']
+
+
+def _finish_dead_lettered(project, router, catch_id, dead_letter, previous, rethrow, x, y):
+    """End the job once the failed message is parked.
+
+    Rethrowing would make the source deliver the same message again, and every
+    delivery would add another copy to the dead-letter destination. The source
+    keeps the message only when the dead letter could not be stored.
+    """
+    confirm = next((a for a in router['activities'] if a.get('type') == 'confirm'), None)
+    target = next((a for a in router['activities'] if a['id'] == rethrow), None)
+    if confirm is None or target is None or target.get('type') != 'rethrow':
+        return False
+    done, end = 'Confirm-Dead-Letter', 'Dead-Lettered'
+    router['activities'] += [
+        {'id': done, 'name': done, 'type': 'confirm', 'config': json.loads(json.dumps(confirm['config'])), 'position': {'x': x, 'y': y}},
+        {'id': end, 'name': end, 'type': 'end', 'position': {'x': x + 190, 'y': y},
+         'config': {'operation': 'end', 'inputMappings': {'result': f'${{activities.{catch_id}.output.message}}'}}}]
+    router['transitions'] += [
+        {'id': 'ai-error-confirm', 'source': previous, 'target': done, 'type': 'success', 'label': 'success', 'condition': ''},
+        {'id': 'ai-error-end', 'source': done, 'target': end, 'type': 'success', 'label': 'success', 'condition': ''},
+        {'id': 'ai-error-not-stored', 'source': dead_letter, 'target': rethrow, 'type': 'error', 'label': 'error', 'condition': ''}]
+    _expect_dead_letter(project, router, catch_id, dead_letter, done, rethrow)
+    return True
+
+
+def _expect_dead_letter(project, router, catch_id, dead_letter, confirm, rethrow):
+    """Generated failure cases now end with a stored dead letter instead of a rethrown fault."""
+    def is_step(row, name):
+        return row.get('task') == router['id'] and row.get('activity') == name
+    unstored = None
+    for suite in (project.get('test_suites') or {}).values():
+        for case in suite.get('cases') or [] if isinstance(suite, dict) else []:
+            if case.get('task') != router['id'] or case.get('expectedStatus') != 'failed':
+                continue
+            if unstored is None:
+                unstored = (suite, json.loads(json.dumps(case)))
+            case.pop('expectedStatus')
+            for row in case.get('verifyOrder') or []:
+                if is_step(row, rethrow):
+                    row['activity'] = dead_letter
+            case['verify'] = [row for row in case.get('verify') or [] if not is_step(row, rethrow)] + [
+                {'task': router['id'], 'activity': name, 'times': times}
+                for name, times in ((dead_letter, 1), (confirm, 1), (rethrow, 0))]
+            case['mocks'].append({'task': router['id'], 'activity': confirm, 'output': {'confirmed': True, 'count': 1}})
+    if unstored:
+        suite, case = unstored
+        case['name'] = f'{router["name"]} · dead letter not stored · source keeps the message'
+        case['mocks'] = [row for row in case['mocks'] if not is_step(row, dead_letter)] + [
+            {'task': router['id'], 'activity': dead_letter,
+             'fault': {'type': 'PermissionError', 'code': '403', 'message': 'Synthetic dead-letter outage'}}]
+        case.pop('verifyOrder', None)
+        case['verify'] = [{'task': router['id'], 'activity': name, 'times': times}
+                          for name, times in ((catch_id, 1), (rethrow, 1), (confirm, 0))]
+        suite['cases'].append(case)
 
 
 def _error_handling(project, understanding) -> list[str]:
@@ -541,7 +686,11 @@ def _error_handling(project, understanding) -> list[str]:
                 'jms': ('jms', 'send_message', 'destination'), 'amqp': ('amqp', 'send', 'queueName')}.get(broker or '')
         name = details.get('deadLetter') or ''
         if kind:
-            config = {'operation': kind[1], 'inputMappings': {'message': '${last}'}}
+            payload, properties = DEAD_LETTER_FIELDS[kind[0]]
+            config = {'operation': kind[1], 'inputMappings': {
+                payload: _received_payload(router),
+                properties: {'errorType': '${activities.' + catch['id'] + '.output.type}',
+                             'errorActivity': '${activities.' + catch['id'] + '.output.activityId}'}}}
             if name:
                 config[kind[2]] = name
             steps.append(('Dead-Letter', kind[0], config))
@@ -561,6 +710,7 @@ def _error_handling(project, understanding) -> list[str]:
             identifier += '-1'
         existing.add(identifier)
         added.append(identifier)
+        _connect(project, config, kind)
         router['activities'].append({'id': identifier, 'name': identifier, 'type': kind, 'config': config,
                                      'position': {'x': x + index * 190, 'y': y}})
         if first_edge['target'] is None:
@@ -569,8 +719,13 @@ def _error_handling(project, understanding) -> list[str]:
             router['transitions'].append({'id': f'ai-error-{identifier}', 'source': previous, 'target': identifier,
                                           'type': 'success', 'label': 'success', 'condition': ''})
         previous = identifier
+    _mock_failure_steps(project, router, [a for a in router['activities'] if a['id'] in added and a['type'] != 'log'])
+    ran = 'On failure the Router runs ' + ', '.join(step[0].replace('-', ' ') for step in steps)
+    setup = ' Configure the connections of these steps before deployment.'
+    parked = next((name for name in added if name.startswith('Dead-Letter')), None)
+    if parked and _finish_dead_lettered(project, router, catch['id'], parked, previous, after, x + len(steps) * 190, y):
+        return [ran + ', then confirms the source message. The dead letter carries the original message and the error type. '
+                'If it cannot be stored, the fault is rethrown and the source keeps the message.' + setup]
     router['transitions'].append({'id': f'ai-error-{previous}-done', 'source': previous, 'target': after,
                                   'type': 'success', 'label': 'success', 'condition': ''})
-    _mock_failure_steps(project, router, [a for a in router['activities'] if a['id'] in added and a['type'] != 'log'])
-    return ['On failure the Router runs ' + ', '.join(step[0].replace('-', ' ') for step in steps) +
-            ' before rethrowing the fault. Configure the email, alert and dead-letter connections before deployment.']
+    return [ran + ' before rethrowing the fault.' + setup]

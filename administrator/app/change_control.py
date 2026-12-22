@@ -239,7 +239,8 @@ def _plane_env(deployment_id: str) -> tuple[str | None, str | None, dict[str, An
 
 def request_scopes(method: str, path: str, body: Any) -> list[dict[str, Any]] | None:
     """The deployments/environments a mutating request touches, or None when it is not a guarded change."""
-    target = maintenance.freeze_target(method, path)
+    # A bulk stop is a mitigation, like a single stop; a direct revert stays governed here.
+    target = maintenance.freeze_target(method, path, body, exempt=maintenance.POLICY_EXEMPT_ACTIONS)
     if target is None:
         return None
     body = body if isinstance(body, dict) else {}
@@ -342,7 +343,8 @@ def guard_environment_change(request: Request, environment: str | None, plane_id
 
 async def change_middleware(request: Request, call_next):
     path = request.url.path
-    if request.method not in maintenance.MUTATING or maintenance.freeze_target(request.method, path) is None:
+    if request.method not in maintenance.MUTATING or maintenance.freeze_target(
+            request.method, path, exempt=maintenance.POLICY_EXEMPT_ACTIONS) is None:
         return await call_next(request)
     try:
         body = await _body(request)
@@ -479,7 +481,7 @@ def register(router: APIRouter) -> None:
 
 
 def install(app: FastAPI, core: Any) -> None:
-    from . import change_requests, release_insight  # noqa: PLC0415 - they import this module
+    from . import approvals_inbox, change_requests, release_insight  # noqa: PLC0415 - they import this module
 
     pc.bind(core)
     SETTINGS["loops"] = core.env_value("MINA_ADMIN_PRODUCTION_LOOPS", "1").strip() != "0"
@@ -513,6 +515,7 @@ def install(app: FastAPI, core: Any) -> None:
     register(router)
     change_requests.register(router)
     release_insight.register(router)
+    approvals_inbox.register(router)
     app.include_router(router)
     app.middleware("http")(change_middleware)
 

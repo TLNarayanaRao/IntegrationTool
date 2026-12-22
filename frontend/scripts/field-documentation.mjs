@@ -74,6 +74,8 @@ describe('bytesSent', 'Bytes written to the connection, including MLLP framing.'
 describe('bytes', 'Size in bytes of the message or text that was produced or sent.');
 describe('qos', 'MQTT quality of service: 0 at most once, 1 at least once (the broker confirms).');
 describe('retain', 'Whether the broker keeps this message as the last value of the topic for new subscribers.');
+describe('messages.partition', 'Kafka partition the record was read from.');
+describe('messages.offset', 'Position of the record within its Kafka partition.');
 describe('messages.qos', 'Quality of service the message was delivered with.');
 describe('messages.retain', 'True when the broker sent a stored retained message rather than a live one.');
 describe('packetId', 'MQTT packet id of a QoS 1 publish; null for QoS 0.');

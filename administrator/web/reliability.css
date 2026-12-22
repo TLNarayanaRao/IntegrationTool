@@ -29,3 +29,11 @@
 .rel-bars i{flex:1 1 0;min-width:2px;border-radius:2px;background:#2a3d4c}
 .rel-bars i.ok{background:#2c9a5c}.rel-bars i.warn{background:#c79a1c}.rel-bars i.bad{background:#c8363d}
 @media (max-width:640px){.rel-analyse{margin:0 8px 12px}.rel-impact{margin:0 8px 12px}}
+.rel-incident-actions{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+/* The badge colours above are for dark backgrounds; the light theme needs dark text. */
+html[data-cp-theme="light"] :is(.rel-grade,.rel-status,.rel-risk){color:#33475a}
+html[data-cp-theme="light"] :is(.rel-grade.gA,.rel-status.operational,.rel-risk.low){color:#176238}
+html[data-cp-theme="light"] :is(.rel-grade.gB,.rel-status.maintenance){color:#1f4f8c}
+html[data-cp-theme="light"] :is(.rel-grade.gC,.rel-status.degraded,.rel-risk.medium){color:#7a5600}
+html[data-cp-theme="light"] :is(.rel-grade.gD,.rel-status.partial-outage){color:#8a4510}
+html[data-cp-theme="light"] :is(.rel-grade.gF,.rel-status.major-outage,.rel-risk.high){color:#a11d25}

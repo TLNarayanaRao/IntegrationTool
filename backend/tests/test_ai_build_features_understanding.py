@@ -172,10 +172,15 @@ class TemplateAndSampleTests(unittest.TestCase):
     def test_every_template_is_understood_and_builds_green(self):
         with patch.dict(os.environ, OFFLINE), TestClient(app) as client:
             gallery = client.get('/api/ai/templates').json()['templates']
-            self.assertGreaterEqual(len(gallery), 10)
+            self.assertGreaterEqual(len(gallery), 45)
             self.assertEqual(len({t['id'] for t in gallery}), len(gallery))
             for template in gallery:
                 body = client.post('/api/ai/understand', json={'requirement': template['requirement']}).json()
+                questions = body['understanding']['openQuestions']
+                if [q['id'] for q in questions] == ['mapping-files']:
+                    # The example names a mapping sheet that is not attached here.
+                    body = client.post('/api/ai/understand/answer', json={'understanding': body['understanding'],
+                                       'answers': {'mapping-files': questions[0]['suggestions'][0]}}).json()
                 self.assertTrue(body['ready'], (template['id'], body['understanding']['openQuestions']))
                 self.assertTrue(body['understanding']['sources'] and body['understanding']['destinations'], template['id'])
                 built = client.post('/api/ai/understand/build', json={'understanding': body['understanding']})

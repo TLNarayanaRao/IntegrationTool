@@ -174,7 +174,7 @@ VOCABULARY = sorted({
     'decrypt', 'encrypt', 'compress', 'decompress', 'deduplicate', 'aggregate', 'resequence', 'sequence', 'signature',
     'cancelled', 'payload', 'payloads', 'transaction', 'transactions', 'employees', 'inventory', 'warehouse', 'snapshot',
     'cassandra', 'redis', 'cosmos', 'redshift', 'sqlite', 'teradata', 'pulsar', 'jetstream', 'twilio', 'sendgrid', 'airtable',
-    'quickbooks', 'marketo', 'enumerate',
+    'quickbooks', 'marketo', 'enumerate', 'weekday',
 })
 COMMON = set(r'''
 a about above after again against all also always am an and any are as at be because been before being below between both but by
@@ -1604,13 +1604,16 @@ FILE_SYSTEMS = {'sftp', 'ftp', 'file', 's3', 'gcs', 'azure_blob', 'excel'}
 def understand(text: str) -> dict:
     """Return the structured interpretation of a plain-English requirement."""
     from .ai_redaction import redact
+    from .ai_transformation import blank, detect as detect_transformation, without_document_clause
     original = text or ''
     prose = re.sub(r'```.*?(?:```|\Z)', ' ', original, flags=re.S)
     norm, corrections = normalize(prose)
     original_lower = norm
     spans = sentences(norm)
     errors = error_spans(norm, spans)
-    mentions = find_mentions(norm)
+    # An Excel sheet or schema that defines the target structure is a mapping document, not a system.
+    transformation, document_spans = detect_transformation(norm)
+    mentions = [m for m in find_mentions(norm) if not any(start < m.end and m.start < end for start, end in document_spans)]
     # A weak generic noun yields to a specific system in the same phrase.
     strong = [m for m in mentions if not m.weak]
     kept = []
@@ -1785,8 +1788,8 @@ def understand(text: str) -> dict:
             error_details['path'] = path[1]
     error_details = {key: _restore_case(value, prose) for key, value in error_details.items()}
     operations = extract_operations(norm)
-    formats = extract_formats(norm)
-    mappings = extract_mappings(norm, prose)
+    formats = extract_formats(blank(norm, document_spans))
+    mappings = extract_mappings(without_document_clause(norm, document_spans), prose)
     ack = extract_ack(norm)
     flows = count_flows(norm, mentions)
     for m in sources + targets:
@@ -1816,6 +1819,7 @@ def understand(text: str) -> dict:
         'enrichment': [_endpoint(m, 'enrichment') for m in _first_by_system(enrichment)],
         'errorChannels': systems(error_mentions),
         'operations': operations, 'mappings': mappings, 'formats': formats, 'ack': ack, 'flows': flows,
+        'transformation': transformation,
         'assumptions': list(dict.fromkeys(assumptions)), 'openQuestions': open_questions,
         'missingDetails': list(dict.fromkeys(missing)), 'confidence': round(max(0.05, confidence), 2),
     }

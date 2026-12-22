@@ -402,6 +402,12 @@ def step(rollout: dict[str, Any]) -> bool:
                     rollout["status"] = "WAITING_APPROVAL"
                     event(rollout, f"Waiting for approval to start wave {rollout['currentWave'] + 2}")
                     notify(rollout, f"Rollout waiting for approval: {rollout['name']}", "warning")
+                    notifications.notify(
+                        "approval", f"Approval needed: next wave of {rollout['name']}", severity="warning",
+                        text=f"Wave {rollout['currentWave'] + 1} passed its gates; promote to start wave "
+                             f"{rollout['currentWave'] + 2}. Change control → My approvals.",
+                        fields={"Rollout": rollout["id"], "Version": rollout.get("targetPackageId"), "Team": rollout.get("teamId")},
+                        approval={"type": "rollout", "id": rollout["id"], "teamId": rollout.get("teamId")})
                 else:
                     rollout["currentWave"] += 1
                     rollout["waves"][rollout["currentWave"]]["status"] = "DEPLOYING"

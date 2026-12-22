@@ -22,6 +22,7 @@ export type Understanding = {
   onError: ErrorAction[];
   errorDetails: { deadLetter?: string; email?: string; path?: string };
   mappings: UnderstoodMapping[];
+  transformation?: { requested: boolean; keyword: string; formatOnly: boolean; document: "workbook" | "schema" | "file" | null } | null;
   operations: string[];
   assumptions: string[];
   openQuestions: OpenQuestion[];
@@ -33,7 +34,16 @@ export type Understanding = {
 };
 export type SystemOption = { id: string; label: string; kind: string };
 export type SampleCase = { name: string; expected: string; document: unknown };
+/** What the attached workbook and schemas contribute to the build. */
+export type FileMapping = {
+  /** Fields of the source schema, offered when correcting a rule. */
+  sourceFields?: string[];
+  files: string[]; error?: string; workbooks?: string[]; mapped?: boolean; automatic?: boolean;
+  rows?: { source: string; target: string; rule: string }[]; total?: number;
+  workbookRules?: Record<string, number>; findings?: string[]; notes?: string[];
+};
 export type UnderstandResponse = {
+  mapping?: FileMapping | null;
   understanding: Understanding; summary: string; compiledRequirement: string; buildNotes: string[];
   samples: { cases: SampleCase[] }; systems: SystemOption[]; ready: boolean;
   changes?: string[]; proposal?: unknown; impact?: { added: string[]; removed: string[]; changed: string[]; unchanged: number };
@@ -181,6 +191,29 @@ export function groupTemplates(templates: RequirementTemplate[]): [string, Requi
   const groups = new Map<string, RequirementTemplate[]>();
   for (const template of templates) groups.set(template.category, [...(groups.get(template.category) ?? []), template]);
   return [...groups.entries()];
+}
+
+/** Examples whose title, category, systems or text contain every word of the search. */
+export function searchTemplates(templates: RequirementTemplate[], query: string): RequirementTemplate[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return templates.filter(item => {
+    const text = `${item.title} ${item.category} ${item.summary} ${item.requirement}`.toLowerCase();
+    return words.every(word => text.includes(word));
+  });
+}
+
+/** One sentence that says where the field mappings come from. */
+export function mappingSummary(u: Understanding, mapping?: FileMapping | null): string {
+  if (mapping?.error) return "The attached files could not be used for the mapping.";
+  if (mapping?.mapped) {
+    const count = `${mapping.total ?? 0} ${mapping.total === 1 ? "field" : "fields"}`;
+    return mapping.automatic ? `${count} matched by name between the attached schemas. Attach a mapping workbook for exact rules.`
+      : `${count} mapped from ${(mapping.workbooks ?? []).join(", ") || "the attached files"}.`;
+  }
+  if (u.mappings.length) return "";
+  if (u.transformation?.requested && !u.transformation.formatOnly)
+    return `A Transformation step is added because the requirement says “${u.transformation.keyword}”. Attach a mapping workbook under Add design files, or add the fields here.`;
+  return "No field mappings stated. Fields pass through.";
 }
 
 export function confidenceLabel(confidence?: number): string {

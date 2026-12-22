@@ -18,7 +18,7 @@ export const TRANSPORT_PALETTE_GROUPS = [
 /** Transports that use the bundled Java runtime; the Java Activity needs it too. */
 export const JAVA_TRANSPORT_GROUPS = ["EMS", "JMS", "JBoss MQ", "SAP ECC", "JDBC"] as const;
 
-type PaletteItem = { type: string; operation?: string };
+type PaletteItem = { type: string; operation?: string; variant?: string };
 type PalettePack<T extends PaletteItem> = { name: string; items: T[] };
 
 /** Installed transport group names, or null when every group is installed. */
@@ -54,12 +54,36 @@ export function installedPacks<T extends PaletteItem, P extends PalettePack<T>>(
     .map(pack => (java || !pack.items.some(isJavaActivity) ? pack : { ...pack, items: pack.items.filter(item => !isJavaActivity(item)) }));
 }
 
+/** The transport groups that use each shared-connection type; a type is offered while any of them is installed. HTTP is always installed. */
+export const CONNECTION_GROUPS: Record<string, readonly string[]> = {
+  ftp: ["FTP"], sftp: ["SFTP"], ems: ["EMS"], jms: ["JMS", "JBoss MQ"], kafka: ["Kafka"], pubsub: ["GCP Pub/Sub"],
+  jdbc: ["JDBC"], snowflake: ["Snowflake"], amqp: ["AMQP"], sap: ["SAP ECC"], sap_tid: ["SAP ECC"],
+  trading_partner: ["Trading Partners"], smtp: ["Email and Directory"], imap: ["Email and Directory"], ldap: ["Email and Directory"],
+};
+
+export function connectionInstalled(type: string, installed: Set<string> | null): boolean {
+  const owners = CONNECTION_GROUPS[type];
+  return !installed || !owners || owners.some(name => installed.has(name));
+}
+
+/** False when a sample uses an activity (by palette label) that only transports left out by setup provide. */
+export function sampleInstalled<T extends PaletteItem & { label: string }, P extends PalettePack<T>>(activityLabels: readonly string[],
+  packs: P[], installed: Set<string> | null): boolean {
+  if (!installed) return true;
+  return activityLabels.every(label => {
+    const owners = packs.filter(pack => pack.items.some(item => item.label === label));
+    return !owners.length || owners.some(pack => groupInstalled(pack.name, installed));
+  });
+}
+
 /** What setup must add for an activity that is not installed on this machine, else null. */
 export function missingActivityGroup<T extends PaletteItem>(packs: PalettePack<T>[], installed: Set<string> | null,
-  type: string, operation?: string): string | null {
+  type: string, operation?: string, variant?: string): string | null {
   if (!installed) return null;
   if (type === "java") return javaInstalled(installed) ? null : `a Java-based transport (${JAVA_TRANSPORT_GROUPS.join(", ")})`;
-  const owners = packs.filter(pack => pack.items.some(item => item.type === type && (item.operation ?? "") === (operation ?? "")));
+  // A provider variant (JBoss MQ on the JMS engine) belongs to its own group only.
+  const owners = packs.filter(pack => pack.items.some(item => item.type === type && (item.operation ?? "") === (operation ?? "")
+    && (item.variant ?? "") === (variant ?? "")));
   if (!owners.length || owners.some(pack => groupInstalled(pack.name, installed))) return null;
   return owners[0].name;
 }

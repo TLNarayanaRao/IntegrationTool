@@ -17,8 +17,12 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
+from . import notifications, rollouts
 from . import prod_common as pc
-from . import rollouts
+
+
+# Deployment states with live workers: a saved configuration is applied to them by a redeploy.
+ACTIVE_STATES = ("RUNNING", "DEGRADED", "STARTING")
 
 
 def findings(item: dict[str, Any]) -> list[dict[str, Any]]:
@@ -29,7 +33,7 @@ def findings(item: dict[str, Any]) -> list[dict[str, Any]]:
     running = [worker for worker in item.get("instances") or [] if worker.get("state") == "RUNNING"]
     # A stopped application applies its saved configuration on its next start;
     # reconciling it here would start an application an operator stopped.
-    if item.get("configurationPending") and item.get("state") in ("RUNNING", "DEGRADED", "STARTING"):
+    if item.get("configurationPending") and item.get("state") in ACTIVE_STATES:
         output.append({"kind": "configuration-pending", "detail": "A saved configuration is not running yet", "reconcile": "redeploy"})
     if item.get("state") == "FAILED":
         output.append({"kind": "failed", "detail": pc.text(item.get("lastError") or "Deployment failed", 300), "reconcile": "start"})
@@ -77,9 +81,16 @@ def register(router: APIRouter) -> None:
         if not actions:
             return {"deploymentId": deployment_id, "action": None, "detail": "No reconcilable drift"}
         action = "redeploy" if "redeploy" in actions else "start" if "start" in actions else "restart"
-        if action == "redeploy" and item.get("state") == "RUNNING":
+        if action == "redeploy":
+            # configuration-pending is only reported for ACTIVE_STATES; a lifecycle
+            # start would be refused there (and would not apply the configuration).
             core.update_deployment_configuration(deployment_id, core.DeploymentConfigurationRequest(redeploy=True), request)
         else:
             core.lifecycle(deployment_id, "start" if item.get("state") != "RUNNING" else "restart", request)
         pc.audit("drift.reconcile", deployment_id, action, identity=pc.caller(request), team_id=item.get("teamId"))
-        return {"deploymentId": deployment_id, "action": action, "remaining": findings(pc.deployment(deployment_id) or {})}
+        remaining = findings(pc.deployment(deployment_id) or {})
+        notifications.notify("drift", f"Drift reconciled: {item.get('application') or deployment_id}", severity="info",
+                             text=f"{action} applied by {pc.caller(request).get('name')}; {len(remaining)} finding(s) remain.",
+                             fields={"Deployment": deployment_id, "Environment": item.get("environment"),
+                                     "Machine": pc.plane_of(item)})
+        return {"deploymentId": deployment_id, "action": action, "remaining": remaining}

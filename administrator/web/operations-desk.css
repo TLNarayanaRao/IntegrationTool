@@ -1,0 +1,36 @@
+/* Operations desk (operations-desk.js): handover, logbook, recovery, owners, audit forwarding and search.
+   Dialog sizing comes from production.css; tables, badges and lists reuse reliability.css. */
+.opd-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px;margin:0 16px 16px}
+.opd-block{min-width:0;padding:12px 14px;border:1px solid var(--line);border-radius:8px}
+.opd-block h3{display:flex;justify-content:space-between;gap:8px;margin:0 0 8px;font-size:13px}
+.opd-block h3 span{color:var(--cyan)}
+.opd-block p{margin:0}
+.opd-block .rel-plain{max-height:260px;overflow:auto}
+.opd-block .rel-plain small{display:block;color:var(--muted);font-size:11px}
+.opd-log{list-style:none;margin:0 16px 16px;padding:0;display:grid;gap:8px}
+.opd-entry{padding:10px 12px;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
+.opd-entry.open{border-color:#a07a22}
+.opd-entry p{margin:6px 0;white-space:pre-wrap;font-size:13px}
+.opd-entry small{color:var(--muted);font-size:11px}
+.opd-notice{margin:12px 16px}
+.opd-detail{padding:0 16px 14px;overflow-wrap:anywhere}
+[data-opd-for][hidden]{display:none}
+header .open-search{display:flex;align-items:center;gap:10px;margin-left:16px;padding:6px 12px;font-size:12px;color:var(--muted);white-space:nowrap}
+header .open-search kbd{padding:1px 5px;border:1px solid var(--line);border-radius:4px;font:10px Consolas,monospace}
+dialog.opd-search{display:none;padding:0}
+dialog.opd-search[open]{display:flex;flex-direction:column}
+.opd-search-box{display:flex;gap:8px;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line);flex:0 0 auto}
+.opd-search-box input{flex:1 1 auto;min-width:0;font-size:15px}
+.opd-hits{flex:1 1 auto;min-height:0;overflow:auto;padding:8px}
+.opd-hit{display:grid;grid-template-columns:110px minmax(0,1fr);gap:2px 10px;width:100%;padding:8px 10px;border:1px solid transparent;border-radius:7px;background:transparent;text-align:left;overflow-wrap:anywhere}
+.opd-hit span{grid-row:span 2;align-self:center;color:var(--cyan);font-size:11px}
+.opd-hit small{color:var(--muted);font-size:11px}
+/* operations-workspace.css colours every button per theme; these outrank it and use its variables. */
+html .opd-search .opd-hits button.opd-hit{background:transparent;border-color:transparent}
+html .opd-search .opd-hits button.opd-hit:hover{background:var(--ops-raised,#0e2a3c)}
+html .opd-search .opd-hits button.opd-hit[aria-selected="true"]{background:var(--ops-raised,#0e2a3c);border-color:var(--ops-accent,#31d1eb)}
+@media (max-width:900px){header .open-search kbd{display:none}}
+@media (max-width:640px){.opd-grid,.opd-log{margin-left:8px;margin-right:8px}.opd-hit{grid-template-columns:1fr}.opd-hit span{grid-row:auto}}
+.panel-title:has(>[data-opd]){flex-wrap:wrap;gap:8px 12px}
+.panel-title:has(>[data-opd])>div{flex:1 1 260px;min-width:0}
+.panel-title>[data-opd]{flex:0 0 auto;white-space:nowrap}

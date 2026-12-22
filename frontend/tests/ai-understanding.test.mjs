@@ -7,7 +7,7 @@ const source = await readFile(new URL("../src/aiUnderstanding.ts", import.meta.u
 const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
 const {
   cronIsValid, parseRuleValue, ruleLabel, endpointLabel, editUnderstanding, understandingProblems, openAnswers, groupTemplates,
-  confidenceLabel,
+  confidenceLabel, searchTemplates, mappingSummary,
 } = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
 
 const base = () => ({
@@ -88,4 +88,30 @@ test("the understanding UI loads on demand and the gallery uses ModalLayer", asy
   const panel = await readFile(new URL("../src/AIUnderstandingPanel.tsx", import.meta.url), "utf8");
   for (const endpoint of ["/api/ai/understand", "/api/ai/understand/answer", "/api/ai/understand/refine", "/api/ai/understand/build"])
     assert.ok(panel.includes(`"${endpoint}"`), endpoint);
+});
+
+test("example search matches every word across title, category, systems and text", () => {
+  const items = [
+    { id: "a", category: "Transformation & mapping", title: "Map orders with an Excel sheet", summary: "Kafka → Google Pub/Sub", requirement: "Consume orders." },
+    { id: "b", category: "Files & batch", title: "Nightly file", summary: "SFTP → Snowflake", requirement: "Read the CSV invoices." }];
+  const ids = query => searchTemplates(items, query).map(item => item.id);
+  assert.deepEqual(ids(""), ["a", "b"]);
+  assert.deepEqual(ids("  EXCEL kafka "), ["a"]);
+  assert.deepEqual(ids("snowflake"), ["b"]);
+  assert.deepEqual(ids("excel snowflake"), []);
+});
+
+test("the mapping summary names the workbook, the requested step or a pass-through", () => {
+  const u = base();
+  assert.match(mappingSummary(u), /pass through/);
+  assert.match(mappingSummary({ ...u, transformation: { requested: true, keyword: "convert", formatOnly: false, document: null } }), /“convert”/);
+  assert.equal(mappingSummary(u, { files: ["m.xlsx"], workbooks: ["m.xlsx"], mapped: true, total: 3 }), "3 fields mapped from m.xlsx.");
+  assert.match(mappingSummary(u, { files: ["m.xlsx"], error: "Workbook row 2" }), /could not be used/);
+});
+
+test("checkbox labels in AI Build are not squeezed by the dialog's text-box style", async () => {
+  const css = await readFile(new URL("../src/popup-enhancements.css", import.meta.url), "utf8");
+  assert.match(css, /\.runtime-modal input:is\(\[type="checkbox"\], \[type="radio"\]\) \{[^}]*width: 16px/);
+  const main = await readFile(new URL("../src/main.tsx", import.meta.url), "utf8");
+  assert.match(main, /<AIUnderstandingPanel[\s\S]{0,400}?design_assets: await readAIDesignFiles\(designFiles\)/);
 });

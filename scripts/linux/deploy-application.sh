@@ -54,7 +54,7 @@ fi
 # Step 2: upload and validate the package.
 echo "Uploading $PACKAGE_FILE"
 UPLOAD_URL="$BASE_URL/api/packages"; [[ -n "$TEAM_ID" ]] && UPLOAD_URL="$UPLOAD_URL?teamId=$TEAM_ID"
-UPLOAD="$(curl --fail-with-body --silent --show-error -X POST "${AUTH[@]}" -F "file=@$PACKAGE_FILE" "$UPLOAD_URL")" || die "Package upload failed"
+UPLOAD="$(curl --fail-with-body --silent --show-error -X POST "${AUTH[@]}" -F "file=@$PACKAGE_FILE" "$UPLOAD_URL")" || die "Package upload failed: $UPLOAD"
 asset_id() {
   python3 -c '
 import json,sys
@@ -84,7 +84,7 @@ print(json.dumps(d,separators=(",",":")))
 
 # Step 4: create the deployment and capture its deployment ID.
 echo "Creating deployment"
-CREATED="$(curl --fail-with-body --silent --show-error -X POST "${AUTH[@]}" -H 'Content-Type: application/json' --data-binary @- "$BASE_URL/api/deployments" <<< "$DEPLOYMENT")" || die "Deployment creation failed"
+CREATED="$(curl --fail-with-body --silent --show-error -X POST "${AUTH[@]}" -H 'Content-Type: application/json' --data-binary @- "$BASE_URL/api/deployments" <<< "$DEPLOYMENT")" || die "Deployment creation failed: $CREATED"
 DEPLOYMENT_ID="$(asset_id id <<< "$CREATED")" || die "Could not verify the created deployment"
 [[ "$DEPLOYMENT_ID" =~ ^[A-Za-z0-9_-]+$ ]] || die "Invalid deployment ID returned by Control Plane"
 echo "Deployment ID: $DEPLOYMENT_ID"

@@ -6,6 +6,10 @@
 > [CONTROL_PLANE_SETUP.md](CONTROL_PLANE_SETUP.md). The INI-driven steps below
 > remain available for hosts without systemd/root and for Data Planes.
 
+> **No sudo or systemd?** `./mina-control-plane.sh &` and `./mina-data-plane.sh &`
+> install and run everything in your home folder. See
+> [LINUX_NO_SUDO.md](LINUX_NO_SUDO.md).
+
 This is the authoritative setup and operations entry point. Use one program,
 `scripts/linux/mina-setup.py`, with separate INI files for the Control Plane and
 each Data Plane. The Windows transfer bundle can run directly with Python and

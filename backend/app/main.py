@@ -55,6 +55,7 @@ from .jdbc import jdbc_adapter
 from .amqp import amqp_adapter
 from .java_bridge import JavaBridgeError, is_jboss, jboss_config, terminate_execution_processes, test_jms
 from .google_pubsub import client_configuration as pubsub_client_configuration, create_client as create_pubsub_client, credential_summary as pubsub_credential_summary
+from .ai_rule_fields import RuleFieldError
 from .ai_build_service import build_design
 from .ai_builder import ProviderResponseError
 from .ai_flow_design import FlowDesignRequest, design_existing_flow
@@ -84,6 +85,11 @@ async def invalid_identifier_fault(request: Request, error: InvalidIdentifierErr
     except InvalidIdentifierError:
         return JSONResponse({'detail': 'Project not found'}, status_code=404, headers={'Cache-Control': 'no-store'})
     return JSONResponse({'detail': str(error)}, status_code=400, headers={'Cache-Control': 'no-store'})
+
+@app.exception_handler(RuleFieldError)
+async def rule_field_fault(request: Request, error: RuleFieldError):
+    """A rule names a field the source schema does not settle: AI Build offers the schema's fields."""
+    return JSONResponse({'detail': str(error), 'ruleField': error.detail()}, status_code=422)
 
 @app.exception_handler(ProjectRevisionConflict)
 async def project_revision_fault(request: Request, error: ProjectRevisionConflict):
@@ -768,6 +774,11 @@ def _connector_endpoint(connector_type: str, config: dict) -> dict:
     if kind in ('sap', 'sap_tid'):
         return {'protocol': 'sap-jco', 'applicationServer': config.get('applicationServerHost'), 'systemNumber': config.get('systemNumber'), 'gateway': f'{config.get("gatewayHost") or ""}:{config.get("gatewayService") or ""}', 'programId': config.get('programId')}
     if kind in ('kafka',): return {'protocol': 'kafka', 'bootstrapServers': config.get('bootstrapServers') or config.get('serverUrl'), 'topic': config.get('topic')}
+    if kind == 'jms' and is_jboss(config):
+        config = jboss_config(config)
+        return {'protocol': 'jboss-mq', 'provider': config.get('provider'), 'url': config.get('jndiProviderUrl'), 'connectionFactory': config.get('connectionFactory')}
+    if kind in ('ems', 'jms') and str(config.get('connectionFactoryType') or '').lower() == 'jndi':
+        return {'protocol': kind, 'url': config.get('jndiProviderUrl'), 'connectionFactory': config.get('connectionFactory'), 'destination': config.get('destination') or config.get('queue') or config.get('topic')}
     if kind in ('ems', 'jms', 'amqp'): return {'protocol': kind, 'url': config.get('serverUrl') or config.get('brokerUrl'), 'destination': config.get('destination') or config.get('queue') or config.get('topic')}
     if kind in ('jdbc', 'snowflake'): return {'protocol': 'jdbc', 'url': config.get('url') or config.get('serverUrl') or config.get('account'), 'database': config.get('database'), 'schema': config.get('schema')}
     if kind == 'pubsub': return {'protocol': 'gcp-pubsub', 'project': config.get('projectId'), 'subscription': config.get('subscription'), 'topic': config.get('topic')}
@@ -1235,14 +1246,11 @@ async def ai_inspect_design_assets(request: AIBuildAssetInspection):
 @app.post('/api/ai/generate')
 async def ai_generate(request: AIBuildRequest):
     try:
-        if request.scope == 'project' and not request.samples and request.sample_input is None and not os.getenv('OPENAI_API_KEY'):
-            # Free-form English the literal requirement parser cannot resolve is built from its understanding.
-            from .ai_understanding_features import should_interpret
-            from .ai_understanding_api import _build
-            understood = should_interpret(request.requirement, has_files=bool(request.design_assets or request.design_file_roles))
-            if understood:
-                return await _build(understood, request.project_id, True)
-        return await build_design(request)
+        # Free-form English the literal requirement parser cannot resolve is built from its understanding.
+        from .ai_understanding_api import generate_design
+        return await generate_design(request)
+    except RuleFieldError:
+        raise
     except httpx.HTTPStatusError as exc:
         raise HTTPException(502, f'AI provider rejected the design request (HTTP {exc.response.status_code}). Check the runtime AI configuration.') from None
     except httpx.RequestError:

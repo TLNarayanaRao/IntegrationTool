@@ -21,6 +21,9 @@ interfaces. Without TLS (`--no-tls` / `-NoTls`) the listener binds to
 `127.0.0.1:9080` unless you name an address, because the owner key would
 otherwise cross the network unencrypted.
 
+**No sudo on Linux?** Run `./mina-control-plane.sh &` with your own account; see
+[LINUX_NO_SUDO.md](LINUX_NO_SUDO.md).
+
 ## Linux
 
 1. On Windows, build the transfer bundle. It writes `MinaLinuxSetup.zip` and

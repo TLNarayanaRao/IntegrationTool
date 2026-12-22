@@ -451,6 +451,9 @@ class AIBuildInputs(BaseModel):
     design_file_roles: AIBuildFileRoles | None = None
     sample_input: str | None = Field(default=None, min_length=1, max_length=262144)
     samples: list[AIBuildSample] = Field(default_factory=list, max_length=5)
+    # Rule field names written in the requirement -> the source schema field chosen for them in the dialog.
+    rule_fields: dict[Annotated[str, Field(min_length=1, max_length=200)],
+                      Annotated[str, Field(min_length=1, max_length=512)]] = Field(default_factory=dict, max_length=50)
 
 
 class AIBuildRequest(AIBuildInputs):
@@ -460,6 +463,8 @@ class AIBuildRequest(AIBuildInputs):
     scope: Literal['task', 'project'] = 'task'
     current_task: dict[str, Any] | None = None
     project_id: str | None = Field(default=None, max_length=128)
+    # Transport palette groups left out when Studio was installed: the model is not offered them.
+    excluded_groups: list[Annotated[str, Field(max_length=80)]] = Field(default_factory=list, max_length=64)
 
 class DebugBreakpointRule(BaseModel):
     task_id: str = Field(min_length=1, max_length=256)
