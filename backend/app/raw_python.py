@@ -7,6 +7,7 @@ import json
 import keyword
 import posixpath
 import re
+import sys
 from pathlib import Path
 from pprint import pformat
 from urllib.parse import unquote
@@ -228,6 +229,110 @@ def validate_export_support(project: dict) -> None:
             if group.get('type') not in SUPPORTED_GROUP_TYPES:
                 problems.append(f'{task_name} / group {group.get("name") or group.get("id")}: group type '
                                 f'"{group.get("type")}" is not supported by the Python engine')
+    if problems:
+        raise ValueError('The Python engine cannot export this project:\n' + '\n'.join(problems))
+
+
+# Import names whose installable package has another name.
+_IMPORT_PACKAGES = {'yaml': 'PyYAML', 'PIL': 'Pillow', 'cv2': 'opencv-python', 'sklearn': 'scikit-learn', 'bs4': 'beautifulsoup4',
+                    'dateutil': 'python-dateutil', 'dotenv': 'python-dotenv', 'jwt': 'PyJWT', 'Crypto': 'pycryptodome',
+                    'serial': 'pyserial', 'docx': 'python-docx', 'pptx': 'python-pptx', 'psycopg2': 'psycopg2-binary',
+                    'win32com': 'pywin32', 'attr': 'attrs', 'OpenSSL': 'pyOpenSSL', 'fitz': 'PyMuPDF', 'MySQLdb': 'mysqlclient'}
+_MAX_LINKED_SOURCE = 1024 * 1024
+
+
+def _invoke_uses_file(activity: dict) -> bool:
+    """Follow the runtime's Source mode rule: a selected file wins over stale inline source."""
+    cfg = activity.get('config') or {}
+    file_mode = {'python': 'Python file / package', 'java': 'JAR / class'}.get(activity.get('type'))
+    return bool(file_mode and str(cfg.get('artifactPath') or '').strip()
+                and (not cfg.get('sourceCode') or cfg.get('mode') == file_mode))
+
+
+def _linked_source(activity: dict) -> str | None:
+    """Text of a selected single-file source that behaves the same when carried in the archive."""
+    if not _invoke_uses_file(activity):
+        return None
+    cfg = activity['config']
+    path_text = str(cfg['artifactPath']).strip()
+    path, kind = Path(path_text).expanduser(), activity['type']
+    if '${' in path_text or path.suffix.lower() != ('.py' if kind == 'python' else '.java'):
+        return None  # Environment-specific paths, packages and JARs stay external.
+    try:
+        if not path.is_file() or path.stat().st_size > _MAX_LINKED_SOURCE:
+            return None
+        if kind == 'python':
+            import tokenize
+            with tokenize.open(path) as stream:
+                source = stream.read()
+        else:
+            source = path.read_text(encoding='utf-8-sig')
+            if path.stem != str(cfg.get('className') or '').rsplit('.', 1)[-1] or any(
+                    other != path and other.suffix.lower() in ('.java', '.class') for other in path.parent.iterdir()):
+                return None  # May depend on the classes beside it.
+    except (OSError, SyntaxError, UnicodeError):
+        return None
+    # "${" would be read as a mapping; __file__ needs the original location.
+    return None if not source.strip() or '${' in source or '__file__' in source else source
+
+
+def _link_invoke_sources(project: dict) -> dict:
+    """Carry selected .py/.java files inside the archive instead of a path on the build machine."""
+    tasks, changed = [], False
+    for task in project.get('tasks', []):
+        activities = []
+        for activity in task.get('activities', []):
+            source = _linked_source(activity)
+            if source is not None:
+                changed = True
+                config = {**activity['config'], 'mode': 'Inline source', 'sourceCode': source, 'artifactPath': ''}
+                if activity['type'] == 'python' and not config.get('moduleName'):
+                    config['moduleName'] = Path(str(activity['config']['artifactPath']).strip()).stem
+                activity = {**activity, 'config': config}
+            activities.append(activity)
+        tasks.append({**task, 'activities': activities})
+    return {**project, 'tasks': tasks} if changed else project
+
+
+def _invoke_imports(source: str, function: str) -> list[str]:
+    """Third-party modules needed to load inline Python and enter its function.
+
+    Imports guarded by try are optional by the author's own choice.
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return []
+    found = set()
+
+    def visit(body):
+        for node in body:
+            if isinstance(node, ast.Import):
+                found.update(alias.name.split('.')[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+                found.add(node.module.split('.')[0])
+            elif isinstance(node, (ast.With, ast.ClassDef)) or (
+                    isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function):
+                visit(node.body)
+    visit(tree.body)
+    return sorted(found - set(sys.stdlib_module_names) - {'application', '__main__'})
+
+
+def validate_invoke_sources(project: dict) -> None:
+    """Report broken inline Python at export instead of at the first message."""
+    problems = []
+    for task in project.get('tasks', []):
+        for activity in task.get('activities', []):
+            cfg = activity.get('config') or {}
+            source = str(cfg.get('sourceCode') or '')
+            if activity.get('type') != 'python' or not source or '${' in source or _invoke_uses_file(activity):
+                continue
+            try:
+                compile(source, '<inline>', 'exec')
+            except (SyntaxError, ValueError) as error:
+                where = f' on line {error.lineno}' if getattr(error, 'lineno', None) else ''
+                problems.append(f'{task.get("name") or task.get("id")} / {activity.get("name") or activity.get("id")}: '
+                                f'inline Python has a syntax error{where}: {getattr(error, "msg", None) or error}')
     if problems:
         raise ValueError('The Python engine cannot export this project:\n' + '\n'.join(problems))
 
@@ -685,7 +790,10 @@ def raw_python_requirements(project: dict, *, mode: str = 'engine') -> tuple[lis
                 continue
             if kind == 'java':
                 add('Java Invoke toolchain', [], 'Install a JDK and put java and javac on PATH.', executables=('java', 'javac'))
-            if kind in {'java', 'python'} and cfg.get('artifactPath') and not cfg.get('sourceCode'):
+            if kind == 'python' and not _invoke_uses_file(activity):
+                for module in _invoke_imports(str(cfg.get('sourceCode') or ''), str(cfg.get('function') or '')):
+                    add(f'Python Invoke import {module}', [module], f'python -m pip install {_IMPORT_PACKAGES.get(module, module)}')
+            if _invoke_uses_file(activity):
                 external.append(str(cfg['artifactPath']))
     certificate_keys = ('trustedCertificateFolder','trustStoreFile','certificateAuthorityFile','identityStoreFile','certificateFile','privateKeyFile','clientCertificateFile','clientKeyFile','crlFile','jwtPrivateKeyFile','jwtPublicKeyFile','ldapCaFile','oauthClientPrivateKeyFile','postgresSslRootCert',
                         'localCertificateFile','localPrivateKeyFile','partnerCertificateFile','tlsCaFile')
@@ -705,7 +813,7 @@ def raw_python_requirements(project: dict, *, mode: str = 'engine') -> tuple[lis
 
 
 def python_archive_requirements(project: dict, mode: str = 'engine') -> tuple[list[dict], list[str]]:
-    project = _normalize_transform_project(project)
+    project = _link_invoke_sources(_normalize_transform_project(project))
     resources, schemas = _project_artifact_closure(project)
     return raw_python_requirements({**project, 'resources': resources, 'schemas': schemas}, mode=mode)
 
@@ -1233,12 +1341,13 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]],
     ``required_secrets`` names, per environment, the secret values removed
     from the archive; preflight reports those not supplied at deployment.
     """
-    project = dict(_normalize_transform_project(project))
+    project = dict(_link_invoke_sources(_normalize_transform_project(project)))
     if project.get('lookup_tables'):
         project['lookup_tables'] = {name: {env: entries for env, entries in layers.items()
                                            if env == '*' or env in (profiles or {'local': []})}
                                     for name, layers in project['lookup_tables'].items()}
     validate_export_support(project)
+    validate_invoke_sources(project)
     validate_export_mappings(project)
     source_root = Path(__file__).parent
     support = source_root / 'raw_python_support'

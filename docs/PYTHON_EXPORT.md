@@ -8,6 +8,28 @@ Rebuild from the Studio project and run `python orders.pympkg --check` on the de
 
 The archive contains readable Python task modules, a Control Plane manifest and legal notices. It does not need a Studio checkout. The engine evaluates mappings, branches, loops and fault handlers at runtime. It does not generate independent per-task Python state machines.
 
+### What becomes Python
+
+| Part of the project | In the archive |
+|---|---|
+| Tasks, activities, transitions and groups | Python code in `application/tasks/` |
+| Connections, schemas, functions and environment profiles | Python objects in `application/project.py`. Schema text and mapping expressions stay as text that the engine evaluates |
+| The engine and the connectors the project uses | Python modules in `application/engine/` |
+| Python Invoke with inline source, or one selected `.py` file | Included |
+| Java Invoke with inline source, or one `.java` file with no other Java files beside it | Included as Java text. Needs a JDK on the server |
+| Python packages (`.zip`, `.whl`, folders), JAR and `.class` files | Not included. `--check` reports a missing file |
+| SAP, JMS/EMS/JBoss MQ and Oracle or SQL Server over JDBC | Use the MINA Java bridge and vendor drivers on the server |
+| Secret values | Never included. Supply them at deployment |
+
+A selected `.py` or `.java` file also stays outside the archive when its path
+uses an environment property, it is over 1 MB, or its text contains `${` or
+`__file__`. The export then lists its path as a required file.
+
+The export lists third-party libraries that inline or included Python imports at
+the top of the source or inside the selected function, and `--check` tests them.
+Imports inside `try` are treated as optional. The export stops when inline Python
+has a syntax error and names the activity and line.
+
 The standard `.mpkg` and `.ear` exports remain available. Python archives require separately licensed vendor drivers where the underlying connection needs them (for example SAP JCo or JMS/EMS). A Python source package does not replace those vendor libraries.
 
 ## Migrating an existing deployment

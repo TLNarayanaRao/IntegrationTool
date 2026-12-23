@@ -1200,23 +1200,7 @@ def register(router: APIRouter) -> None:
     @router.post("/credentials/revoke")
     def revoke_credential(payload: RevokeCredentialRequest, request: Request):
         identity = pc.require_technology(request)
-        kind, _, credential_id = payload.credentialId.partition(":")
-        if kind == "service-account":
-            revoke_service_account(credential_id, identity)
-        elif kind == "team-token":
-            with core().STATE_LOCK:
-                values = core().read_json(core().TOKENS_FILE, [])
-                token = next((value for value in values if value.get("id") == credential_id), None)
-                if token is None:
-                    raise HTTPException(404, "Team token not found")
-                if token.get("status") != "ACTIVE":
-                    raise HTTPException(409, "The token is not active")
-                token.update(status="REVOKED", revokedAt=core().now())
-                core().write_json(core().TOKENS_FILE, values)
-            pc.audit("team.token.revoke", credential_id, str(token.get("teamId") or ""), identity=identity)
-        else:
-            raise HTTPException(422, "Only team tokens and service accounts can be revoked here. Rotate the admin key with "
-                                     "MINA_ADMIN_API_KEY and agent keys from the machine settings.")
+        revoke_credential_by_id(payload.credentialId, identity)
         return {"revoked": True, "credentialId": payload.credentialId}
 
     @router.delete("/lockouts")
@@ -1357,6 +1341,27 @@ def register(router: APIRouter) -> None:
         await asyncio.to_thread(pc.audit, "governance.config.import", "control-plane", f"{applied} applied, {failed} failed",
                                 identity=identity, outcome="success" if not failed else "failure")
         return result
+
+
+def revoke_credential_by_id(value: str, identity: dict[str, Any]) -> None:
+    """Revoke a team token or service account (Technology Team; also used by access reviews)."""
+    kind, _, credential_id = value.partition(":")
+    if kind == "service-account":
+        revoke_service_account(credential_id, identity)
+    elif kind == "team-token":
+        with core().STATE_LOCK:
+            values = core().read_json(core().TOKENS_FILE, [])
+            token = next((value for value in values if value.get("id") == credential_id), None)
+            if token is None:
+                raise HTTPException(404, "Team token not found")
+            if token.get("status") != "ACTIVE":
+                raise HTTPException(409, "The token is not active")
+            token.update(status="REVOKED", revokedAt=core().now())
+            core().write_json(core().TOKENS_FILE, values)
+        pc.audit("team.token.revoke", credential_id, str(token.get("teamId") or ""), identity=identity)
+    else:
+        raise HTTPException(422, "Only team tokens and service accounts can be revoked here. Rotate the admin key with "
+                                 "MINA_ADMIN_API_KEY and agent keys from the machine settings.")
 
 
 def revoke_service_account(account_id: str, identity: dict[str, Any]) -> dict[str, Any]:

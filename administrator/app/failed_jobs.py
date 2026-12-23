@@ -328,6 +328,8 @@ def register(router: APIRouter, agent_router: APIRouter) -> None:
             output["input"] = oc.unseal(job["sealedInput"])
             pc.audit("failed-job.view", item["id"], job_id, identity=pc.caller(request), team_id=item.get("teamId"))
         output["canReplay"] = oc.can_manage(pc.caller(request))
+        from . import known_errors  # imports this module
+        output["knownError"] = known_errors.for_job(request, job)
         return output
 
     @router.post("/failed-jobs/replay")

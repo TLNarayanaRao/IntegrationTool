@@ -34,3 +34,15 @@ html .opd-search .opd-hits button.opd-hit[aria-selected="true"]{background:var(-
 .panel-title:has(>[data-opd]){flex-wrap:wrap;gap:8px 12px}
 .panel-title:has(>[data-opd])>div{flex:1 1 260px;min-width:0}
 .panel-title>[data-opd]{flex:0 0 auto;white-space:nowrap}
+
+/* Known errors, announcements and access reviews (operations-knowledge.js). */
+.opk-message{max-width:420px;overflow-wrap:anywhere}
+.opk-known{max-width:460px;overflow-wrap:anywhere}
+.opk-known p{margin:4px 0 0;white-space:pre-wrap;font-size:12px}
+.opk-known em{font-style:normal;color:var(--muted)}
+.opk-banner{display:flex;align-items:center;gap:10px;margin:0 0 10px;padding:9px 14px;border:1px solid var(--line);border-left:4px solid var(--cyan);border-radius:8px;overflow-wrap:anywhere}
+.opk-banner span{flex:1 1 auto;min-width:0;white-space:pre-wrap}
+.opk-banner button{flex:0 0 auto}
+.opk-banner.warning{border-left-color:#d39a2b}
+.opk-banner.critical{border-color:#c5414b;border-left-color:#c5414b}
+.dlv-filters .prod-check{display:flex;flex-direction:row;align-items:center;gap:8px}

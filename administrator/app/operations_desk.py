@@ -7,7 +7,10 @@ registers ``/api/operations/*``:
 * ``/recovery`` - automatic restart of failed applications (auto_recovery.py),
 * ``/unusual`` - applications that behave differently from their normal (traffic_watch.py),
 * ``/logbook``, ``/handover``, ``/owners`` - shift logbook and application ownership (logbook.py),
-* ``/audit-forwarding`` - audit trail to a SIEM (audit_forwarding.py),
+* ```/audit-forwarding``` - audit trail to a SIEM (audit_forwarding.py),
+* ```/failures```, ```/known-errors``` - failed jobs by cause, with the recorded fix (known_errors.py),
+* ```/announcements``` - messages on top of every page (announcements.py),
+* ```/access-reviews``` - who still needs access (access_reviews.py),
 
 and three hooks on the production runner's tick. It starts no thread of its own.
 """
@@ -17,7 +20,8 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request
 
-from . import alert_rules, audit_forwarding, auto_recovery, change_requests, logbook, production, runbooks, traffic_watch
+from . import (access_reviews, alert_rules, announcements, audit_forwarding, auto_recovery, change_requests, known_errors, logbook,
+               production, runbooks, traffic_watch)
 from . import prod_common as pc
 
 TICK_HOOKS = (auto_recovery.maybe_evaluate, traffic_watch.maybe_evaluate, audit_forwarding.maybe_forward)
@@ -74,6 +78,8 @@ def search(request: Request, text: str) -> dict[str, Any]:
                    for value in reversed(change_requests.requests()) if change_requests.visible(identity, value)])
     add("runbook", [(value["id"], str(value["name"]), pc.text(value.get("description"), 120), value.get("steps") or [])
                     for value in runbooks.runbooks() if runbooks.visible(request, value)])
+    add("known-error", [(value["id"], str(value["title"]), pc.text(value["fix"], 120), [value["messageContains"], value.get("cause"), value["fix"]])
+                        for value in known_errors.visible(request)])
     add("logbook", [(value["id"], pc.text(value["text"], 120), f"{value.get('by')} · {value.get('at')}", [value["text"], value.get("target")])
                     for value in reversed(logbook.visible_entries(request))])
     return {"query": text, "results": results}
@@ -114,6 +120,6 @@ def install(app: FastAPI, core: Any) -> None:
         pc.require_technology(request)
         return {"recovery": len(auto_recovery.evaluate()), "unusual": traffic_watch.evaluate()}
 
-    for module in (auto_recovery, traffic_watch, logbook, audit_forwarding):
+    for module in (auto_recovery, traffic_watch, logbook, audit_forwarding, known_errors, announcements, access_reviews):
         module.register(router)
     app.include_router(router)

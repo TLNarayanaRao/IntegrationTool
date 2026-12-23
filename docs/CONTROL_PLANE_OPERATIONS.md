@@ -137,6 +137,26 @@ window or freeze that covers it, or while another worker operation runs.
 Restarts run with the role the person who saved the policy had at that time.
 Without a policy nothing is restarted automatically.
 
+**Known errors.** Open failed jobs with the same cause are shown as one row;
+numbers, ids and quoted values in the message are ignored. Record the cause and
+fix once, with a piece of text the message contains and optionally a fault type
+or application. The fix then appears beside every later match, here and in the
+failed job itself. Entries from the Technology Team are shared with all teams;
+a delivery team's entries stay in that team. Nothing is replayed automatically.
+
+**Announcements (Technology Team).** A message at the top of every page, now or
+from a chosen time, for everyone or for some teams. It ends by itself. People
+can hide a message in their browser unless it is marked Important. Open pages
+check for new messages every minute.
+
+**Access reviews (Technology Team).** Starting a review lists every active team
+access key, service account and directory group. Choose Keep or Remove for each
+one. **Remove takes the access away at once and cannot be undone.** Access
+created after the start is not in the list. You cannot remove the access you are
+signed in with. A finished review cannot be changed and can be exported as CSV;
+the newest 60 are kept. The admin key and machine agent keys are not included:
+rotate those.
+
 **Unusual behaviour.** Compares the last 30 minutes with the same time on up to
 14 earlier days and reports no traffic, a drop or spike, more errors, or slower
 runs. There are no thresholds to set. It needs activity metrics to be on for the

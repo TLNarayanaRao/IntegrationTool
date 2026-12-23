@@ -163,7 +163,7 @@ const OPD_ACTIONS={
 };
 
 // ------------------------------------------------------------------- search
-const OPD_KINDS={page:'Page',deployment:'Application',package:'Package',machine:'Machine',team:'Team',incident:'Incident',change:'Change request',runbook:'Runbook',logbook:'Logbook'};
+const OPD_KINDS={page:'Page',deployment:'Application',package:'Package',machine:'Machine',team:'Team',incident:'Incident',change:'Change request',runbook:'Runbook','known-error':'Known error',logbook:'Logbook'};
 function opdPages(text){
   const words=text.toLowerCase().split(/\s+/).filter(Boolean);
   return [...document.querySelectorAll('#nav [data-view]')].filter(b=>!b.hidden).map(b=>({kind:'page',id:b.dataset.view,title:b.textContent.trim(),detail:pageMeta[b.dataset.view]?.[2]||''})).filter(p=>words.every(w=>`${p.title} ${p.detail}`.toLowerCase().includes(w))).slice(0,6);
@@ -179,6 +179,7 @@ function opdOpen(kind,id,title){
   if(kind==='incident'){rel.tab='incidents';rel.incidentStatus='';return deskNavigate('reliability')}
   if(kind==='change'){chg.tab='changes';return deskNavigate('changeControl')}
   if(kind==='runbook'){rops.tab='runbooks';return deskNavigate('runtimeOps')}
+  if(kind==='known-error'){opd.tab='errors';opk.query=title;return deskNavigate('operationsDesk')}
   if(kind==='logbook'){opd.tab='handover';opd.logQuery=title.slice(0,60);opd.logOpen=false;return deskNavigate('operationsDesk')}
   return deskNavigate(kind==='team'?'teams':'dataPlanes');
 }
