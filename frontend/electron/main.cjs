@@ -12,6 +12,7 @@ const {
 } = require('./desktop-access.cjs');
 const { registerExportSave } = require('./save-export.cjs');
 const { createProjectLocks } = require('./projectLocks.cjs');
+const { createHealthGuard, createReloadLimit } = require('./health-guard.cjs');
 
 // One user at a time per shared project folder or project file.
 const projectLocks = createProjectLocks();
@@ -267,7 +268,7 @@ function recordStartup(stage, at = performance.now()) {
   } catch { /* Timing diagnostics must not block launch. */ }
 }
 
-function startRuntime(port, token) {
+function startRuntime(port, token, restarted = false) {
   runtimeStartupError = undefined;
   const logDirectory = path.join(app.getPath('userData'), 'logs');
   fs.mkdirSync(logDirectory, { recursive: true });
@@ -307,8 +308,9 @@ function startRuntime(port, token) {
     cwd = path.join(root, 'backend');
   }
   if (!fs.existsSync(executable)) throw new Error(`The packaged runtime executable is missing: ${executable}`);
-  fs.writeFileSync(runtimeLogPath, `[${new Date().toISOString()}] Starting ${executable}\nWorking directory: ${cwd}\nPort: ${port || 'assigned by operating system'}\n`, 'utf8');
-  runtimeProcess = spawn(executable, args, { cwd, env: environment, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  // A restart keeps the earlier output: it shows why the runtime was replaced.
+  (restarted ? fs.appendFileSync : fs.writeFileSync)(runtimeLogPath, `[${new Date().toISOString()}] Starting ${executable}\nWorking directory: ${cwd}\nPort: ${port || 'assigned by operating system'}\n`, 'utf8');
+  const child = runtimeProcess = spawn(executable, args, { cwd, env: environment, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   // Nothing is written to the lifeline; a broken pipe only means the runtime exited.
   runtimeProcess.stdin?.on('error', () => {});
   const record = (stream, value) => {
@@ -320,7 +322,7 @@ function startRuntime(port, token) {
   runtimeProcess.stdout?.on('data', (value) => record('stdout', value));
   runtimeProcess.stderr?.on('data', (value) => record('stderr', value));
   runtimeProcess.on('error', (error) => {
-    runtimeStartupError = error;
+    if (child === runtimeProcess) runtimeStartupError = error;
     try {
       fs.appendFileSync(runtimeLogPath, `[${new Date().toISOString()}] [spawn-error] ${error.stack || error}\n`);
     } catch { /* A failed log write must not crash the main process. */ }
@@ -329,19 +331,77 @@ function startRuntime(port, token) {
     try {
       fs.appendFileSync(runtimeLogPath, `[${new Date().toISOString()}] [exit] Runtime exited with code ${code}\n`);
     } catch { /* A failed log write must not stop the exit handling below. */ }
-    if (runtimeReady && !app.isQuitting && mainWindow && !mainWindow.isDestroyed()) {
-      publishStartup(startupStatus.step, true, 'Local runtime stopped unexpectedly');
-      dialog.showErrorBox('MINA Runtime', `The local runtime stopped unexpectedly (exit code ${code}).`);
-    }
+    // The guard ignores this while it replaces the runtime itself.
+    if (child === runtimeProcess && runtimeReady && !app.isQuitting) void healthGuard?.crashed();
   });
   return executable;
 }
+
+// Checks the runtime while Studio is open and replaces it when it freezes or
+// crashes. The port stays the same, so the Studio page and its unsaved work
+// remain. The token is new and is sent only after the new process has bound the
+// port exclusively, so nobody else on a shared host can receive a valid one.
+let healthGuard;
+let runtimeToken = null;
+const recoveryLog = (message, details = '') => appendBoundedLog(fs, path.join(app.getPath('userData'), 'logs', 'runtime-recovery.log'),
+  `[${new Date().toISOString()}] ${message}\n${details}`, 1024 * 1024);
+const sendToStudio = (channel, value) => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, value);
+};
+const probeRuntime = (port) => new Promise((resolve) => {
+  const request = http.get(`http://127.0.0.1:${port}/api/runtime-guard`, { headers: runtimeToken ? { [header]: runtimeToken } : {} }, (response) => {
+    response.resume();
+    response.once('end', () => resolve(response.statusCode === 200));
+    response.once('error', () => resolve(false));
+  });
+  // A deadline for the whole answer; request.setTimeout covers idle time only.
+  const deadline = setTimeout(() => request.destroy(new Error('Runtime check timed out')), 5000);
+  request.once('close', () => { clearTimeout(deadline); resolve(false); });
+  request.on('error', () => resolve(false));
+});
+async function replaceRuntime(port, reason) {
+  recoveryLog(`Runtime output before the restart (${reason}):`, `${logTail(runtimeLogPath, 60000)}\n`);
+  const previous = runtimeProcess;
+  const packagedToken = runtimeToken !== null;
+  runtimeToken = packagedToken ? '' : null;
+  await stopRuntime(previous, 7000);
+  if (previous && previous.exitCode === null && previous.signalCode === null) {
+    await new Promise((resolve) => { previous.once('exit', resolve); setTimeout(resolve, 3000); });
+  }
+  if (app.isQuitting) throw new Error('Studio is closing.');
+  const token = packagedToken ? crypto.randomBytes(32).toString('hex') : null;
+  const executable = startRuntime(port, token, true);
+  if (token) await waitForPort(runtimeProcess, startup.signal, 60000);
+  runtimeToken = token;
+  await healthReady(port, executable, startup.signal, token);
+}
+function guardRuntime(port) {
+  healthGuard = createHealthGuard({
+    probe: () => probeRuntime(port),
+    restart: (reason) => replaceRuntime(port, reason),
+    record: recoveryLog,
+    onChange: (status) => sendToStudio('mina:runtime-recovery', status),
+  });
+  healthGuard.start();
+}
+const mayReloadStudio = createReloadLimit();
+let studioReloadedAt = 0;
+ipcMain.handle('mina:get-runtime-recovery', (event) => {
+  requireTrusted(event, 'runtime recovery request');
+  const status = healthGuard?.status() ?? { state: 'ready', reason: '', at: 0, restarts: 0 };
+  return studioReloadedAt > status.at ? { state: 'recovered', reason: 'studio', at: studioReloadedAt, restarts: 0 } : status;
+});
+ipcMain.handle('mina:restart-runtime', (event) => {
+  requireTrusted(event, 'runtime restart request');
+  return healthGuard ? healthGuard.restartNow() : false;
+});
 
 async function createWindow() {
   const token = app.isPackaged ? crypto.randomBytes(32).toString('hex') : null;
   if (startup.signal.aborted) return;
   // Start the sidecar before constructing the window, which can take time
   // on a busy machine. Only the Studio navigation waits for its health check.
+  runtimeToken = token;
   const executable = startRuntime(token ? 0 : 8787, token);
   const portReady = token ? waitForPort(runtimeProcess, startup.signal, 120000) : Promise.resolve(8787);
   recordStartup('Runtime process started');
@@ -417,21 +477,31 @@ async function createWindow() {
   const studioUrl = token ? origin : process.env.MINA_DEV_URL || origin;
   appOrigins.add(origin);
   try { appOrigins.add(new URL(studioUrl).origin); } catch { /* loadURL reports an invalid development URL. */ }
-  if (token) protectStudioRequests(mainWindow.webContents, origin, token);
+  if (token) protectStudioRequests(mainWindow.webContents, origin, () => runtimeToken);
   await healthReady(runtimePort, executable, startup.signal, token);
   if (mainWindow.isDestroyed()) return;
-  mainWindow.webContents.once('render-process-gone', (_event, details) => {
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
     if (app.isQuitting || !['crashed', 'oom', 'abnormal-exit', 'launch-failed', 'integrity-failure'].includes(details.reason)) return;
     const body = JSON.stringify('studio.renderer_crash');
     const request = http.request(`${origin}/api/studio-diagnostics/events`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), ...(token ? { [header]: token } : {}) },
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), ...(runtimeToken ? { [header]: runtimeToken } : {}) },
     }, response => response.resume());
     request.setTimeout(1000, () => request.destroy());
     request.on('error', () => {});
     request.end(body);
+    // Bring Studio back instead of leaving an empty window.
+    if (!mayReloadStudio()) {
+      recoveryLog(`The Studio page crashed again (${details.reason}); it was not reloaded.`);
+      dialog.showErrorBox('MINA Studio', 'The Studio page keeps crashing. Close and reopen MINA Studio.');
+      return;
+    }
+    recoveryLog(`The Studio page crashed (${details.reason}) and was reloaded.`);
+    studioReloadedAt = Date.now();
+    setImmediate(() => { if (!mainWindow.isDestroyed()) mainWindow.loadURL(studioUrl).catch(() => {}); });
   });
   runtimeReady = true;
+  guardRuntime(runtimePort);
   recordStartup('Runtime ready');
   publishStartup(2);
   // This navigation may replace an unfinished splash on a fast launch.
@@ -899,6 +969,7 @@ app.on('before-quit', (event) => {
     return;
   }
   app.isQuitting = true;
+  healthGuard?.stop();
   startup.abort();
 });
 // Let the runtime shut down cleanly (it closes listeners, JVM bridges and SAP

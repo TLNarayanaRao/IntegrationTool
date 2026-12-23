@@ -62,7 +62,7 @@ import type { AssetReferenceTarget, ReferenceTarget, SearchLocation } from "./pr
 import "./execution-analytics.css";
 import { transitionLanes } from "./transitionIndex";
 import LookupResources, {LookupContext, resolvedTables, type Resources as LookupTables} from "./LookupResources";
-import {Table2, Tags} from "lucide-react";
+import {Blocks, Table2, Tags} from "lucide-react";
 import React, { Component, ErrorInfo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import AboutMina from "./AboutMina";
 import { FontControl, useFontPreferences } from "./FontControls";
@@ -4759,7 +4759,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "New Project", detail: "Create a MINA application", icon: Plus, action: newProject },
       { label: "Jira Story", detail: "Draft an integration from a Jira issue or pasted story", icon: Ticket, action: () => setJiraStoryOpen(true), disabled: executionActive },
       { label: "Open Project", detail: "Browse a package or project folder", icon: FolderOpen, action: openGenericProject },
-      { label: "Explore Samples", detail: "Browse installed examples", icon: BookOpen, action: () => setSampleGalleryOpen(true) },
+      { label: "Explore Samples", detail: "Browse installed examples", icon: Blocks, action: () => setSampleGalleryOpen(true) },
       { label: "Package Project", detail: "Configure a deployment archive", icon: Package, action: () => setPackageOpen(true) },
     ] },
     { label: "Edit", commands: editCommands },
@@ -6812,6 +6812,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   const [targetRoot, setTargetRoot] = useState("");
   const [mappingWorkbooks, setMappingWorkbooks] = useState<string[]>([]);
   const [mappingWorksheets, setMappingWorksheets] = useState<Record<string, string>>({});
+  const [inspectAttempt, setInspectAttempt] = useState(0);
   const [inspection, setInspection] = useState<{ files: File[]; projectId: string; assets: Record<string, AIDesignFileOptions>; error?: string }>();
   const [sampleFiles, setSampleFiles] = useState<File[]>([]);
   const [expectedFiles, setExpectedFiles] = useState(() => new Map<string, File>());
@@ -6842,6 +6843,8 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   useEffect(() => {
     if (!needsInspection) return;
     const controller = new AbortController();
+    let timedOut = false;
+    const timer = window.setTimeout(() => { timedOut = true; controller.abort(); }, 60_000);
     const inspect = async () => {
       try {
         const designAssets = await readAIDesignFiles(designFiles);
@@ -6854,13 +6857,16 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
         if (!response.ok || !result) throw new Error(aiRequestError(response.status, result, "Could not inspect design files."));
         if (!controller.signal.aborted) setInspection({ files: designFiles, projectId: project.id, assets: result });
       } catch (failure) {
-        if (!controller.signal.aborted) setInspection({ files: designFiles, projectId: project.id, assets: {},
-          error: failure instanceof Error ? failure.message : "Could not inspect design files." });
+        if (timedOut || !controller.signal.aborted) setInspection({ files: designFiles, projectId: project.id, assets: {},
+          error: timedOut ? "The MINA runtime did not answer within 60 seconds, so the schema roots could not be read. Try again, or restart Studio."
+            : failure instanceof Error ? failure.message : "Could not inspect design files." });
+      } finally {
+        window.clearTimeout(timer);
       }
     };
     void inspect();
-    return () => controller.abort();
-  }, [designFiles, needsInspection, project.id, contextProjectId]);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [designFiles, needsInspection, project.id, contextProjectId, inspectAttempt]);
   const loadTemplate = async () => {
     if (!createTemplate || !name || !templateStarter || busy) return;
     const starter = routerStarterChoices.find(item => routerStarterKey(item) === templateStarter);
@@ -7274,7 +7280,8 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
           {!!designFiles.length && <fieldset className="ai-design-file-roles">
             <legend>Design file roles</legend>
             {needsInspection && !fileOptions && <small role="status">Reading sample structures, schema roots and workbook worksheets…</small>}
-            {fileOptions?.error && <p className="ai-builder-error" role="alert">{fileOptions.error}</p>}
+            {fileOptions?.error && <><p className="ai-builder-error" role="alert">{fileOptions.error}</p>
+              <button type="button" disabled={busy} onClick={() => { setInspection(undefined); setInspectAttempt(count => count + 1); }}>Try again</button></>}
             {!!uploadedSchemas.length && <div className="ai-schema-roles">
               {[
                 { role: "Source", schema: sourceSchema, root: sourceRoot, setSchema: setSourceSchema, setRoot: setSourceRoot },
@@ -7294,7 +7301,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
                   {/\.(xsd|xml)$/i.test(schema) && <label>{role} {/\.xml$/i.test(schema) ? "XML" : "XSD"} root
                     <select value={root} disabled={busy || !options?.roots?.length}
                       onChange={event => changeFileRole(() => setRoot(event.target.value))}>
-                      <option value="">Infer from requirement or single root</option>
+                      <option value="">{fileOptions ? "Infer from requirement or single root" : "Reading root elements…"}</option>
                       {options?.roots?.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
                     </select>
                     {options?.roots?.length === 0 && <small>No global root elements found.</small>}
@@ -7557,7 +7564,7 @@ function StudioRibbon(props: any) {
   return <ResponsiveRibbon label="Studio ribbon" sections={[
     {label:"Project", icon:FolderOpen, commands:<>
       {command("New", IntegrationApplicationIcon, props.newProject)}{command("Open", FolderOpen, props.openProjectSource || props.importProject)}
-      {command("Import", Download, props.importProject)}{command("Samples", BookOpen, props.sampleProjects)}{command("Save", Save, props.save)}
+      {command("Import", Download, props.importProject)}{command("Samples", Blocks, props.sampleProjects)}{command("Save", Save, props.save)}
       {command("Export", Upload, props.exportProject)}{command("Package", Package, props.packageProject)}
       {command("Event Contracts", CodeXml, props.eventContracts)}
       {command("Close", Square, props.closeProject)}
@@ -7752,7 +7759,7 @@ function FileMenu({
       <b>WORKSPACE</b>
       <button onClick={go(deployments)}><Server/><span>Deployment Explorer<small>View applications deployed to a Control Plane</small></span></button>
       <button onClick={go(sampleProjects)}>
-        <BookOpen />
+        <Blocks />
         <span>
           Sample Projects<small>Open installed editable integration examples</small>
         </span>
@@ -7906,7 +7913,7 @@ function SampleGallery({ onClose, onImport, onTryTool }: {
   return <ModalLayer className="modal-backdrop sample-gallery-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeGallery(); }}
     onKeyDown={event => {if (event.key === "Escape") {event.stopPropagation(); if (routerSample && !opening) back(); else closeGallery();}}}>
     <div className={`sample-gallery${routerSample ? " router-starter-picker" : ""}`} role="dialog" aria-modal="true" aria-labelledby="sample-gallery-title">
-    <div className="sample-gallery-header"><span><BookOpen/><span><b id="sample-gallery-title">{routerSample ? "Choose a Router starter" : "Installed samples"}</b><small>{routerSample ? routerSample.name : "Explore editable projects, tools and tests bundled with MINA Studio"}</small></span></span><button aria-label="Close samples" onClick={closeGallery} disabled={importing}>×</button></div>
+    <div className="sample-gallery-header"><span><Blocks/><span><b id="sample-gallery-title">{routerSample ? "Choose a Router starter" : "Installed samples"}</b><small>{routerSample ? routerSample.name : "Explore editable projects, tools and tests bundled with MINA Studio"}</small></span></span><button aria-label="Close samples" onClick={closeGallery} disabled={importing}>×</button></div>
     {routerSample ? <>
       <p className="router-starter-description">Choose an activity to import Router as a Starter Task. Use Import as is to keep Router callable as a Subtask.</p>
       <div className="sample-gallery-content router-starter-options">{routerStarterChoices.map((starter, index) =>
@@ -7998,7 +8005,7 @@ function ProjectWelcome({ createProject, buildProject, importProject, importFrom
           <button className="create-project" onClick={() => setCreateOpen(true)}><span><IntegrationApplicationIcon/></span><b>Create new project<small>Start with the standard project structure</small></b><ChevronRight/></button>
           <button className="import-project" onClick={beginImport} disabled={importing}><span><Download/></span><b>{importing ? "Opening project…" : "Import existing project"}<small>Choose .mpackage, .mpkg, ZIP, JSON, or a legacy MINA package</small></b><ChevronRight/></button>
           <button className="build-project" onClick={buildProject}><span><WandSparkles/></span><b>AI Build or Jira Story<small>Build from requirements, a Jira story, or a MINA template</small></b><ChevronRight/></button>
-          <button className="sample-projects" onClick={() => setSamplesOpen(true)}><span><BookOpen/></span><b>Explore sample projects<small>Editable, installed examples for mapping, APIs, data, JDBC, and messaging</small></b><ChevronRight/></button>
+          <button className="sample-projects" onClick={() => setSamplesOpen(true)}><span><Blocks/></span><b>Explore sample projects<small>Editable, installed examples for mapping, APIs, data, JDBC, and messaging</small></b><ChevronRight/></button>
           <button className="installed-guide" onClick={() => window.open("/help/index.html", "_blank", "noopener")}><span><BookOpen/></span><b>Open MINA documentation<small>Searchable tree, activity reference, guides and PDF manual</small></b><ChevronRight/></button>
         </div>
         {sourceOpen && <OpenProjectSourceDialog onClose={() => setSourceOpen(false)} onFile={(type: any) => { setSourceOpen(false); setImporting(true); void importFromFileSystem(type).finally(() => setImporting(false)); }} onFolder={() => { setSourceOpen(false); setImporting(true); void importProjectFolder().finally(() => setImporting(false)); }}/>}

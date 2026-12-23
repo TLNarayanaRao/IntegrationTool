@@ -52,6 +52,13 @@ contextBridge.exposeInMainWorld('minaDesktop', {
     ipcRenderer.on('mina:startup-status', callback);
     return () => ipcRenderer.removeListener('mina:startup-status', callback);
   },
+  getRuntimeRecovery: () => ipcRenderer.invoke('mina:get-runtime-recovery'),
+  restartRuntime: () => ipcRenderer.invoke('mina:restart-runtime'),
+  onRuntimeRecovery: (listener) => {
+    const callback = (_event, status) => listener(status);
+    ipcRenderer.on('mina:runtime-recovery', callback);
+    return () => ipcRenderer.removeListener('mina:runtime-recovery', callback);
+  },
   saveFile: (options) => ipcRenderer.invoke('mina:save-file', options),
   selectArchiveOutput: (options) => ipcRenderer.invoke('mina:select-archive-output', options),
   saveProjectFolder: (options) => ipcRenderer.invoke('mina:save-project-folder', options),

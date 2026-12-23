@@ -81,3 +81,7 @@ body[data-theme="plain-reading-room"] .canvas {
   background-size:26px 26px !important;
 }
 body[data-theme="plain-reading-room"] .canvas :is(.node-name,.node-label) { color: #273044; text-shadow: none; }
+.runtime-recovery-notice { position: fixed; z-index: 100000; right: 16px; bottom: 44px; display: flex; align-items: flex-start; gap: 10px; max-width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 60px); overflow: auto; padding: 12px 14px; color: var(--text); background: var(--panel, var(--surface)); border: 1px solid var(--accent); border-radius: 10px; box-shadow: 0 8px 28px #0006; font-size: 12px; line-height: 1.45; }
+.runtime-recovery-notice.failed { border-color: #d44256; }
+.runtime-recovery-notice > p { margin: 0; flex: 1; overflow-wrap: anywhere; color: var(--text); }
+.runtime-recovery-notice > button { flex-shrink: 0; padding: 4px 9px; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }

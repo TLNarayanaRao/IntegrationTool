@@ -30,6 +30,7 @@ function waitForPort(child, signal, timeoutMs) {
   });
 }
 
+// `token` may be a function: a restarted runtime has a new token.
 function protectStudioRequests(contents, origin, token) {
   const controller = contents.session.webRequest;
   controller.onBeforeSendHeaders({ urls: ['<all_urls>'] }, (details, callback) => {
@@ -42,7 +43,8 @@ function protectStudioRequests(contents, origin, token) {
     if (details.webContentsId === contents.id && url.origin === origin &&
         (!details.initiatorOrigin || details.initiatorOrigin === origin) &&
         (url.pathname === '/api' || url.pathname.startsWith('/api/'))) {
-      details.requestHeaders[header] = token;
+      const current = typeof token === 'function' ? token() : token;
+      if (current) details.requestHeaders[header] = current;
     }
     callback({ requestHeaders: details.requestHeaders });
   });

@@ -6,6 +6,9 @@ interface Window {
     getAppInfo?(): Promise<{ version: string; platform: string; packaged: boolean }>;
     getStartupStatus?(): Promise<import("./RuntimeStatus").StartupStatus>;
     onStartupStatus?(listener: (status:import("./RuntimeStatus").StartupStatus) => void): () => void;
+    getRuntimeRecovery?(): Promise<import("./RuntimeStatus").RuntimeRecovery>;
+    restartRuntime?(): Promise<boolean>;
+    onRuntimeRecovery?(listener: (status:import("./RuntimeStatus").RuntimeRecovery) => void): () => void;
     platform: string;
     saveFile(options: { path?: string; filename: string; bytes: Uint8Array; filters?: Array<{ name: string; extensions: string[] }> }): Promise<string | null>;
     selectArchiveOutput(options: { title?: string; filename: string; filters?: Array<{ name: string; extensions: string[] }> }): Promise<string | null>;

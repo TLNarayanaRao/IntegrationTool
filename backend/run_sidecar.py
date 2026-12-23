@@ -45,6 +45,78 @@ class DesktopAccess:
                 scope = {**scope, 'headers': [(key, value) for key, value in scope['headers'] if key != self.header]}
         await self.app(scope, receive, send)
 
+class RuntimeGuard:
+    """Answer the desktop shell's health guard at /api/runtime-guard.
+
+    /api/health returns static data and stayed green while a stuck library load
+    kept every new thread from starting. This check starts a thread and waits
+    for it, on a worker created before the server, so it cannot block the event
+    loop itself. While checks pass, a stack dump of all threads is postponed;
+    once they stop, the dump lands in the startup log and shows what is stuck.
+    """
+
+    path = '/api/runtime-guard'
+
+    def __init__(self, app, *, wait_seconds=4.0, stall_seconds=20.0):
+        from concurrent.futures import ThreadPoolExecutor
+        self.app = app
+        self.wait_seconds = wait_seconds
+        self.stall_seconds = stall_seconds
+        self.pending = None
+        self.worker = ThreadPoolExecutor(1, thread_name_prefix='mina-runtime-guard')
+        self.worker.submit(int).result(10)
+
+    @staticmethod
+    def start_thread():
+        import threading
+        thread = threading.Thread(target=int, name='mina-runtime-guard-check', daemon=True)
+        thread.start()
+        thread.join(3)
+        return not thread.is_alive()
+
+    async def check(self):
+        import asyncio
+        if self.pending is None or self.pending.done():
+            self.pending = self.worker.submit(self.start_thread)
+        try:
+            healthy = await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(self.pending)), self.wait_seconds)
+        except asyncio.TimeoutError:
+            return False
+        if healthy:
+            self.postpone_stack_dump()
+        return healthy
+
+    def postpone_stack_dump(self):
+        import faulthandler
+        try:
+            faulthandler.dump_traceback_later(self.stall_seconds, repeat=False)
+        except (OSError, RuntimeError, ValueError, AttributeError):
+            pass  # No usable standard error stream: recovery works without the dump.
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http' or scope['path'] != self.path:
+            await self.app(scope, receive, send)
+            return
+        healthy = await self.check()
+        await JSONResponse({'status': 'ok' if healthy else 'stuck'}, status_code=200 if healthy else 503,
+                           headers={'Cache-Control': 'no-store'})(scope, receive, send)
+
+
+def bind_desktop_port(listener, port, *, timeout=30.0):
+    """Bind the loopback port exclusively. A restarted runtime reuses its port,
+    which Windows can keep for a moment after the previous process ended."""
+    import time
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            listener.bind(('127.0.0.1', port))
+            return
+        except OSError:
+            if not port or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.25)
+
+
 def _child_pids(parent_pid):
     """{pid: parent pid} of every process, without psutil (not bundled)."""
     if os.name == 'nt':
@@ -110,6 +182,33 @@ def kill_descendants(root=None):
         except OSError:
             pass
     return descendants
+
+
+def claim_lifeline_stream(stream):
+    """Move the lifeline pipe off standard input and leave NUL there.
+
+    On Windows a pending blocking read on the standard input pipe also blocks
+    every other call on that handle. The C runtime of a native library queries
+    standard input while it loads, so a library first imported by a request never
+    finished loading. A mapping workbook in AI Build imports numpy: that request
+    and every later AI Build request hung, in the installed Studio only. The lifeline is read from a private,
+    non-inherited duplicate instead.
+    """
+    descriptor = stream.fileno()
+    private = os.dup(descriptor)
+    empty = os.open(os.devnull, os.O_RDONLY)
+    try:
+        os.dup2(empty, descriptor)
+    finally:
+        os.close(empty)
+    if os.name == 'nt':
+        # dup2 updates the Win32 handle for console programs only.
+        import ctypes
+        import msvcrt
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.SetStdHandle.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+        kernel32.SetStdHandle(0xFFFFFFF6, msvcrt.get_osfhandle(descriptor))  # STD_INPUT_HANDLE
+    return os.fdopen(private, 'rb', buffering=0)
 
 
 def watch_parent_lifeline(server, stream, *, grace_seconds=5.0, force_exit=os._exit, sleep=None, kill_children=None):
@@ -203,16 +302,17 @@ if __name__ == '__main__':
     token = os.environ.pop('MINA_DESKTOP_TOKEN', '')
     if port == 0 and len(token) < 32:
         raise SystemExit('Dynamic desktop startup requires a per-launch token.')
-    sidecar = DesktopAccess(app, token) if token else app
+    lifeline = os.environ.pop('MINA_PARENT_LIFELINE', '') == 'stdin'
+    guarded = RuntimeGuard(app) if lifeline else app
+    sidecar = DesktopAccess(guarded, token) if token else guarded
     config = uvicorn.Config(sidecar, host='127.0.0.1', port=port, proxy_headers=not token,
                             # Uvicorn knows only lower-case names; "WARNING" stopped the runtime at start.
                             log_level=(os.environ.get('MINA_LOG_LEVEL') or 'warning').strip().lower(), access_log=not token,
                             timeout_keep_alive=30 if token else 5)
     server = uvicorn.Server(config)
-    lifeline = os.environ.pop('MINA_PARENT_LIFELINE', '') == 'stdin'
     if lifeline and sys.stdin is not None:
-        watch_parent_lifeline(server, sys.stdin.buffer)
-    if port:
+        watch_parent_lifeline(server, claim_lifeline_stream(sys.stdin.buffer))
+    if not token:
         server.run()
     else:
         # Keep ownership from selection through Uvicorn startup. Closing and
@@ -220,6 +320,8 @@ if __name__ == '__main__':
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
                 listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            listener.bind(('127.0.0.1', 0))
+            elif port:
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            bind_desktop_port(listener, port)
             print(f'MINA_DESKTOP_PORT={listener.getsockname()[1]}', flush=True)
             server.run(sockets=[listener])

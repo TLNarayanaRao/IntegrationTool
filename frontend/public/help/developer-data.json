@@ -1,6 +1,6 @@
 {
   "version": "1.0.3",
-  "fingerprint": "6799629d139cda8c23c75db36549b34a9447b46a6fecba6f66054a086160c810",
+  "fingerprint": "e24ac08a27ebdbc175a00cc5fac4c2898254221e80d2ee32f68e336ce708059c",
   "counts": {
     "activities": 204,
     "groups": 15,
@@ -68054,7 +68054,7 @@
                 ],
                 [
                   "Ribbon controls",
-                  "frontend/src/main.tsx:8972\nfunction DebugRibbon("
+                  "frontend/src/main.tsx:8979\nfunction DebugRibbon("
                 ],
                 [
                   "Test bench/tools",
@@ -68158,7 +68158,7 @@
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 8972,
+          "line": 8979,
           "symbol": "function DebugRibbon(",
           "role": "Ribbon controls"
         },
@@ -72106,7 +72106,7 @@
               "rows": [
                 [
                   "Project, tool and test tabs",
-                  "frontend/src/main.tsx:7822\nfunction SampleGallery("
+                  "frontend/src/main.tsx:7829\nfunction SampleGallery("
                 ],
                 [
                   "Runnable tool fixtures",
@@ -72146,7 +72146,7 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 7822,
+          "line": 7829,
           "symbol": "function SampleGallery(",
           "role": "Project, tool and test tabs"
         },
