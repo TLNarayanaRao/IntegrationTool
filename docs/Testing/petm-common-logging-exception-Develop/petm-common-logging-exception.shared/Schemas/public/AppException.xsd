@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<xs:schema xmlns="http://www.tibco.com/schemas/AppException" xmlns:ns2="http://www.tibco.com/pe/EngineTypes" xmlns:xs="http://www.w3.org/2001/XMLSchema" attributeFormDefault="unqualified" elementFormDefault="qualified" targetNamespace="http://www.tibco.com/schemas/AppException">
+
+	<xs:import namespace="http://www.tibco.com/pe/EngineTypes" schemaLocation="EngineTypes.xsd"/>
+
+	<xs:complexType name="AppExceptionType">
+		<xs:sequence>
+			<xs:element minOccurs="0" ref="ns2:ErrorReport" />
+			<xs:element maxOccurs="unbounded" minOccurs="0"
+				name="KeyValuePair" type="KeyValuePairType" />
+		</xs:sequence>
+        <xs:attribute name="exceptionType" type="ExceptionTypeType"></xs:attribute>
+        <xs:attribute name="message" type="xs:string" use="required" />
+		<xs:attribute name="exceptionCode" type="xs:string"
+			use="optional" />
+
+
+
+		<xs:attribute name="externalMessage" type="xs:string"
+			use="optional">
+		</xs:attribute>
+		<xs:attribute name="externalExceptionCode" type="xs:string"
+			use="optional">
+		</xs:attribute>
+
+
+	</xs:complexType>
+
+	<xs:complexType name="KeyValuePairType">
+		<xs:attribute name="key" type="xs:string" use="required"/>
+		<xs:attribute name="value" type="xs:string" use="required"/>
+	</xs:complexType>
+
+    <xs:element name="AppExceptions">
+    	<xs:complexType>
+    		<xs:sequence>
+    			<xs:element name="AppException" type="AppExceptionType" minOccurs="1" maxOccurs="unbounded"></xs:element>
+    		</xs:sequence>
+    	</xs:complexType></xs:element>
+
+
+
+    <xs:simpleType name="ExceptionTypeType">
+    	<xs:restriction base="xs:string">
+    		<xs:enumeration value="BUSINESS"></xs:enumeration>
+    		<xs:enumeration value="TECHNICAL"></xs:enumeration>
+    		<xs:enumeration value="UNHANDLED"></xs:enumeration>
+    		<xs:enumeration value="INTERNAL"></xs:enumeration>
+    		<xs:enumeration value="EXTERNAL"></xs:enumeration>
+    	</xs:restriction>
+    </xs:simpleType>
+
+    <xs:element name="ExceptionType" type="ExceptionTypeType"></xs:element>
+</xs:schema>

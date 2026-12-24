@@ -215,6 +215,16 @@ RabbitMQ Send reports success after the broker confirms the publish. An unroutab
 
 For HTTP, REST and SOAP starters, an unhandled failure returns HTTP 500 by default. Set `MINA_FORWARD_HTTP_STATUS=1` to propagate an uncaught upstream HTTP client or server status without exposing its body. Explicit error transitions and response activities take precedence.
 
+`python run.py --list-tasks` prints the ID, name and kind of every task, and what each Starter Task starts on.
+
+### Run one task over a file
+
+`python run.py --task TASK_ID --batch-file orders.jsonl --output-file results.jsonl --concurrency 8` runs the task once for every line of a JSON Lines file. Each result line has the input `line` number, a `status` (`completed` or `failed`) and the `output` or the `error`, in the order of the input. Blank lines are skipped. A failed line does not stop the others; the exit code is 1 if any line failed. Without `--output-file` the results go to the console. The output file is replaced if it exists. The task performs its real external writes, so running a file again repeats them.
+
+### Health checks
+
+Set `MINA_HEALTH_PORT` to let a container platform or load balancer check the application. `GET /live` returns 200 while the application responds. `GET /ready` returns 200 once every starter runs and its HTTP listeners are open, and 503 before that and during shutdown. A starter that keeps retrying its broker does not make the application unready; the answer counts it in `startersRetrying`. The port listens on `127.0.0.1`; set `MINA_HEALTH_HOST=0.0.0.0` for probes from outside the container. The answers have no authentication and contain only counts. Use a port that no listener uses.
+
 For qualification, run `python run.py --qualify-task TASK_ID --iterations 1000 --concurrency 10`. This invokes the actual task, including its external writes. Use dedicated QA connections. The run continues until both the iteration count and optional `--duration-seconds` minimum are reached. Optional gates are `--max-error-rate` (fraction from 0 through 1), `--max-p95-ms` and `--max-memory-growth-mb`. The JSON report includes throughput, errors, latency percentiles and traced Python memory. A failed gate exits with code 3.
 
 Real connectors require runtime provisioning, not source edits. Set `MINA_JAVA_BRIDGE_HOME` to the installed Java bridge directory containing `classes`, and `MINA_DRIVER_HOME` to a directory containing `sap/` and/or `jms/` licensed vendor JARs. Rebuild the bridge from this source before deploying client-acknowledge JMS flows. Place the SAP JCo native library in the SAP driver directory or on the platform native library path. A Java runtime must be available via `MINA_JAVA` or `PATH`. Depending on the generated preflight inventory, install `confluent-kafka`, `google-cloud-pubsub` and `google-auth`, `openpyxl`, `paramiko`, `snowflake-connector-python`, `pika`, or `azure-servicebus`. Provide connection URLs, credentials, and target-network access through the selected environment profile or environment variables. Missing packages and artifacts are reported before application startup.

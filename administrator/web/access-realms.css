@@ -36,3 +36,15 @@ header .scope span{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-
 
 /* Empty Directory realms page: the three steps to importing LDAP groups. */
 .realm-start{padding:6px 2px}.realm-start ol{margin:10px 0 16px;padding-left:22px;line-height:1.7}.realm-start li{margin:4px 0}
+.access-line{margin:0;padding:10px 18px}
+.access-summary{margin:8px 0 0;overflow-wrap:anywhere}
+.access-presets{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:6px 0}
+.access-grid{border:1px solid var(--line,#3a465c);border-radius:8px;overflow:hidden}
+.access-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 18px;margin:0;padding:9px 12px;border:0;border-top:1px solid var(--line,#3a465c)}
+.access-row:first-child{border-top:0}
+.access-name{flex:1 1 240px;min-width:0}
+.access-name b,.access-name small{display:block}
+.access-levels{display:flex;flex-wrap:wrap;gap:6px 16px}
+.access-levels label{display:flex;flex-direction:row;align-items:center;gap:6px;margin:0;white-space:nowrap}
+.access-levels input{width:auto;margin:0}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}

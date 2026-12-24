@@ -46,3 +46,6 @@ html .opd-search .opd-hits button.opd-hit[aria-selected="true"]{background:var(-
 .opk-banner.warning{border-left-color:#d39a2b}
 .opk-banner.critical{border-color:#c5414b;border-left-color:#c5414b}
 .dlv-filters .prod-check{display:flex;flex-direction:row;align-items:center;gap:8px}
+.opl-version b,.opl-version small{display:block}
+.opl-value{overflow-wrap:anywhere;font-family:Consolas,monospace;font-size:12px}
+.opk-banner>b{flex:0 0 auto;overflow-wrap:normal;word-break:normal}

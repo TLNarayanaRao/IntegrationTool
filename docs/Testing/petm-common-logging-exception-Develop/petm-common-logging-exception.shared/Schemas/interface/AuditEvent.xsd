@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="http://www.tibco.com/schemas/AuditEvent" xmlns:tns="http://www.tibco.com/schemas/AuditEvent"
+   elementFormDefault="qualified" attributeFormDefault="unqualified">
+
+   <xsd:element name="AuditEvent">
+      <xsd:complexType>
+      	<xsd:sequence>
+      		<xsd:element name="KeyValuePair"
+      			type="tns:KeyValuePairType" minOccurs="0"
+      			maxOccurs="unbounded" />
+      	</xsd:sequence>
+      	<xsd:attribute name="message" type="xsd:string" use="optional" />
+      	<xsd:attribute name="responseCode" type="xsd:integer" use="optional" />
+      	<xsd:attribute name="state" use="required">
+      		<xsd:simpleType>
+         		<xsd:restriction base="xsd:string">
+         			<xsd:enumeration value="RECEIVED"></xsd:enumeration>
+         			<xsd:enumeration value="FILTERED"></xsd:enumeration>
+         			<xsd:enumeration value="INVALID"></xsd:enumeration>
+         			<xsd:enumeration value="PROCESSED"></xsd:enumeration>
+         			<xsd:enumeration value="ENRICHED"></xsd:enumeration>
+         			<xsd:enumeration value="TRANSFORMED"></xsd:enumeration>
+         			<xsd:enumeration value="DELIVERED"></xsd:enumeration>
+         			<xsd:enumeration value="ERROR"></xsd:enumeration>
+         		</xsd:restriction>
+         	</xsd:simpleType>
+      	</xsd:attribute>
+      </xsd:complexType>
+   </xsd:element>
+   
+   <xsd:complexType name="KeyValuePairType">
+      <xsd:attribute name="key" type="xsd:string" use="required" />
+      <xsd:attribute name="value" type="xsd:string" use="required" />
+   </xsd:complexType>
+</xsd:schema>

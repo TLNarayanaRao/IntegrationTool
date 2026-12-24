@@ -16,6 +16,8 @@ from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse as _StarletteJSONResponse, Response, StreamingResponse
 from .json_exact import dumps_exact as _dumps_exact
 
@@ -38,7 +40,7 @@ from .store import (STORE_LOCK, InvalidIdentifierError, ProjectRevisionConflict,
                     project_exists, project_revision, save_project, safe_component)
 from .password_properties import PasswordProtectionError
 from .project_import import MAX_IMPORT_BYTES, project_payload, read_project_document, validate_member_paths
-from .runtime import WorkflowRuntime
+from .runtime import WorkflowRuntime, application_identity
 from .schedule_preview import preview_cron
 from .file_operations import file_poll_events, file_poll_redeliver
 from .flow_intake import event_available as _event_available, timer_repeat
@@ -66,6 +68,13 @@ from .time_utils import log_timestamp
 from .studio_diagnostics import STUDIO_EVENTS, diagnostics
 
 app = FastAPI(title='MINA Runtime', version='0.1.0')
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request, exc):
+    # The rejected body is echoed back; NaN and Infinity in it cannot be written as JSON.
+    detail = json.loads(json.dumps(jsonable_encoder(exc.errors()), default=str), parse_constant=str)
+    return JSONResponse({'detail': detail}, status_code=422)
+
 
 @app.exception_handler(HTTPFault)
 async def http_configuration_fault(request: Request,error: HTTPFault):
@@ -874,7 +883,8 @@ def _listener_context(item: Project, task, resources: dict, properties: dict, en
         'project': item, 'runtime': runtime, 'logs': [], 'activities': {},
         'captureSapIntakeTiming': True,
         'tasks': {task.id: {'name': task.name, 'activities': {}}},
-        'context': {'taskId': task.id, 'activityId': '', 'environment': environment, 'debugSessionId': debug_session_id, 'executionId': debug_session_id or item.id},
+        'context': {'taskId': task.id, 'activityId': '', 'environment': environment, 'debugSessionId': debug_session_id, 'executionId': debug_session_id or item.id,
+                    **application_identity(item)},
     }
 
 async def _continuous_event_loop(item: Project, task, activity, environment: str, debug_session_id: str | None = None):
@@ -3017,12 +3027,60 @@ def _control_plane_client_options(payload: ControlPlaneDeployRequest | ControlPl
     if not re.match(r'^https?://', base_url, re.I):
         raise HTTPException(400, 'Control Plane URL must begin with http:// or https://')
     headers = {'x-control-plane-key': payload.credential.strip()} if payload.credential.strip() else {}
+    if headers and payload.teamId and re.fullmatch(r'[\w.-]{1,128}', payload.teamId.strip(), re.ASCII):
+        headers['x-mina-team'] = payload.teamId.strip()  # the active team of a directory user in several teams
     verify: bool | str = payload.verifyTls
     if payload.caCertificatePath.strip():
         certificate = Path(payload.caCertificatePath).expanduser()
         if not certificate.is_file(): raise HTTPException(400, 'Control Plane CA certificate file was not found')
         verify = str(certificate.resolve())
     return base_url, headers, verify
+
+class ControlPlaneSignInRequest(ControlPlaneConnectionRequest):
+    realm: str = Field(min_length=1, max_length=80)
+    username: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=1, max_length=1024, repr=False)
+
+
+async def _control_plane_sign_in_call(payload: ControlPlaneConnectionRequest, method: str, path: str, body: dict | None = None):
+    base_url, _, verify = _control_plane_client_options(payload)
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0), verify=verify, follow_redirects=False) as client:
+            response = await client.request(method, f'{base_url}{path}', json=body)
+        result = response.json() if response.content else None
+    except (httpx.HTTPError, httpx.InvalidURL, OSError) as error:
+        raise HTTPException(502, 'Unable to reach the Control Plane. Check its URL and certificate.') from error
+    except ValueError as error:
+        raise HTTPException(502, 'This address did not answer like a MINA Control Plane.') from error
+    if response.status_code == 404:
+        raise HTTPException(502, 'This Control Plane does not support directory accounts. Update it or use an access key.')
+    if response.is_error:
+        detail = result.get('detail') if isinstance(result, dict) else None
+        raise HTTPException(response.status_code, detail if isinstance(detail, str) else f'The Control Plane returned HTTP {response.status_code}.')
+    return result
+
+
+@app.post('/api/control-plane/realms')
+async def control_plane_realms(payload: ControlPlaneConnectionRequest):
+    """The directories a Control Plane offers for sign-in."""
+    found = await _control_plane_sign_in_call(payload, 'GET', '/api/auth/realms')
+    if not isinstance(found, list):
+        raise HTTPException(502, 'This address did not answer like a MINA Control Plane.')
+    return {'realms': [{'id': str(item['id']), 'name': str(item.get('name') or item['id'])} for item in found if isinstance(item, dict) and item.get('id')]}
+
+
+@app.post('/api/control-plane/sign-in')
+async def control_plane_sign_in(payload: ControlPlaneSignInRequest, response: Response):
+    """Exchange a directory account for a short-lived session. Nothing is stored in Studio."""
+    result = await _control_plane_sign_in_call(payload, 'POST', '/api/auth/login',
+                                               {'realm': payload.realm, 'username': payload.username, 'password': payload.password})
+    if not isinstance(result, dict) or not isinstance(result.get('token'), str):
+        raise HTTPException(502, 'This address did not answer like a MINA Control Plane.')
+    identity = result.get('identity') if isinstance(result.get('identity'), dict) else {}
+    response.headers['Cache-Control'] = 'no-store'
+    return {'token': result['token'], 'expiresAt': result.get('expiresAt'),
+            'name': str(identity.get('displayName') or identity.get('name') or payload.username)}
+
 
 class LibraryCatalogConnection(ControlPlaneConnectionRequest):
     teamId: str = ''
@@ -3705,6 +3763,7 @@ def mapper_suite(payload: dict):
 def mapper_schema_impact(payload: dict):
     from .transformation import schema_impact
     try: return schema_impact(payload.get('previous'), payload.get('current'), payload.get('mappings'))
+    except AttributeError as error: raise HTTPException(400, 'Previous and current must be schemas, and mappings a list of rules') from error
     except (ValueError, TypeError, KeyError) as error: raise HTTPException(400, str(error))
 
 
@@ -3720,6 +3779,9 @@ def mapper_template(payload: dict):
 @app.post('/api/' + LEGACY_SCRIPT_KIND + '/test', include_in_schema=False)
 @app.post('/api/transform-script/test')
 def script_transform_test(payload: dict):
+    for name, kind in (('config', dict), ('attributes', dict), ('variables', dict), ('libraries', dict), ('schemas', list)):
+        if payload.get(name) and not isinstance(payload[name], kind):
+            raise HTTPException(400, f"{name} must be {'an object' if kind is dict else 'a list'}")
     try:
         if payload.get('config'):
             from .transform_engine import execute_plan
@@ -3753,7 +3815,11 @@ def script_transform_visual(payload: dict):
 def script_transform_generate(payload: dict):
     """Generate a reviewable starter script from mapper recommendations."""
     source, target = payload.get('sourceSchema') or {}, payload.get('targetSchema') or {}
-    recommendations = recommend(source, target, float(payload.get('threshold', 70)) / 100, payload.get('weights'))
+    try: threshold = float(70 if payload.get('threshold') in (None, '') else payload['threshold']) / 100
+    except (TypeError, ValueError): raise HTTPException(400, 'Threshold must be a number from 0 to 100') from None
+    try: recommendations = recommend(source, target, threshold, payload.get('weights'))
+    except (AttributeError, TypeError, ValueError) as error:
+        raise HTTPException(400, 'Select a source and a target schema before generating the script') from error
     tree: dict = {}
     for item in recommendations:
         target_path, source_path = str(item.get('target') or ''), str(item.get('selected') or '')
@@ -4413,4 +4479,14 @@ static_candidates = [
     Path(__file__).parents[2] / 'frontend' / 'dist',
 ]
 static_dir = next((candidate for candidate in static_candidates if candidate and candidate.exists()), Path('__missing_frontend_dist__'))
-if static_dir.exists(): app.mount('/', StaticFiles(directory=static_dir, html=True), name='studio')
+class StudioFiles(StaticFiles):
+    """Windows refuses to look up names such as ``a:b`` or ``x|y``; they are missing files, not server errors."""
+
+    def lookup_path(self, path: str):
+        try:
+            return super().lookup_path(path)
+        except (OSError, ValueError):
+            return '', None
+
+
+if static_dir.exists(): app.mount('/', StudioFiles(directory=static_dir, html=True), name='studio')

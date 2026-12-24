@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import ModalLayer from "./ModalLayer";
+import ControlPlaneSignIn from "./ControlPlaneSignIn";
 import { newStudioId } from "./studioObjectName";
 
 type Target = { id: string; name: string; url: string };
@@ -95,7 +96,7 @@ export default function DeploymentExplorer({ onClose }: { onClose: () => void })
         </select></label>
         <label>Connection name<input value={target.name} disabled={busy} placeholder="QA" onChange={event => setTarget({...target, name:event.target.value})}/></label>
         <label>Control Plane URL<input type="url" required value={target.url} disabled={busy} placeholder="https://mina-qa.example.com" onChange={event => changeUrl(event.target.value)}/></label>
-        <label>Access key<input type="password" required value={accessKey} disabled={busy} autoComplete="off" onChange={event => setAccessKey(event.target.value)}/></label>
+        <ControlPlaneSignIn key={target.id} url={target.url} caCertificatePath={caPath} required value={accessKey} disabled={busy} onChange={setAccessKey}/>
         <label>CA certificate path (optional)<input value={caPath} disabled={busy} onChange={event => setCaPath(event.target.value)}/></label>
         {target.id && <button type="button" disabled={busy} onClick={removeTarget}>Remove connection</button>}
       </form>

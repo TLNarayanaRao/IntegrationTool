@@ -64,6 +64,10 @@ class LogActivity(unittest.TestCase):
                              {'id': 42, 'customer': {'name': 'Ann'}})
         self.assertEqual(entries[0]['message'], 'Order 42 for Ann; <missing: input.missing>')
 
+    def test_references_inside_mapped_text_are_data(self):
+        _, entries = run_log({'level': 'INFO', 'inputMappings': {'message': '${input.note}'}}, {'note': 'pay ${properties.price} now'})
+        self.assertEqual(entries[0]['message'], 'pay ${properties.price} now')
+
     def test_level_aliases(self):
         for given, expected in (('WARNING', 'WARN'), ('warn', 'WARN'), ('TRACE', 'DEBUG'), ('CRITICAL', 'ERROR'), ('FATAL', 'ERROR'), ('nonsense', 'INFO')):
             _, entries = run_log({'level': given, 'message': 'x'})

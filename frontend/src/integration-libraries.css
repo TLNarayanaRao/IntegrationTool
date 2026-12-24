@@ -32,6 +32,33 @@
 .integration-libraries :is(fieldset, details, label, select, input, textarea) { min-width: 0; max-width: 100%; }
 .integration-libraries summary { cursor: pointer; }
 .integration-libraries fieldset input[type="checkbox"] { flex: none; }
+
+/* The Studio shell styles bare main/header/footer elements as grid areas. Keep them out of this dialog. */
+.integration-libraries { grid-template-columns: minmax(0, 1fr); }
+.integration-libraries > :is(header, nav, main, footer) { grid-area: auto; min-width: 0; }
+.integration-libraries > main { display: block; }
+.integration-libraries :is(button, .library-actions a) {
+  padding: 0.45rem 0.8rem;
+  border: 1px solid var(--line, #415866);
+  border-radius: 0.4rem;
+  background: var(--panel2, #1a2937);
+  color: var(--text, #edf6fc);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.integration-libraries button.primary { border-color: var(--accent, #8eeaff); }
+.integration-libraries button[aria-pressed="true"] { border-color: var(--accent, #8eeaff); box-shadow: inset 0 -2px 0 var(--accent, #8eeaff); }
+.integration-libraries button:disabled { opacity: 0.5; cursor: not-allowed; }
+.integration-libraries :is(select, textarea, input:not([type="checkbox"], [type="file"])) {
+  width: 100%;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--line, #415866);
+  border-radius: 0.4rem;
+  background: var(--surface, #0f1822);
+  color: var(--text, #edf6fc);
+  font: inherit;
+}
 @media (max-height: 420px), (max-width: 440px) {
   .integration-libraries { display: block; overflow: auto; }
   .integration-libraries > main { overflow: visible; }

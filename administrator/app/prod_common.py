@@ -12,6 +12,7 @@ import math
 import re
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -96,13 +97,59 @@ def data_path(name: str) -> Path:
     return core().DATA_DIR / "production" / name
 
 
+# Work that visits every deployment (agent polls, API catalog, port checks) reads
+# the same settings documents and inventories once per batch, not once per
+# deployment. Values read inside a batch are shared: treat them as read-only.
+_BATCH = threading.local()
+
+
+@contextmanager
+def batch():
+    if getattr(_BATCH, "values", None) is not None:  # nested: reuse the outer batch
+        yield
+        return
+    _BATCH.values = {}
+    try:
+        yield
+    finally:
+        _BATCH.values = None
+
+
+def once(key: Any, read: Any) -> Any:
+    """``read()``, evaluated once per key inside a batch and every time outside one."""
+    values = getattr(_BATCH, "values", None)
+    if values is None:
+        return read()
+    if key not in values:
+        values[key] = read()
+    return values[key]
+
+
 def load(name: str, default: Any) -> Any:
-    value = core().read_json(data_path(name), default)
+    value = once(("load", name), lambda: core().read_json(data_path(name), default))
     return value if isinstance(value, type(default)) else default
 
 
 def save(name: str, value: Any) -> None:
     core().write_json(data_path(name), value)
+    values = getattr(_BATCH, "values", None)
+    if values is not None:
+        values[("load", name)] = value
+
+
+def package_index() -> dict[tuple[str, str], dict[str, Any]]:
+    """Stored packages by (team id, package id)."""
+    def read() -> dict[tuple[str, str], dict[str, Any]]:
+        index: dict[tuple[str, str], dict[str, Any]] = {}
+        for value in core().package_inventory():
+            index.setdefault((value.get("teamId", core().TECHNOLOGY_TEAM_ID), str(value.get("packageId"))), value)
+        return index
+    return once("package-index", read)
+
+
+def package_of(item: dict[str, Any]) -> dict[str, Any] | None:
+    """The stored package a deployment uses."""
+    return package_index().get((item.get("teamId", core().TECHNOLOGY_TEAM_ID), str(item.get("packageId"))))
 
 
 def new_id() -> str:

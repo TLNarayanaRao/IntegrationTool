@@ -5,6 +5,7 @@ import { artifactNamePattern } from "./ProjectPackages";
 import { studioObjectName } from "./studioObjectName";
 import { taskEntryLabels, taskEntryMode } from "./taskEntry";
 import ModalLayer from "./ModalLayer";
+import ControlPlaneSignIn from "./ControlPlaneSignIn";
 import type { Task } from "./main";
 
 const deploymentArtifactChoices: Record<string, { key: string; label: string; detail: string }[]> = {
@@ -84,12 +85,13 @@ export default function PackageDialog({ packaging, environments, properties, tas
   const update = (key: string, value: any) => {
     const reset = ["controlPlaneUrl", "credential", "teamId", "verifyTls", "caCertificatePath"].includes(key);
     if (reset || ["namespace", "dataPlaneId", "capabilityId"].includes(key)) cancelDiscovery();
+    const newAddress = ["controlPlaneUrl", "verifyTls", "caCertificatePath"].includes(key) && String(draft.credential).startsWith("mina-sess_");
     const clearSelection = reset && targetCatalog.dataPlanes.length > 0;
     if (reset) {
       setTargetCatalog({ dataPlanes: [], capabilities: [] });
       setError("");
     }
-    setDraft((current: any) => ({ ...current, [key]: value, ...(reset ? { capabilityId: "" } : {}), ...(clearSelection ? { dataPlaneId: "", namespace: "" } : {}) }));
+    setDraft((current: any) => ({ ...current, [key]: value, ...(newAddress ? { credential: "" } : {}), ...(reset ? { capabilityId: "" } : {}), ...(clearSelection ? { dataPlaneId: "", namespace: "" } : {}) }));
   };
   const updateDeploymentEnvironment = (value: string) => setDraft((current: any) => ({ ...current, deploymentEnvironment: value, secretsText: JSON.stringify(secretValuesFor(value), null, 2) }));
   const chooseTarget = (target: string) => {
@@ -154,7 +156,7 @@ export default function PackageDialog({ packaging, environments, properties, tas
       if (discovery.current !== controller) return;
       controller.signal.throwIfAborted();
       if (!response.ok) throw new Error(result.detail || "Unable to load Control Plane targets.");
-      if (result.canDeploy === false) throw new Error("This access key can view deployments. Use an Application Manager key to deploy.");
+      if (result.canDeploy === false) throw new Error("You can view deployments but not deploy. Sign in with an account or access key that has the Application Manager role.");
       if (!Array.isArray(result?.dataPlanes) || !Array.isArray(result?.capabilities)) {
         throw new Error("Invalid deployment target catalog.");
       }
@@ -259,7 +261,7 @@ export default function PackageDialog({ packaging, environments, properties, tas
       <section className="package-runtime-options package-control-plane">
         <h3>Direct Control Plane deployment <button type="button" onClick={discoverTargets} disabled={discovering || busy}>{discovering ? "Loading…" : "Load deployment targets"}</button></h3>
         <label>Control Plane URL<input value={draft.controlPlaneUrl} onChange={(event) => update("controlPlaneUrl", event.target.value)} placeholder="https://control-plane.example.com"/></label>
-        <label>Access key<input type="password" value={draft.credential} onChange={(event) => update("credential", event.target.value)} placeholder="Not saved in the project"/></label>
+        <ControlPlaneSignIn url={draft.controlPlaneUrl} caCertificatePath={draft.caCertificatePath} verifyTls={!!draft.verifyTls} value={draft.credential} disabled={busy} onChange={(credential) => update("credential", credential)}/>
         <label>Delivery team ID (optional)<input value={draft.teamId} onChange={(event) => update("teamId", event.target.value)} placeholder="technology-team"/></label>
         <label>Deployment environment<select value={draft.deploymentEnvironment} onChange={(event) => updateDeploymentEnvironment(event.target.value)}>{draft.environments.map((name: string) => <option key={name}>{name}</option>)}</select></label>
         <label>Data plane{compatiblePlanes.length ? <select disabled={discovering} value={draft.dataPlaneId} onChange={(event) => { const plane = compatiblePlanes.find((item: any) => item.id === event.target.value); const capabilityNamespaces = [...new Set(targetCatalog.capabilities.filter((capability: any) => capability.type === "integration-runtime" && capability.dataPlaneId === plane?.id).map((capability: any) => String(capability.namespace || "").trim()).filter(Boolean))]; setDraft((current: any) => ({ ...current, dataPlaneId: event.target.value, namespace: capabilityNamespaces[0] || plane?.namespaces?.[0] || "default", capabilityId: "" })); }}>{compatiblePlanes.map((plane: any) => <option key={plane.id} value={plane.id}>{plane.name} · {plane.id}</option>)}</select> : <input value={draft.dataPlaneId} onChange={(event) => update("dataPlaneId", event.target.value)} placeholder={draft.target === "cloud" ? "kubernetes-prod" : "localhost"}/>}</label>

@@ -649,6 +649,27 @@ DIALECT = re.compile(r'(?im)^\s*(?:[-*]\s+)?(?:filter when|reject when|map field
                      r'```|\blookup table\b|\bcontrol totals?\b')
 
 
+def _drops_instructions(requirement: str, u: dict) -> bool:
+    """True when the literal parser would leave out a lookup, processing step or check that the text asks for."""
+    from .ai_build_stages import inline_rules
+    from .ai_builder import story_operations
+    from .ai_understanding_build import OPERATION_LABELS
+    try:
+        steps, stated = story_operations(requirement), inline_rules(requirement)[1]
+    except ValueError:
+        return False  # the literal parser explains what to correct
+    if u['rules'] and not stated:
+        return True
+    if any(item['details'].get('url') for item in u['destinations']) \
+            and not re.search(r'\btarget\s+url\b', requirement, re.I):
+        return True
+    labels = {str(label).lower() for _, _, label in steps}
+    if any(op in OPERATION_LABELS and OPERATION_LABELS[op].lower() not in labels for op in u['operations']):
+        return True
+    return bool(u['enrichment']) and not re.search(r'\benrichment\s+(?:url|method)\b', requirement, re.I) and not any(
+        SYSTEMS[item['system']].get('source', ('',))[0] in {kind for kind, _, _ in steps} for item in u['enrichment'])
+
+
 def should_interpret(requirement: str, *, has_files: bool = False) -> dict | None:
     """Return an understanding to build from when the literal parser would miss what the text says.
 
@@ -669,15 +690,24 @@ def should_interpret(requirement: str, *, has_files: bool = False) -> dict | Non
     literal_targets = len(targets)
     missing_source = bool(u['sources']) and not sources
     missing_target = len(u['destinations']) > literal_targets
+    dropped = bool(u['sources'] and u['destinations']) and _drops_instructions(requirement, u)
+    if dropped:
+        return u
     if not (missing_source or missing_target):
         return None
     # A list of palette activities ("AMQP Receive Message. Snowflake Insert.") is already literal.
     from .ai_builder import story_operations
-    literal = {kind for kind, _, _ in story_operations(requirement)}
+    literal = {(kind, operation) for kind, operation, _ in story_operations(requirement)}
 
-    def named_literally(item):
+    def named_literally(item, role, other):
         row = SYSTEMS[item['system']]
-        return any(pair and pair[0] in literal for pair in (row.get('source'), row.get('target')))
-    if literal and all(named_literally(item) for item in [*u['sources'], *u['destinations']]):
+        kinds = {pair[0] for pair in (row.get('source'), row.get('target')) if pair}
+        named = {pair for pair in literal if pair[0] in kinds}
+        # "Publish to Kafka" names the Kafka publisher, not the Kafka source of the same flow.
+        both = {s['system'] for s in u['sources']} & {d['system'] for d in u['destinations']}
+        opposite = row.get(other)
+        return bool(named) and not (item['system'] in both and row.get(role) and opposite and row[role][0] == opposite[0] and named == {opposite})
+    if literal and all(named_literally(item, 'source', 'target') for item in u['sources']) \
+            and all(named_literally(item, 'target', 'source') for item in u['destinations']):
         return None
     return u

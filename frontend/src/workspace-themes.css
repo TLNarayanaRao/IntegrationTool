@@ -35,7 +35,7 @@ body[data-theme="compact-workbench"] {
   --text:#e6eef2; --muted:#a7b9c4; --line:#4b5b65; --accent:#9bcfff; --accent2:#9bd5b7; --glow:transparent;
 }
 body[data-theme="compact-workbench"] .app:not(:has(.debug-ribbon)) {
-  grid-template-rows: 30px 58px 54px minmax(0,1fr) 25px !important;
+  grid-template-rows: 30px 58px minmax(26px,auto) minmax(0,1fr) 25px !important;
 }
 body[data-theme="compact-workbench"] .studio-ribbon :is(.ribbon-group, .ribbon-group button) { padding-block: 2px; }
 body[data-theme="compact-workbench"] .studio-ribbon .ribbon-group button { min-height: 32px; gap: 1px; }

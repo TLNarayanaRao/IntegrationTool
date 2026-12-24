@@ -36,11 +36,13 @@ from urllib.parse import urlsplit
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from .time_utils import log_timestamp
 from .compat import env_value, application_environment, worker_environment
-from . import access, activity_metric_wire, activity_metrics, library_catalog, log_files
+from . import access, activity_metric_wire, activity_metrics, library_catalog, log_files, prod_common
+from . import admin_account, section_access
 from .deployment_health import check_workers, prepare_worker_heartbeat
 from .worker_process import owned_worker, process_usage, psutil, stop_recovered_worker
 from .worker_shutdown import GRACE_VARIABLE, WorkerStop, shutdown_grace, stop_workers
@@ -396,6 +398,7 @@ def resolve_identity(request: Request) -> dict[str, Any] | None:
                                                      API_KEY.encode("utf-8", "surrogatepass")):
         return technology_identity()
     if presented:
+        if admin_account.refuses(presented): return None
         digest = token_hash(presented)
         token = next((item for item in read_json(TOKENS_FILE, []) if item.get("tokenHash") == digest and item.get("status") == "ACTIVE"), None)
         if token:
@@ -414,7 +417,8 @@ def resolve_identity(request: Request) -> dict[str, Any] | None:
                 # Multi-team directory users: the console's team switcher picks the active team.
                 return access.select_active_team(found, (request.headers.get("x-mina-team") or "").strip())
         return None
-    return technology_identity() if ALLOW_LOCAL_OWNER and not API_KEY and local_owner_request(request) else None
+    # Once the Admin account exists, nobody is let in without signing in.
+    return technology_identity() if ALLOW_LOCAL_OWNER and not API_KEY and local_owner_request(request) and not admin_account.exists() else None
 
 
 def identity(request: Request) -> dict[str, Any]:
@@ -678,9 +682,16 @@ async def authenticate(request: Request, call_next):
         # worker thread so a long lock holder never stalls the event loop.
         request.state.identity = await asyncio.to_thread(lambda: agent_identity(request) or resolve_identity(request))
         if not request.state.identity:
+            if presented and await asyncio.to_thread(admin_account.refuses, credential):
+                return JSONResponse(status_code=401, content={"detail": admin_account.TEAM_KEYS_OFF})
             if presented:
                 record_auth_failure(client, credential)
             return JSONResponse(status_code=401, content={"detail": "A valid Control Plane credential is required"})
+        if request.state.identity.get("teamKind") == "delivery":
+            teams = await asyncio.to_thread(read_json, TEAMS_FILE, [])
+            request.state.identity, refusal = section_access.authorize(request.state.identity, request.method, request.url.path, teams)
+            if refusal:
+                return JSONResponse(status_code=403, content={"detail": refusal})
         CURRENT_IDENTITY.set(request.state.identity)  # audit() records directory users by name
     response = await call_next(request)
     if not request.url.path.startswith("/api/") and "content-security-policy" not in response.headers:
@@ -898,10 +909,23 @@ def file_signature(path: Path) -> tuple[int, int] | None:
         return None
     return status.st_mtime_ns, status.st_size
 
+PACKAGE_PATHS: dict[tuple[str, str], tuple[float, Path]] = {}  # (package store, storage path) -> (checked at, resolved path)
+PACKAGE_PATH_SECONDS = 5
+
+
 def stored_package_path(item: dict) -> Path:
+    # Resolving asks the file system twice per call. Pages that visit every
+    # deployment did that thousands of times for a handful of packages.
+    key = (str(PACKAGES_DIR), str(item.get("storagePath", "")))
+    known = PACKAGE_PATHS.get(key)
+    if known and time.monotonic() - known[0] < PACKAGE_PATH_SECONDS:
+        return known[1]
     target = (PACKAGES_DIR / item.get("storagePath", "")).resolve()
     root = PACKAGES_DIR.resolve()
     if root not in target.parents or len(target.relative_to(root).parts) not in (2, 3): raise HTTPException(400, "Invalid package storage path")
+    if len(PACKAGE_PATHS) > 5000:
+        PACKAGE_PATHS.clear()
+    PACKAGE_PATHS[key] = (time.monotonic(), target)
     return target
 
 def package_task_inventory(item: dict) -> list[dict]:
@@ -1061,6 +1085,7 @@ class TeamRequest(BaseModel):
     kind: str = "delivery"
     description: str = ""
     namespaceScopes: list[dict[str, str]] = Field(default_factory=list)
+    sections: dict[str, str] | None = None  # area -> none | view | manage (section_access.py); None keeps the stored levels
     initialAccessKey: TeamTokenRequest | None = None
 
 
@@ -1203,7 +1228,7 @@ def health(request: Request):
 @app.get("/api/session")
 def session(request: Request):
     caller = identity(request)
-    return {**caller, "team":team_record(caller["teamId"])}
+    return {**caller, "team":team_record(caller["teamId"]), "sections":section_access.effective(caller, read_json(TEAMS_FILE, []))}
 
 
 @app.get("/api/control-plane/overview")
@@ -1318,15 +1343,16 @@ def agent_deployment_record(plane_id: str, deployment_id: str | None = None):
     # the key, each package manifest and open SQLite once per deployment.
     store, cipher, manifests = read_json(SECRETS_FILE, {}), secret_cipher(), {}
     history = activity_metrics.history_deployments(path)
-    for item in deployments:
-        record = {**item, 'secrets': deployment_secret_values(item['id'], store, cipher), 'packageRevision': package_revision(item, packages)}
-        if lookup_names(item, manifests):
-            record['runtimeLookups'] = lookup_document(item)
-        if item['id'] in history:
-            record['activityMetricOffsets'] = activity_metrics.offsets(path, item['id'])
-        for hook in AGENT_RECORD_HOOKS:
-            hook(record)
-        output.append(record)
+    with prod_common.batch():
+        for item in deployments:
+            record = {**item, 'secrets': deployment_secret_values(item['id'], store, cipher), 'packageRevision': package_revision(item, packages)}
+            if lookup_names(item, manifests):
+                record['runtimeLookups'] = lookup_document(item)
+            if item['id'] in history:
+                record['activityMetricOffsets'] = activity_metrics.offsets(path, item['id'])
+            for hook in AGENT_RECORD_HOOKS:
+                hook(record)
+            output.append(record)
     return output
 
 
@@ -2006,6 +2032,13 @@ def delete_resource(resource_id: str, request: Request):
     return {"deleted":True, "resourceId":resource_id}
 
 
+def checked_sections(value: dict[str, str] | None) -> dict[str, str]:
+    try:
+        return section_access.clean(value)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+
+
 def validate_team_scopes(team_id: str, scopes: list[dict[str, str]],
                          existing: list[dict[str, str]] | None = None) -> list[dict[str, str]]:
     """Normalize scopes. ``existing`` (on update) grandfathers localhost scopes
@@ -2049,13 +2082,15 @@ def create_team(payload: TeamRequest, request: Request):
     require_technology(request)
     if payload.kind != "delivery": raise HTTPException(400, "Additional teams must be delivery teams")
     team_id = safe(payload.id or payload.name.lower())
+    sections = checked_sections(payload.sections)
+    if payload.initialAccessKey: admin_account.require_team_keys()
     with STATE_LOCK:
         teams = read_json(TEAMS_FILE, [])
         if any(item.get("id") == team_id for item in teams): raise HTTPException(409, "Team already exists")
         scopes = validate_team_scopes(team_id, payload.namespaceScopes)
         if not scopes: raise HTTPException(400, "A delivery team requires at least one isolated data-plane namespace")
         item = payload.model_dump(exclude={'initialAccessKey'})
-        item.update(id=team_id, kind="delivery", controlPlaneAccess=False, namespaceScopes=scopes, status="ACTIVE", createdAt=now(), updatedAt=now())
+        item.update(id=team_id, kind="delivery", controlPlaneAccess=False, namespaceScopes=scopes, sections=sections, status="ACTIVE", createdAt=now(), updatedAt=now())
         key = new_team_key(team_id, payload.initialAccessKey) if payload.initialAccessKey else None
         if key:
             # The team must exist and be active before this key can authenticate.
@@ -2084,7 +2119,9 @@ def update_team(team_id: str, payload: TeamRequest, request: Request):
         if not scopes: raise HTTPException(400, "A delivery team requires at least one isolated data-plane namespace")
         active = [value for value in read_json(DEPLOYMENTS_FILE, []) if value.get("teamId") == team_id and value.get("state") != "UNDEPLOYED" and not any(scope["dataPlaneId"] == (value.get("dataPlaneId") or value.get("machine")) and scope["namespace"] == value.get("namespace") for scope in scopes)]
         if active: raise HTTPException(409, "The new scope would orphan active team deployments")
-        item.update(name=payload.name, description=payload.description, namespaceScopes=scopes, updatedAt=now()); write_json(TEAMS_FILE, teams); audit("team.update", team_id)
+        if payload.sections is not None: item["sections"] = checked_sections(payload.sections)
+        item.update(name=payload.name, description=payload.description, namespaceScopes=scopes, updatedAt=now()); write_json(TEAMS_FILE, teams)
+        audit("team.update", team_id, detail=", ".join(f"{name}: {level}" for name, level in (item.get("sections") or {}).items() if level != "manage"))
         return item
 
 
@@ -2135,6 +2172,7 @@ def list_team_tokens(team_id: str, request: Request):
 def issue_team_token(team_id: str, payload: TeamTokenRequest, request: Request):
     require_technology(request)
     if team_id == TECHNOLOGY_TEAM_ID: raise HTTPException(400, "Use MINA_ADMIN_API_KEY for Technology Team access")
+    admin_account.require_team_keys()
     with STATE_LOCK:
         team_record(team_id)
         item, result = new_team_key(team_id, payload)
@@ -4337,5 +4375,20 @@ app.add_api_route("/api/deployments/{deployment_id}/{action}", lifecycle, method
 
 static_candidates = [Path(env_value("MINA_ADMIN_WEB")) if env_value("MINA_ADMIN_WEB") else None, Path(getattr(sys, "_MEIPASS", "")) / "web" if getattr(sys, "_MEIPASS", None) else None, Path(__file__).parents[1] / "web"]
 WEB_DIR = next((candidate for candidate in static_candidates if candidate and candidate.exists()), None)
+class ConsoleFiles(StaticFiles):
+    """Windows refuses to look up names such as ``a:b`` or ``x|y``; they are missing files, not server errors."""
+
+    def lookup_path(self, path: str):
+        try:
+            return super().lookup_path(path)
+        except (OSError, ValueError):
+            return "", None
+
+
+# Large inventories compress about tenfold. Package downloads and event streams
+# are left alone, and clients that do not ask for gzip (agents) get plain bytes.
+app.add_middleware(GZipMiddleware, minimum_size=2048, compresslevel=5)
+
+
 if WEB_DIR:
-    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="administrator")
+    app.mount("/", ConsoleFiles(directory=WEB_DIR, html=True), name="administrator")

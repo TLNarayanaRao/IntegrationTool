@@ -3217,10 +3217,8 @@ export default function ActivityEditor({
     return (
       <div className="activity-tab contract-config">
         <div className="contract-heading activity-configuration-heading">
-          {/* One heading: the activity's own (unique) name; its type shows on hover. */}
-          <span className="activity-display-name" title={`${builtInName} activity`}><SettingsTitle title={node.name} iconAsset={iconAsset}/></span>
-          {node.type === "basic" && cfg.operation === "get_shared_variable" &&
-            <RenameReadOnlyActivity node={node} task={task} update={update}/>}
+          {/* The heading is the built-in activity; the user's own name is only in Display name. */}
+          <span className="activity-display-name"><SettingsTitle title={builtInName} iconAsset={iconAsset}/></span>
         </div>
         <div className="contract-grid">
           {isSharedVariableActivity(node) && <label><span className="resource-icon-label">
@@ -3246,7 +3244,7 @@ export default function ActivityEditor({
               <small>Existing binding · {cfg.inputMappings?.name || cfg.name} · {cfg.inputMappings?.scope || cfg.scope || "application"}</small>}
             {manageSharedVariables && <button type="button" onClick={manageSharedVariables}>Manage shared variables</button>}
           </label>}
-          {!(node.type === "basic" && cfg.operation === "get_shared_variable") && nameField}
+          {nameField}
           {renderConfigurationFields(configurationFields)}
         </div>
         {setupEditors}
@@ -3493,37 +3491,6 @@ function ActivityNameField({node,task,update}: any) {
     onChange={event => setDraft(event.target.value)} onBlur={commit}
     onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); if (event.key === "Escape") setDraft(node.name); }}/>
     {error && <small className="endpoint-setup-error" role="alert">{error}</small>}</label>;
-}
-
-function RenameReadOnlyActivity({node, task, update}: any) {
-  const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(node.name);
-  const error = activityNameError(draft, node, task);
-  return <>
-    <button type="button" onClick={() => { setDraft(node.name); setOpen(true); }}>Rename activity</button>
-    {open && <ModalLayer>
-      <form className="runtime-modal" role="dialog" aria-modal="true" aria-label="Rename activity"
-        onSubmit={event => {
-          event.preventDefault();
-          if (error) return;
-          const name = activityReferenceName(draft);
-          if (name !== node.name) update({name});
-          setOpen(false);
-        }}
-        onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false); } }}>
-        <header><h2>Rename activity</h2></header>
-        <div className="contract-grid">
-          <label>Display name<input value={draft} aria-invalid={!!error} onChange={event => setDraft(event.target.value)}/>
-            {error && <small role="alert" className="endpoint-setup-error">{error}</small>}
-          </label>
-        </div>
-        <footer>
-          <button type="button" onClick={() => setOpen(false)}>Cancel</button>
-          <button type="submit" disabled={!!error}>Rename</button>
-        </footer>
-      </form>
-    </ModalLayer>}
-  </>;
 }
 
 function TaskBoundarySchemaEditor({ node, task, config, schemas, setConfig }: any) {
@@ -4065,7 +4032,7 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
     {visibleSources.length > 0 && <><h4>TASK INPUT</h4>{taskInputTree()}</>}
     {!visibleSources.length && <p className="source-empty">No connected upstream activity matches this search.</p>}
     {runtimeVariables.length > 0 && <><h4 className="resource-icon-label"><TaskVariableIcon aria-hidden="true"/>TASK AND GROUP VARIABLES</h4>{runtimeVariables.filter((variable: any) => !query || `${variable.name} ${variable.label}`.toLowerCase().includes(query)).map((variable: any) => variable.fields?.length ? <details className="activity-source group-variable-source" key={variable.name} open><summary><span className="tree-disclosure"/>{taskVariableNames.has(variable.name) ? <TaskVariableIcon aria-hidden="true"/> : <Braces aria-hidden="true"/>}<span><b>{variable.label || variable.name}</b><small>{variable.scope || "Current group"} · ${variable.name}</small></span><code>{variable.fields.length}</code></summary>{item("Current element", `\${vars.${variable.name}}`, variable.type || "object", false)}{dataTreeRows(variable.fields).map((field) => item(field.label, `\${vars.${variable.name}.${field.path}}`, field.type, false, field.depth + 1, field.group, true, `${variable.name}.${field.path}`, field.repeating))}</details> : item(variable.label || variable.name, `\${vars.${variable.name}}`, variable.type || "any", true))}</>}
-    <h4>PROCESS CONTEXT</h4>{item("Task ID", "${context.taskId}", "string", false)}{item("Environment", "${context.environment}", "string", false)}{item("Current activity ID", "${context.activityId}", "string", false)}
+    <h4>PROCESS CONTEXT</h4>{item("Task ID", "${context.taskId}", "string", false)}{item("Environment", "${context.environment}", "string", false)}{item("Current activity ID", "${context.activityId}", "string", false)}{item("Application name", "${context.applicationName}", "string", false)}{item("Application version", "${context.applicationVersion}", "string", false)}{item("Host name", "${context.hostName}", "string", false)}
     {!dataOnly && <h4 className="resource-icon-label"><PropertiesIcon aria-hidden="true"/>ENVIRONMENT PROPERTIES</h4>}{!dataOnly && dataTreeRows(propertyFields).map((property) => { const path = `properties.${property.path}`; return !query && !tree.visible(path) ? null : item(property.label, `\${properties.${property.path}}`, property.type, false, property.depth, property.group, property.explicit, path); })}
   </div>;
   return <aside className="source-pane">{!dataOnly && <div className="source-tabs"><button className={tab === "data" ? "active" : ""} onClick={() => setTab("data")}>Data</button><button className={tab === "functions" ? "active" : ""} onClick={() => setTab("functions")}>Functions</button><button className={tab === "constants" ? "active" : ""} onClick={() => setTab("constants")}>Constants</button></div>}<input className="source-search" aria-label={`Search ${tab}`} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Search ${tab}…`}/>{tab === "data" ? renderData() : tab === "functions" ? <div className="source-list function-list"><div className="custom-function-heading"><h4>PROJECT FUNCTIONS · {customFunctions.length}</h4><button type="button" disabled={!updateCustomFunctions} onClick={() => setCreatingFunction(true)}><Plus/> New</button></div>{customFunctions.filter((fn: any) => fn.name.toLowerCase().includes(query)).map((fn: any) => functionRow(fn.name, projectSignature(fn), projectSignature(fn), "project"))}{xpathFunctions && <XPathFunctionPalette search={search} onSelect={setSelectedSource}/>}<h4>BUILT-IN FUNCTIONS · {functionItems.length}</h4>{mapperFunctionCategories.map((category) => { const definitions = functionItems.filter((item) => item.category === category); return definitions.length ? <details className="function-category" key={category} open={!!query || category === "String"}><summary><span className="tree-disclosure"/><b>{category}</b><code>{definitions.length}</code></summary>{definitions.map(functionItem)}</details> : null; })}</div> : <div className="source-list constants-list"><h4>TYPED CONSTANTS</h4>{constantItem("Empty string", "", "string")}{constantItem("True", true, "boolean")}{constantItem("False", false, "boolean")}{constantItem("Zero", 0, "integer")}{constantItem("Empty object", {}, "object")}{constantItem("Empty array", [], "array")}{constantItem("Null", null, "null")}</div>}{creatingFunction && <CreateFunctionDialog names={customFunctions.map((fn: any) => fn.name)} close={() => setCreatingFunction(false)} create={createFunction}/>}

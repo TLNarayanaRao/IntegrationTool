@@ -15,7 +15,7 @@ from .mapping_literals import mapped_boundary
 from .faults import MinaFault
 from .mypyunit import Probes, mock_fault, mock_outcome
 from .retry_policy import CircuitPlan, RetryPlan, resolve_advanced_settings
-from .runtime import ParallelBranchFault, WorkflowRuntime, correlation_for
+from .runtime import ParallelBranchFault, WorkflowRuntime, application_identity, correlation_for
 from .runtime_lookups import snapshot as lookup_snapshot
 from .observability import instrument, messaging_carrier
 from .sap import idoc_delivery_details
@@ -215,7 +215,7 @@ class DebugManager:
         logs=_DebugLogs(logs,self.log_limit,session_id)
         group_plans = self.runtime.compile_groups(task)
         deliveries = set()
-        context = {'input': initial, 'vars': initial_task_variables(task, project.schemas), 'last': initial, 'resources': resources, 'properties': properties, 'project': project, 'runtime': self.runtime, 'logs': logs, 'activities': execution_state['activities'], 'tasks': execution_state['tasks'], 'context': {'taskId': task.id, 'activityId': starters[0].id, 'correlationId': correlation_for(initial, session_id), 'environment': environment, 'debugSessionId': session_id, 'executionId': session_id, 'runId': session_id}, '_process': task, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': deliveries, '_jobVariables': {}}
+        context = {'input': initial, 'vars': initial_task_variables(task, project.schemas), 'last': initial, 'resources': resources, 'properties': properties, 'project': project, 'runtime': self.runtime, 'logs': logs, 'activities': execution_state['activities'], 'tasks': execution_state['tasks'], 'context': {'taskId': task.id, 'activityId': starters[0].id, 'correlationId': correlation_for(initial, session_id), 'environment': environment, 'debugSessionId': session_id, 'executionId': session_id, 'runId': session_id, **application_identity(project)}, '_process': task, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': deliveries, '_jobVariables': {}}
         context['_applicationVariables'] = self.runtime.shared_variables.bind_application(project.id, project.shared_variables)
         context['_variableEnvironment'] = environment or 'local'
         operation = starters[0].config.get('operation')
@@ -560,7 +560,7 @@ class DebugManager:
             'resources': state['resources'], 'properties': state['properties'], 'project': state['project'],
             'runtime': self.runtime, 'logs': state['logs'], 'activities': {},
             'tasks': {},
-            'context': {'taskId': task.id, 'activityId': activity_id, 'correlationId': correlation_for(state.get('initial'), state['id']), 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id'], 'runId': state['id']},
+            'context': {'taskId': task.id, 'activityId': activity_id, 'correlationId': correlation_for(state.get('initial'), state['id']), 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id'], 'runId': state['id'], **application_identity(state['project'])},
             '_process': task, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': state['deliveryScope'], '_jobVariables': {},
             '_applicationVariables': state['applicationVariables'],
             '_variableEnvironment': state['environment'] or 'local',
@@ -1150,7 +1150,7 @@ class DebugManager:
                     values = ctx.get('_resolvedActivityInputs', {}).get(activity.id, {})
                     fallback = ctx['last'] if isinstance(ctx['last'], dict) else {'value': ctx['last']}
                     mapped = mapped_boundary(values, 'payload', fallback, config.get('inputMappings'))
-                    child_context = {**ctx, 'input': mapped, 'last': mapped, 'vars': initial_task_variables(target, project.schemas), 'context': {'taskId': target.id, 'activityId': starter.id, 'correlationId': correlation_for(mapped, ctx['context'].get('correlationId') or state['id']), 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id'], 'runId': state['id']}, '_process': target, 'groupStack': [], '_shadowedTaskVariables': set(), 'jdbcTransactions': ctx.setdefault('jdbcTransactions', {}), 'formatCursors': {}}
+                    child_context = {**ctx, 'input': mapped, 'last': mapped, 'vars': initial_task_variables(target, project.schemas), 'context': {'taskId': target.id, 'activityId': starter.id, 'correlationId': correlation_for(mapped, ctx['context'].get('correlationId') or state['id']), 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id'], 'runId': state['id'], **application_identity(project)}, '_process': target, 'groupStack': [], '_shadowedTaskVariables': set(), 'jdbcTransactions': ctx.setdefault('jdbcTransactions', {}), 'formatCursors': {}}
                     child_context['_iterationFocus'] = {}
                     child_context['_fileBatchCursors'] = {}
                     call_state, baseline = self.runtime.fork_call_outputs(ctx)

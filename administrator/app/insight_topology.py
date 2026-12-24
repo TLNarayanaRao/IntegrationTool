@@ -71,6 +71,9 @@ LIST_KEYS = ("brokers", "bootstrapservers", "bootstrap_servers", "bootstrap.serv
 _REFERENCE = re.compile(r"\$\{([^}]{1,200})\}|%%([^%]{1,200})%%")
 _HOSTNAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$|^\[[0-9A-Fa-f:.]+\]$|^[0-9A-Fa-f:.]+$")
 
+# Pages walk every deployed package in the same order; a cache smaller than the
+# number of packages would miss every time.
+_CACHE_PACKAGES = 2000
 _PACKAGE_CACHE: "OrderedDict[tuple, dict[str, Any]]" = OrderedDict()
 _CACHE_LOCK = threading.Lock()
 _CHECK_LOCK = threading.Lock()
@@ -179,7 +182,7 @@ def package_model(package: dict[str, Any]) -> dict[str, Any]:
                 model["properties"][path.stem] = list(merged.values())
     with _CACHE_LOCK:
         _PACKAGE_CACHE[key] = model
-        while len(_PACKAGE_CACHE) > 128:
+        while len(_PACKAGE_CACHE) > _CACHE_PACKAGES:
             _PACKAGE_CACHE.popitem(last=False)
     return model
 
@@ -332,7 +335,7 @@ def endpoint_id(key: str) -> str:
 
 def topology(deployments: list[dict[str, Any]]) -> dict[str, Any]:
     core = pc.core()
-    packages = core.package_inventory()
+    packages = pc.package_index()
     checks = load_checks()
     planes = {plane["id"]: plane for plane in core.data_plane_inventory()}
     endpoints: dict[str, dict[str, Any]] = {}
@@ -340,8 +343,7 @@ def topology(deployments: list[dict[str, Any]]) -> dict[str, Any]:
     with oc.read_pass():
         for item in deployments:
             team = item.get("teamId", core.TECHNOLOGY_TEAM_ID)
-            package = next((value for value in packages if value.get("packageId") == item.get("packageId")
-                            and value.get("teamId", core.TECHNOLOGY_TEAM_ID) == team), None) or {}
+            package = packages.get((team, str(item.get("packageId")))) or {}
             model = package_model(package) if package else {"resources": [], "properties": {}}
             properties = _profile(model, item.get("environment"))
             live = oc.merged_starter_status(item["id"])
@@ -392,12 +394,11 @@ def topology(deployments: list[dict[str, Any]]) -> dict[str, Any]:
 def endpoint_owners(deployments: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Endpoint id -> endpoint with owning deployment ids and teams (internal, unfiltered by caller)."""
     core = pc.core()
-    packages = core.package_inventory()
+    packages = pc.package_index()
     output: dict[str, dict[str, Any]] = {}
     for item in deployments:
         team = item.get("teamId", core.TECHNOLOGY_TEAM_ID)
-        package = next((value for value in packages if value.get("packageId") == item.get("packageId")
-                        and value.get("teamId", core.TECHNOLOGY_TEAM_ID) == team), None)
+        package = packages.get((team, str(item.get("packageId"))))
         if not package:
             continue
         model = package_model(package)

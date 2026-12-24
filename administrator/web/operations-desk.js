@@ -4,7 +4,7 @@
 // data-opd attributes and one delegated click handler (no inline script). Dialogs reuse
 // prodDialog() and the form helpers from production.js, tables and badges reuse reliability.js,
 // so this file must load after both.
-const opd={tab:'handover',serial:0,cache:{},hours:12,logQuery:'',logOpen:false,ownerQuery:''};
+const opd={tab:'handover',serial:0,cache:{},stats:{},hours:12,logQuery:'',logOpen:false,ownerQuery:''};
 const OPD_TABS=[['handover','Shift handover',false],['unusual','Unusual behaviour',false],['recovery','Automatic recovery',false],['owners','Application owners',false],['forwarding','Audit forwarding',true]];
 const OPD_TIERS=[['','Not set'],['1','1 - Business critical'],['2','2 - Important'],['3','3 - Standard'],['4','4 - Low impact']];
 const OPD_CATEGORIES=[['note','Note'],['handover','Handover'],['incident','Incident'],['change','Change']];
@@ -23,9 +23,11 @@ function renderOperationsDesk(){
   q('#content').innerHTML=`<div class="prod-tabs" role="tablist" aria-label="Operations desk">${opdTabs().map(([id,label])=>`<button type="button" role="tab" aria-selected="${id===opd.tab}" class="${id===opd.tab?'active':''}" data-opd="tab" data-id="${esc(id)}">${esc(label)}</button>`).join('')}</div><div id="opdPanel"><div class="empty">Loading…</div></div>`;
   opdLoad();
 }
+// Counters are shown together with their tab: a slower answer of the tab before must not replace them.
+function opdStats(tab,values){opd.stats[tab]=values}
 async function opdLoad(){
   const serial=++opd.serial,tab=opd.tab;
-  try{const html=await OPD_RENDER[tab]();if(serial===opd.serial&&state.view==='operationsDesk'&&q('#opdPanel'))q('#opdPanel').innerHTML=html}
+  try{const html=await OPD_RENDER[tab]();if(serial===opd.serial&&state.view==='operationsDesk'&&q('#opdPanel')){setStats(opd.stats[tab]||[]);q('#opdPanel').innerHTML=html}}
   catch(error){if(serial===opd.serial&&q('#opdPanel'))q('#opdPanel').innerHTML=`<p class="notice failure">${esc(error.message)}</p>`}
 }
 async function opdAfter(message){toast(message);await opdLoad()}
@@ -52,7 +54,7 @@ const OPD_RENDER={
   async handover(){
     const [h,log]=await Promise.all([api(`/api/operations/handover?hours=${encodeURIComponent(opd.hours)}`),api('/api/operations/logbook'+prodQuery({q:opd.logQuery,open:opd.logOpen?'true':''}))]);
     opd.cache.handover=h;
-    setStats([metric(h.attention.length,'NEED ATTENTION'),metric(h.firing.length,'FIRING INCIDENTS'),metric(h.followUps.length,'OPEN FOLLOW-UPS'),metric(h.changeCount,'CHANGES',`Last ${h.hours} hours`)]);
+    opdStats('handover',[metric(h.attention.length,'NEED ATTENTION'),metric(h.firing.length,'FIRING INCIDENTS'),metric(h.followUps.length,'OPEN FOLLOW-UPS'),metric(h.changeCount,'CHANGES',`Last ${h.hours} hours`)]);
     const period=`<form class="dlv-filters" data-opd-hours aria-label="Handover period"><label>Period${select('hours',[[8,'Last 8 hours'],[12,'Last 12 hours'],[24,'Last 24 hours'],[72,'Last 3 days'],[168,'Last 7 days']],opd.hours)}</label><button type="submit">Show</button></form>`;
     const summary=`<div class="opd-grid">${opdSection('Need attention',h.attention.map(x=>`<li>${opdBadge(x.status,x.status==='DEGRADED'?'warning':'critical')} <b>${esc(x.name)}</b> ${esc(x.message||'')}${x.owner?opdMore(`Owner ${x.owner}${x.contact?` · ${x.contact}`:''}`):opdMore('No owner recorded')}</li>`),'Every application is healthy.')}`
       +opdSection('Firing incidents',h.firing.map(x=>`<li>${relSeverity(x.severity)} <b>${esc(x.ruleName)}</b> ${esc(x.targetName||'')}${opdMore(x.assignee?`Assigned to ${x.assignee}`:'Unassigned')}</li>`),'Nothing is firing.')
@@ -66,7 +68,7 @@ const OPD_RENDER={
 
   async unusual(){
     const data=await api('/api/operations/unusual');opd.cache.unusual=data;const rows=data.applications,count=name=>rows.filter(x=>x.status===name).length;
-    setStats([metric(count('UNUSUAL'),'UNUSUAL'),metric(count('NORMAL'),'NORMAL'),metric(count('LEARNING'),'LEARNING',`Needs ${data.minimumDays} days`),metric(data.notCollecting.length,'NOT WATCHED','Activity metrics are off')]);
+    opdStats('unusual',[metric(count('UNUSUAL'),'UNUSUAL'),metric(count('NORMAL'),'NORMAL'),metric(count('LEARNING'),'LEARNING',`Needs ${data.minimumDays} days`),metric(data.notCollecting.length,'NOT WATCHED','Activity metrics are off')]);
     const show=(value,unit='')=>value==null?'—':`${prodNumber(value)}${unit}`;
     const body=rows.map(x=>`<tr><td><b>${esc(x.application||x.deploymentId)}</b><small>${esc(x.environment||'')}</small></td><td>${opdBadge(x.status.toLowerCase(),x.status==='UNUSUAL'?'critical':x.status==='NORMAL'?'info':'')}${x.muted?opdMore(`Expected until ${fmt(x.muted.until)}: ${x.muted.reason}`):''}</td><td>${x.findings.length?`<ul class="rel-factors">${x.findings.map(f=>`<li>${opdBadge(f.label,f.severity)} ${esc(f.detail)}<small>Since ${esc(fmt(f.since))}</small></li>`).join('')}</ul>`:`<span class="rel-muted">${x.status==='LEARNING'?`${esc(x.historyDays)} of ${esc(data.minimumDays)} days of history`:'As usual'}</span>`}</td><td>${show(x.current.runs)} runs<small>${x.normal?`usually ${show(x.normal.runs)}`:''}</small></td><td>${show(x.current.averageMs,' ms')}<small>${x.normal?`usually ${show(x.normal.averageMs,' ms')}`:''}</small></td><td class="prod-row-actions">${!relCanManage()?'':x.muted?opdButton('Watch again','unusual-watch',x.deploymentId):x.findings.length?opdButton('This is expected','unusual-expected',x.deploymentId):''}</td></tr>`);
     const off=data.notCollecting.length?`<p class="notice opd-notice">Not watched because activity metrics are off: ${data.notCollecting.map(x=>`${esc(x.application||x.deploymentId)} (${esc(x.environment||'')})`).join(', ')}. Turn them on in the application's Metrics tab.</p>`:'';
@@ -75,7 +77,7 @@ const OPD_RENDER={
 
   async recovery(){
     const data=await api('/api/operations/recovery');opd.cache.recovery=data;
-    setStats([metric(data.policies.filter(x=>x.enabled).length,'ACTIVE POLICIES'),metric(data.recovering.filter(x=>!x.gaveUp).length,'RECOVERING NOW'),metric(data.recovering.filter(x=>x.gaveUp).length,'NEED A PERSON'),metric(data.events.filter(x=>x.result==='RESTARTED').length,'RESTARTS','Recent history')]);
+    opdStats('recovery',[metric(data.policies.filter(x=>x.enabled).length,'ACTIVE POLICIES'),metric(data.recovering.filter(x=>!x.gaveUp).length,'RECOVERING NOW'),metric(data.recovering.filter(x=>x.gaveUp).length,'NEED A PERSON'),metric(data.events.filter(x=>x.result==='RESTARTED').length,'RESTARTS','Recent history')]);
     const now=data.recovering.map(x=>`<tr><td><b>${esc(x.application||x.deploymentId)}</b><small>${esc(x.environment||'')}</small></td><td>${opdBadge(x.status,'critical')}<small>since ${esc(fmt(x.since))}</small></td><td>${esc(x.attempts)} of ${esc(x.maxAttempts)}</td><td>${x.gaveUp?opdBadge('Someone must look at it','critical'):x.waiting?`Waiting: ${esc(x.waiting)}`:'Will restart when due'}</td></tr>`);
     const policies=data.policies.map(p=>`<tr><td><b>${esc(p.name)}</b><small>${esc(opdRecoveryScope(p))}</small></td><td>${p.enabled?opdBadge('on','info'):opdBadge('off','')}</td><td>${esc(p.statuses.join(', '))} for ${esc(p.unhealthySeconds)} s</td><td>${esc(p.maxAttempts)} in ${esc(p.windowMinutes)} min<small>first wait ${esc(p.backoffSeconds)} s, then doubling</small></td><td class="prod-row-actions">${relCanManage()&&(relTech()||p.deploymentId)?opdButton('Edit','recovery-edit',p.id)+opdButton('Delete','recovery-delete',p.id,'danger'):''}</td></tr>`);
     const history=data.events.slice(0,50).map(x=>`<tr><td>${esc(fmt(x.at))}</td><td><b>${esc(x.application||x.deploymentId)}</b><small>${esc(x.environment||'')}</small></td><td>${opdBadge(...(OPD_RESULTS[x.result]||[x.result,'']))}</td><td>${esc(x.detail)}<small>${esc(x.policyName)}</small></td></tr>`);
@@ -86,7 +88,7 @@ const OPD_RENDER={
 
   async owners(){
     const values=await api('/api/operations/owners');opd.cache.owners=values;const words=opd.ownerQuery.toLowerCase();
-    setStats([metric(values.length,'APPLICATIONS'),metric(values.filter(x=>!x.owner).length,'WITHOUT OWNER'),metric(values.filter(x=>x.tier==='1').length,'BUSINESS CRITICAL'),metric(values.filter(x=>!x.contact).length,'WITHOUT CONTACT')]);
+    opdStats('owners',[metric(values.length,'APPLICATIONS'),metric(values.filter(x=>!x.owner).length,'WITHOUT OWNER'),metric(values.filter(x=>x.tier==='1').length,'BUSINESS CRITICAL'),metric(values.filter(x=>!x.contact).length,'WITHOUT CONTACT')]);
     const filter=`<form class="dlv-filters" data-opd-owners aria-label="Filter applications"><label>Search${input('q',opd.ownerQuery,'search','maxlength="200"')}</label><button type="submit">Filter</button></form>`;
     const rows=values.map((x,index)=>[x,index]).filter(([x])=>!words||`${x.application} ${x.owner} ${x.contact} ${relTeam(x.teamId)}`.toLowerCase().includes(words)).map(([x,index])=>`<tr><td><b>${esc(x.application)}</b><small>${esc(relTeam(x.teamId))} · ${esc(x.environments.join(', '))}</small></td><td>${x.owner?esc(x.owner):opdBadge('missing','warning')}<small>${esc(x.supportHours)}</small></td><td>${x.contact?esc(x.contact):opdBadge('missing','warning')}</td><td>${x.tier?esc((OPD_TIERS.find(([id])=>id===x.tier)||['',x.tier])[1]):opdBadge('missing','warning')}</td><td>${esc(x.description)}${x.documentationUrl?`<small>${opdLink(x.documentationUrl)}</small>`:''}</td><td class="prod-row-actions">${relCanManage()?opdButton('Edit','owner-edit',index):''}</td></tr>`);
     return panel('Application owners','Who to call, and how much it matters. Shown in the handover and found by search.',filter+relTable(['Application','Owner','Contact','Importance','About','Actions'],rows,'No applications.'));
@@ -94,7 +96,7 @@ const OPD_RENDER={
 
   async forwarding(){
     const data=await api('/api/operations/audit-forwarding');opd.cache.forwarding=data;const c=data.config,s=data.status,configured=Boolean(c.type);
-    setStats([metric(!configured?'Not set up':c.enabled?'On':'Off','FORWARDING'),metric(s.sentTotal||0,'EVENTS SENT'),metric(s.pending||0,'WAITING'),metric(s.failures||0,'FAILURES IN A ROW')]);
+    opdStats('forwarding',[metric(!configured?'Not set up':c.enabled?'On':'Off','FORWARDING'),metric(s.sentTotal||0,'EVENTS SENT'),metric(s.pending||0,'WAITING'),metric(s.failures||0,'FAILURES IN A ROW')]);
     const target=c.type==='syslog'?`Syslog ${c.protocol.toUpperCase()} ${c.host}:${c.port}`:`${c.type==='splunk'?'Splunk HEC':'HTTPS'} ${c.url||''}`;
     const body=configured?`<div class="opd-detail"><p><b>${esc(target)}</b></p><p>${s.lastSentAt?`Last sent ${esc(fmt(s.lastSentAt))}.`:'Nothing sent yet.'}${c.authorizationConfigured?' An Authorization value is stored.':''}</p>${s.error?`<p class="notice failure">${esc(s.error)}. Failed ${esc(fmt(s.failedAt))}; events wait and are sent again.</p>`:''}${s.missedEvents?'<p class="notice failure">Some events were not forwarded because the outage lasted too long. They are still in the audit ledger.</p>':''}${c.protocol==='udp'?'<p class="notice">UDP does not confirm delivery. Use TCP or TLS if every event must arrive.</p>':''}</div>`
       :'<div class="empty">Send every audit event to your SIEM: Splunk, an HTTPS collector, or a syslog server.</div>';

@@ -14,9 +14,11 @@ The Log activity (General palette) writes one entry to the Execution dock, the p
 
 ## Inputs
 
-- **Message expression**: overrides the template with a mapped value or function, such as `concat(...)`.
+- **Message expression**: overrides the template with a mapped value or function, such as `concat(...)`. Text such as `${...}` inside the mapped value is logged as it is.
 - **Payload**: the value to log.
-- **Business fields**: an object such as `{"orderId": "${input.id}"}`, attached to the entry as `fields` so it can be found in log search.
+- **Business fields**: an object such as `{"orderId": "${input.id}"}`, attached to the entry as `fields` so it can be found in log search. Business fields set by a library's Log activities are kept too.
+
+To identify the application in shared logs, map `${context.applicationName}`, `${context.applicationVersion}`, `${context.environment}` or `${context.hostName}`.
 
 ## Errors
 

@@ -30,12 +30,15 @@ import { aiApplyBlockers, jumpToAIStep } from "./aiApplyBlockers";
 import AIRuleFields, { type AIRuleField } from "./AIRuleFields";
 import { projectTabCloseTargets, type TabCloseMode } from "./projectTabClose";
 import "./workspace-tabs.css";
+import type { ProjectSource } from "./ProjectSourceDialog";
+import { pickLocalFiles, projectFileExtensions, projectPickerTypes } from "./projectFiles";
 import IntegrationLibraries, { type LibraryDialogMode, type LibraryOrigin, type LibraryPin } from "./IntegrationLibraries";
 import { toggleBreakpointRules, type DebugBreakpointPhase, type DebugBreakpointRule } from "./debugBreakpoints";
 import { liveRules, loadDebugProfile, saveDebugProfile } from "./debugProfileStore";
 import ProjectVersionsDialog from "./ProjectVersionsDialog";
 import SnippetsDialog from "./SnippetsDialog";
 import { rewriteReferences } from "./activitySnippets";
+import { freeActivityPosition, pasteOffset, separateStackedActivities } from "./activityPlacement";
 import "./debug-input-cases.css";
 import ExecutionSetupDialog from "./ExecutionSetupDialog";
 import { propertyReferences, type LaunchOptions, type SetupMode, type SubtaskInputFormat, type TaskLaunch } from "./executionSetup";
@@ -135,6 +138,7 @@ import HttpEndpointSetup, { HttpEndpointFields, endpointConfig, isHttpEndpoint, 
 import type { ConnectionKind, CreateConnection, SharedConnection } from "./SharedConnectionSelect";
 import { DEFAULT_PACKAGE, PackageDialog as ObjectPackageDialog, PackageTree, packagePath, packagePaths, renamedPackagePath, type PackageCatalog, type PackageCategory } from "./ProjectPackages";
 import HomeRoutes from "./HomeRoutes";
+import { themeOptions } from "./themeOptions";
 import ThemeBackdrop, { isDynamicTheme, isStillTheme, themeScene } from "./ThemeBackdrop";
 import ActivityPicker from "./ActivityPicker";
 import CanvasMagnifier from "./CanvasMagnifier";
@@ -183,6 +187,9 @@ const DebugToolsDialog = deferredDialog(() => import("./DebugToolsDialog"));
 const ExecutionHistory = deferredDialog(() => import("./ExecutionHistory"));
 const TrackedFieldsDialog = deferredDialog(() => import("./TrackedFieldsDialog"));
 const MypyUnitDialog = deferredDialog(() => import("./MypyUnitDialog"));
+const EnvironmentCompareDialog = deferredDialog(() => import("./EnvironmentCompareDialog"));
+const CallMapDialog = deferredDialog(() => import("./CallMapDialog"));
+const ConnectionTestDialog = deferredDialog(() => import("./ConnectionTestDialog"));
 const DeploymentExplorer = deferredDialog(() => import("./DeploymentExplorer"));
 const DebugTraceDialog = deferredDialog(() => import("./DebugTraceDialog"));
 const EventContracts = deferredDialog(() => import("./EventContracts"));
@@ -347,17 +354,18 @@ function taskVariableReferenceOwners(task: Task, name: string): string[] {
 // vector so SVG's automatic marker orientation cannot leave a horizontal
 // arrowhead sitting on a visibly diagonal line.
 function activityWireGeometry(source: Node, target: Node, lane = 0) {
-  const width = 104, height = 76;
+  // The icon is narrower than the activity box, so lines run in to meet it.
+  const width = 104, height = 76, inset = 6;
   const sourceCenter = { x: source.position.x + width / 2, y: source.position.y + height / 2 };
   const targetCenter = { x: target.position.x + width / 2, y: target.position.y + height / 2 };
   const dx = targetCenter.x - sourceCenter.x, dy = targetCenter.y - sourceCenter.y;
   const horizontal = Math.abs(dx) >= Math.abs(dy);
   const direction = horizontal ? (dx >= 0 ? 1 : -1) : (dy >= 0 ? 1 : -1);
   const start = horizontal
-    ? { x: source.position.x + (direction > 0 ? width : 0), y: sourceCenter.y }
+    ? { x: source.position.x + (direction > 0 ? width - inset : inset), y: sourceCenter.y }
     : { x: sourceCenter.x, y: source.position.y + (direction > 0 ? height : 0) };
   const end = horizontal
-    ? { x: target.position.x + (direction > 0 ? 0 : width), y: targetCenter.y }
+    ? { x: target.position.x + (direction > 0 ? inset : width - inset), y: targetCenter.y }
     : { x: targetCenter.x, y: target.position.y + (direction > 0 ? 0 : height) };
   const pathDx = end.x - start.x, pathDy = end.y - start.y, distance = Math.max(1, Math.hypot(pathDx, pathDy));
   const bend = Math.max(24, Math.min(96, distance * 0.34));
@@ -445,56 +453,6 @@ class StudioErrorBoundary extends Component<React.PropsWithChildren, { error: Er
 /** variant: a provider preset of a shared activity type, e.g. "jboss" for JBoss MQ activities that run as JMS. */
 type Def = { type: Kind; operation?: string; label: string; asset: string; variant?: string };
 type ActivityPlacement = { x: number; y: number; connectFrom?: string };
-const themeOptions = [
-  { value: "autumn-leaves", label: "Autumn Leaves", detail: "Amber leaves drift past an autumn woodland and silver-grey glass" },
-  { value: "winter-snowfall", label: "Winter Snowfall", detail: "Falling snow and icy blue-grey glass" },
-  { value: "firefly-night", label: "Firefly Night", detail: "Fireflies drift and glow over a dusk-green backdrop" },
-  { value: "spring-petals", label: "Spring Petals", detail: "Blossom petals tumble across the workspace" },
-  { value: "gentle-rain", label: "Gentle Rain", detail: "Showers under storm clouds with slate-grey glass" },
-  { value: "rising-bubbles", label: "Rising Bubbles", detail: "Translucent bubbles float up from below" },
-  { value: "northern-lights", label: "Northern Lights", detail: "Soft green and violet ribbons sweep across the background" },
-  { value: "meteor-shower", label: "Meteor Shower", detail: "Silvery meteors streak diagonally across a midnight sky" },
-  { value: "ocean-tides", label: "Ocean Tides", detail: "Layers of blue waves roll gently across the background" },
-  { value: "lantern-glow", label: "Lantern Glow", detail: "Warm paper lanterns rise and sway in the background" },
-  { value: "signal-traces", label: "Signal Traces", detail: "Message pulses travel along faint routing traces on deep navy" },
-  { value: "zen-ripples", label: "Zen Ripples", detail: "Slow ripples spread across a calm teal pond" },
-  { value: "desert-wind", label: "Desert Wind", detail: "Sand drifts over dusk dunes with warm amber glass" },
-  { value: "plain-porcelain", label: "Porcelain", detail: "Refined light workspace with indigo ink and soft rounded panels" },
-  { value: "obsidian", label: "Obsidian Amber", detail: "Deep near-black panels with amber and jade highlights" },
-  { value: "legible-dusk", label: "Legible Dusk", detail: "High-legibility dark theme: AAA text, thick focus rings, colour-blind-safe accents" },
-  { value: "compact-workbench", label: "Compact Workbench", detail: "Tight explorer rows, a slimmer ribbon, and small square controls" },
-  { value: "blueprint-board", label: "Blueprint Board", detail: "Ruled canvas, framed activities, and drafting-style labels" },
-  { value: "plain-reading-room", label: "Reading Room", detail: "Larger labels, spaced controls, and a paper-like workspace" },
-  { value: "plain-system", label: "System Desktop", detail: "Plain desktop that follows your system appearance" },
-  { value: "plain-classic", label: "Plain Classic", detail: "Light grey desktop panels, white editors, and blue selections" },
-  { value: "plain-studio", label: "Plain Studio", detail: "Soft rounded panels and controls with teal selections" },
-  { value: "midnight", label: "Midnight Studio", detail: "Deep blue professional workspace" },
-  { value: "aurora", label: "Aurora Glass", detail: "Violet glass with teal highlights" },
-  { value: "graphite", label: "Graphite Pro", detail: "Neutral engineering workstation" },
-  { value: "arctic", label: "Arctic Light", detail: "Clean light enterprise canvas" },
-  { value: "ocean", label: "Oceanic", detail: "Layered blue operations center" },
-  { value: "forest", label: "Evergreen", detail: "Low-glare green integration studio" },
-  { value: "sunset", label: "Sunset Copper", detail: "Warm copper and plum workspace" },
-  { value: "classic", label: "Classic Office", detail: "Square, bright desktop application" },
-  { value: "contrast", label: "High Contrast", detail: "Maximum clarity and accessibility" },
-  { value: "cyber", label: "Cyber Neon", detail: "Electric cyan, magenta, and deep-space canvas" },
-  { value: "lavender", label: "Lavender Mist", detail: "Soft violet workspace with calm teal accents" },
-  { value: "terminal", label: "Terminal Green", detail: "Monospace operator console with phosphor highlights" },
-  { value: "autumn", label: "Autumn Glass", detail: "Silver-grey glass over a still autumn woodland" },
-  { value: "spring", label: "Spring Garden", detail: "Fresh mint, blossom pink, and young-leaf green" },
-  { value: "summer", label: "Summer Citrus", detail: "Bright lemon, aqua, and sunset coral" },
-  { value: "icy", label: "Icy Blue", detail: "Cool blue glass with crisp silver accents" },
-  { value: "snowy", label: "Snowy Morning", detail: "Icy blue-grey glass over a still snowy landscape" },
-  { value: "morning-sun", label: "Morning Sun", detail: "Glossy pearl-grey panels with still morning sunlight and rays" },
-  { value: "night-moon", label: "Night Moon", detail: "Dark glossy panels against a still moonlit sky" },
-  { value: "creamy", label: "Creamy Latte", detail: "Warm cream, caramel, and coffee brown" },
-  { value: "icecreamy", label: "Ice Cream", detail: "Playful strawberry, mint, and vanilla" },
-  { value: "lunchy", label: "Lunchy Diner", detail: "Retro tomato, mustard, and pickle green" },
-  { value: "crunchy", label: "Crunchy Snack", detail: "Toasted amber, paprika, and sesame" },
-  { value: "ai", label: "AI Intelligence", detail: "Neural violet with electric cyan data pulses" },
-  { value: "robots", label: "Robotics Lab", detail: "Steel, hazard yellow, and machine blue" },
-  { value: "datastream", label: "Live Data Stream", detail: "Animated green and blue movement across the canvas" },
-];
 const taskEntryDescriptions = {
   starter: "Starts when its configured event fires",
   subtask: "Invoked by Call Sub Task",
@@ -1634,9 +1592,10 @@ const normalizeProject = (value: any): Project => {
     };
     return {
       ...task,
-      activities: task.activities.map((activity: Node) => ({ ...activity, id: aliases[activity.id], name: aliases[activity.id], config: migrate(activity.config) })),
+      activities: separateStackedActivities(task.activities.map((activity: Node) => ({ ...activity, id: aliases[activity.id], name: aliases[activity.id], config: migrate(activity.config) }))),
       transitions: task.transitions.map((transition) => ({ ...transition, condition: migrate(transition.condition), bw_xpath: rewriteBwEdgeVariables(transition, aliases), source: aliases[transition.source] || transition.source, target: aliases[transition.target] || transition.target })),
       groups: (task.groups || []).map((group) => ({ ...group, config: migrate(group.config), member_activity_ids: group.member_activity_ids.map((id) => aliases[id] || id) })),
+      ...(task.tracked_fields ? { tracked_fields: rewriteReferences(task.tracked_fields, references) } : {}),
     };
   });
   const fallback = structuredClone(initial);
@@ -2180,7 +2139,6 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     throw cancelledOperation("Project save cancelled.");
   };
   const canvas = useRef<HTMLDivElement>(null),
-    fileInput = useRef<HTMLInputElement>(null),
     bwDataFormatInput = useRef<HTMLInputElement>(null),
     bwDataFormatPackage = useRef(DEFAULT_PACKAGE),
     schemaImportMode = useRef<"auto" | "sample" | "schema">("auto"),
@@ -2192,8 +2150,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const [libraryDialogMode, setLibraryDialogMode] = useState<LibraryDialogMode | null>(null);
   const [eventContractsOpen, setEventContractsOpen] = useState(false);
   const [libraryAlias, setLibraryAlias] = useState("");
-  const openLibraries = (mode: LibraryDialogMode, alias = "") => {
+  const [libraryRelease, setLibraryRelease] = useState("");
+  const openLibraries = (mode: LibraryDialogMode, alias = "", release = "") => {
     setLibraryAlias(alias);
+    setLibraryRelease(release);
     setMenu(null);
     setLibraryDialogMode(mode);
   };
@@ -2264,6 +2224,31 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const view = fitCanvasView(bounds, { width: surface.clientWidth, height: surface.clientHeight }, 1);
     if (view) setCanvasView(surface, view.zoom, view.center);
   };
+  const arrangeCurrentTask = async () => {
+    const taskId = task.id;
+    const { arrangeTask } = await import("./taskLayout");
+    mutateTask(current => {
+      if (current.id !== taskId) return current;
+      const layout = arrangeTask(current.activities, current.transitions, current.groups);
+      return { ...current,
+        activities: current.activities.map(item => ({ ...item, position: layout.activities[item.id] ?? item.position })),
+        ...(current.groups ? { groups: current.groups.map(item => ({ ...item, position: layout.groups[item.id] ?? item.position })) } : {}) };
+    });
+    requestAnimationFrame(() => requestAnimationFrame(() => fitCanvas(false)));
+  };
+  const downloadDesignDocument = async () => {
+    try {
+      const { designDocument } = await import("./designDocument");
+      const filename = `${project.name.replace(/[^A-Za-z0-9._-]+/g, "-") || "project"}-design.html`;
+      browserDownload(new Blob([designDocument(project)], { type: "text/html" }), filename);
+      setLogs([{ level: "INFO", message: `Created ${filename}. Open it in a browser to read or print it.` }]);
+    } catch (failure) {
+      setLogs([{ level: "ERROR", message: failure instanceof Error ? failure.message : "Could not create the design document." }]);
+    }
+  };
+  const [environmentCompareOpen, setEnvironmentCompareOpen] = useState(false);
+  const [callMapOpen, setCallMapOpen] = useState(false);
+  const [connectionTestOpen, setConnectionTestOpen] = useState(false);
   const canFitTask = !!(nodes.length || task.groups?.length);
   const canFitSelection = !!(selectedIds.length || edge);
   const entryMode = taskEntryMode(task);
@@ -3147,10 +3132,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       id,
       type: d.type,
       name: activityName,
-      position: pos ? { x: pos.x, y: pos.y } : {
-        x: 160 + (nodes.length % 4) * 180,
-        y: 270 + Math.floor(nodes.length / 4) * 105,
-      },
+      position: pos ? { x: pos.x, y: pos.y } : freeActivityPosition(nodes),
       config,
     };
     if (d.type === "end") {
@@ -3334,7 +3316,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         position: { x: anchorX + item.position.x - left, y: anchorY + item.position.y - top } }));
       const insertedEdges = clipboard.transitions.filter(item => ids[item.source] && ids[item.target]).map((item, index) => ({ ...structuredClone(item),
         id: `edge-${now}-${index}`, condition: rewriteReferences(structuredClone(item.condition), ids), bw_xpath: rewriteBwEdgeVariables(item, ids), source: ids[item.source], target: ids[item.target] }));
-      const insertedGroups = pasteGroups(clipboard.groups || [], ids, (_group, index) => `group-${now}-${index}`);
+      const insertedGroups = pasteGroups(clipboard.groups || [], ids, (_group, index) => `group-${now}-${index}`)
+        .map(group => ({ ...group, config: rewriteReferences(group.config, ids) }));
       mutateTask((current) => ({ ...current, activities: [...current.activities, ...inserted], transitions: [...current.transitions, ...insertedEdges],
         ...(insertedGroups.length ? { groups: [...(current.groups || []), ...insertedGroups] } : {}) }));
       setSelected(inserted[0].id); setSelectedIds(inserted.map((item) => item.id)); setSelectedEdge(null); setSelectedResource(null);
@@ -3343,9 +3326,13 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     }
     const now = Date.now(), idMap: Record<string, string> = {}, usedActivityNames = new Set(nodes.map((activity) => String(activity.name || "").trim().toLowerCase()).filter(Boolean));
     clipboard.activities.forEach((item) => { idMap[item.id] = uniqueActivityName(activityReferenceName(`${item.name}-Copy`), usedActivityNames); });
-    const pasted = clipboard.activities.map((item) => ({ ...structuredClone(item), id: idMap[item.id], name: idMap[item.id], config: rewriteActivityReference(item.config, item.id, idMap[item.id]), position: { x: item.position.x + 34, y: item.position.y + 34 } }));
-    const pastedEdges = clipboard.transitions.map((item, index) => ({ ...structuredClone(item), id: `edge-${now}-${index}`, bw_xpath: rewriteBwEdgeVariables(item, idMap), source: idMap[item.source], target: idMap[item.target] }));
-    const pastedGroups = pasteGroups(clipboard.groups || [], idMap, (_group, index) => `group-${now}-${index}`);
+    // References between the copied activities follow the copies, and a repeated paste does not cover the previous one.
+    const offset = pasteOffset(clipboard.activities, nodes);
+    const usedGroupNames = new Set((task.groups || []).map(group => group.name.trim().toLowerCase()));
+    const pasted = clipboard.activities.map((item) => ({ ...structuredClone(item), id: idMap[item.id], name: idMap[item.id], config: rewriteReferences(structuredClone(item.config), idMap), position: { x: item.position.x + offset, y: item.position.y + offset } }));
+    const pastedEdges = clipboard.transitions.map((item, index) => ({ ...structuredClone(item), id: `edge-${now}-${index}`, condition: rewriteReferences(item.condition, idMap), bw_xpath: rewriteBwEdgeVariables(item, idMap), source: idMap[item.source], target: idMap[item.target] }));
+    const pastedGroups = pasteGroups(clipboard.groups || [], idMap, (_group, index) => `group-${now}-${index}`, offset)
+      .map(group => ({ ...group, name: uniqueActivityName(group.name, usedGroupNames, "Group"), config: rewriteReferences(group.config, idMap) }));
     mutateTask((current) => ({ ...current, activities: [...current.activities, ...pasted], transitions: [...current.transitions, ...pastedEdges],
       ...(pastedGroups.length ? { groups: [...(current.groups || []), ...pastedGroups] } : {}) }));
     setSelected(pasted[0].id); setSelectedIds(pasted.map((item) => item.id)); setSelectedEdge(null); setSelectedResource(null);
@@ -4172,11 +4159,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       return null;
     } finally { setWorkStatus(""); }
   };
-  const importFromFileSystem = async (fileType?: "mpackage" | "mpkg" | "legacy" | "ifproject" | "ifpackage" | "zip" | "json" | "bwp") => {
+  const importFromFileSystem = async (fileType?: ProjectSource) => {
     setWorkStatus("Opening project from filesystem…");
     try {
       if (window.minaDesktop) {
-        const selectedFile = await window.minaDesktop.openProject(fileType);
+        const selectedFile = await window.minaDesktop.openProject(fileType as any);
         if (!selectedFile) return;
         if (selectedFile.kind === "folder" && selectedFile.project) {
           const projectValue = selectedFile.project as any;
@@ -4196,14 +4183,18 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         await importProject(new File([bytes as BlobPart], selectedFile.name), selectedFile.path);
         return;
       }
+      const pickFile = async () => {
+        const [file] = await pickLocalFiles(projectFileExtensions(fileType).join(","));
+        if (file) await importProject(file);
+      };
       const picker = (window as any).showOpenFilePicker;
-      if (!picker) { fileInput.current?.click(); return; }
+      if (!picker) { await pickFile(); return; }
       try {
-        const [handle] = await picker.call(window, { multiple: false, types: [{ description: "MINA Project", accept: { "application/zip": [".mpackage", ".mpkg", ".ifproject", ".ifpackage", ".zip"], "application/json": [".json"], "application/xml": [".bwp"] } }] });
+        const [handle] = await picker.call(window, { multiple: false, types: projectPickerTypes(fileType) });
         const file = await handle.getFile();
         await importProject(file, handle);
       } catch (error: any) {
-        if (["SecurityError", "NotAllowedError"].includes(error?.name)) fileInput.current?.click();
+        if (["SecurityError", "NotAllowedError"].includes(error?.name)) await pickFile();
         else throw error;
       }
     } catch (error: any) {
@@ -4212,7 +4203,19 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   };
   const importProjectFolder = async () => {
     if (!window.minaDesktop?.openProjectFolder) {
-      setLogs([{ level: "INFO", message: "Project folder import is available in the desktop application. Use an .mpackage file in browser mode (legacy .ifproject is also accepted)." }]);
+      const files = await pickLocalFiles("", true);
+      if (!files.length) return;
+      setWorkStatus("Opening project folder…");
+      try {
+        const { readProjectFolder } = await import("./projectFolder");
+        const { name, project: opened, codeFiles } = await readProjectFolder(files);
+        if (codeFiles.length && await askChoice("Select the code files again after opening",
+          `A browser cannot keep links to code files in a folder. After the project opens, select these again in their activities:\n\n${codeFiles.join("\n")}`,
+          [{ id: "continue", label: "Open project", primary: true }]) !== "continue") return;
+        await importProject(new File([JSON.stringify(opened)], `${name}.json`, { type: "application/json" }));
+      } catch (error: any) {
+        setLogs([{ level: "ERROR", message: error?.message || "Project folder import failed" }]);
+      } finally { setWorkStatus(""); }
       return;
     }
     setWorkStatus("Opening project folder…");
@@ -4232,9 +4235,27 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       if (error?.name !== "AbortError") setLogs([{ level: "ERROR", message: desktopErrorMessage(error, "Project folder import failed") }]);
     } finally { setWorkStatus(""); }
   };
-  const openGenericProject = () => {
-    if (window.minaDesktop) setOpenSourceOpen(true);
-    else void importFromFileSystem();
+  const openGenericProject = () => setOpenSourceOpen(true);
+  /** Loads an .mlib file into the library catalog, then helps to add it to a project. */
+  const importLibraryFile = async () => {
+    const [file] = await pickLocalFiles(".mlib");
+    if (!file) return;
+    setWorkStatus(`Loading library ${file.name}…`);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const response = await fetch("/api/libraries/install", { method: "POST", body: form });
+      const release = await response.json().catch(() => null);
+      if (!response.ok || !release) throw new Error(typeof release?.detail === "string" ? release.detail : `Library import failed (HTTP ${response.status}).`);
+      setWorkStatus("");
+      if (!closed) { openLibraries("install", "", `${release.id}/${release.version}`); return; }
+      setLogs([]);
+      if (await askChoice("Integration Library loaded",
+        `${release.name} ${release.version} is now in the library catalog.\n\nTo use it, open a project and choose Libraries → Import Integration Library. Then select the library and choose Add to project.`,
+        [{ id: "projects", label: "Open a saved project", primary: true }]) === "projects") workspace.savedProjects();
+    } catch (error: any) {
+      setLogs([{ level: "ERROR", message: `${file.name}: ${error?.message || "Library import failed"}` }]);
+    } finally { setWorkStatus(""); }
   };
   const exportGenericProject = (type?: string) => {
     if (!type) { setExportSourceOpen(true); return; }
@@ -4584,6 +4605,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "Activity Snippets", detail: "Save selected activities as a reusable snippet or insert a saved one", icon: ClipboardCopy, action: () => setSnippetsOpen(true) },
       { label: "Undo", detail: "Restore an earlier Studio change · up to 100 levels", icon: Undo2, shortcut: "Ctrl+Z", action: undoStudio, disabled: history.current.past.length === 0 && !history.current.pendingBase },
       { label: "Redo", detail: "Restore the most recently undone change", icon: Redo2, shortcut: "Ctrl+Y", action: redoStudio, disabled: history.current.future.length === 0 },
+      { label: "Arrange Task", detail: "Line up activities and groups from left to right in execution order · one Undo", icon: Workflow, action: () => void arrangeCurrentTask().catch(() => setLogs([{ level: "ERROR", message: "Studio could not load Arrange Task. Try again." }])),
+        disabled: !editorOpen || !nodes.length || !!task.library_origin || executionActive },
+      { label: "Compare Environments", detail: "See missing and different property values side by side", icon: PropertiesIcon, action: () => setEnvironmentCompareOpen(true) },
       { label: "Rename Application", detail: project.name, icon: Settings2, action: () => setRenameOpen(true) },
       { label: "Edit Environment Properties", detail: `${project.active_environment}.properties`, icon: PropertiesIcon, action: () => setPropertyEditor(project.active_environment) },
       { label: "Save Changes", detail: "Persist the complete project", icon: Save, shortcut: "Ctrl+S", action: save },
@@ -4595,6 +4619,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "Fit Task", detail: "Show the entire task in the designer", icon: Maximize, action: () => fitCanvas(false), disabled: !editorOpen || !canFitTask },
       { label: "Fit Selection", detail: "Frame the selected activities or transition", icon: Focus, action: () => fitCanvas(true), disabled: !editorOpen || !canFitSelection },
       { label: "Reset Canvas Zoom", detail: "Return designer to 100%", icon: Workflow, action: () => zoomCanvas(1), disabled: !editorOpen },
+      { label: "Call Map", detail: "See which task calls which Subtask, and Subtasks no Starter reaches", icon: Workflow, action: () => setCallMapOpen(true) },
+      { label: "Design Document", detail: "Download task diagrams, steps and connections as one HTML page", icon: BookOpen, action: () => void downloadDesignDocument() },
       { label: animatedThemes ? "Disable animated themes" : "Enable animated themes", detail: "Show or hide dynamic themes for this user", icon: Sparkles, action: () => setAnimatedThemes(value => !value) },
       ...themeOptions.filter(option => animatedThemes || !isDynamicTheme(option.value))
         .map(option => ({ label: `Theme · ${option.label}`, detail: option.detail, icon: option.value === theme ? CheckCircle2 : Workflow, action: () => setTheme(option.value) })),
@@ -4610,6 +4636,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "Test Subtask", detail: "Validate Start input and run a Subtask directly", icon: CirclePlay, action: () => openExecutionSetup("subtask"), disabled: executionActive || !project.tasks.some(item => item.kind === "subtask" && !item.library_origin) },
       { label: "Debug with Input", detail: "Start a task paused with a JSON payload", icon: Bug, action: () => openExecutionSetup("debug-input"), disabled: executionActive },
       { label: "Start Activity Testing", detail: "Start paused; provide test data without automatically starting listeners", icon: Bug, action: () => debug(undefined, true), disabled: executionActive || !editorOpen },
+      { label: "Test All Connections", detail: "Check every shared connection with one environment's values", icon: ShieldCheck, action: () => setConnectionTestOpen(true) },
       { label: "Validate Current Task", detail: "Check flow, mappings, connections, and configuration", icon: ShieldCheck, action: () => runValidation("task"), disabled: !editorOpen },
       { label: "Validate Project", detail: "Check every task, environment, mapping, and package", icon: ShieldCheck, action: () => runValidation("project") },
       { label: "Review Findings", detail: "Recheck the last validation scope and resume the review", icon: ShieldCheck, action: refreshValidation, disabled: !currentValidation },
@@ -4777,6 +4804,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         importProject={importProject}
         importFromFileSystem={importFromFileSystem}
         importProjectFolder={importProjectFolder}
+        importLibraryFile={importLibraryFile}
+        importError={logs[logs.length - 1]?.level === "ERROR" ? String(logs[logs.length - 1].message) : ""} clearImportError={() => setLogs([])}
         openSavedProjects={workspace.savedProjects}
         openDeployments={workspace.deployments}
         appearance={appearance}
@@ -4827,7 +4856,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         newProject={newProject}
         openProject={workspace.savedProjects}
         deployments={workspace.deployments}
-        importProject={importFromFileSystem}
+        importProject={openGenericProject}
         openProjectSource={openGenericProject}
         importProjectFolder={importProjectFolder}
         openLibraries={openLibraries}
@@ -5539,18 +5568,20 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                   const current = t.activities.find((activity) => activity.id === selected);
                   const from = activityReferenceName(current?.name);
                   const to = c.name === undefined ? from : activityReferenceName(c.name);
+                  const ids = c.name === undefined ? {} : { [selected]: to, [from]: to };
                   return {
                     ...t,
                     activities: t.activities.map((n) => n.id === selected
                       ? { ...n, ...c, id: to, name: to }
-                      : { ...n, config: rewriteActivityReference(n.config, from, to) }),
+                      : { ...n, config: rewriteReferences(n.config, ids) }),
                     transitions: t.transitions.map((edge) => ({
                       ...edge,
                       condition: renameTransitionReference(edge.condition, selected, from, to),
                       bw_xpath: rewriteBwEdgeVariables(edge, { [selected]: to }),
                       source: edge.source === selected ? to : edge.source, target: edge.target === selected ? to : edge.target,
                     })),
-                    groups: (t.groups || []).map((group) => ({ ...group, member_activity_ids: group.member_activity_ids.map((id) => id === selected ? to : id) })),
+                    groups: (t.groups || []).map((group) => ({ ...group, config: rewriteReferences(group.config, ids), member_activity_ids: group.member_activity_ids.map((id) => id === selected ? to : id) })),
+                    ...(t.tracked_fields ? { tracked_fields: rewriteReferences(t.tracked_fields, ids) } : {}),
                   };
                 }, renamed && selected !== nextSelected ? [selected, nextSelected] : undefined);
               }}
@@ -5604,6 +5635,20 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         onOpen={openSearchLocation} onClose={() => setProjectSearch(null)}
         onOpenTaskVariables={taskId => { setProjectSearch(null); openTaskVariables(taskId); }}
         onRefactor={executionActive ? undefined : (apply, summary) => { setProject(current => apply(current)); setLogs([{ level: "INFO", message: summary }]); }}/>}
+      {callMapOpen && <CallMapDialog tasks={project.tasks} onClose={() => setCallMapOpen(false)}
+        onOpen={(id, activityId) => { setCallMapOpen(false); selectTask(id, activityId); }}/>}
+      {connectionTestOpen && <ConnectionTestDialog connections={project.resources} properties={project.properties} active={project.active_environment}
+        environments={Object.keys(project.properties).filter(studioEnvironmentEnabled)} typeLabel={item => item.type.toUpperCase().replace(/_/g, " ")}
+        missingFields={missingConnectionFields} onClose={() => setConnectionTestOpen(false)}
+        onEdit={(id, environment) => {
+          setConnectionTestOpen(false);
+          setConnectionReviewProfile({ id, environment });
+          setEditingConnection(project.resources.find(item => item.id === id) || null);
+        }}/>}
+      {environmentCompareOpen && <EnvironmentCompareDialog properties={project.properties} environments={Object.keys(project.properties).filter(studioEnvironmentEnabled)}
+        active={project.active_environment} readOnly={executionActive} onClose={() => setEnvironmentCompareOpen(false)}
+        onEdit={environment => { setEnvironmentCompareOpen(false); setPropertyEditor(environment); }}
+        onApply={(properties, added) => { setProject(current => ({ ...current, properties })); setLogs([{ level: "INFO", message: `Added ${added} missing properties. Undo (Ctrl+Z) removes them.` }]); }}/>}
       {versionsOpen && <ProjectVersionsDialog key={project.id} projectId={project.id} current={project as any} readOnly={executionActive}
         dirty={savedProjectSnapshot.current !== JSON.stringify(project)} normalize={normalizeProject as any}
         onClose={() => setVersionsOpen(false)}
@@ -5622,7 +5667,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         canInsert={!editorOpen ? "Open a task in the designer to insert a snippet." : task.library_origin ? "Library tasks are read-only." : ""}
         onInsert={snippet => insertActivities(snippet as any, snippet.name)}
         onClose={() => setSnippetsOpen(false)}/>}
-      {libraryDialogMode && <IntegrationLibraries key={libraryDialogMode} project={project} initialMode={libraryDialogMode} initialAlias={libraryAlias}
+      {libraryDialogMode && <IntegrationLibraries key={libraryDialogMode} project={project} initialMode={libraryDialogMode} initialAlias={libraryAlias} initialRelease={libraryRelease}
         onChange={updated => {
           setProject(current => current.id === updated.id ? normalizeProject(updated) : current);
           setOpen(o => ({...o, Resources: true, Libraries: true, Connections: true}));
@@ -5717,17 +5762,6 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         <span className="status-environment">{project.active_environment.toUpperCase()}</span>
         <RuntimeStatus work={designerWork} projectId={project.id} watching={executionActive} debugStatus={debugState?.status} debugActivities={debugActivityNames}/>
       </footer>
-      <input
-        hidden
-        ref={fileInput}
-        type="file"
-        accept=".mpackage,.mpkg,.ifproject,.ifpackage,.zip,.json,.bwp"
-        onChange={event => {
-          const file = event.currentTarget.files?.[0];
-          event.currentTarget.value = "";
-          if (file) void importProject(file);
-        }}
-      />
       <input hidden ref={bwDataFormatInput} type="file" accept=".xsd,.json,.schema,.xml,.avsc,.dataformat,.dataformatresource,.dataformatsharedresource,.zip"
         onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void importBwDataFormat(file, bwDataFormatPackage.current, schemaImportMode.current); }}/>
       {typeof menu === "object" && menu && (
@@ -5739,7 +5773,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           createTask={(kind: "starter" | "subtask") => setTaskDialog({kind, path:menu.path})}
           createConnection={(kind: ConnectionKind) => setConnectionDialog({kind, path:menu.path})}
           actions={{
-            newProject, importProject: importFromFileSystem, exportProject, save, refresh: explorerRefresh,
+            newProject, importProject: openGenericProject, exportProject, save, refresh: explorerRefresh,
             rename: explorerRename, copy: explorerCopy, paste: explorerPaste, remove: explorerRemove,
             references: (kind: AssetReferenceTarget["kind"], id: string) => setProjectSearch({ target: { kind, id } }),
             activityReferences: (id: string) => setProjectSearch({ target: { kind: "activity", taskId: task.id, id } }),
@@ -6070,7 +6104,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           if (issue.taskId && issue.target?.kind === "input") openInputMapping(issue.taskId, issue.activityId, issue.target.field);
         }}/>}
       {catchAIOpen && <CatchAIDialog key={`${project.id}:${task.id}:${catchAIOpen}:${catchAIOptions.join("|")}`} logs={executionLogEntries} tasks={project.tasks} task={task} schemas={project.schemas || []} handled={catchAIHandled} options={catchAIOptions} onClose={() => setCatchAIOpen(null)} onApply={(types: string[]) => { createExceptionHandlers(catchAIOpen, types); setCatchAIOpen(null); }}/>}
-      {openSourceOpen && <OpenProjectSourceDialog onClose={() => setOpenSourceOpen(false)} onFile={(type: any) => { setOpenSourceOpen(false); void importFromFileSystem(type); }} onFolder={() => { setOpenSourceOpen(false); void importProjectFolder(); }}/>}
+      {openSourceOpen && <OpenProjectSourceDialog onClose={() => setOpenSourceOpen(false)} onFile={(type: any) => { setOpenSourceOpen(false); void importFromFileSystem(type); }} onFolder={() => { setOpenSourceOpen(false); void importProjectFolder(); }} onLibrary={() => { setOpenSourceOpen(false); void importLibraryFile(); }}/>}
       {exportSourceOpen && <OpenProjectSourceDialog title="Export MINA project" actionLabel="Export" onClose={() => setExportSourceOpen(false)} onFile={(type: any) => { setExportSourceOpen(false); exportGenericProject(type); }} onFolder={() => { setExportSourceOpen(false); exportGenericProject("folder"); }} exportMode/>}
       {createName === "project" && <RenameApplication creating name="New-Integration-Application"
         onClose={() => setCreateName(null)} onSave={(name: string) => { setCreateName(null); newProject(name); }}/>}
@@ -6466,6 +6500,8 @@ type AIProposal = {
   assetFindings?: string[];
   deliveryChecks?: string[];
   planningDecisions?: string[];
+  /** Instructions of the requirement the draft does not cover, and how to finish each one. */
+  unbuilt?: { text: string; action: string }[];
   sampleVerification?: AISampleResult;
   sampleResults?: (AISampleResult & { name: string })[];
   profileSampleResults?: (AISampleResult & {name:string})[];
@@ -7469,7 +7505,11 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               {preview.draft.project.tasks.flatMap(t=>t.activities.filter(a=>a.type==="jdbc" && a.config.resourceId===preview.proposal.selectedDatabase).map(a=>
                 <p key={t.id+a.id}><b>{t.name}</b> <code style={{overflowWrap:"anywhere"}}>{String(a.config.sql)}</code></p>))}
             </details>}
-            {!!preview.proposal.planningDecisions?.length && <details open>
+            {!!preview.proposal.unbuilt?.length && <details open className="ai-unbuilt">
+            <summary>Not built from your requirement ({preview.proposal.unbuilt.length})</summary>
+            <ul>{preview.proposal.unbuilt.map(item => <li key={item.text}><b>{item.text}</b>: {item.action}</li>)}</ul>
+          </details>}
+          {!!preview.proposal.planningDecisions?.length && <details open>
               <summary>Planning decisions</summary>
               <ul>{preview.proposal.planningDecisions.map(decision => <li key={decision}>{decision}</li>)}</ul>
             </details>}
@@ -7612,23 +7652,9 @@ function StudioRibbon(props: any) {
     {label:"Arrange", caption:"Arrange " + props.selectedCount + " selected", icon:AlignVerticalSpaceAround, commands:<>{command("Align Vertical", AlignVerticalSpaceAround, props.alignVertical, props.selectedCount < 2)}{command("Align Horizontal", AlignHorizontalSpaceAround, props.alignHorizontal, props.selectedCount < 2)}{command("Move Up", ArrowUp, props.moveUp, !props.selectedCount)}{command("Move Down", ArrowDown, props.moveDown, !props.selectedCount)}</>},
   ]}/>;
 }
-function OpenProjectSourceDialog({ onClose, onFile, onFolder, title = "Open MINA project", actionLabel = "Browse", exportMode = false }: any) {
-  type ProjectSource = "mpackage" | "mpkg" | "legacy" | "zip" | "json" | "bwp" | "folder";
-  const [source, setSource] = useState<ProjectSource>("mpackage");
-  const choices: Array<[ProjectSource, string, string]> = [
-    ["mpackage", ".mpackage", exportMode ? "Export complete MINA project package" : "Complete MINA project package"],
-    ["mpkg", ".mpkg", exportMode ? "Export deployment package" : "MINA deployment package"],
-    ["zip", "ZIP", exportMode ? "ZIP project archive" : "MINA package or compatible process archive"],
-    ["json", "JSON", "Project JSON descriptor"],
-    ["folder", "Structured project folder", "Folder containing project.json and project content"],
-  ];
-  if (!exportMode) choices.splice(2, 0, ["bwp", "Legacy process file", "Import compatible activity bindings as DataCompose tasks"], ["legacy", "Legacy MINA packages", ".ifproject and .ifpackage remain importable"]);
-  return <ModalLayer className="modal-backdrop" onEscape={onClose}><div className="runtime-modal" role="dialog" aria-modal="true" aria-labelledby="open-project-title">
-    <header><b id="open-project-title">{title}</b><button onClick={onClose} aria-label="Close">×</button></header>
-    <main><p>Select the project format, then browse for the matching file or folder.</p><div className="open-project-source-options">{choices.map(([value, label, detail]) => <label key={value}><input type="radio" name={exportMode ? "export-source" : "project-source"} checked={source === value} onChange={() => setSource(value)}/><span><b>{label}</b><small>{detail}</small></span></label>)}</div></main>
-    <footer><button onClick={onClose}>Cancel</button><button className="primary" onClick={() => source === "folder" ? onFolder() : onFile(source)}>{source === "folder" ? "Browse folder" : `${actionLabel} file`}</button></footer>
-  </div></ModalLayer>;
-}
+const LazyProjectSourceDialog = React.lazy(() => import("./ProjectSourceDialog"));
+const OpenProjectSourceDialog = (props: React.ComponentProps<typeof LazyProjectSourceDialog>) =>
+  <React.Suspense fallback={null}><LazyProjectSourceDialog {...props}/></React.Suspense>;
 function RenameApplication({ name, onClose, onSave, entity = "application", normalizeName = studioObjectName, validateName, creating = false }: any) {
   const [value, setValue] = useState(name);
   const label = entity[0].toUpperCase() + entity.slice(1) + " name";
@@ -7737,13 +7763,13 @@ function FileMenu({
       <button onClick={go(importProject)}>
         <Download />
         <span>
-          Import Project<small>Open .mpackage, legacy package, or JSON</small>
+          Import Project<small>Choose a package, ZIP, JSON, folder or library</small>
         </span>
       </button>
-      <button disabled={!window.minaDesktop} onClick={go(importProjectFolder)}>
+      <button onClick={go(importProjectFolder)}>
         <FolderOpen />
         <span>
-          Open Project Folder<small>{window.minaDesktop ? "Open a saved structured project folder" : "Available in desktop Studio"}</small>
+          Open Project Folder<small>Open a saved structured project folder</small>
         </span>
       </button>
       <button onClick={go(openProjects)}>
@@ -7960,19 +7986,9 @@ function IntegrationBrandArtwork({ className = "" }: { className?: string }) {
     <img src="/branding/mina-phoenix-header.png?v=1" width={703} height={200} alt="MINA" />
   </div>;
 }
-function ProjectWelcome({ createProject, buildProject, importProject, importFromFileSystem, importProjectFolder, openSavedProjects, openDeployments, appearance, runtimeWork, onTryTool }: any) {
-  const input = useRef<HTMLInputElement>(null), [createOpen, setCreateOpen] = useState(false), [samplesOpen, setSamplesOpen] = useState(false), [sourceOpen, setSourceOpen] = useState(false), [name, setName] = useState("New Integration Application"), [importing, setImporting] = useState(false);
-  const beginImport = async () => {
-    if (!window.minaDesktop && !(window as any).showOpenFilePicker) { input.current?.click(); return; }
-    if (window.minaDesktop) { setSourceOpen(true); return; }
-    setImporting(true);
-    try { await importFromFileSystem(); } finally { setImporting(false); }
-  };
-  const importFile = async (file?: File) => {
-    if (!file) return;
-    setImporting(true);
-    try { await importProject(file); } finally { setImporting(false); if (input.current) input.current.value = ""; }
-  };
+function ProjectWelcome({ createProject, buildProject, importProject, importFromFileSystem, importProjectFolder, importLibraryFile, importError, clearImportError, openSavedProjects, openDeployments, appearance, runtimeWork, onTryTool }: any) {
+  const [createOpen, setCreateOpen] = useState(false), [samplesOpen, setSamplesOpen] = useState(false), [sourceOpen, setSourceOpen] = useState(false), [name, setName] = useState("New Integration Application"), [importing, setImporting] = useState(false);
+  const runImport = (action: () => Promise<unknown>) => { setSourceOpen(false); clearImportError(); setImporting(true); void action().finally(() => setImporting(false)); };
   const submitCreate = (event: React.FormEvent) => {
     event.preventDefault();
     const value = name.trim();
@@ -8003,12 +8019,13 @@ function ProjectWelcome({ createProject, buildProject, importProject, importFrom
         <h1 className="mina-home-title"><span className="mina-name">MINA —</span><span>Mediation,</span><span>Integration &amp;</span><span>Automation</span></h1>
         <div className="launch-buttons">
           <button className="create-project" onClick={() => setCreateOpen(true)}><span><IntegrationApplicationIcon/></span><b>Create new project<small>Start with the standard project structure</small></b><ChevronRight/></button>
-          <button className="import-project" onClick={beginImport} disabled={importing}><span><Download/></span><b>{importing ? "Opening project…" : "Import existing project"}<small>Choose .mpackage, .mpkg, ZIP, JSON, or a legacy MINA package</small></b><ChevronRight/></button>
+          <button className="import-project" onClick={() => setSourceOpen(true)} disabled={importing}><span><Download/></span><b>{importing ? "Opening project…" : "Import existing project"}<small>Choose a package, ZIP, JSON, project folder or Integration Library</small></b><ChevronRight/></button>
           <button className="build-project" onClick={buildProject}><span><WandSparkles/></span><b>AI Build or Jira Story<small>Build from requirements, a Jira story, or a MINA template</small></b><ChevronRight/></button>
           <button className="sample-projects" onClick={() => setSamplesOpen(true)}><span><Blocks/></span><b>Explore sample projects<small>Editable, installed examples for mapping, APIs, data, JDBC, and messaging</small></b><ChevronRight/></button>
           <button className="installed-guide" onClick={() => window.open("/help/index.html", "_blank", "noopener")}><span><BookOpen/></span><b>Open MINA documentation<small>Searchable tree, activity reference, guides and PDF manual</small></b><ChevronRight/></button>
         </div>
-        {sourceOpen && <OpenProjectSourceDialog onClose={() => setSourceOpen(false)} onFile={(type: any) => { setSourceOpen(false); setImporting(true); void importFromFileSystem(type).finally(() => setImporting(false)); }} onFolder={() => { setSourceOpen(false); setImporting(true); void importProjectFolder().finally(() => setImporting(false)); }}/>}
+        {importError && !importing && <p className="home-import-error" role="alert">{importError}</p>}
+        {sourceOpen && <OpenProjectSourceDialog title="Import existing project" onClose={() => setSourceOpen(false)} onFile={source => runImport(() => importFromFileSystem(source))} onFolder={() => runImport(importProjectFolder)} onLibrary={() => runImport(importLibraryFile)}/>}
       </section>
     </main>
     <footer>
@@ -8018,7 +8035,6 @@ function ProjectWelcome({ createProject, buildProject, importProject, importFrom
         <div className="welcome-runtime-status"><RuntimeStatus work={runtimeWork}/></div>
       </div>
     </footer>
-    <input ref={input} hidden type="file" accept=".mpackage,.mpkg,.ifproject,.ifpackage,.zip,.json,.bwp" onChange={(event) => void importFile(event.target.files?.[0])}/>
     {samplesOpen && <SampleGallery
       onClose={() => setSamplesOpen(false)}
       onImport={importProject}
@@ -8674,6 +8690,10 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "storageFile", label: "Transaction ID storage file", placeholder: "Durable path shared by the deployed runtime" },
   ],
 };
+function missingConnectionFields(resource: any): string[] {
+  return (connectionFieldSets[resource.type] || []).filter((field: any) => (!field.when || field.when(resource.config)) &&
+    (typeof field.required === "function" ? field.required(resource.config) : field.required) && String(resource.config[field.key] ?? "").trim() === "").map((field: any) => field.label);
+}
 function connectionDefaults(type: string) {
   const prefix = type === "sap_tid" ? "connections.sapTid" : `connections.${type}`;
   const defaults = new Map(defaultProperties.map(item => [item.key, item.value]));

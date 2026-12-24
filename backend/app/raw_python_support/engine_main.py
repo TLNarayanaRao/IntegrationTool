@@ -39,6 +39,16 @@ _MISSING = object()
 # MINA_SHUTDOWN_GRACE_SECONDS (default 30) before anything is cancelled.
 _STOP: asyncio.Event | None = None
 _IN_FLIGHT: set = set()
+# Read by the optional health port: starters running, HTTP listeners bound, receivers retrying.
+_STARTED = False
+_HTTP_READY: asyncio.Event | None = None
+_RETRYING: set = set()
+
+
+def _health() -> dict[str, Any]:
+    ready = _STARTED and not _stopping() and (_HTTP_READY is None or _HTTP_READY.is_set())
+    return {'status': 'ready' if ready else 'stopping' if _stopping() else 'starting',
+            'jobsInFlight': len(_IN_FLIGHT), 'startersRetrying': len(_RETRYING)}
 
 
 def _stopping() -> bool:
@@ -339,6 +349,22 @@ async def _run_cli_task(task_id, payload, environment, raw_output=False):
     return result
 
 
+async def _run_cli_batch(args):
+    from .batch_file import run_batch
+    project = prepare(args.environment)
+    if not any(task.id == args.task for task in project.tasks):
+        raise ValueError(f'Unknown task: {args.task}')
+    _warn_missing_secrets(args.environment)
+    try:
+        counts = await run_batch(lambda payload: _run_prepared(project, args.task, payload, args.raw_output),
+                                 args.batch_file, args.output_file, args.concurrency)
+    except BaseException:
+        await _drain_background(cancel=True)
+        raise
+    await _drain_background()
+    return counts
+
+
 def _release_intake(task_id, admitted, ok):
     if admitted:
         OPS.release(task_id, ok)
@@ -440,6 +466,7 @@ async def _receive_forever(project, task, event, environment: str) -> None:
                         output = await RUNTIME.execute_with_policy(event, context)
                 else:
                     output = await RUNTIME.execute_with_policy(event, context)
+                _RETRYING.discard(task.id)
                 if event.type == 'file':
                     from .engine.file_operations import file_poll_events
                     output, seen_files = file_poll_events(output, cfg, seen_files)
@@ -500,6 +527,7 @@ async def _receive_forever(project, task, event, environment: str) -> None:
                 if delivery_id and listener_key and not transport.get('completed'):
                     try: sap_adapter.acknowledge_idoc(listener_key, delivery_id, False)
                     except Exception: LOG.exception('SAP rollback failed')
+                _RETRYING.add(task.id)
                 LOG.exception('%s listener failed; retrying in %s seconds', event.name, retry_delay)
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(30.0, retry_delay * 2)
@@ -557,10 +585,19 @@ async def _serve_http(project, listeners, environment: str) -> None:
                 raise http_status_fault(capture['httpStatus'], {})
             raise RuntimeError('HTTP integration failed')
         return result.output
-    await serve(routes,handle)
+    await serve(routes,handle,_HTTP_READY)
+
+
+def _starter_event(task):
+    events = effective_event_activities(task.activities, task.transitions)
+    event = events[0] if events and events[0].type != 'start' else None
+    if event is None and task.id in EVENT_IDS:
+        event = next(item for item in task.activities if item.id == EVENT_IDS[task.id])
+    return event
 
 
 async def run_application(environment_name: str | None = None) -> None:
+    global _STARTED, _HTTP_READY
     project = prepare(environment_name)
     environment_name = project.active_environment
     _warn_missing_secrets(environment_name)
@@ -571,21 +608,21 @@ async def run_application(environment_name: str | None = None) -> None:
         if not os.environ.get('MINA_DEPLOYMENT_ID'):
             raise ValueError('No Starter Tasks are enabled')
         LOG.info('All Starter Tasks are stopped; Python application remains idle')
+        _STARTED = True
         await asyncio.Event().wait()
     jobs = []
     http_listeners = []
     for task in starters:
-        events = effective_event_activities(task.activities, task.transitions)
-        event = events[0] if events and events[0].type != 'start' else None
-        if event is None and task.id in EVENT_IDS:
-            event = next(item for item in task.activities if item.id == EVENT_IDS[task.id])
+        event = _starter_event(task)
         if event is None:
             jobs.append(_job(run_task(task.id, {}, environment_name)))
         elif event.type in ('http_listener', 'rest', 'soap'):
             http_listeners.append((task, event))
         else:
             jobs.append(_receive_forever(project, task, event, environment_name))
+    _HTTP_READY = asyncio.Event() if http_listeners else None
     if http_listeners: jobs.append(_serve_http(project, http_listeners, environment_name))
+    _STARTED = True
     status_reporter = asyncio.create_task(OPS.status_loop())  # returns at once unless a Data Plane asked for status
     try:
         await _run_starter_jobs(jobs)
@@ -613,7 +650,7 @@ def _task_input(args):
 
 
 _HELP_EPILOG = '''\
-Without --task, --qualify-task, --check or --replay-file the application runs
+Without --task, --qualify-task, --check, --list-tasks or --replay-file the application runs
 its Starter Tasks (listeners, timers and one-shot tasks) until they finish or
 a stop signal (Ctrl+C, Ctrl+Break, SIGTERM) arrives. Jobs in flight get
 MINA_SHUTDOWN_GRACE_SECONDS to finish; a second signal cancels them at once.
@@ -637,11 +674,14 @@ Environment variables:
                                 (open in a viewer) delays rotation, never logging
   MINA_LOG_CONSOLE              0 writes the log to MINA_LOG_FILE only, not also to
                                 the console (default 1)
+  MINA_HEALTH_PORT              answer GET /live and /ready on this port (default: off)
+  MINA_HEALTH_HOST              address of the health port (default 127.0.0.1;
+                                use 0.0.0.0 for container probes)
   MINA_DATA_DIR                local state (message receipts, watermarks; default ~/.mina)
 
 Exit codes:
   0  completed, or stopped by a signal
-  1  a task failed
+  1  a task failed, or at least one line of --batch-file failed
   2  configuration error: unknown environment or task, invalid property
      override, unreadable input, listener settings; --check found a problem
   3  --qualify-task thresholds were not met
@@ -850,11 +890,18 @@ def main() -> int:
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument('--input', default='{}', help='Task input as JSON (default {})')
     inputs.add_argument('--input-file', help='Read task input from a UTF-8 JSON file instead of a command-line argument')
+    inputs.add_argument('--batch-file', help='Run --task once per line of a JSON Lines file, --concurrency lines at a time')
+    parser.add_argument('--output-file', help='Write --batch-file results here as JSON Lines instead of to the console')
+    action.add_argument('--list-tasks', action='store_true', help='List the tasks of this application as JSON')
     action.add_argument('--check', action='store_true', help='Validate target runtime dependencies without starting the application')
     action.add_argument('--replay-file', help='Run one job described by a MINA failed-job JSON file (Data Plane replay and run-now)')
     args = parser.parse_args()
     if args.input_file is not None and not (args.task or args.qualify_task):
         parser.error('--input-file requires --task or --qualify-task')
+    if args.batch_file is not None and not args.task:
+        parser.error('--batch-file requires --task')
+    if args.output_file is not None and args.batch_file is None:
+        parser.error('--output-file requires --batch-file')
     # Logs and results are UTF-8 whatever the OS locale: on Windows the ANSI code
     # page cannot encode every logged value, and Data Plane agents read UTF-8.
     for stream in (sys.stdout, sys.stderr):
@@ -870,6 +917,10 @@ def main() -> int:
             report = check_runtime(args.environment)
             print(json.dumps(report, indent=2))
             return 0 if report['ready'] else 2
+        if args.list_tasks:
+            from .batch_file import task_list
+            print(json.dumps(task_list(prepare(args.environment), _starter_event), indent=2))
+            return 0
         if args.qualify_task:
             report = asyncio.run(_qualify_task(args))
             print(json.dumps(report, indent=2, default=str))
@@ -878,11 +929,14 @@ def main() -> int:
             report = asyncio.run(_replay_job(args.replay_file, args.environment))
             print(dumps_exact(report, default=str))
             return 0 if report['status'] == 'completed' else 4
+        if args.batch_file is not None:
+            return 1 if asyncio.run(_run_cli_batch(args))['failed'] else 0
         if args.task:
             print(dumps_exact(asyncio.run(_run_cli_task(args.task, _task_input(args), args.environment, args.raw_output)), default=str))
         else:
             from .runtime_heartbeat import with_runtime_heartbeat
-            asyncio.run(_until_stopped(with_runtime_heartbeat(run_application(args.environment))))
+            from .health_port import with_health_port
+            asyncio.run(_until_stopped(with_health_port(with_runtime_heartbeat(run_application(args.environment)), _health)))
     except KeyboardInterrupt:
         # Ctrl+C ends a running application cleanly; it interrupts a single job.
         code = 130 if (args.task or args.qualify_task or args.replay_file) else 0

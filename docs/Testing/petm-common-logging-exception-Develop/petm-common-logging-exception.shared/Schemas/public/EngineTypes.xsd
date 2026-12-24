@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+	 xmlns="http://www.tibco.com/pe/EngineTypes"
+	 targetNamespace="http://www.tibco.com/pe/EngineTypes"
+	 elementFormDefault="qualified"
+	 attributeFormDefault="unqualified">
+	<xs:complexType name="ErrorReport">
+		<xs:sequence>
+			<xs:element name="StackTrace" type="xs:string" form="unqualified" minOccurs="0"/>
+			<xs:element name="Msg" type="xs:string" form="unqualified" minOccurs="0"/>
+			<xs:element name="FullClass" type="xs:string" form="unqualified" minOccurs="0"/>
+			<xs:element name="Class" type="xs:string" form="unqualified" minOccurs="0"/>
+			<xs:element name="ProcessStack" type="xs:string" form="unqualified" minOccurs="0"/>
+			<xs:element name="MsgCode" type="xs:string" form="unqualified" minOccurs="0"/>
+			<xs:element name="Data" type="anydata" form="unqualified" minOccurs="0"/>
+		</xs:sequence>
+	</xs:complexType>
+	<xs:complexType name="ProcessContext">
+		<xs:sequence>
+			<xs:element name="ProcessId" type="xs:long" form="unqualified"/>
+			<xs:element name="ProjectName" type="xs:string" form="unqualified"/>
+			<xs:element name="EngineName" type="xs:string" form="unqualified"/>
+			<xs:element name="RestartedFromCheckpoint" type="xs:boolean" form="unqualified"/>
+			<xs:element name="TrackingInfo" type="xs:string" form="unqualified" minOccurs="0" maxOccurs="unbounded"/>
+			<xs:element name="CustomId" type="xs:string" form="unqualified" minOccurs="0"/>
+		</xs:sequence>
+	</xs:complexType>
+	<xs:complexType name="anydata">
+		<xs:sequence>
+			<xs:any namespace="##any" processContents="skip"/>
+		</xs:sequence>
+	</xs:complexType>
+	<xs:element name="CorrelationValue" type="xs:string"/>
+	<xs:simpleType name="JmsPriority">
+		<xs:restriction base="xs:int">
+			<xs:minInclusive value="0"/>
+			<xs:maxInclusive value="9"/>
+		</xs:restriction>
+	</xs:simpleType>
+	<xs:simpleType name="JmsDeliveryMode">
+		<xs:restriction base="xs:string">
+			<xs:enumeration value="PERSISTENT"/>
+			<xs:enumeration value="NON_PERSISTENT"/>
+			<xs:enumeration value="RELIABLE_DELIVERY"/>
+		</xs:restriction>
+	</xs:simpleType>
+	<xs:element name="ErrorReport" type="ErrorReport"/>
+	<xs:element name="ProcessContext" type="ProcessContext"/>
+</xs:schema>

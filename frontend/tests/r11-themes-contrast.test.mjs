@@ -40,11 +40,11 @@ async function palettes() {
 }
 
 test('every 2026 theme has a palette, a picker entry and the stylesheet is imported', async () => {
-  const [themes, main] = [await palettes(), await source('main.tsx')];
+  const [themes, main, options] = [await palettes(), await source('main.tsx'), await source('themeOptions.ts')];
   assert.match(main, /import "\.\/studio-themes-2026\.css";/);
   for (const name of newThemes) {
     assert.ok(themes[name], `${name} palette block`);
-    assert.match(main, new RegExp(`\\{ value: "${name}", label: "[^"]+", detail: "[^"]+" \\}`), `${name} picker entry`);
+    assert.match(options, new RegExp(`\\{ value: "${name}", label: "[^"]+", detail: "[^"]+" \\}`), `${name} picker entry`);
   }
 });
 

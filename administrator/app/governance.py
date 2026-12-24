@@ -905,7 +905,7 @@ def redact(value: Any) -> tuple[Any, list[str]]:
 
 def export_configuration() -> dict[str, Any]:
     module = core()
-    teams = [{key: team.get(key) for key in ("id", "name", "description", "namespaceScopes")}
+    teams = [{key: team.get(key) for key in ("id", "name", "description", "namespaceScopes", "sections")}
              for team in active_teams() if team.get("kind") == "delivery"]
     principals = [{key: value for key, value in principal.items() if key in ("id", "name", "type", "teamId", "permissions")}
                   for principal in module.read_json(module.PRINCIPALS_FILE, []) if principal.get("status", "ACTIVE") == "ACTIVE"]
@@ -955,7 +955,8 @@ def import_plan(document: dict[str, Any]) -> dict[str, Any]:
                 f"{scope.get('dataPlaneId')}/{scope.get('namespace')}" for scope in unknown[:5])
         elif current is None or current.get("status") != "ACTIVE":
             action, reason = ("skip", "A deleted team with this id exists") if current else ("create", "")
-        elif all(current.get(key) == team.get(key) for key in ("name", "description", "namespaceScopes")):
+        elif all(current.get(key) == team.get(key) for key in ("name", "description", "namespaceScopes")) \
+                and ("sections" not in team or (current.get("sections") or {}) == (team.get("sections") or {})):
             action, reason = "unchanged", ""
         else:
             action, reason = "update", ""
@@ -1029,7 +1030,8 @@ def apply_import(document: dict[str, Any], request: Request) -> dict[str, Any]:
     for row in planned["plan"].get("teams", []):
         team = by_id.get(row["id"])
         payload = {"id": row["id"], "name": team.get("name") or row["id"], "kind": "delivery",
-                   "description": team.get("description") or "", "namespaceScopes": team.get("namespaceScopes") or []}
+                   "description": team.get("description") or "", "namespaceScopes": team.get("namespaceScopes") or [],
+                       "sections": team.get("sections")}
         if row["action"] == "create":
             attempt("teams", row["id"], lambda payload=payload: module.create_team(module.TeamRequest(**payload), request))
         elif row["action"] == "update":

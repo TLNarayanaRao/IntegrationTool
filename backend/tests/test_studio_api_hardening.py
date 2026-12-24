@@ -24,6 +24,34 @@ def _project(name='Orders', **extra):
     return Project(id='orders', name=name, tasks=[{'id': 'main', 'name': 'Main'}], **extra).model_dump()
 
 
+class InvalidRequestTests(unittest.TestCase):
+    """A malformed request is explained (4xx); it never ends as an internal server error."""
+
+    def setUp(self):
+        from app.main import app
+        self.client = TestClient(app, raise_server_exceptions=False, headers={'origin': 'http://testserver'})
+
+    def test_a_rejected_body_holding_nan_still_gets_an_explanation(self):
+        for body in (b'{"a":NaN}', b'{"a":Infinity}'):
+            response = self.client.post('/api/studio/port-check', content=body, headers={'content-type': 'application/json'})
+            self.assertEqual(response.status_code, 422, response.text)
+            self.assertTrue(response.json()['detail'])
+
+    def test_wrong_shapes_are_reported(self):
+        SCHEMA = {'type': 'object', 'properties': {'id': {'type': 'string'}}}
+        for path, body in (
+            ('/api/mapper/schema-impact', {'previous': 'x', 'current': 'x', 'mappings': 'x'}),
+            ('/api/transform-script/test', {'script': 'payload', 'input': {}, 'variables': 'x'}),
+            ('/api/transform-script/test', {'config': 'x'}),
+            ('/api/transform-script/generate', {'sourceSchema': {}, 'targetSchema': {}, 'threshold': 'x'}),
+            ('/api/transform-script/generate', {'sourceSchema': SCHEMA, 'targetSchema': SCHEMA, 'weights': 'x'}),
+        ):
+            with self.subTest(path=path, body=body):
+                response = self.client.post(path, json=body)
+                self.assertEqual(response.status_code, 400, response.text)
+                self.assertTrue(response.json()['detail'])
+
+
 class StudioRequestGuardTests(unittest.TestCase):
     def setUp(self):
         from app.main import app

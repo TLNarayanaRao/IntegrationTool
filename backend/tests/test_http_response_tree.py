@@ -241,7 +241,7 @@ class ResponseTreeTests(unittest.TestCase):
         project.resources[0].config.update(authentication='Basic', username='order-fixture', password='removed-on-export')
         container_runner = Path(__file__).resolve().parents[1] / 'run_container.py'
         for mode in ('mpkg', 'python-direct', 'python-engine', 'legacy-python'):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
                 if mode == 'legacy-python':
                     files = deployment_package_files(project, 'cloud', 'qa')
                     manifest = json.loads(files['manifest.json'])

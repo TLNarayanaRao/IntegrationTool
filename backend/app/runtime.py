@@ -1,5 +1,5 @@
 from __future__ import annotations
-import ast, asyncio, base64, copy, hashlib, importlib.util, json, logging, math, os, re, shlex, sqlite3, sys, threading, traceback, uuid
+import ast, asyncio, base64, copy, hashlib, importlib.util, json, logging, math, os, re, shlex, socket, sqlite3, sys, threading, traceback, uuid
 from datetime import datetime, timezone
 from collections import deque
 from itertools import count
@@ -113,6 +113,9 @@ def snapshot_value(value, memo: dict | None = None):
     return copy.deepcopy(value, memo)
 
 
+_HOST_NAME = socket.gethostname()
+
+
 def correlation_for(payload, fallback):
     if isinstance(payload, dict):
         for key in ('correlationId', 'correlation_id'):
@@ -120,6 +123,14 @@ def correlation_for(payload, fallback):
             if value not in (None, ''):
                 return str(value)
     return str(fallback)
+
+
+def application_identity(project) -> dict[str, str]:
+    """Which application a job belongs to, for logs shared by many applications."""
+    packaging = getattr(project, 'packaging', None) or {}
+    return {'applicationName': str(getattr(project, 'name', '') or ''),
+            'applicationVersion': str(packaging.get('version') or ''),
+            'hostName': _HOST_NAME}
 
 
 class WorkflowRuntime(DataFormats):
@@ -1126,6 +1137,7 @@ class WorkflowRuntime(DataFormats):
             'properties': properties or {}, 'project': project, 'runtime': self, 'logs': logs,
             'activities': activity_outputs, 'tasks': task_outputs,
             'context': {'taskId': process.id, 'activityId': '', 'environment': environment or getattr(project, 'active_environment', ''), 'correlationId': correlation_id, 'runId': run_id, 'executionId': run_id,
+                        **application_identity(project),
                         'jmsSenderScope': jms_sender_scope or self.jms_application_scope(project.id if project else process.id)},
             'transport': transport or {},
             '_process': process, 'groupStack': [],
@@ -1808,7 +1820,9 @@ class WorkflowRuntime(DataFormats):
             message = (f'{activity.name}: the message mapping resolved to no value ({mappings.get("message")})'
                        if mappings.get('message') not in (None, '') else f'{activity.name} payload')
         if not isinstance(message, str): message = self.payload_text(message)
-        if '${' in message: message = self._log_template(message, ctx)
+        # Only the designer's template holds references. Text that arrives in a mapped
+        # message is data: a payload containing ${properties.x} must be logged as it is.
+        if '${' in message and mappings.get('message') in (None, ''): message = self._log_template(message, ctx)
         payload = cfg.get('payload', ctx['last'])
         # Treat an untouched empty payload editor as "current activity
         # payload". This keeps a Log activity useful after an inbound
@@ -2650,7 +2664,9 @@ class WorkflowRuntime(DataFormats):
             if protected_call:
                 for entry in result.logs:
                     if entry.get('kind') == 'library_log':
-                        public_entry = {key: entry[key] for key in ('time', 'level', 'message', 'kind', 'payload', 'payloadFormat') if key in entry}
+                        # '_streamed': the exported engine already wrote this entry; the copy must not be written again.
+                        public_entry = {key: entry[key] for key in ('time', 'level', 'message', 'kind', 'payload', 'payloadFormat',
+                                                                    'payloadTruncated', 'fields', '_streamed') if key in entry}
                         ctx.setdefault('logs', []).append({**public_entry, 'libraryTask': task.name})
                 if result.status == 'failed':
                     reason = result.task_outputs.get(task.id, {}).get('error', {}).get('message', '')
@@ -3872,7 +3888,7 @@ class WorkflowRuntime(DataFormats):
                 path = reference[1]
                 root = path.split('.', 1)[0]
                 if root not in ('input', 'last', 'vars', 'activities', 'tasks', 'context'):
-                    if root not in (ctx.get('activities') or {}): return value
+                    if root not in (ctx.get('activities') or {}): return None if self.pending_step(root, ctx) else value
                     path = 'activities.' + root + '.output' + path[len(root):]
                 sequence = get_path(ctx, path)
                 if isinstance(sequence, list): return sequence
@@ -3910,6 +3926,12 @@ class WorkflowRuntime(DataFormats):
             return self.evaluate_function_expression(definition.expression, ctx, bindings, depth + 1, condition_paths=condition_paths)
         try: return apply_function(name, args[0] if args else None, args[1:], lookup_tables=self.lookup_scope(ctx))
         except (TypeError, ValueError, IndexError) as exc: raise RuntimeError(str(exc)) from exc
+
+    @staticmethod
+    def pending_step(name, ctx) -> bool:
+        """True for a step of the running task that has no recorded output."""
+        return name not in (ctx.get('activities') or {}) and any(
+            item.id == name for item in getattr(ctx.get('_process'), 'activities', None) or ())
 
     def resolve(self, value, ctx, *, strip_quotes=True, secret_names=True):
         if isinstance(value, str) and not ctx.get('_mappingFocus'):
@@ -3979,6 +4001,9 @@ class WorkflowRuntime(DataFormats):
                     elif isinstance(current, list) and part.isdigit() and int(part) < len(current): current = current[int(part)]
                     else: return ''
                 return current
+            # A step that did not run on this branch has no output yet: empty, like
+            # ${activities.X.output...}, never the reference text itself.
+            if self.pending_step(path[0], ctx): return ''
         if isinstance(value, str) and re.fullmatch(r'[\w:-]+\(.*\)', value.strip(), re.S):
             return self.evaluate_function_expression(value, ctx)
         if isinstance(value, str) and '${properties.' in value:

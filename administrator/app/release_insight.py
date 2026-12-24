@@ -62,7 +62,7 @@ def profile(package: dict[str, Any], environment: str) -> list[dict[str, Any]]:
         path = core.stored_package_path(package) / "environments" / f"{core.safe(environment)}.json"
     except HTTPException:
         return []
-    values = core.read_json(path, [])
+    values = pc.once(("profile", str(path)), lambda: core.read_json(path, []))
     return [value for value in values if isinstance(value, dict) and str(value.get("key") or "").strip()] if isinstance(values, list) else []
 
 
@@ -260,7 +260,7 @@ def port_key(key: str) -> bool:
 
 def listener_ports(item: dict[str, Any], environment: str | None = None, package: dict[str, Any] | None = None) -> dict[int, str]:
     """Ports a deployment listens on, from port-named properties of its environment profile."""
-    package = package if package is not None else pc.core().deployment_package(item)
+    package = package if package is not None else pc.package_of(item)
     if not package:
         return {}
     output: dict[int, str] = {}
@@ -287,17 +287,23 @@ def port_conflicts_for(item: dict[str, Any], *, package: dict[str, Any] | None =
     if not ports:
         return []
     output = []
-    for other in deployments if deployments is not None else pc.deployments():
-        if other.get("id") == item.get("id") or pc.plane_of(other) != plane or other.get("state") not in LIVE:
-            continue
-        for port, key in listener_ports(other).items():
-            if port in ports:
-                output.append({"port": port, "key": ports[port], "otherKey": key, "deploymentId": other["id"],
-                               "application": other.get("application"), "environment": other.get("environment")})
+    with pc.batch():
+        for other in deployments if deployments is not None else pc.deployments():
+            if other.get("id") == item.get("id") or pc.plane_of(other) != plane or other.get("state") not in LIVE:
+                continue
+            for port, key in listener_ports(other).items():
+                if port in ports:
+                    output.append({"port": port, "key": ports[port], "otherKey": key, "deploymentId": other["id"],
+                                   "application": other.get("application"), "environment": other.get("environment")})
     return output
 
 
 def conflicts(request: Request, plane_id: str | None = None) -> dict[str, Any]:
+    with pc.batch():
+        return _conflicts(request, plane_id)
+
+
+def _conflicts(request: Request, plane_id: str | None) -> dict[str, Any]:
     core = pc.core()
     visible_ids = {item["id"] for item in pc.visible_deployments(request)}
     technology = pc.is_technology(pc.caller(request))

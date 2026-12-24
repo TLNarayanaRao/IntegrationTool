@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified" attributeFormDefault="unqualified"
+   xmlns="http://www.tibco.com/schemas/LogEvent" xmlns:tns="http://www.tibco.com/schemas/LogEvent" targetNamespace="http://www.tibco.com/schemas/LogEvent">
+
+   <xsd:element name="LogEvent">
+      <xsd:complexType>
+         <xsd:sequence>
+            <xsd:element name="KeyValuePair" type="KeyValuePairType" minOccurs="0" maxOccurs="unbounded" />
+         </xsd:sequence>
+         <xsd:attribute name="message" type="xsd:string" use="required" />
+         <xsd:attribute name="transactionPayload" type="xsd:string" use="optional" />
+         <xsd:attribute name="logLevel" use="optional">
+         	<xsd:simpleType>
+         		<xsd:restriction base="xsd:string">
+         			<xsd:enumeration value="INFO"></xsd:enumeration>
+         			<xsd:enumeration value="DEBUG"></xsd:enumeration>
+         			<xsd:enumeration value="WARNING"></xsd:enumeration>
+         			<xsd:enumeration value="ERROR"></xsd:enumeration>
+         		</xsd:restriction>
+         	</xsd:simpleType>
+         </xsd:attribute>
+         <xsd:attribute name="eventType" use="optional">
+         	<xsd:simpleType>
+         		<xsd:restriction base="xsd:string">
+         			<xsd:enumeration value="DEBUG"></xsd:enumeration>
+         			<xsd:enumeration value="ERROR"></xsd:enumeration>
+         			<xsd:enumeration value="TRANSACTIONPAYLOAD"></xsd:enumeration>
+         			<xsd:enumeration value="LOG"></xsd:enumeration>
+         		</xsd:restriction>
+         	</xsd:simpleType>
+         </xsd:attribute>
+      </xsd:complexType>
+   </xsd:element>
+
+   <xsd:complexType name="KeyValuePairType">
+      <xsd:attribute name="key" type="xsd:string" use="required" />
+      <xsd:attribute name="value" type="xsd:string" use="required" />
+   </xsd:complexType>
+   
+</xsd:schema>

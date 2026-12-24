@@ -157,6 +157,18 @@ signed in with. A finished review cannot be changed and can be exported as CSV;
 the newest 60 are kept. The admin key and machine agent keys are not included:
 rotate those.
 
+**Versions.** One row per application and one column per environment, in the
+order of your promotion pipeline. **behind** means a newer version already runs
+in an earlier environment. **mixed versions** means one environment runs more
+than one version. **not deployed** means the newest uploaded package runs
+nowhere. "Newer" follows the upload time of the packages.
+
+**Find a setting.** Lists the applications whose environment values contain a
+host, queue, path or setting name, for example before a server moves. It
+searches the values of the packages that are deployed. Secrets are listed by name only: their
+values are never shown or searched, and credentials inside an address are
+replaced by `***`. A delivery team needs access to **Environments & secrets**.
+
 **Unusual behaviour.** Compares the last 30 minutes with the same time on up to
 14 earlier days and reports no traffic, a drop or spike, more errors, or slower
 runs. There are no thresholds to set. It needs activity metrics to be on for the

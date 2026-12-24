@@ -110,7 +110,7 @@ def routing_cases(project, examples, baselines=None):
             if fixture.get('checkName','').startswith('Mismatched '):
                 case['name'] += ' · ' + fixture['checkName']
             if selected is not None:
-                case['name'] += ' · ' + ('match' if selected == 0 else 'otherwise')
+                case['name'] += ' · ' + ('match' if selected == 0 else 'otherwise' if selected == len(destinations) - 1 else f'match {selected + 1}')
             if outcome != 'accepted':
                 case['assertions'] = [{'task': router['id'], 'activity': main_call['id'],
                                        'on': 'output', 'path': '/status', 'equals': outcome}]
@@ -266,17 +266,19 @@ def retry_cases(project, cases):
                        'assertions': [{**target, 'on': 'fault', 'path': '/code', 'equals': fault['code']}]}
 
 
-def add_routing_suite(proposal, stage_rules=None, route_condition=None):
+def add_routing_suite(proposal, stage_rules=None, route_conditions=None):
     tests = proposal.get('generatedRuleTests', [])
     examples = [(test['expectedOutcome'], {**json.loads(test['fixture']), 'checkName':test['name']})
                 for test in tests if test['status'] == 'passed']
     if not proposal.get('inferredRules') and not tests and not proposal.get('ruleCoverageGaps'):
         examples = [('accepted', {'request': {'orderId': 'DEMO-101', 'amount': 25, 'status': 'NEW'}})]
-    if route_condition:
+    if route_conditions:
         examples = [row for row in examples if row[0] != 'accepted']
-        for branch, rejection in enumerate((f'not ({route_condition})', route_condition)):
+        # Each branch needs an input that meets its condition; the last one meets none of them.
+        branches = [[f'not ({condition})'] for condition in route_conditions] + [list(route_conditions)]
+        for branch, rejections in enumerate(branches):
             gates = {**(stage_rules or {})}
-            gates['Filters'] = [*gates.get('Filters', []), (rejection, 'Route selection')]
+            gates['Filters'] = [*gates.get('Filters', []), *((rejection, 'Route selection') for rejection in rejections)]
             samples, _ = generate_policy_samples(gates)
             accepted = next((sample for sample in samples if sample.expected_outcome == 'accepted'), None)
             if accepted:

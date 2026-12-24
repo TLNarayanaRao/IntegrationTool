@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import ModalLayer from "./ModalLayer";
+import ControlPlaneSignIn from "./ControlPlaneSignIn";
 import "./integration-libraries.css";
 
 export type LibraryOrigin = { alias: string; id: string; version: string; sha256: string; public: boolean };
@@ -36,8 +37,8 @@ function post<T>(path: string, body: unknown) {
   return request<T>(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 
-export default function IntegrationLibraries<P extends LibraryProject>({ project, initialMode, initialAlias, onChange, onClose }:
-  { project: P; initialMode: LibraryDialogMode; initialAlias?: string; onChange: (project: P) => void; onClose: () => void }) {
+export default function IntegrationLibraries<P extends LibraryProject>({ project, initialMode, initialAlias, initialRelease, onChange, onClose }:
+  { project: P; initialMode: LibraryDialogMode; initialAlias?: string; initialRelease?: string; onChange: (project: P) => void; onClose: () => void }) {
   const [catalog, setCatalog] = useState<CatalogRelease[]>([]);
   const [selected, setSelected] = useState("");
   const [alias, setAlias] = useState(initialAlias || "");
@@ -82,6 +83,11 @@ export default function IntegrationLibraries<P extends LibraryProject>({ project
     mounted.current = true;
     request<CatalogRelease[]>("").then(entries => {
       if (mounted.current) setCatalog(current => [...entries.filter(entry => !current.some(item => versionKey(item) === versionKey(entry))), ...current]);
+      const loaded = mounted.current && initialRelease && entries.find(entry => versionKey(entry) === initialRelease);
+      if (loaded) {
+        selectRelease(loaded);
+        setNotice("Library loaded. Check the alias and select Add to project to install it under Resources → Libraries.");
+      }
     })
       .catch(error => { if (mounted.current) setError(error.message); });
     return () => { mounted.current = false; };
@@ -256,8 +262,9 @@ export default function IntegrationLibraries<P extends LibraryProject>({ project
           <summary>Control Plane catalog</summary>
           <label>Control Plane URL <input type="url" value={controlPlaneUrl} disabled={busy} onChange={event => {
             setControlPlaneUrl(event.target.value); setRemoteReleases([]);
+            if (credential.startsWith("mina-sess_")) setCredential("");
           }} /></label>
-          <label>Credential <input type="password" autoComplete="off" value={credential} disabled={busy} onChange={event => { setCredential(event.target.value); setRemoteReleases([]); }} /></label>
+          <ControlPlaneSignIn url={controlPlaneUrl} value={credential} disabled={busy} onChange={value => { setCredential(value); setRemoteReleases([]); }} />
           <label>Team ID <input value={teamId} disabled={busy} onChange={event => { setTeamId(event.target.value); setRemoteReleases([]); }} /></label>
           <div className="library-actions">
             <button type="button" disabled={busy || !controlPlaneUrl} onClick={() => void perform(async () => {

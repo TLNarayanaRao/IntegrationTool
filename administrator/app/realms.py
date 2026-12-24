@@ -39,7 +39,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import access
+from . import access, admin_account
 
 LOG = logging.getLogger(__name__)
 TOKEN_PREFIX = "mina-sess_"
@@ -128,10 +128,27 @@ def bind_password(item: dict[str, Any]) -> str:
 
 
 def normalize_dn(value: Any) -> str:
-    return ",".join(part.strip() for part in str(value or "").split(",")).casefold()
+    """One spelling per DN: servers write an escaped comma as ``\\,`` or ``\\2C`` and vary case and spaces."""
+    text = re.sub(r"\\([,+\"\\<>;=# ])", lambda match: f"\\{ord(match[1]):02x}", str(value or ""))
+    return ",".join("=".join(piece.strip() for piece in part.split("=", 1)) for part in text.split(",")).casefold()
 
 
 # ------------------------------------------------------------ connections
+
+def connection_problem(error: Exception, url: str) -> str:
+    """What an administrator should check, without echoing credentials."""
+    text = str(error).casefold()
+    if "certificate" in text:
+        return (f"The certificate of {url} is not trusted. Set the CA certificate file of the authority that issued it, "
+                "and use the host name written in the certificate")
+    if "refused" in text or "10061" in text:
+        return f"{url} refused the connection. Check the host, port and firewall"
+    if "timed out" in text or "10060" in text:
+        return f"{url} did not answer in time. Check the host, port and firewall"
+    if "invalid server address" in text or "getaddrinfo" in text:
+        return f"The host name in {url} was not found"
+    return f"Directory error on {url}: {type(error).__name__}"
+
 
 def default_connection(realm: dict[str, Any], url: str, user: str | None, password: str | None):
     """Open and bind a connection; raise InvalidCredentials or DirectoryUnavailable."""
@@ -148,16 +165,18 @@ def default_connection(realm: dict[str, Any], url: str, user: str | None, passwo
                             authentication=SIMPLE if user else None, receive_timeout=timeout,
                             read_only=True, raise_exceptions=False, auto_referrals=False)
     try:
-        if not connection.open():
+        # open() returns nothing for a real server and raises when it cannot connect.
+        connection.open(read_server_info=False)
+        if connection.closed:
             raise DirectoryUnavailable("Could not connect to the directory")
-        if not secure and realm.get("startTls") and not connection.start_tls():
+        if not secure and realm.get("startTls") and not connection.start_tls(read_server_info=False):
             raise DirectoryUnavailable("StartTLS negotiation failed")
         if connection.bind():
             return connection
         code = (connection.result or {}).get("result")
     except LDAPException as error:
         connection.unbind()
-        raise DirectoryUnavailable(f"Directory error: {type(error).__name__}") from None
+        raise DirectoryUnavailable(connection_problem(error, url)) from None
     connection.unbind()
     if code == 49:  # invalidCredentials
         raise InvalidCredentials()
@@ -214,11 +233,20 @@ def values(entry: dict[str, Any], attribute: str) -> list[str]:
 
 def search(connection, base: str, query: str, attributes: list[str], limit: int = 0) -> list[dict[str, Any]]:
     from ldap3 import SUBTREE
-    options: dict[str, Any] = {"attributes": attributes}
-    if limit:
-        options.update(size_limit=limit, paged_size=min(limit, MAX_GROUP_RESULTS))
-    connection.search(base, query, SUBTREE, **options)
-    return entries(connection)
+    if not limit or limit <= 2:  # lookups that expect one entry
+        connection.search(base, query, SUBTREE, attributes=attributes, size_limit=limit)
+        return entries(connection)
+    found: list[dict[str, Any]] = []
+    cookie = None
+    while len(found) < limit:  # servers return one page at a time
+        connection.search(base, query, SUBTREE, attributes=attributes, paged_size=min(limit - len(found), MAX_GROUP_RESULTS),
+                          paged_cookie=cookie)
+        found += entries(connection)
+        control = ((connection.result or {}).get("controls") or {}).get("1.2.840.113556.1.4.319") or {}
+        cookie = (control.get("value") or {}).get("cookie")
+        if not cookie:
+            break
+    return found
 
 
 def find_user(connection, realm: dict[str, Any], username: str) -> dict[str, Any] | None:
@@ -326,6 +354,7 @@ def grants_for(realm_id: str, group_dns: set[str]) -> tuple[bool, dict[str, list
     """(technology owner, {team: roles}, matched principal ids) for a user's groups."""
     active_teams = {team.get("id") for team in core().read_json(core().TEAMS_FILE, []) if team.get("status") == "ACTIVE"}
     technology, team_roles, matched = False, {}, []
+    single_admin = admin_account.exists()  # then only the Admin owns the Control Plane
     for mapping in group_mappings():
         if mapping.get("realmId") != realm_id or mapping.get("status", "ACTIVE") != "ACTIVE":
             continue
@@ -337,7 +366,7 @@ def grants_for(realm_id: str, group_dns: set[str]) -> tuple[bool, dict[str, list
         matched.append(mapping["id"])
         roles = mapping_roles(mapping)
         if team_id == access.TECHNOLOGY_TEAM_ID:
-            technology = technology or "Owner" in roles
+            technology = technology or ("Owner" in roles and not single_admin)
             continue
         merged = set(team_roles.get(team_id, [])) | {role for role in roles if role in access.DELIVERY_ROLES}
         if merged:
@@ -353,6 +382,14 @@ def mapping_roles(mapping: dict[str, Any]) -> list[str]:
 
 
 def build_identity(session: dict[str, Any]) -> dict[str, Any] | None:
+    if session.get("realmId") == admin_account.REALM_ID:
+        found = admin_account.account()
+        if not found or found["username"] != session.get("username"):
+            return None
+        return {"principalId": f"admin:{found['username']}", "name": found["username"], "displayName": found.get("displayName") or found["username"],
+                "email": "", "sessionId": session["id"], "realmId": admin_account.REALM_ID, "realmName": "MINA Admin", "username": found["username"],
+                "authMethod": "admin", "expiresAt": session.get("expiresAt"), "teamId": access.TECHNOLOGY_TEAM_ID, "teamKind": "technology",
+                "controlPlaneAccess": True, "roles": ["Owner"], "teamIds": [access.TECHNOLOGY_TEAM_ID], "teamRoles": {access.TECHNOLOGY_TEAM_ID: ["Owner"]}}
     realm = next((value for value in realms() if value.get("id") == session.get("realmId")), None)
     if realm is None or not realm.get("enabled", True):
         return None
@@ -449,6 +486,8 @@ class ImportRequest(BaseModel):
 def checked_roles(team_id: str, roles: list[str]) -> list[str]:
     roles = sorted(set(roles))
     if team_id == access.TECHNOLOGY_TEAM_ID:
+        if admin_account.exists():
+            raise HTTPException(409, "One Admin manages the Control Plane; import directory groups into delivery teams")
         if roles != ["Owner"]:
             raise HTTPException(422, "Groups mapped to the Technology Team receive the Owner role (full Control Plane access)")
         return roles
@@ -477,6 +516,18 @@ def upsert_mapping(realm_id: str, dn: str, name: str, team_id: str, roles: list[
     return item
 
 
+def start_session(fields: dict[str, Any], hours: int, client: str) -> JSONResponse:
+    """Store a session and answer the sign-in; the token is returned once and only its hash is kept."""
+    token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+    session = {"id": str(uuid4()), "tokenHash": core().token_hash(token), **fields, "status": "ACTIVE", "createdAt": core().now(), "client": client,
+               "expiresAt": (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat(timespec="seconds")}
+    store_session(session)
+    identity = build_identity(session) or {}
+    core().audit("auth.login", fields["username"], detail=f"{fields['realmId']}: {', '.join(identity.get('teamIds') or [])}", actor=fields["username"],
+                 team_id=identity.get("teamId") or access.TECHNOLOGY_TEAM_ID)
+    return JSONResponse({"token": token, "expiresAt": session["expiresAt"], "identity": me_payload(identity)}, headers={"Cache-Control": "no-store"})
+
+
 def client_address(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
@@ -492,6 +543,8 @@ def register(router: APIRouter) -> None:
     def create_realm(payload: RealmRequest, request: Request):
         caller = core().require_technology(request)
         realm_id = core().safe(payload.id or payload.name.lower())
+        if realm_id == admin_account.REALM_ID:
+            raise HTTPException(409, "This realm ID is reserved for the Admin account")
         with core().STATE_LOCK:
             values = realms()
             if any(value.get("id") == realm_id for value in values):
@@ -638,7 +691,8 @@ def register(router: APIRouter) -> None:
     @router.get("/auth/realms")
     def sign_in_realms():
         """Public: the realms offered on the sign-in form (no directory details)."""
-        return [{"id": item["id"], "name": item.get("name") or item["id"]} for item in realms() if item.get("enabled", True)]
+        found = [{"id": item["id"], "name": item.get("name") or item["id"]} for item in realms() if item.get("enabled", True)]
+        return [*found, {"id": admin_account.REALM_ID, "name": "MINA Admin"}] if admin_account.exists() else found
 
     @router.post("/auth/login")
     def login(payload: LoginRequest, request: Request):
@@ -656,6 +710,12 @@ def register(router: APIRouter) -> None:
                          actor=username[:200] or "anonymous")
             raise HTTPException(status, detail)
 
+        if payload.realm == admin_account.REALM_ID:
+            found = admin_account.verify(username, payload.password)
+            if not found:
+                refuse("Admin sign-in rejected")
+            return start_session({"realmId": admin_account.REALM_ID, "username": found["username"], "displayName": found.get("displayName"),
+                                  "email": "", "userDn": "", "groupDns": []}, session_hours(), client)
         if realm is None:
             refuse("unknown or disabled realm")
         if not username or any(ord(character) < 32 for character in username):
@@ -686,19 +746,10 @@ def register(router: APIRouter) -> None:
         if not technology and not team_roles:
             refuse("no imported group", 403, "Your directory groups are not imported to this Control Plane. Ask the Technology Team for access.")
         hours = int(realm.get("sessionHours") or session_hours())
-        token = TOKEN_PREFIX + secrets.token_urlsafe(32)
         matched_dns = sorted({normalize_dn(value.get("groupDn")) for value in group_mappings() if value.get("id") in matched})
         display = (values(user, "displayName") or values(user, "cn") or [username])[0]
-        session = {"id": str(uuid4()), "tokenHash": core().token_hash(token), "realmId": realm["id"], "username": username,
-                   "displayName": display[:200], "email": (values(user, "mail") or [""])[0][:200], "userDn": user["dn"],
-                   "groupDns": matched_dns, "status": "ACTIVE", "createdAt": core().now(), "client": client,
-                   "expiresAt": (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat(timespec="seconds")}
-        store_session(session)
-        identity = build_identity(session) or {}
-        core().audit("auth.login", username, detail=f"{realm['id']}: {', '.join(identity.get('teamIds') or [])}", actor=username,
-                     team_id=identity.get("teamId") or access.TECHNOLOGY_TEAM_ID)
-        return JSONResponse({"token": token, "expiresAt": session["expiresAt"], "identity": me_payload(identity)},
-                            headers={"Cache-Control": "no-store"})
+        return start_session({"realmId": realm["id"], "username": username, "displayName": display[:200],
+                              "email": (values(user, "mail") or [""])[0][:200], "userDn": user["dn"], "groupDns": matched_dns}, hours, client)
 
     @router.post("/auth/logout")
     def logout(request: Request):
@@ -754,8 +805,10 @@ def me_payload(identity: dict[str, Any]) -> dict[str, Any]:
 def install(app: FastAPI, module: Any) -> None:
     global _CORE
     _CORE = module
+    admin_account.bind(module)
     router = APIRouter(prefix="/api")
     register(router)
+    admin_account.register(router)
     app.include_router(router)
     if resolve_session not in module.IDENTITY_RESOLVERS:
         module.IDENTITY_RESOLVERS.append(resolve_session)

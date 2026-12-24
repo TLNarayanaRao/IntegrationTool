@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xsd:schema xmlns="http://www.w3.org/2001/XMLSchema" targetNamespace="http://www.tibco.com/schemas/LogEntry"
+	xmlns:tns="http://www.tibco.com/schemas/LogEntry" xmlns:xsd="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified">
+
+	<xsd:element name="LogEntry" type="tns:LogEntryType" />
+
+	<xsd:complexType name="LogEntryType">
+		<xsd:sequence>
+			<xsd:element maxOccurs="unbounded" minOccurs="1" name="KeyValuePair"
+				type="tns:KeyValuePairType" />
+		</xsd:sequence>
+		<xsd:attribute name="logLevel" type="xsd:string" use="required" />
+		<xsd:attribute name="loggerName" type="xsd:string" use="required" />
+		<xsd:attribute name="elapsedTimeMS" type="xsd:string" use="required" />
+		<xsd:attribute name="TimeStamp" type="xsd:dateTime" use="required" />
+	</xsd:complexType>
+	
+	<xsd:complexType name="KeyValuePairType">
+		<xsd:attribute name="key" type="xsd:string" use="required"/>
+		<xsd:attribute name="value" type="xsd:string" use="required"/>
+	</xsd:complexType>
+
+    <xsd:element name="MessageEntry" type="tns:MessageEntryType"></xsd:element>
+
+
+
+    <xsd:complexType name="MessageEntryType">
+    	<xsd:sequence>
+    		<xsd:element name="message" type="string" minOccurs="1" maxOccurs="unbounded"></xsd:element>
+    	</xsd:sequence>
+    </xsd:complexType>
+</xsd:schema>

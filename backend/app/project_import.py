@@ -93,6 +93,9 @@ def _read_source(raw: bytes, filename: str, *, decoded: bool) -> tuple[bytes | d
             if sum(member.file_size for member in relevant) > MAX_IMPORT_BYTES:
                 raise ValueError('Process and schema files exceed the configured size limit')
             return bw_project({member.filename: read(member.filename) for member in relevant}, filename), 'import'
+        if 'manifest.json' not in names:
+            raise ValueError('This ZIP is not a MINA project package: manifest.json is missing. '
+                             'If it contains a project folder, extract it and choose Structured project folder.')
         manifest = _descriptor(read('manifest.json'))
         package_format = manifest.get('format')
         if package_format in {'mina-project', 'integration-fabric-project'}:

@@ -16,6 +16,7 @@ import re
 from typing import Any
 
 from .ai_activity_catalog import definition, setup_gaps
+from .ai_plain_english import reply_status
 from .ai_language import NAMES, OPERATION_ACTIVITIES, SYSTEMS, VENDOR_SYSTEMS, describe_cron, understand
 
 # Source activity used when the system starts the flow (event/listener), and
@@ -326,7 +327,11 @@ def render(understanding: dict, files: dict | None = None) -> dict:
     if files and files['sourceKind'] == 'xml' and not {'json', 'xml'} & set(formats):
         formats = ['xml', *formats]  # the attached source structure is XML and the text names no format
     parsed = False
-    if primary and starter_label and starter_label not in ('Scheduler',) and not fetch:
+    if 'edi_parse' in (u.get('operations') or []):
+        parsed = True  # Parse and Validate EDI reads the document; it is not JSON or XML
+    elif starter_label == 'HTTP Listener' and str((primary.get('details') or {}).get('method')).upper() in ('GET', 'DELETE', 'HEAD'):
+        pass  # these requests carry no body to parse
+    elif primary and starter_label and starter_label not in ('Scheduler',) and not fetch:
         if 'xml' in formats or primary['system'] in ('soap',):
             lines.append('Parse XML.')
             parsed = True
@@ -451,8 +456,7 @@ def render(understanding: dict, files: dict | None = None) -> dict:
     if sentence:
         lines.append(sentence)
     if u.get('ack') and starter_label in ('HTTP Listener', 'SOAP Service'):
-        status = re.search(r'\b([1-5]\d\d)\b', u.get('requirement') or '')
-        lines.append(f'Respond with HTTP {status[1] if status else 200}.')
+        lines.append(f'Respond with HTTP {reply_status(u.get("requirement") or "") or 200}.')
     assets, roles, mapping_lines = mapping_contracts(u.get('mappings') or [])
     if files:
         assets, roles = files['assets'], files['roles']

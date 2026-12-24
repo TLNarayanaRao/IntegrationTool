@@ -1357,6 +1357,8 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]],
         'application/deployment_values.py': (support / 'deployment_values.py').read_bytes(),
         'application/qualification.py': (support / 'qualification.py').read_bytes(),
         'application/runtime_ops.py': (support / 'runtime_ops.py').read_bytes(),
+        'application/batch_file.py': (support / 'batch_file.py').read_bytes(),
+        'application/health_port.py': (support / 'health_port.py').read_bytes(),
         'application/runtime_heartbeat.py': (source_root / 'runtime_heartbeat.py').read_bytes(),
         'application/main.py': _engine_lazy_imports(
             (support / 'engine_main.py').read_text(encoding='utf-8'),

@@ -36,7 +36,7 @@ async function showSignInDialog(){
   return new Promise(resolve=>{
     const modal=document.createElement('dialog');modal.className='prod-dialog sign-in-dialog';modal.setAttribute('aria-labelledby','signInTitle');
     const directory=realms.length>0;
-    modal.innerHTML=`<form class="prod-form"><div class="modal-title"><div><h2 id="signInTitle">Sign in to MINA Control Plane</h2><small>${directory?'Use your directory account, or an access key':'Enter an owner key, delivery-team key or service-account token'}</small></div><button type="button" class="icon" data-cancel aria-label="Close sign-in">×</button></div>
+    modal.innerHTML=`<form class="prod-form"><div class="modal-title"><div><h2 id="signInTitle">Sign in to MINA Control Plane</h2><small>${realms.some(realm=>realm.id==='mina-admin')?'Admin: choose MINA Admin. Team members: choose your directory':directory?'Use your directory account, or an access key':'Enter an owner key, delivery-team key or service-account token'}</small></div><button type="button" class="icon" data-cancel aria-label="Close sign-in">×</button></div>
       <div class="prod-body">
         <div data-mode="directory" ${directory?'':'hidden'}>
           <label class="prod-field">Realm<select name="realm">${realms.map(realm=>`<option value="${esc(realm.id)}">${esc(realm.name)}</option>`).join('')}</select></label>
@@ -49,7 +49,7 @@ async function showSignInDialog(){
       <div class="modal-actions prod-actions"><button type="button" data-cancel>Cancel</button><button class="primary" type="submit">Sign in</button></div></form>`;
     document.body.append(modal);
     const form=modal.querySelector('form'),error=modal.querySelector('.prod-error');let mode=directory?'directory':'key',result=null;
-    const show=()=>{modal.querySelectorAll('[data-mode]').forEach(section=>section.hidden=section.dataset.mode!==mode);const toggle=modal.querySelector('[data-switch]');if(toggle)toggle.textContent=mode==='directory'?'Use an access key instead':'Sign in with a directory account';(form.elements[mode==='directory'?'username':'key'])?.focus()};
+    const show=()=>{modal.querySelectorAll('[data-mode]').forEach(section=>section.hidden=section.dataset.mode!==mode);const toggle=modal.querySelector('[data-switch]');if(toggle)toggle.textContent=mode==='directory'?'Use an access key instead':'Sign in with a username and password';(form.elements[mode==='directory'?'username':'key'])?.focus()};
     modal.querySelector('[data-switch]')?.addEventListener('click',()=>{mode=mode==='directory'?'key':'directory';error.hidden=true;show()});
     modal.querySelectorAll('[data-cancel]').forEach(button=>button.addEventListener('click',()=>modal.close()));
     form.addEventListener('submit',async event=>{
@@ -347,7 +347,7 @@ q('#teamForm').onsubmit = async event => {
   const teamId=event.currentTarget.dataset.edit;
   const initialAccessKey = !teamId && q('#teamGenerateKey').checked ? {name:'Initial access key', roles:[q('#teamKeyRole').value]} : null;
   try {
-    const result = await api(teamId?`/api/teams/${encodeURIComponent(teamId)}`:'/api/teams', {method:teamId?'PUT':'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({id:q('#teamId').value, name, description:q('#teamDescription').value, kind:'delivery', namespaceScopes, initialAccessKey})});
+    const result = await api(teamId?`/api/teams/${encodeURIComponent(teamId)}`:'/api/teams', {method:teamId?'PUT':'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({id:q('#teamId').value, name, description:q('#teamDescription').value, kind:'delivery', namespaceScopes, initialAccessKey, sections:typeof chosenSections==='function'?chosenSections():undefined})});
     q('#teamDialog').close();
     event.target.reset();
     q('#teamKeyRole').disabled = false;
@@ -402,7 +402,11 @@ async function load() {
     if (state.activeTeam && !(session.teamIds||[]).includes(state.activeTeam)) { state.activeTeam=''; localStorage.removeItem('mina-active-team'); session = await api('/api/session'); }
     if (!session || typeof session.teamId !== 'string') throw Error('The Control Plane returned an unexpected session');
     const delivery = session.teamKind === 'delivery';
-    const pairs=[...LOAD_SECTIONS.shared,['me','/api/auth/me'],...(delivery?[['targets','/api/deployment-targets']]:LOAD_SECTIONS.technology)];
+    // The Admin decides which areas a delivery team may open; do not ask for lists that would be refused.
+    const levels=session.sections||null,opens=view=>!delivery||!levels||(levels[view]||'none')!=='none';
+    const shared=LOAD_SECTIONS.shared.filter(([name])=>!['applications','deployments'].includes(name)||opens('applications')||opens('environments'));
+    if(!shared.some(([name])=>name==='applications'))Object.assign(state,{applications:[],deployments:[]});
+    const pairs=[...shared,['me','/api/auth/me'],...(delivery?[['targets','/api/deployment-targets']]:LOAD_SECTIONS.technology)];
     const {values,failed}=await loadSections(pairs);
     const me=values.me||null;
     if (delivery) {
@@ -418,15 +422,15 @@ async function load() {
     Object.assign(state,{session,me,inventoryUpdatedAt:new Date()});
     showSectionErrors(failed);
     renderIdentity(session,me);
-    document.body.toggleAttribute('data-delivery-readonly', delivery && !(session.roles||[]).includes('Application Manager'));
+    document.body.toggleAttribute('data-delivery-readonly', delivery && (!(session.roles||[]).includes('Application Manager') || Boolean(levels&&levels.applications!=='manage')));
     const selected = q(`#nav [data-view="${state.view}"]`);
-    for (const button of document.querySelectorAll('#nav [data-view]')) button.hidden = delivery && !['applications','operationsDesk','teams','workers','production','runtimeOps','insight','changeControl','governance','reliability','apiManagement','delivery'].includes(button.dataset.view);
+    for (const button of document.querySelectorAll('#nav [data-view]')) button.hidden = delivery && (!opens(button.dataset.view)&&button.dataset.view!=='teams' || !['applications','environments','operationsDesk','teams','workers','production','runtimeOps','insight','changeControl','governance','reliability','apiManagement','delivery'].includes(button.dataset.view));
     q('#nav [data-view="teams"]').textContent=delivery?((me?.teams||[]).length>1?'Your teams':'Your team'):'Delivery teams';
     const health=state.health||{};
     q('#health').textContent = failed.some(item=>item.name==='health') ? 'HEALTH UNKNOWN' : `ONLINE · v${health.version}`;
     q('#health').classList.toggle('offline', failed.some(item=>item.name==='health'));
     q('#version').textContent = health.version || '—';
-    if (selected?.hidden) q('#nav [data-view="applications"]').click();
+    if (selected?.hidden) ([...document.querySelectorAll('#nav [data-view]')].find(button=>!button.hidden)||q('#nav [data-view="teams"]')).click();
     else render();
   } catch (error) {
     q('#health').textContent = 'CONTROL PLANE UNAVAILABLE';

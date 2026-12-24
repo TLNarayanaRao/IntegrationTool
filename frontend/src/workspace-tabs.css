@@ -9,8 +9,11 @@
 .workspace-brandbar > .workspace-tabs { flex:1; height:auto; min-width:0; padding:0; background:transparent; border:0; }
 .studio-workspace.has-workspace-tabs .home-brand-art { display:none; } /* one logo: the bar above */
 /* The breadcrumb row only held the 50px logo's height; it now fits its own controls. */
-.studio-workspace.has-workspace-tabs > .app { grid-template-rows:30px auto 40px minmax(0,1fr) 25px!important; }
-.studio-workspace.has-workspace-tabs > .app > header { min-height:0; align-items:center; }
+.studio-workspace.has-workspace-tabs > .app { grid-template-rows:30px auto minmax(26px,auto) minmax(0,1fr) 25px!important; }
+.studio-workspace.has-workspace-tabs > .app > header { min-height:0; height:auto; align-items:center; padding-block:1px; }
+/* A thin bar: the environment selector and path are only as tall as their text. */
+.studio-workspace.has-workspace-tabs > .app > header .environment select { height:auto!important; min-height:0!important; padding-block:1px!important; line-height:1.4; }
+.studio-workspace.has-workspace-tabs > .app > header .studio-breadcrumb > button { min-height:0; padding-block:1px; }
 .studio-workspace.has-workspace-tabs > .app { height:calc(100dvh - var(--workspace-bar-size)); }
 .studio-workspace.has-workspace-tabs > .project-home { min-height:calc(100dvh - var(--workspace-bar-size)); }
 .workspace-tabs { height:var(--workspace-bar-size); display:flex; min-width:0; align-items:center; gap:5px; padding:0 8px;

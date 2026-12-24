@@ -237,6 +237,11 @@ def _plane_env(deployment_id: str) -> tuple[str | None, str | None, dict[str, An
     return (item.get("environment"), pc.plane_of(item), item) if item else (None, None, None)
 
 
+def _listed_ids(body: dict[str, Any]) -> list[str]:
+    values = body.get("deploymentIds")  # not validated yet: the route answers 422 for anything but a list
+    return [str(value) for value in values if isinstance(value, (str, int))][:500] if isinstance(values, list) else []
+
+
 def request_scopes(method: str, path: str, body: Any) -> list[dict[str, Any]] | None:
     """The deployments/environments a mutating request touches, or None when it is not a guarded change."""
     # A bulk stop is a mitigation, like a single stop; a direct revert stays governed here.
@@ -255,7 +260,7 @@ def request_scopes(method: str, path: str, body: Any) -> list[dict[str, Any]] | 
             scopes.append({"deploymentId": target["deploymentId"], "environment": moved, "dataPlaneId": plane})
         return scopes
     if re.fullmatch(r"/api/governance/secrets/rotate/?", path):
-        ids = [str(value) for value in (body.get("deploymentIds") or []) if isinstance(value, (str, int))][:500]
+        ids = _listed_ids(body)
         return [{"deploymentId": deployment_id, "environment": environment, "dataPlaneId": plane}
                 for deployment_id in ids for environment, plane, item in [_plane_env(deployment_id)] if item]
     if re.fullmatch(r"/api/deployments/?", path):
@@ -264,7 +269,7 @@ def request_scopes(method: str, path: str, body: Any) -> list[dict[str, Any]] | 
                  "dataPlaneId": pc.text(body.get("dataPlaneId"), 200) or None, "approved": True}]
     ids: list[str] = []
     if path.rstrip("/") in {"/api/deployments/bulk", "/api/production/rollouts"}:
-        ids = [str(value) for value in (body.get("deploymentIds") or []) if isinstance(value, (str, int))][:500]
+        ids = _listed_ids(body)
     match = re.fullmatch(r"/api/packages/[^/]+/[^/]+/environments/([^/]+)", path)
     if match:
         # Saving a profile without redeploy changes no running worker (it marks deployments pending).

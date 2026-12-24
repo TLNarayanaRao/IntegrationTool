@@ -599,6 +599,9 @@ def assign_roles(text: str, mentions: list[Mention], spans: list[Span], errors: 
         elif prep and prep[2] == 'PREP_IN':
             role = None
         # Phrase-level rules.
+        if mention.system in ('jdbc', 'snowflake') and any(m.role == 'source' for m in mentions[:index]) and re.search(
+                r'\b(?:delete|remove|purge)s?\s+(?!duplicat)[^,;]*\bfrom\s+(?:the\s+)?(?:\w+\s+)?$', left):
+            role = 'target'
         if re.search(r'\bby\s+(?:the\s+|our\s+)?$', left) and re.search(r'\b\w+ed\b', left):
             role = 'source'  # passive agent: "pushed to us by Zendesk"
         if role is None and in_when:
@@ -844,6 +847,13 @@ def extract_rules(text, original, spans, errors, mentions):
             continue
         if re.search(r'\bretr(?:y|ies)\b', chunk) and not re.search(r'\b(?:where|whose|only|unless|skip|reject)\b', chunk):
             continue
+        # "Validate that orderId and amount are present", "check orderId is not empty".
+        for match in re.finditer(r'\b(?:validat\w*|check\w*|ensure\w*|verif\w*|make\s+sure)\s+(?:that\s+)?(?:the\s+|both\s+)?((?:[A-Za-z_][\w.]*(?:\s*,\s*(?:and\s+)?|\s+and\s+)(?:the\s+)?)*'
+                                 r'[A-Za-z_][\w.]*)\s+(?:is|are)\s+(?:all\s+|both\s+)?(?:present|provided|populated|supplied|filled(?:\s+in)?|non-?empty|not\s+(?:empty|blank|null|missing))\b', chunk):
+            for part in re.split(r'\s*,\s*(?:and\s+)?|\s+and\s+', match[1]):
+                name = _field_name(re.sub(r'^the\s+', '', part))
+                if name:
+                    rules.append({'kind': 'validate', 'field': name, 'op': 'exists', 'value': None})
         if ROUTE_MARK.search(chunk) and re.search(r'\b(?:if|when|where|whose|with)\b', chunk):
             segments = []
             cursor = 0
@@ -1268,7 +1278,7 @@ def extract_on_error(text, errors):
 
 
 OPERATION_PATTERNS = [
-    ('aggregate', r'\baggregat\w*|\bbatch(?:es)?\s+of\s+\d+|\bcombine\s+\w+\s+into|\bin\s+batches\b|\bbatch\s+them\b'),
+    ('aggregate', r'\baggregat\w*|\bgroup\s+(?:every\s+)?\d+\s+\w+|\bbatch(?:es)?\s+of\s+\d+|\bcombine\s+\w+\s+into|\bin\s+batches\b|\bbatch\s+them\b'),
     ('split', r'\bsplit\w*\b|\bdebatch\w*|\binto\s+individual\b|\beach\s+(?:line|record|item)\s+(?:separately|individually)'),
     ('deduplicate', r'\bde-?dup\w*|\bduplicates?\b|\bremove\s+duplicates?\b|\bidempoten\w*'),
     ('validate_document', r'\bvalidat\w*\b[^.;]{0,50}\b(?:schema|xsd|wsdl|json\s+schema|against)\b|\bschema\s+validation\b'),
@@ -1420,7 +1430,7 @@ def extract_mappings(text, original):
         for kind, pattern in (('uppercase', r'upper\s*-?case'), ('lowercase', r'lower\s*-?case'), ('trim', r'trim(?:med|s)?')):
             # "uppercase the customer name": the text is lower-cased, so a second word is any word
             # that is not a joining word; "customer name" becomes the field customerName.
-            for match in re.finditer(rf'\b{pattern}\s+(?:the\s+|their\s+|its\s+)?([A-Za-z_@][\w.@-]*(?:\s+(?!(?:and|or|then|to|in|on|of|for|with|before|after|when|if|field|fields|value|values|before|so)\b)[a-z][\w-]*)?)', lower):
+            for match in re.finditer(rf'\b{pattern}\s+(?!(?:and|or|then|before|after|when|if)\b)(?:the\s+|their\s+|its\s+)?([A-Za-z_@][\w.@-]*(?:\s+(?!(?:and|or|then|to|in|on|of|for|with|before|after|when|if|field|fields|value|values|before|so)\b)[a-z][\w-]*)?)', lower):
                 name = match[1].rstrip('.')
                 if ' ' in name and _ident(name, original) is None:
                     name = _field_name(name) or name.split()[0]
@@ -1605,8 +1615,9 @@ def understand(text: str) -> dict:
     """Return the structured interpretation of a plain-English requirement."""
     from .ai_redaction import redact
     from .ai_transformation import blank, detect as detect_transformation, without_document_clause
+    from .ai_plain_english import clarify
     original = text or ''
-    prose = re.sub(r'```.*?(?:```|\Z)', ' ', original, flags=re.S)
+    prose = clarify(re.sub(r'```.*?(?:```|\Z)', ' ', original, flags=re.S))
     norm, corrections = normalize(prose)
     original_lower = norm
     spans = sentences(norm)
@@ -1789,6 +1800,9 @@ def understand(text: str) -> dict:
     error_details = {key: _restore_case(value, prose) for key, value in error_details.items()}
     operations = extract_operations(norm)
     formats = extract_formats(blank(norm, document_spans))
+    if 'edi' in formats and not {'edi_parse', 'edi_render'} & set(operations) and re.search(
+            r'\b(?:x12|edifact|edi)\b[^.;]*(?:\bto\s+(?:json|xml)\b|\bconvert)', norm):
+        operations.insert(0, 'edi_parse')  # an EDI document that becomes JSON has to be read as EDI first
     mappings = extract_mappings(without_document_clause(norm, document_spans), prose)
     ack = extract_ack(norm)
     flows = count_flows(norm, mentions)

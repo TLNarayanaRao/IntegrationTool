@@ -15,8 +15,8 @@
   position:absolute;
   left:50%!important;
   top:50%!important;
-  width:78px!important;
-  height:78px!important;
+  width:60px!important;
+  height:60px!important;
   transform:translate(-50%,-50%)!important;
   border-radius:50%!important;
   border:1px solid #65d9ff88;
@@ -38,10 +38,11 @@
   /* Relative positioning must not retain offsets from the earlier absolute
      icon layout. Those offsets move every activity away from its halo. */
   inset:auto!important;
-  flex:0 0 66px;
-  width:66px!important;
-  height:66px!important;
-  margin:0!important;
+  /* 75% of the original 66px artwork, centred on the transition line (y=38). */
+  flex:0 0 49.5px;
+  width:49.5px!important;
+  height:49.5px!important;
+  margin:13px 0 0!important;
   z-index:2!important;
   isolation:isolate;
 }
@@ -63,22 +64,22 @@
   line-height:1.25!important;
   text-overflow:clip;
   /* The shared artwork is scaled to 130%; leave room for its lower edge. */
-  margin-top:10px!important;
+  margin-top:9px!important;
 }
-.runtime-complete-dot{position:absolute!important;z-index:4;right:5px!important;top:5px!important;width:7px!important;height:7px!important;border-radius:50%;background:#38e0a8;box-shadow:0 0 8px #38e0a8;pointer-events:none;}
+.runtime-complete-dot{position:absolute!important;z-index:4;right:18px!important;top:8px!important;width:7px!important;height:7px!important;border-radius:50%;background:#38e0a8;box-shadow:0 0 8px #38e0a8;pointer-events:none;}
 
 .node-breakpoint {
   position: absolute;
   z-index: 5;
-  top: -9px;
+  top: 1px;
   width: 13px;
   height: 13px;
   background: #ff3e59;
   border: 2px solid white;
   border-radius: 50%;
 }
-.node-breakpoint[data-phase="before"] { left: -4px; }
-.node-breakpoint[data-phase="after"] { right: -4px; }
+.node-breakpoint[data-phase="before"] { left: 8px; }
+.node-breakpoint[data-phase="after"] { right: 8px; }
 .node-breakpoint[data-mode="log"] { background: var(--panel); border-color: #ffbd4c; }
 .activity-context-menu button[aria-pressed="true"] { box-shadow: inset 3px 0 var(--accent); }
 

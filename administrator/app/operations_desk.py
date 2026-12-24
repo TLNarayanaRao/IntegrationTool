@@ -11,6 +11,7 @@ registers ``/api/operations/*``:
 * ```/failures```, ```/known-errors``` - failed jobs by cause, with the recorded fix (known_errors.py),
 * ```/announcements``` - messages on top of every page (announcements.py),
 * ```/access-reviews``` - who still needs access (access_reviews.py),
+* ``/versions``, ``/settings`` - versions per environment, and who uses a setting (fleet_lookup.py),
 
 and three hooks on the production runner's tick. It starts no thread of its own.
 """
@@ -20,12 +21,13 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request
 
-from . import (access_reviews, alert_rules, announcements, audit_forwarding, auto_recovery, change_requests, known_errors, logbook,
-               production, runbooks, traffic_watch)
+from . import (access_reviews, alert_rules, announcements, audit_forwarding, auto_recovery, change_requests, fleet_lookup, known_errors, logbook,
+               production, runbooks, section_access, traffic_watch)
 from . import prod_common as pc
 
 TICK_HOOKS = (auto_recovery.maybe_evaluate, traffic_watch.maybe_evaluate, audit_forwarding.maybe_forward)
 PER_KIND = 8
+SEARCH_AREAS = {"change": "changeControl", "runbook": "runtimeOps", "known-error": "operationsDesk", "logbook": "operationsDesk"}
 
 
 def configure(core: Any) -> None:
@@ -49,6 +51,8 @@ def search(request: Request, text: str) -> dict[str, Any]:
 
     def add(kind: str, rows: list[tuple[str, str, str, list[Any]]]) -> None:
         """rows: (id, title, detail, extra text to match)."""
+        if levels[SEARCH_AREAS.get(kind, "applications")] == "none":
+            return
         matches = []
         for ident, title, detail, extra in rows:
             haystack = " ".join(str(value or "") for value in (ident, title, detail, *extra)).lower()
@@ -58,6 +62,7 @@ def search(request: Request, text: str) -> dict[str, Any]:
                 matches.append((rank, name, {"kind": kind, "id": ident, "title": title, "detail": detail}))
         results.extend(value for _, _, value in sorted(matches, key=lambda row: row[:2])[:PER_KIND])
     owners = logbook.owners()
+    levels = section_access.effective(identity, core.read_json(core.TEAMS_FILE, []))
 
     def owner(item: dict[str, Any]) -> dict[str, Any]:
         return logbook.owner_of(str(item.get("application")), item.get("teamId", core.TECHNOLOGY_TEAM_ID), owners) or {}
@@ -120,6 +125,6 @@ def install(app: FastAPI, core: Any) -> None:
         pc.require_technology(request)
         return {"recovery": len(auto_recovery.evaluate()), "unusual": traffic_watch.evaluate()}
 
-    for module in (auto_recovery, traffic_watch, logbook, audit_forwarding, known_errors, announcements, access_reviews):
+    for module in (auto_recovery, traffic_watch, logbook, audit_forwarding, known_errors, announcements, access_reviews, fleet_lookup):
         module.register(router)
     app.include_router(router)

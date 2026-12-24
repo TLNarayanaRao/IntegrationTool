@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from .ai_build_service import build_design
 from .ai_language import SYSTEMS, describe_trigger, understand
+from .ai_plain_english import clarify, complete
 from .ai_redaction import redact, redact_value
 from .ai_rule_fields import RuleFieldError
 from .ai_understanding_build import TRANSFORM_STEP, add_requested_failure_steps, apply_understanding, render
@@ -204,7 +205,8 @@ async def ai_understand_build(request: BuildRequest):
     if not u['sources'] and not u['destinations']:
         raise HTTPException(422, 'Name at least a source or a destination before building.')
     try:
-        return await _build(u, request.project_id, request.verify_samples, request)
+        proposal = await _build(u, request.project_id, request.verify_samples, request)
+        return complete(proposal, str(u.get('requirement') or ''))
     except Exception as exc:  # noqa: BLE001
         _error(exc)
 
@@ -234,10 +236,13 @@ RETRY_AS_ENGLISH = ('Use a field comparison such as', 'Attach the source and tar
 
 async def generate_design(request: AIBuildRequest):
     """Generate a design and add the failure steps the requirement names."""
+    stated = request.requirement
+    if request.scope == 'project' and not os.getenv('OPENAI_API_KEY') and not DIALECT.search(stated):
+        request = request.model_copy(update={'requirement': clarify(stated)})
     proposal = await _generate(request)
     if request.scope == 'project' and request.router_framework and not os.getenv('OPENAI_API_KEY') and not proposal.get('understanding'):
         add_requested_failure_steps(proposal, request.requirement)
-    return proposal
+    return complete(proposal, stated) if request.scope == 'project' else proposal
 
 
 async def _generate(request: AIBuildRequest):

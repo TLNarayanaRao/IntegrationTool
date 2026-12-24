@@ -1,0 +1,2 @@
+.control-plane-session { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0; align-self: end; }
+.control-plane-session button { flex: none; }

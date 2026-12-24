@@ -16,7 +16,7 @@ function opkKnown(value){
 OPD_RENDER.errors=async()=>{
   const [data,known]=await Promise.all([api('/api/operations/failures'),api('/api/operations/known-errors'+prodQuery({q:opk.query}))]);
   opd.cache.failures=data;opd.cache.known=known;
-  setStats([metric(data.openJobs,'OPEN FAILED JOBS'),metric(data.kinds,'KINDS OF FAILURE'),metric(data.explained,'WITH A KNOWN FIX'),metric(known.length,'KNOWN ERRORS')]);
+  opdStats('errors',[metric(data.openJobs,'OPEN FAILED JOBS'),metric(data.kinds,'KINDS OF FAILURE'),metric(data.explained,'WITH A KNOWN FIX'),metric(known.length,'KNOWN ERRORS')]);
   const rows=data.groups.map((x,index)=>`<tr><td><b>${esc(x.count)}</b></td><td class="opk-message">${esc(x.message)}<small>${esc(x.faultType)}</small></td><td>${esc(x.applications.slice(0,4).join(', '))}${x.applications.length>4?` and ${x.applications.length-4} more`:''}</td><td>${esc(fmt(x.lastAt))}<small>first ${esc(fmt(x.firstAt))}</small></td><td>${x.known?opkKnown(x.known):'<span class="rel-muted">No fix recorded</span>'}</td><td class="prod-row-actions">${opdButton('Show jobs','failure-jobs',index)}${relCanManage()&&!x.known?opdButton('Record the fix','known-from',index,'primary'):''}</td></tr>`);
   const filter=`<form class="dlv-filters" data-opk-known aria-label="Search known errors"><label>Search${input('q',opk.query,'search','maxlength="200"')}</label><button type="submit">Search</button></form>`;
   const list=known.map(x=>`<tr><td>${opkKnown(x)}</td><td class="opk-message">“${esc(x.messageContains)}”<small>${esc([x.faultType,x.application].filter(Boolean).join(' · ')||'Any application')}</small></td><td>${x.shared?'All teams':esc(relTeam(x.teamId))}<small>${esc(x.updatedBy||x.createdBy)} · ${esc(fmt(x.updatedAt||x.createdAt))}</small></td><td class="prod-row-actions">${x.canEdit?opdButton('Edit','known-edit',x.id)+opdButton('Delete','known-delete',x.id,'danger'):''}</td></tr>`);
@@ -41,7 +41,7 @@ async function opkSaveKnown(title,value,id){
 // ------------------------------------------------------------ announcements
 OPD_RENDER.announcements=async()=>{
   const values=await api('/api/operations/announcements');const count=name=>values.filter(x=>x.state===name).length;
-  setStats([metric(count('SHOWING'),'SHOWING NOW'),metric(count('PLANNED'),'PLANNED'),metric(count('ENDED'),'ENDED')]);
+  opdStats('announcements',[metric(count('SHOWING'),'SHOWING NOW'),metric(count('PLANNED'),'PLANNED'),metric(count('ENDED'),'ENDED')]);
   const rows=values.map(x=>`<tr><td>${opdBadge(x.state.toLowerCase(),x.state==='SHOWING'?'info':x.state==='PLANNED'?'warning':'')}</td><td class="opk-message">${opdBadge(x.severity,x.severity)} ${esc(x.text)}</td><td>${x.teamIds.length?esc(x.teamIds.map(relTeam).join(', ')):'Everyone'}</td><td>${esc(fmt(x.startsAt))}<small>until ${esc(fmt(x.endsAt))}</small></td><td>${esc(x.createdBy)}</td><td class="prod-row-actions">${x.state==='ENDED'?'':opdButton(x.state==='PLANNED'?'Cancel':'End now','announce-end',x.id,'danger')}</td></tr>`);
   return panel('Announcements','A message at the top of every Control Plane page, for example about planned work. It disappears by itself.',relTable(['State','Message','For','Shown','By','Actions'],rows,'No announcements yet.'),opdButton('New announcement','announce-new','','primary'));
 };
@@ -62,7 +62,7 @@ OPD_RENDER.reviews=async()=>{
   const data=await api('/api/operations/access-reviews');const open=data.reviews.find(x=>!x.completedAt);
   const id=data.reviews.some(x=>x.id===opk.reviewId)?opk.reviewId:open?.id||'';
   const review=id?await api(`/api/operations/access-reviews/${opdPath(id)}`):null;opd.cache.review=review;
-  setStats([metric(open?open.waiting:'—','WAITING FOR A DECISION'),metric(open?.overdue?'Overdue':open?new Date(open.dueAt).toLocaleDateString():'—','DUE'),metric(data.accessCount,'WAYS IN NOW'),metric(data.lastCompletedAt?new Date(data.lastCompletedAt).toLocaleDateString():'Never','LAST FINISHED')]);
+  opdStats('reviews',[metric(open?open.waiting:'—','WAITING FOR A DECISION'),metric(open?.overdue?'Overdue':open?new Date(open.dueAt).toLocaleDateString():'—','DUE'),metric(data.accessCount,'WAYS IN NOW'),metric(data.lastCompletedAt?new Date(data.lastCompletedAt).toLocaleDateString():'Never','LAST FINISHED')]);
   let detail='';
   if(review){
     const shown=review.items.map((x,index)=>[x,index]).filter(([x])=>!opk.waitingOnly||!x.decision);

@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sca:composite xmi:version="2.0" xmlns:xmi="http://www.omg.org/XMI" xmlns:XMLSchema="http://www.w3.org/2001/XMLSchema" xmlns:compositeext="http://schemas.tibco.com/amx/3.0/compositeext" xmlns:httpconnector="http://xsd.tns.tibco.com/bw/models/sharedresource/httpconnector" xmlns:property="http://ns.tibco.com/bw/property" xmlns:sca="http://www.osoa.org/xmlns/sca/1.0" xmlns:scaext="http://xsd.tns.tibco.com/amf/models/sca/extensions" xmi:id="_uATTEADqEea8jMff8rLEuQ" targetNamespace="http://tns.tibco.com/bw/composite/petm-common-logging-exception.shared" name="petm-common-logging-exception.shared" compositeext:version="1.0.0" compositeext:formatVersion="2">
+  <sca:property xmi:id="_uTVj0ADqEea8jMff8rLEuQ" name="BW.DEPLOYMENTUNIT.TYPE" type="XMLSchema:string" scalable="true"/>
+  <sca:property xmi:id="_uUFKsADqEea8jMff8rLEuQ" name="BW.APPNODE.NAME" type="XMLSchema:string" scalable="true"/>
+  <sca:property xmi:id="_uUO7sADqEea8jMff8rLEuQ" name="BW.DEPLOYMENTUNIT.NAME" type="XMLSchema:string" scalable="true"/>
+  <sca:property xmi:id="_uUO7sQDqEea8jMff8rLEuQ" name="BW.HOST.NAME" type="XMLSchema:string" scalable="true"/>
+  <sca:property xmi:id="_uUO7sgDqEea8jMff8rLEuQ" name="BW.DOMAIN.NAME" type="XMLSchema:string" scalable="true"/>
+  <sca:property xmi:id="_uUO7swDqEea8jMff8rLEuQ" name="BW.DEPLOYMENTUNIT.VERSION" type="XMLSchema:string" scalable="true"/>
+  <sca:property xmi:id="_uUO7tADqEea8jMff8rLEuQ" name="BW.APPSPACE.NAME" type="XMLSchema:string" scalable="true"/>
+  <sca:property xmi:id="_uUYFoADqEea8jMff8rLEuQ" name="BW.MODULE.VERSION" type="XMLSchema:string" scalable="true"/>
+  <sca:property xmi:id="_uUYFoQDqEea8jMff8rLEuQ" name="BW.MODULE.NAME" type="XMLSchema:string" scalable="true"/>
+  <sca:property xmi:id="_nKzs4BHtEeigGMLhtwPByQ" name="/CommonLogging/LogLevels/INFO" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_qkEuwBHtEeigGMLhtwPByQ" name="/CommonLogging/LogLevels/DEBUG" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_sK7-4BHtEeigGMLhtwPByQ" name="/CommonLogging/LogLevels/WARNING" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_svmyMBHtEeigGMLhtwPByQ" name="/CommonLogging/LogLevels/ERROR" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_4D04cBHtEeigGMLhtwPByQ" name="/CommonLogging/TransactionStates/Received" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_6Ik-cBHtEeigGMLhtwPByQ" name="/CommonLogging/TransactionStates/Filtered" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_6bIHABHtEeigGMLhtwPByQ" name="/CommonLogging/TransactionStates/Processed" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_6rXicBHtEeigGMLhtwPByQ" name="/CommonLogging/TransactionStates/Invalid" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_694OwBHtEeigGMLhtwPByQ" name="/CommonLogging/TransactionStates/Delivered" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_7cHC4BHtEeigGMLhtwPByQ" name="/CommonLogging/TransactionStates/Enriched" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_DYviQBHuEeigGMLhtwPByQ" name="/CommonLogging/TransactionStates/Transformed" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_QvlkIBKJEei4LqJ9_JSIZQ" name="/CommonLogging/TransactionStates/Error" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_lCaAgBHuEeigGMLhtwPByQ" name="/CommonLogging/EventTypes/Log" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_rIRLgBHuEeigGMLhtwPByQ" name="/CommonLogging/EventTypes/Debug" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_rQlaABHuEeigGMLhtwPByQ" name="/CommonLogging/EventTypes/TransactionPayload" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_rfFwEBHuEeigGMLhtwPByQ" name="/CommonLogging/EventTypes/Error" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_7iaCsBHuEeigGMLhtwPByQ" name="/CommonLogging/HttpMethods/GET" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_9TwEgBHuEeigGMLhtwPByQ" name="/CommonLogging/HttpMethods/POST" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_9bSP4BHuEeigGMLhtwPByQ" name="/CommonLogging/HttpMethods/PUT" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_93K6oBHuEeigGMLhtwPByQ" name="/CommonLogging/HttpMethods/DELETE" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_JyeoEBKJEei4LqJ9_JSIZQ" name="/CommonLogging/HttpStatusCodes/Ok200" type="XMLSchema:int" scaext:simpleValue="0" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_O4PA8BKJEei4LqJ9_JSIZQ" name="/CommonLogging/HttpStatusCodes/Created201" type="XMLSchema:int" scaext:simpleValue="0" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_O9X_oBKJEei4LqJ9_JSIZQ" name="/CommonLogging/HttpStatusCodes/Accepted202" type="XMLSchema:int" scaext:simpleValue="0" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_PBwwYBKJEei4LqJ9_JSIZQ" name="/CommonLogging/HttpStatusCodes/NoContent204" type="XMLSchema:int" scaext:simpleValue="0" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_PF3NQBKJEei4LqJ9_JSIZQ" name="/CommonLogging/HttpStatusCodes/BadRequest400" type="XMLSchema:int" scaext:simpleValue="0" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_PKNhwBKJEei4LqJ9_JSIZQ" name="/CommonLogging/HttpStatusCodes/Unauthorized401" type="XMLSchema:int" scaext:simpleValue="0" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_POHxYBKJEei4LqJ9_JSIZQ" name="/CommonLogging/HttpStatusCodes/Forbidden403" type="XMLSchema:int" scaext:simpleValue="0" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_PTI0QBKJEei4LqJ9_JSIZQ" name="/CommonLogging/HttpStatusCodes/NotFound404" type="XMLSchema:int" scaext:simpleValue="0" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_PX4xYBKJEei4LqJ9_JSIZQ" name="/CommonLogging/HttpStatusCodes/NotAllowed405" type="XMLSchema:int" scaext:simpleValue="0" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_PcwDQBKJEei4LqJ9_JSIZQ" name="/CommonLogging/HttpStatusCodes/RequestTimeout408" type="XMLSchema:int" scaext:simpleValue="0" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_Phk44BKJEei4LqJ9_JSIZQ" name="/CommonLogging/HttpStatusCodes/InternalError500" type="XMLSchema:int" scaext:simpleValue="0" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_PmbjsBKJEei4LqJ9_JSIZQ" name="/CommonLogging/HttpStatusCodes/NotImplemented501" type="XMLSchema:int" scaext:simpleValue="0" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_PrmXkBKJEei4LqJ9_JSIZQ" name="/CommonLogging/HttpStatusCodes/BadGateway502" type="XMLSchema:int" scaext:simpleValue="0" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_PwsS8BKJEei4LqJ9_JSIZQ" name="/CommonLogging/HttpStatusCodes/Unavailable503" type="XMLSchema:int" scaext:simpleValue="0" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_P-9_gBKJEei4LqJ9_JSIZQ" name="/CommonLogging/HttpStatusCodes/Gatewaytimeout504" type="XMLSchema:int" scaext:simpleValue="0" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_P1kL4BKJEei4LqJ9_JSIZQ" name="/CommonLogging/HttpStatusCodes/VersionNotSuported505" type="XMLSchema:int" scaext:simpleValue="0" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_D0LP4BKEEei0H-26knGENw" name="/CommonException/ExceptionTypes/Business" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_HGTH8BKEEei0H-26knGENw" name="/CommonException/ExceptionTypes/Technical" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_I3xsoBKEEei0H-26knGENw" name="/CommonException/ExceptionTypes/Unhandled" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_Mne4kBKEEei0H-26knGENw" name="/CommonException/ExceptionTypes/Internal" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+  <sca:property xmi:id="_UisboBKEEei0H-26knGENw" name="/CommonException/ExceptionTypes/External" type="XMLSchema:string" publicAccess="true" scalable="true"/>
+</sca:composite>

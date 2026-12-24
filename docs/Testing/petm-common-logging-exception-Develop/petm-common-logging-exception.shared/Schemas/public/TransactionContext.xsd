@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<xsd:schema xmlns="http://www.tibco.com/schemas/TransactionContext" xmlns:xsd="http://www.w3.org/2001/XMLSchema" attributeFormDefault="unqualified" elementFormDefault="qualified" targetNamespace="http://www.tibco.com/schemas/TransactionContext">   
+    <xsd:element name="TransactionContext" type="TransactionContextType"/>
+    <xsd:complexType name="TransactionContextType">
+    	<xsd:sequence>
+    		<xsd:element maxOccurs="1" minOccurs="0" ref="ESBHeaderContext"/>
+    		<xsd:element maxOccurs="1" minOccurs="0" ref="HTTPHeaderContext"/>
+    		<xsd:element maxOccurs="1" minOccurs="0" ref="SearchContext"/>
+    	</xsd:sequence>
+    	<xsd:attribute name="correlationId" type="xsd:string" use="required"/>
+    	<xsd:attribute name="transactionId" type="xsd:string" use="required"/>
+    	<xsd:attribute name="externalTransactionId" type="xsd:string" use="required"/>
+    	<xsd:attribute name="operation" type="xsd:string" use="optional"/>
+    	<xsd:attribute name="origin" type="xsd:boolean" use="optional"/>
+    	<xsd:attribute name="requestStartTime" type="xsd:string" use="optional"/>
+    </xsd:complexType>
+    <xsd:element name="SearchContext" type="SearchContextComplexType"/>
+   <xsd:complexType name="KeyValuePairType">
+      <xsd:attribute name="key" type="xsd:string" use="required"/>
+      <xsd:attribute name="value" type="xsd:string" use="required"/>
+   </xsd:complexType>
+   <xsd:element name="ESBHeaderContext" type="HeaderContextComplexType"/>
+   <xsd:complexType name="HeaderContextComplexType">
+   	<xsd:attribute name="sourceSystem" type="xsd:string"/>
+   	<xsd:attribute name="sourceSubSystem" type="xsd:string"/>
+   	<xsd:attribute name="requestingUserId" type="xsd:string"/>
+   	<xsd:attribute name="requestingUserRole" type="xsd:string"/>
+   </xsd:complexType>
+   <xsd:element name="HTTPHeaderContext" type="HTTPContextComplexType"/>
+   <xsd:complexType name="HTTPContextComplexType">
+   	<xsd:attribute name="HttpURI" type="xsd:string"/>
+   	<xsd:attribute name="HttpClientID" type="xsd:string"/>
+   	<xsd:attribute name="HttpMethod">
+   		<xsd:simpleType>
+         		<xsd:restriction base="xsd:string">
+         			<xsd:enumeration value="GET"></xsd:enumeration>
+         			<xsd:enumeration value="POST"></xsd:enumeration>
+         			<xsd:enumeration value="PUT"></xsd:enumeration>
+         			<xsd:enumeration value="DELETE"></xsd:enumeration>
+         		</xsd:restriction>
+         	</xsd:simpleType>
+     </xsd:attribute>
+   </xsd:complexType>
+   
+   <xsd:complexType name="SearchContextComplexType">
+   	<xsd:sequence>
+   		<xsd:element maxOccurs="unbounded" minOccurs="0" name="KeyValuePair" type="KeyValuePairType">
+   		</xsd:element>
+   	</xsd:sequence>
+   </xsd:complexType>
+</xsd:schema>

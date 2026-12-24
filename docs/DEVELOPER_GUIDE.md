@@ -66,3 +66,9 @@ Starter classification, event handoff and timer continuation live in
 lookup with `python backend/app/flow_intake.py frontend/src/starterOperations.json`
 from the checkout root. `test_flow_intake_reuse.py` checks the generated lookup
 and exercises the same timer, library and acknowledgement contracts across modes.
+
+## Check connections and task calls
+
+**Test All Connections** (Run menu) tests every shared connection with the values of the environment you choose, four at a time. A connection that uses an undefined property or lacks a required value is shown as **Not set up** and is not contacted. **Edit** opens the connection with that environment's values. The tests contact the real servers.
+
+**Call Map** (View menu) shows which task calls which Subtask, starting at each Starter Task. It marks a Subtask that calls itself again, a call to a Subtask that does not exist, and a target that is only known while running. Subtasks no Starter reaches are listed last. Click a task or an activity to open it.

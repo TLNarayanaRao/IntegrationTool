@@ -218,18 +218,27 @@ def execution_detail(request: Request, deployment_id: str, correlation: str, inc
 
 # ---------------------------------------------------------------- dashboard
 
-def series(rows: list[tuple], since, seconds: int) -> list[dict[str, Any]]:
+def series_starts(since, seconds: int) -> list[str]:
     bucket = max(60, seconds // SERIES_POINTS)
+    return [(since + timedelta(seconds=position * bucket)).isoformat() for position in range(max(1, seconds // bucket))]
+
+
+def series(rows: list[tuple], since, seconds: int, starts: list[str] | None = None) -> list[dict[str, Any]]:
+    bucket = max(60, seconds // SERIES_POINTS)
+    starts = starts or series_starts(since, seconds)
     groups: dict[int, list[tuple]] = {}
     for row in rows:
         moment = pc.parse_time(row[1])
         if moment is not None:
             groups.setdefault(int((moment - since).total_seconds() // bucket), []).append(row)
     output = []
-    for position in range(max(1, seconds // bucket)):
-        values = groups.get(position, [])
+    for position, start in enumerate(starts):
+        values = groups.get(position)
+        if not values:
+            output.append({"start": start, "jobs": 0, "failed": 0, "perMinute": 0.0, "avgMs": None, "p95Ms": None})
+            continue
         durations = sorted(float(row[2] or 0) for row in values)
-        output.append({"start": (since + timedelta(seconds=position * bucket)).isoformat(), "jobs": len(values),
+        output.append({"start": start, "jobs": len(values),
                        "failed": sum(int(row[3] or 0) for row in values),
                        "perMinute": round(len(values) * 60 / bucket, 3),
                        "avgMs": round(sum(durations) / len(durations), 3) if durations else None,
@@ -265,6 +274,7 @@ def dashboard(request: Request, window: str, deployment_id: str | None, applicat
     enabled = pc.metrics_enabled_deployments() if deployments else set()
     open_failed = capacity.open_failed_jobs(deployments)
     output = []
+    starts = series_starts(since, seconds)
     for item in deployments:
         values = by_deployment.get(item["id"], [])
         summary = capacity.summarize(values)
@@ -272,7 +282,7 @@ def dashboard(request: Request, window: str, deployment_id: str | None, applicat
                        "dataPlaneId": pc.plane_of(item), "state": item.get("state"), "health": (item.get("healthReport") or {}).get("status"),
                        "metricsEnabled": item["id"] in enabled, "openFailedJobs": open_failed.get(item["id"], 0),
                        "jobs": summary, "perMinute": round(summary["jobs"] * 60 / seconds, 3),
-                       "series": series(values, since, seconds)})
+                       "series": series(values, since, seconds, starts)})
     total = capacity.summarize(rows)
     return {"window": window, "since": since.isoformat(), "time": pc.stamp(), "totals": {**total, "perMinute": round(total["jobs"] * 60 / seconds, 3)},
             "series": series(rows, since, seconds), "deployments": output,
@@ -433,7 +443,7 @@ def register(router: APIRouter) -> None:
     # dashboards
     @router.get("/dashboard")
     def get_dashboard(request: Request, window: str = "24h", deploymentId: str | None = None, application: str | None = None):
-        return dashboard(request, window, deploymentId, application)
+        return pc.core().plain_json(dashboard(request, window, deploymentId, application))
 
     # topology and endpoints
     @router.get("/topology")

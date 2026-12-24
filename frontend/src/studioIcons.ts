@@ -3,7 +3,7 @@ import { activityIconUrl } from "./activityIconUrl";
 type ActivityIconDefinition = { type: string; operation?: string; asset: string; variant?: string };
 type CatalogActivity = { type: string; operation?: string; variant?: string; config?: { operation?: string; variant?: string } };
 type ActivityLabelDefinition = ActivityIconDefinition & { label: string };
-const operationAliases: Record<string, string> = { "kafka.publish": "send", "ems.queue_sender": "send" };
+const operationAliases: Record<string, string> = { "kafka.publish": "send", "ems.queue_sender": "send", "ems.topic_publisher": "publish" };
 
 function activityDefinitions<T extends ActivityIconDefinition>(activity: CatalogActivity, catalog: ReadonlyMap<string, readonly T[]>) {
   const type = ["transform", "ai_transform"].includes(activity.type) ? "mapper" : activity.type;

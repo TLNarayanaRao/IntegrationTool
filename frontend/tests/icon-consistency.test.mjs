@@ -60,6 +60,21 @@ test('Configuration uses palette labels for exact operations and imported aliase
   assert.equal(icons.builtInActivityLabel({type:'future_activity'},catalog),'Future Activity');
 });
 
+test('activities of the bundled samples show their palette name',()=>{
+  const labels=new Set(entries.map(entry=>entry.label)),unnamed=new Set(),folder=new URL('public/samples/',root);
+  const visit=value=>{
+    if(!value||typeof value!=='object') return;
+    if(!Array.isArray(value)&&Array.isArray(value.activities)) for(const activity of value.activities) {
+      if(activity?.type&&!labels.has(icons.builtInActivityLabel(activity,catalog))) unnamed.add(`${activity.type}.${activity.config?.operation}`);
+    }
+    Object.values(value).forEach(visit);
+  };
+  for(const name of fs.readdirSync(folder)) if(name.endsWith('.json')) visit(JSON.parse(fs.readFileSync(new URL(name,folder),'utf8')));
+  // These run but are not offered in the palette; their operation is spelled out instead.
+  assert.deepEqual([...unnamed].filter(name=>!['basic.empty','basic.set_context'].includes(name)),[]);
+  assert.equal(icons.builtInActivityLabel({type:'ems',config:{operation:'topic_publisher'}},catalog),'EMS Topic Publisher');
+});
+
 test('connection menu and explorer share existing icons, including bundled JMS and Snowflake artwork',()=>{
   for(const type of ['http','http_client','http_server','ftp','sftp','ems','jms','kafka','pubsub','jdbc','snowflake','amqp','sap','sap_tid']) {
     const url=icons.connectionIconUrl(type);

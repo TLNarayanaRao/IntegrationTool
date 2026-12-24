@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<xsd:schema xmlns:Q2="http://www.tibco.com/schemas/TransactionContext" xmlns:tibex="http://www.tibco.com/bpel/2007/extensions" xmlns:tns="http://www.tibco.com/schemas/SetTransactionContext" xmlns:xsd="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified" targetNamespace="http://www.tibco.com/schemas/SetTransactionContext">
+    <xsd:import namespace="http://www.tibco.com/schemas/TransactionContext" schemaLocation="../public/TransactionContext.xsd"/>
+    <xsd:element name="ProcessInput">
+    	<xsd:complexType>
+    		<xsd:sequence>
+    			<xsd:element maxOccurs="1" minOccurs="0" name="TransactionContext">
+    				<xsd:complexType>
+    					<xsd:attribute name="correlationId" type="xsd:string" use="optional"/>
+    					<xsd:attribute name="transactionId" type="xsd:string" use="required"/>
+    					<xsd:attribute name="operation" type="xsd:string" use="required"/>
+    				</xsd:complexType>
+    			</xsd:element>
+    			<xsd:element maxOccurs="1" minOccurs="0" ref="Q2:SearchContext"/>
+    			<xsd:element maxOccurs="1" minOccurs="0" ref="Q2:ESBHeaderContext"/>
+    			<xsd:element maxOccurs="1" minOccurs="0" ref="Q2:HTTPHeaderContext"/>
+    		</xsd:sequence>
+
+
+    	</xsd:complexType>
+    </xsd:element>
+
+    <xsd:element name="ProcessOutput">
+    	<xsd:complexType>
+    		<xsd:sequence>
+    			<xsd:element ref="Q2:TransactionContext"/>
+    		</xsd:sequence>
+    	</xsd:complexType>
+    </xsd:element>
+</xsd:schema>

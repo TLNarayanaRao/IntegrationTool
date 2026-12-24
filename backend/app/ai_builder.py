@@ -516,7 +516,8 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
         if selected[-1][0] != 'end': selected.append(('end', 'end', 'End'))
     activities, transitions = [], []
     sql = re.findall(r'```sql[ \t]*\r?\n(.*?)```', requirement, re.DOTALL | re.IGNORECASE) if not source_is_story else []
-    status = re.search(r'\b(?:status(?:\s+code)?|return|respond\s+with|reply\s+with)\s+(?:HTTP\s+)?([2-5]\d\d)\b', plan_text, re.IGNORECASE)
+    from .ai_plain_english import reply_status
+    status = reply_status(plan_text)
     idoc = re.search(r'\b[A-Z]{3,}[0-9]{2}\b', plan_text)
     file_path_claimed = False
     for index, (kind, operation, label) in enumerate(selected):
@@ -644,7 +645,7 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
                     content_type = 'application/cloudevents+json'
                 else:
                     content_type = 'application/json'
-                config.update({'statusCode': int(status[1]) if status else 200, 'contentType': content_type,
+                config.update({'statusCode': status or 200, 'contentType': content_type,
                                'inputMappings': {'body': body}})
         if kind == 'catch': config['catchAll'] = True
         activities.append({'id':activity_id,'type':kind,'name':activity_id,'position':{'x':80 + index * 190,'y':100 if kind != 'catch' else 260},'config':config})

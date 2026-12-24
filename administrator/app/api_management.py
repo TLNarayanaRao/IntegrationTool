@@ -254,7 +254,7 @@ def package_listeners(package: dict[str, Any]) -> list[dict[str, Any]]:
                           "activityId": activity.get("id"), "type": activity["type"], "config": activity["config"]})
     with _CACHE_LOCK:
         _ROUTE_CACHE[key] = found
-        while len(_ROUTE_CACHE) > 128:
+        while len(_ROUTE_CACHE) > topology._CACHE_PACKAGES:
             _ROUTE_CACHE.popitem(last=False)
     return found
 
@@ -278,15 +278,14 @@ def deployment_routes(item: dict[str, Any], packages: list[dict[str, Any]] | Non
                       machines: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Every hosted route of one deployment with its endpoint details."""
     team = team_of(item)
-    packages = core().package_inventory() if packages is None else packages
-    package = next((value for value in packages if value.get("packageId") == item.get("packageId")
-                    and value.get("teamId", tech_id()) == team), None)
+    package = pc.package_of(item) if packages is None else next(
+        (value for value in packages if value.get("packageId") == item.get("packageId") and value.get("teamId", tech_id()) == team), None)
     if package is None:
         return []
     model = topology.package_model(package)
     properties = topology._profile(model, item.get("environment"))
     resources = {str(resource.get("id")): resource for resource in model.get("resources") or []}
-    machines = machines if machines is not None else {value.get("id"): value for value in core().read_json(core().MACHINES_FILE, [])}
+    machines = machines if machines is not None else pc.once("machines", lambda: {value.get("id"): value for value in core().read_json(core().MACHINES_FILE, [])})
     plane = pc.plane_of(item)
     artifact = str(item.get("packageId") or ":").split(":", 1)[0]
     output = []
@@ -354,13 +353,13 @@ def effective_state(settings: dict[str, Any], moment: datetime | None = None) ->
 
 def catalog(deployments: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """APIs grouped across deployments (one API, several machines) with settings."""
-    packages = core().package_inventory()
-    machines = {value.get("id"): value for value in core().read_json(core().MACHINES_FILE, [])}
     teams = {team.get("id"): team.get("name") for team in core().read_json(core().TEAMS_FILE, [])}
     values = store()
     grouped: dict[str, dict[str, Any]] = {}
-    for item in deployments:
-        for route in deployment_routes(item, packages, machines):
+    with pc.batch():
+        found = [(item, deployment_routes(item)) for item in deployments]
+    for item, routes in found:
+        for route in routes:
             entry = grouped.get(route["id"])
             if entry is None:
                 settings = settings_of(values["apis"], route["id"])
@@ -515,6 +514,11 @@ def is_local(item: dict[str, Any]) -> bool:
 
 def sync_local(deployment_id: str | None = None) -> int:
     """Write or remove the policy files of localhost deployments; returns the number changed."""
+    with pc.batch():
+        return _sync_local(deployment_id)
+
+
+def _sync_local(deployment_id: str | None) -> int:
     values = store()
     changed = 0
     for item in core().read_json(core().DEPLOYMENTS_FILE, []):

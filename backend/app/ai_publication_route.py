@@ -16,6 +16,10 @@ BROKERS = {
     'kafka': 'topic', 'pubsub': 'topic', 'amqp': 'queueName', 'jms': 'destination', 'ems': 'queue',
 }
 
+# "If … send to A, if … send to B, otherwise send to C": every condition keeps its own destination.
+_CLAUSE = re.compile(rf'^(?:if|when)\s+(.+?)(?:\s*,\s*|\s+)(?:then\s+)?({SEND}\s+.+)$', re.I)
+_CLAUSES = re.compile(r'\s*[,;]\s*(?:and\s+|or\s+)?(?=(?:if|when|otherwise|else)\b)', re.I)
+
 _BROKER = (r'(?:(?:apache\s+)?kafka|(?:(?:gcp|google\s+cloud)\s+)?pub\s*[/ -]?\s*sub'
            r'|rabbit\s*mq|amqp|ems|jms)')
 _ENDPOINT = rf'''(?:the\s+)?{_BROKER}\s+(?:topic|queue)\s+(?:(?:named|called)\s+)?(?:["'\x60][\w.-]+["'\x60]|[\w-]+(?:\.[\w-]+)*)'''
@@ -179,6 +183,20 @@ def branch_destination(text):
     return text, ALIASES.get((kind, operation), (kind, operation)), field, match[2]
 
 
+def _branches(body):
+    """[(condition, destination), …] and the otherwise destination, or None unless the line has several conditions."""
+    clauses = _CLAUSES.split(body.rstrip(' .'))
+    if sum(bool(re.match(r'(?:if|when)\s', clause, re.I)) for clause in clauses) < 2 or not re.search(rf'\b{SEND}\b', clauses[0], re.I):
+        return None
+    matches = [_CLAUSE.fullmatch(clause) for clause in clauses[:-1]]
+    last = re.fullmatch(rf'(?:otherwise|else)\s*,?\s*((?:{SEND}\s+)?(?:to\s+)?.+)', clauses[-1], re.I)
+    if not last or not all(matches):
+        raise ValueError('Give every condition one destination and end with an otherwise destination, for example '
+                         'If country is US, send to Kafka topic orders.us, if country is DE, send to Kafka topic orders.de, '
+                         'otherwise send to Kafka topic orders.other.')
+    return [(m[1], m[2]) for m in matches], last[1]
+
+
 def extract_route(requirement):
     prompt, route, fenced = [], None, False
     for number, line in enumerate(requirement.splitlines(), 1):
@@ -186,6 +204,13 @@ def extract_route(requirement):
             fenced = not fenced
         head = '' if fenced else re.match(r'^.*[.!?]\s+(?=(?:if|when)\s)', line, re.I)
         prefix = head[0] if head else ''
+        several = None if fenced else _branches(line[len(prefix):].strip())
+        if several:
+            if route:
+                raise ValueError('Use one conditional delivery per Router design.')
+            route = _several_routes(f'Conditional delivery on line {number}', *several)
+            prompt.append(prefix + route[2][0] + '.')
+            continue
         match = None if fenced else BRANCH.fullmatch(line[len(prefix):].strip())
         if not match:
             if not fenced and re.search(rf'\b(?:if|when)\b.+\b{SEND}\b.+\b(?:otherwise|else)\b', line, re.I):
@@ -209,11 +234,33 @@ def extract_route(requirement):
     return '\n'.join(prompt), route
 
 
+def _several_routes(location, branches, otherwise):
+    rows = []
+    for text, destination in branches:
+        condition = compile_condition(infer_rule('Skip when ' + text)[1], location)
+        if '${input.enrichment.' in condition:
+            raise ValueError(f'{location}: route on request fields.')
+        # The first condition that holds decides, so a message is never sent twice.
+        guard = ''.join(f'not ({earlier}) and ' for earlier, _, _ in rows)
+        rows.append((condition, f'{guard}({condition})' if guard else condition, branch_destination(destination)))
+    last = branch_destination(otherwise)
+    destinations = [row[2] for row in rows] + [last]
+    if len({d[1:] for d in destinations}) != len(destinations):
+        raise ValueError(f'{location}: choose a different destination for each branch.')
+    if len({d[1] for d in destinations}) != 1:
+        raise ValueError(f'{location}: use the same broker for every branch when there are more than two.')
+    if len(destinations) > 16:
+        raise ValueError(f'{location}: use at most 16 branches.')
+    return (location, rows[0][1], destinations[0], last, [(row[1], row[2]) for row in rows[1:]])
+
+
 def apply_route(proposal, route, assets):
     from .ai_build_assets import _check_rule_fields
-    location, condition, first, second = route
+    location, condition, first, second = route[:4]
+    middle = route[4] if len(route) > 4 else []
     if assets and 'source' in assets:
-        _check_rule_fields(condition, assets['source'][0], location)
+        for rule in (condition, *(row[0] for row in middle)):
+            _check_rule_fields(rule, assets['source'][0], location)
     publications = [task for task in proposal['project']['tasks'] if task['name'] == 'Publication']
     if len(publications) != 1:
         raise ValueError(f'{location}: use a single Router entry.')
@@ -232,9 +279,14 @@ def apply_route(proposal, route, assets):
     if count == 1:
         alternative = deepcopy(sends[0])
         alternative['id'] = alternative['name'] = sends[0]['id'] + '-Otherwise'
+        for number, _ in enumerate(middle, 2):
+            branch = deepcopy(sends[0])
+            branch['id'] = branch['name'] = f'{sends[0]["id"]}-{number}'
+            sends.append(branch)
         sends.append(alternative)
     edges = task['transitions'][:len(prefix)-1]
-    for index, (sender, (_, _, field, value)) in enumerate(zip(sends, (first, second))):
+    plan = [(condition, first), *middle, ('', second)]
+    for index, (sender, (rule, (_, _, field, value))) in enumerate(zip(sends, plan)):
         config = sender['config']
         if {field, 'destination'}.intersection(config.get('inputMappings') or {}):
             raise ValueError(f'{location}: a dynamic destination conflicts with the named route.')
@@ -245,9 +297,10 @@ def apply_route(proposal, route, assets):
         sender['position']['x'] = prefix[-1]['position']['x'] + 210
         edges.extend([
             {'id': f'publication-route-{index}', 'source': prefix[-1]['id'], 'target': sender['id'],
-             'type': 'success_no_match' if index else 'success_condition', 'condition': '' if index else condition,
-             'label': 'Otherwise' if index else 'Match'},
+             'type': 'success_condition' if rule else 'success_no_match', 'condition': rule,
+             'label': 'Match' if rule else 'Otherwise'},
             {'id': f'publication-finish-{index}', 'source': sender['id'], 'target': end['id'], 'type': 'success'},
         ])
     task.update(activities=[*prefix, *sends, end], transitions=edges)
-    proposal['planningDecisions'].append(f'Publication sends to {first[3]} when {condition}, otherwise to {second[3]}.')
+    proposal['planningDecisions'].append('Publication sends to ' + ', '.join(f'{to[3]} when {rule}' for rule, to in plan[:-1]) +
+                                         f', otherwise to {second[3]}.')

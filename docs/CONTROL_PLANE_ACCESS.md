@@ -1,12 +1,13 @@
 # Control Plane access: directory realms, groups and teams
 
-The MINA Control Plane accepts four kinds of credentials. All of them are sent
+The MINA Control Plane accepts five kinds of credentials. All of them are sent
 in the `X-Control-Plane-Key` (or `X-Admin-Key`) header.
 
 | Credential | Who uses it | Scope |
 |---|---|---|
-| Owner key (`MINA_ADMIN_API_KEY`) | Break-glass Technology Team access | Everything |
-| Delivery-team key (`ifcp_…`) | Automation for one delivery team | One team, one set of roles |
+| Admin account | The one person who manages the platform | Everything |
+| Owner key (`MINA_ADMIN_API_KEY`) | First setup, scripts and resetting the Admin password | Everything |
+| Delivery-team key (`ifcp_…`) | Delivery teams, until you turn team keys off | One team, one set of roles |
 | Service account (`mina-sa_…`) | CI/CD pipelines | Scopes, environments, networks |
 | Directory session (`mina-sess_…`) | People signing in with LDAP / AD | The teams of their imported groups |
 
@@ -104,6 +105,62 @@ the session. Audit records name the person (`actor` = directory username).
   an Application Manager. Switch teams to change another team's applications.
 * Delivery-team users never reach Control Plane governance (data planes,
   capabilities, resources, realms, access, audit).
+
+## 5. One Admin, directory accounts for everyone else
+
+Do these steps in order. Nothing changes for existing users until step 1.
+
+1. **Create the Admin account.** Sign in with the owner key, open **Access
+   control** and choose **Create Admin account**. Only one can exist. From then
+   on, sign in with realm **MINA Admin**. Directory groups mapped to the
+   Technology Team stop granting platform ownership.
+2. **Add a realm, test it and import a group for each delivery team** (sections
+   1 and 2).
+3. **Turn access keys off** under **Delivery team sign-in**. This needs a realm
+   that answers and at least one delivery team with an imported group. Every
+   team key is refused from that moment, including keys in scripts. Teams
+   without a directory group are named before you confirm. Keys are not
+   deleted, so **Allow access keys again** restores them.
+
+CI/CD keeps working through service accounts. The owner key also keeps working:
+store it safely, because it is the only way to reset a forgotten Admin password.
+
+## 6. Choose what each delivery team can open
+
+Open **Teams** and choose **Edit access & machines**. Set each area, such as
+Applications or Environments & secrets, to one level:
+
+| Level | What the team can do |
+|---|---|
+| No access | The page is hidden and its API answers `403` |
+| View | Open the page, but change nothing |
+| Manage | Everything the user's role allows |
+
+The level limits the role, it never adds to it: an Application Viewer stays a
+viewer in an area set to Manage. Teams created before this feature have Manage
+everywhere. The Control Plane enforces the levels, so scripts and Studio follow
+them too. Platform pages stay with the Admin.
+
+## 7. Sign in from Studio
+
+**Package Project**, **Deployment Explorer** and the library catalog accept a
+directory account as well as an access key. Set **Sign in with** to **Directory
+account**, choose **Load directories**, then sign in. The password is sent once.
+Studio keeps the session in memory only, until you close the dialog. Users in
+several teams enter the **Team ID** they deploy for. Use an `https://` Control
+Plane address outside your own machine, because the password travels with it.
+
+## Directory problems
+
+**Test** on the realm checks the service account, the user base and the group
+base separately.
+
+| Message | Check |
+|---|---|
+| Directory unavailable | Server URL, port, firewall and the CA certificate. `ldaps://` uses 636, StartTLS uses 389 |
+| Service bind rejected | The full bind DN and its password |
+| Invalid username or password | The user filter must match exactly one user under the user base DN |
+| Your directory groups are not imported | Import one of the user's groups, or check the member attribute |
 
 ## Legacy principal records
 

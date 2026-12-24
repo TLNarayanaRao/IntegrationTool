@@ -52,7 +52,7 @@ export default function TransitionConditionEditor({ edge, project, task, onClose
     return { sources: incoming, variables: runtimeVariables, paths: mappingCompletionPaths(incoming, [
       ...properties.map(item => `properties.${item.key}`),
       ...runtimeVariables.map(item => `vars.${item.name}`),
-      "context.taskId", "context.environment", "context.activityId",
+      "context.taskId", "context.environment", "context.activityId", "context.applicationName", "context.applicationVersion", "context.hostName",
     ]) };
   }, [source, task, project.tasks, project.schemas, project.resources, project.shared_variables, properties]);
 

@@ -357,8 +357,9 @@ class HighVolumePatternTests(SampleTestCase):
         project = load('high-volume-patterns')
         for _ in range(2):
             output = self.completed(run(project, 'Rate-Limit-Burst'))
-            self.assertEqual((output['limited'], output['secondCallAllowed'], output['faultType'], output['retryAfterMilliseconds']),
-                             (True, True, 'RATE_LIMITED', 5000))
+            self.assertEqual((output['limited'], output['secondCallAllowed'], output['faultType']), (True, True, 'RATE_LIMITED'))
+            # The wait shrinks by the time the earlier calls took.
+            self.assertTrue(4000 <= output['retryAfterMilliseconds'] <= 5000, output['retryAfterMilliseconds'])
 
     def test_resequencer_releases_in_order_and_flushes_the_gap(self):
         project = load('high-volume-patterns')

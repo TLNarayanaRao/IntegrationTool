@@ -392,7 +392,7 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
             configure_retry_options(checked, use_properties, deadline)
         from .ai_mapping_sources import name_sources
         name_sources(checked['project'])
-        add_routing_suite(checked, stage_rules, route[1] if route else None)
+        add_routing_suite(checked, stage_rules, [route[1], *(row[0] for row in (route[4] if len(route) > 4 else []))] if route else None)
         ai_automation.branch_tests(checked['project'], automation)
         if isolated_checks:
             await ai_automation.verify(checked, automation)

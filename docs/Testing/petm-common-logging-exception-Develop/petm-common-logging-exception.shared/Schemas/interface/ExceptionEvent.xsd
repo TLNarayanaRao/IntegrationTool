@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<xsd:schema xmlns:ape="http://www.tibco.com/schemas/AppException" xmlns:tns="http://www.tibco.com/schemas/ExceptionEvent" xmlns:xsd="http://www.w3.org/2001/XMLSchema" attributeFormDefault="unqualified" elementFormDefault="qualified" targetNamespace="http://www.tibco.com/schemas/ExceptionEvent">
+
+   <xsd:import namespace="http://www.tibco.com/schemas/AppException" schemaLocation="../public/AppException.xsd"/>
+
+   <xsd:element name="ExceptionEvent">
+      <xsd:complexType>
+         <xsd:sequence>
+            <xsd:element ref="ape:AppExceptions" minOccurs="1" maxOccurs="1"/>
+         </xsd:sequence>
+      </xsd:complexType>
+   </xsd:element>
+</xsd:schema>

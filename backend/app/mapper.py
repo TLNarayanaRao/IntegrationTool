@@ -911,6 +911,11 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
         elif re.match(r"(float|int)\(\) argument|could not convert|unsupported operand|'[<>=]+' not supported", message):
             kinds = ', '.join(dict.fromkeys(_argument_kind(item) for item in [value, *(args or [])]))
             detail = f'cannot use {kinds} here; expected comparable numbers or text'
+        elif re.search(r'takes .*positional arguments? but', message):
+            detail = 'too many arguments. Check the function signature.'
+        elif re.search(r'must be str|expected str|has no attribute|not iterable|unhashable|not subscriptable', message):
+            kinds = ', '.join(dict.fromkeys(_argument_kind(item) for item in (args or [value])))
+            detail = f'cannot use {kinds} as an argument here. Check the function signature.'
         else:
             detail = message
         raise ValueError(f'{name}: {detail}') from error
