@@ -4022,7 +4022,7 @@ def list_alerts(request: Request):
 @locked
 def create_alert(payload: dict[str, Any], request: Request):
     require_technology(request)
-    if payload.get("type") not in {"offline-data-plane", "failed-deployment", "unhealthy-application", "resource-threshold"}: raise HTTPException(400, "Unsupported alert type")
+    if not isinstance(payload.get("type"), str) or payload["type"] not in {"offline-data-plane", "failed-deployment", "unhealthy-application", "resource-threshold"}: raise HTTPException(400, "Unsupported alert type")
     metric = str(payload.get("metric") or "cpuPercent")
     if payload["type"] == "resource-threshold" and metric not in {"cpuPercent", "memoryPercent", "diskPercent"}: raise HTTPException(400, "Unsupported resource metric")
     plane_id = str(payload.get("dataPlaneId") or "")

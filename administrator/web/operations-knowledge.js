@@ -17,7 +17,7 @@ OPD_RENDER.errors=async()=>{
   const [data,known]=await Promise.all([api('/api/operations/failures'),api('/api/operations/known-errors'+prodQuery({q:opk.query}))]);
   opd.cache.failures=data;opd.cache.known=known;
   opdStats('errors',[metric(data.openJobs,'OPEN FAILED JOBS'),metric(data.kinds,'KINDS OF FAILURE'),metric(data.explained,'WITH A KNOWN FIX'),metric(known.length,'KNOWN ERRORS')]);
-  const rows=data.groups.map((x,index)=>`<tr><td><b>${esc(x.count)}</b></td><td class="opk-message">${esc(x.message)}<small>${esc(x.faultType)}</small></td><td>${esc(x.applications.slice(0,4).join(', '))}${x.applications.length>4?` and ${x.applications.length-4} more`:''}</td><td>${esc(fmt(x.lastAt))}<small>first ${esc(fmt(x.firstAt))}</small></td><td>${x.known?opkKnown(x.known):'<span class="rel-muted">No fix recorded</span>'}</td><td class="prod-row-actions">${opdButton('Show jobs','failure-jobs',index)}${relCanManage()&&!x.known?opdButton('Record the fix','known-from',index,'primary'):''}</td></tr>`);
+  const rows=data.groups.map((x,index)=>`<tr><td><b>${esc(x.count)}</b></td><td class="opk-message">${esc(x.message)}<small>${esc(x.faultType)}</small></td><td>${esc(x.applications.slice(0,4).join(', '))}${x.applications.length>4?` and ${x.applications.length-4} more`:''}</td><td>${esc(fmt(x.lastAt))}<small>first ${esc(fmt(x.firstAt))}</small></td><td>${x.known?opkKnown(x.known):'<span class="rel-muted">No fix recorded</span>'}</td><td class="prod-row-actions">${opdButton('Show jobs','failure-jobs',index)}${relCanManage()?(x.known?.replay==='never'?'':opdButton('Replay all','failure-replay',index))+opdButton('Close all','failure-close',index):''}${relCanManage()&&!x.known?opdButton('Record the fix','known-from',index,'primary'):''}</td></tr>`);
   const filter=`<form class="dlv-filters" data-opk-known aria-label="Search known errors"><label>Search${input('q',opk.query,'search','maxlength="200"')}</label><button type="submit">Search</button></form>`;
   const list=known.map(x=>`<tr><td>${opkKnown(x)}</td><td class="opk-message">“${esc(x.messageContains)}”<small>${esc([x.faultType,x.application].filter(Boolean).join(' · ')||'Any application')}</small></td><td>${x.shared?'All teams':esc(relTeam(x.teamId))}<small>${esc(x.updatedBy||x.createdBy)} · ${esc(fmt(x.updatedAt||x.createdAt))}</small></td><td class="prod-row-actions">${x.canEdit?opdButton('Edit','known-edit',x.id)+opdButton('Delete','known-delete',x.id,'danger'):''}</td></tr>`);
   return panel('What is failing','Open failed jobs with the same cause are one row. Numbers and ids in the message are ignored.',relTable(['Jobs','Failure','Where','Last seen','What to do','Actions'],rows,'No open failed jobs.'),opdButton('Refresh','refresh'))
@@ -33,6 +33,14 @@ function opkKnownForm(x={}){
 function opkKnownPayload(form){return Object.fromEntries(['title','messageContains','faultType','application','cause','fix','replay','link'].map(name=>[name,formValue(form,name)]))}
 // The longest part of the message without a changing value is the best text to match on.
 function opkStablePart(message){return String(message||'').split('…').map(x=>x.trim()).sort((a,b)=>b.length-a.length)[0]||''}
+async function opkGroup(index,title,body,submit,action){
+  const x=opd.cache.failures.groups[Number(index)];if(!x)return;
+  const result=await prodDialog(title,`<p><b>${esc(x.count)}</b> open job(s): ${esc(x.message)}<br><small>${esc(x.applications.join(', '))}</small></p>${body}`+field('Reason','<input name="reason" required minlength="3" maxlength="500">','Written to the audit trail'),
+    {submit,onSubmit:form=>prodJson(`/api/operations/failures/${opdPath(x.id)}/${action(form)}`,{reason:formValue(form,'reason'),seenUntil:x.lastAt})});
+  if(!result)return;
+  const reasons=[...new Set(result.skipped.map(s=>`${s.application}: ${s.reason}`))].slice(0,3);
+  await opdAfter(`${result.done} of ${result.jobs} job(s) done${result.remaining?`, ${result.remaining} still open`:''}${reasons.length?`. ${reasons.join('; ')}`:''}`);
+}
 async function opkSaveKnown(title,value,id){
   const saved=await prodDialog(title,opkKnownForm(value),{submit:'Save',wide:true,onSubmit:form=>prodJson('/api/operations/known-errors'+(id?`/${opdPath(id)}`:''),opkKnownPayload(form),id?'PUT':'POST')});
   if(saved)await opdAfter('Known error saved');
@@ -80,6 +88,8 @@ Object.assign(OPD_ACTIONS,{
   'known-from'(index){const x=opd.cache.failures.groups[Number(index)];return opkSaveKnown('Record the fix',{messageContains:opkStablePart(x.message),faultType:x.faultType})},
   'known-edit'(id){const x=opd.cache.known.find(value=>value.id===id);return x&&opkSaveKnown('Edit known error',x,id)},
   async 'known-delete'(id){if(!confirm('Delete this known error? Later failures will no longer show its fix.'))return;await api(`/api/operations/known-errors/${opdPath(id)}`,{method:'DELETE'});await opdAfter('Known error deleted')},
+  'failure-replay'(index){return opkGroup(index,'Replay all jobs with this failure','<p class="notice">Fix the cause first: the jobs run again with their original input. At most 100 per application are queued at once; repeat this for the rest.</p>','Queue replays',()=>'replay')},
+  'failure-close'(index){return opkGroup(index,'Close all jobs with this failure',field('What happened to them',select('outcome',[['resolve','Handled outside MINA'],['discard','No longer needed: delete the stored input']],'resolve')),'Close jobs',form=>formValue(form,'outcome'))},
   'failure-jobs'(index){
     rops.tab='failed';Object.assign(rops.jobs,{deploymentId:'',status:'OPEN',kind:'',deadLetter:false,q:opkStablePart(opd.cache.failures.groups[Number(index)].message).slice(0,200),offset:0});
     return deskNavigate('runtimeOps');

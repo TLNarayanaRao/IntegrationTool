@@ -377,6 +377,8 @@ async def _replay_job(path, environment):
     """Run one failed (or manually triggered) job again, started the way its intake started it."""
     with open(path, encoding='utf-8-sig') as stream:
         job = json.load(stream)
+    if not isinstance(job, dict):
+        raise ValueError(f'{path} is not a MINA failed-job record (expected a JSON object)')
     project = prepare(environment)
     task = next((item for item in project.tasks if item.id == job.get('taskId')), None)
     if task is None:

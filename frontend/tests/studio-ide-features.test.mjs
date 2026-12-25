@@ -105,6 +105,16 @@ test("find and replace previews matches, honours the selection and never touches
   assert.equal(replace.planReplace(project, "absent", "x").project, project);
 });
 
+test("replace never breaks the selected connection, schema, task or operation", () => {
+  const config = { operation: "publish", resourceId: "orders-kafka", schemaId: "orders-xsd", taskId: "${properties.orders.task}", topic: "orders",
+    inputMappings: { $occurrences: [{ target: "id", occurrenceId: "orders-1", expression: "${input.orders}" }] } };
+  const project = { tasks: [{ id: "t", name: "T", activities: [{ id: "a", name: "Send", config }], transitions: [] }], resources: [], properties: {} };
+  const next = replace.planReplace(project, "orders", "sales").project.tasks[0].activities[0].config;
+  assert.deepEqual([next.resourceId, next.schemaId, next.taskId, next.topic], ["orders-kafka", "orders-xsd", "${properties.sales.task}", "sales"]);
+  assert.deepEqual(next.inputMappings.$occurrences[0], { target: "id", occurrenceId: "orders-1", expression: "${input.sales}" });
+  assert.equal(replace.planReplace(project, "publish", "send").project, project);
+});
+
 test("version diff lists task, activity, connection and property changes and a line diff", () => {
   const base = { name: "P", active_task_id: "t", tasks: [{ id: "t", name: "Orders", activities: [{ id: "a", name: "A", config: { x: 1 } }, { id: "b", name: "B", config: {} }], transitions: [] }],
     resources: [{ id: "r", name: "HTTP", config: {} }], schemas: [], properties: { local: [{ key: "k", value: "1" }, { key: "pw", value: "enc1", data_type: "password" }] } };

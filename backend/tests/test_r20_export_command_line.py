@@ -1,4 +1,5 @@
 """Command-line options of an exported Python application: task list, batch files and the health port."""
+import asyncio
 import json
 import socket
 import subprocess
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -57,6 +59,29 @@ class ExportCommandLineTests(unittest.TestCase):
         result = self.run_app('--task', 'broken', '--batch-file', source)
         self.assertEqual(result.returncode, 1)
         self.assertIn('Order rejected', json.loads(result.stdout)['error'])
+
+    def test_a_result_json_cannot_hold_fails_only_its_line(self):
+        import app
+        import app.json_exact as json_exact
+        engine = 'app.raw_python_support.engine'  # the exported package layout
+        with unittest.mock.patch.dict(sys.modules, {engine: app, f'{engine}.json_exact': json_exact}):
+            from app.raw_python_support import batch_file
+        source, target = self.root / 'odd.jsonl', self.root / 'odd-out.jsonl'
+        source.write_text('{"n":1}\n{"n":2}\n{"n":3}\n', encoding='utf-8')
+
+        async def run(payload):
+            return {(1, 2): 'tuple key'} if payload['n'] == 2 else payload
+        counts = asyncio.run(batch_file.run_batch(run, str(source), str(target)))
+        rows = [json.loads(line) for line in target.read_text(encoding='utf-8').splitlines()]
+        self.assertEqual((counts, [row['status'] for row in rows]), ({'completed': 2, 'failed': 1}, ['completed', 'failed', 'completed']))
+
+    def test_a_replay_file_must_be_a_job_record(self):
+        source = self.root / 'replay.json'
+        source.write_text('[]', encoding='utf-8')
+        result = self.run_app('--replay-file', source)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('not a MINA failed-job record', result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
 
     def test_wrong_batch_options_are_refused(self):
         source = self.root / 'same.jsonl'

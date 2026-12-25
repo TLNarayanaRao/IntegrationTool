@@ -1,7 +1,8 @@
 // Project-wide find and replace over configured text: activity, group and
 // connection settings, mappings, transition conditions, task variable initial
 // text and non-production property values. Secret-looking settings, password
-// properties, mapping constants, stored documents/samples and library objects
+// properties, mapping constants, selected connections/schemas/tasks (ids), an activity's
+// built-in operation, stored documents/samples and library objects
 // are never searched or changed. Pure functions: callers apply the returned
 // project as one undoable change.
 type Config = Record<string, unknown>;
@@ -28,6 +29,10 @@ const CONSTANT = "__mina_constant__:";
 const DATA_KEYS = new Set(["openApiDocument", "openApiReferenceDocuments", "templateHistory", "testCases", "contractBaseline",
   "sourceSchema", "targetSchema", "targetSchemaText", "sourceSchemaText", "schemaText", "interfaceSchemaText", "sampleData", "samplePayload"]);
 const SECRET_KEY = /pass(word)?|secret|token|private.?key|api.?key|credential/i;
+// Settings that pick a project object by id, and the built-in operation of an activity.
+// Text replaced there silently points the activity at nothing.
+const SELECTOR_KEY = /(?:resource|connection|manager|schema|task|asset|format)Id$/i;
+const REFERENCE = /\$\{[^{}]+\}/;
 const isProduction = (environment: string) => /^(prod|production)$/i.test(environment.trim());
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const path = (asset: { package_path?: string; name: string }) => `${asset.package_path || "Default"}/${asset.name}`;
@@ -45,6 +50,8 @@ type Visit = (text: string, field: string[]) => string;
 function walk(value: unknown, visit: Visit, field: string[] = [], key = ""): unknown {
   if (typeof value === "string") {
     if (value.startsWith(CONSTANT) || SECRET_KEY.test(key)) return value;
+    if (field.length === 1 && key === "operation") return value;
+    if ((SELECTOR_KEY.test(key) || key === "occurrenceId") && !REFERENCE.test(value)) return value;
     return visit(value, field);
   }
   if (Array.isArray(value)) {

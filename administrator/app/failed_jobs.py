@@ -105,6 +105,10 @@ def normalize(raw: dict[str, Any], item: dict[str, Any], starter_kinds: dict[str
     """Agents are untrusted: keep only known fields, bounded and typed."""
     if not isinstance(raw, dict) or not isinstance(raw.get("id"), str) or not JOB_ID.fullmatch(raw["id"]):
         return None
+    try:  # half of a surrogate pair, NaN and Infinity could be stored but never sent to a browser again
+        raw = json.loads(json.dumps(raw, ensure_ascii=False).encode("utf-8", "replace"), parse_constant=str)
+    except (TypeError, ValueError, RecursionError):
+        return None
     task_id = pc.text(raw.get("taskId"), 160)
     if not task_id:
         return None

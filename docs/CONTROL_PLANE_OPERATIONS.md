@@ -150,6 +150,13 @@ or application. The fix then appears beside every later match, here and in the
 failed job itself. Entries from the Technology Team are shared with all teams;
 a delivery team's entries stay in that team. Nothing is replayed automatically.
 
+After fixing the cause, **Replay all** queues every open job of that row with its
+original input: at most 100 per application at once, so repeat it for the rest.
+**Close all** closes them instead, as handled outside MINA or as no longer needed.
+Both ask for a reason, are audited, and leave jobs alone that failed after you
+opened the page. The normal rules of the failed-job list apply. **Replay all** is
+not offered when the known error says *Do not replay*.
+
 **Announcements (Technology Team).** A message at the top of every page, now or
 from a chosen time, for everyone or for some teams. It ends by itself. People
 can hide a message in their browser unless it is marked Important. Open pages

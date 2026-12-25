@@ -61,6 +61,41 @@ class KnownErrorTests(DeskTestCase):
         self.ok(self.client.delete(f"{URL}/known-errors/{shared['id']}"))
         self.assertEqual(self.failures()["explained"], 0)
 
+    def act(self, group, action, headers=None, **extra):
+        return self.client.post(f"{URL}/failures/{group['id']}/{action}", headers=headers, json={"reason": "Database is back", **extra})
+
+    def test_all_jobs_of_one_kind_are_replayed_or_closed_together(self):
+        team, viewer = self.team(), self.viewer()
+        group, other = self.failures()["groups"]
+        failed_jobs.ingest(self.item, [job(50, "Connection to 10.0.0.50 refused for order '50A'")])  # after the page was read
+        self.assertEqual(self.act(group, "resolve", viewer).status_code, 403)
+        self.assertEqual(self.act(group, "resolve", team).status_code, 404, "another team does not see these jobs")
+        self.assertEqual(self.act(group, "restart").status_code, 422)
+        self.assertEqual(self.act(group, "resolve", reason="").status_code, 422)
+        done = self.ok(self.act(group, "resolve", seenUntil=group["lastAt"]))
+        self.assertEqual((done["jobs"], done["done"], done["remaining"]), (5, 5, 0))
+        left = self.failures()
+        self.assertEqual(sorted(row["count"] for row in left["groups"]), [1, 1])
+        self.assertEqual(self.act(group, "resolve", seenUntil=group["lastAt"]).status_code, 404)
+        self.assertEqual({row["status"] for row in failed_jobs.jobs(self.item["id"]) if row["id"] == "job-0009"}, {"NEW"})
+        # Jobs without a stored input cannot be replayed: they stay open and the reason is given.
+        replayed = self.ok(self.act(other, "replay"))
+        self.assertEqual((replayed["done"], replayed["remaining"]), (0, 1))
+        self.assertIn("edited payload", replayed["skipped"][0]["reason"])
+
+    def test_a_kind_marked_do_not_replay_is_refused(self):
+        failed_jobs.ingest(self.item, [{**job(60, "Payment sent twice"), "input": {"n": 1}, "inputEncoding": "json"}])
+        find = lambda: next(row for row in self.failures()["groups"] if row["message"] == "Payment sent twice")
+        self.ok(self.entry(title="Payment", messageContains="payment sent twice", replay="never"))
+        self.assertEqual(self.act(find(), "replay").status_code, 409)
+        entry = find()["known"]
+        self.ok(self.client.delete(f"{URL}/known-errors/{entry['id']}"))
+        refused = self.act(find(), "replay")  # the sample package cannot run single jobs
+        self.assertEqual((refused.status_code, "Python archive" in refused.text), (409, True))
+        with patch("administrator.app.runtime_commands.enqueue", return_value={"id": "c1", "createdAt": pc.stamp()}) as queued:
+            self.assertEqual(self.ok(self.act(find(), "replay"))["done"], 1)
+        self.assertEqual(queued.call_args.args[2], {"n": 1})
+
     def test_input_is_checked_and_changes_are_audited(self):
         self.assertEqual(self.entry(messageContains="    x   ").status_code, 422)
         self.assertEqual(self.entry(link="javascript:alert(1)").status_code, 422)

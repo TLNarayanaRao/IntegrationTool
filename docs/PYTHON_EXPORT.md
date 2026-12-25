@@ -224,7 +224,7 @@ For HTTP, REST and SOAP starters, an unhandled failure returns HTTP 500 by defau
 
 ### Run one task over a file
 
-`python run.py --task TASK_ID --batch-file orders.jsonl --output-file results.jsonl --concurrency 8` runs the task once for every line of a JSON Lines file. Each result line has the input `line` number, a `status` (`completed` or `failed`) and the `output` or the `error`, in the order of the input. Blank lines are skipped. A failed line does not stop the others; the exit code is 1 if any line failed. Without `--output-file` the results go to the console. The output file is replaced if it exists. The task performs its real external writes, so running a file again repeats them.
+`python run.py --task TASK_ID --batch-file orders.jsonl --output-file results.jsonl --concurrency 8` runs the task once for every line of a JSON Lines file. Each result line has the input `line` number, a `status` (`completed` or `failed`) and the `output` or the `error`, in the order of the input. Blank lines are skipped. A failed line, or a result that JSON cannot hold, does not stop the others; the exit code is 1 if any line failed. Without `--output-file` the results go to the console. The output file is replaced if it exists. The task performs its real external writes, so running a file again repeats them.
 
 ### Health checks
 

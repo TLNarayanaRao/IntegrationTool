@@ -109,9 +109,11 @@ MAX_JOB_INPUT_CHARS = 400_000  # 256 KiB of input as base64 or JSON text, the sa
 def require_input_size(value: Any) -> Any:
     """Operator-supplied job inputs (edited replay, run now) get the cap of captured inputs."""
     try:
-        size = len(json.dumps(value, ensure_ascii=False))
-    except (TypeError, ValueError):
-        raise HTTPException(422, "The job input must be JSON") from None
+        text = json.dumps(value, ensure_ascii=False, allow_nan=False)
+        text.encode("utf-8")
+        size = len(text)
+    except (TypeError, ValueError, RecursionError):
+        raise HTTPException(422, "The job input must be JSON (valid Unicode, no NaN or Infinity)") from None
     if size > MAX_JOB_INPUT_CHARS:
         raise HTTPException(413, f"The job input is {size} characters as JSON; at most {MAX_JOB_INPUT_CHARS} are allowed")
     return value

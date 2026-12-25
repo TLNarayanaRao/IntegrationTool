@@ -64,10 +64,13 @@ TYPE_PORTS = {"sftp": 22, "ftp": 21, "smtp": 25, "email_send": 25, "imap": 993, 
               "soap": 443, "snowflake": 443}
 URL_KEYS = ("url", "baseurl", "base_url", "endpoint", "endpointurl", "uri", "serviceurl", "wsdl", "wsdlurl", "jdbcurl",
             "jdbc_url", "connectionurl", "brokerurl", "broker_url", "providerurl", "provider_url", "serverurl", "address",
-            "tokenurl", "token_url", "authurl")
-HOST_KEYS = ("host", "hostname", "server", "servername", "smtphost", "imaphost", "dbhost", "account_host")
+            "tokenurl", "token_url", "authurl", "oauthtokenurl", "schemaregistryurl")
+HOST_KEYS = ("host", "hostname", "server", "servername", "smtphost", "imaphost", "dbhost", "account_host",
+             "applicationserverhost", "messageserverhost", "gatewayhost")
 PORT_KEYS = ("port", "smtpport", "imapport", "dbport")
-LIST_KEYS = ("brokers", "bootstrapservers", "bootstrap_servers", "bootstrap.servers", "hosts", "nodes", "servers")
+LIST_KEYS = ("brokers", "bootstrapservers", "bootstrap_servers", "bootstrap.servers", "hosts", "nodes", "servers", "hostport")
+_NEXT_URL = re.compile(r",(?=\s*[A-Za-z][\w+.-]*://)")
+_FAILOVER = re.compile(r"failover:\(?(.*?)\)?(?:\?[^)]*)?", re.IGNORECASE)
 _REFERENCE = re.compile(r"\$\{([^}]{1,200})\}|%%([^%]{1,200})%%")
 _HOSTNAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$|^\[[0-9A-Fa-f:.]+\]$|^[0-9A-Fa-f:.]+$")
 
@@ -274,6 +277,12 @@ def _from_url(text: str, resource_type: str) -> list[dict[str, Any]]:
     return output
 
 
+def _urls(text: str) -> list[str]:
+    """One entry per server of a broker list: ``tcp://a:7222,tcp://b:7222`` or ``failover:(tcp://a,tcp://b)?...``."""
+    failover = _FAILOVER.fullmatch(text.strip())
+    return _NEXT_URL.split(failover.group(1) if failover else text)[:10]
+
+
 def endpoints_of(resource: dict[str, Any], properties: dict[str, str]) -> tuple[list[dict[str, Any]], bool]:
     """Endpoints (scheme/host/port only) of one resource and whether part of it is set at deploy time."""
     config = resource.get("config") or {}
@@ -290,7 +299,14 @@ def endpoints_of(resource: dict[str, Any], properties: dict[str, str]) -> tuple[
             text, missing = _resolve(flat[key], properties)
             deploy_time = deploy_time or missing
             if text and not missing:
-                found.extend(_from_url(text, resource_type))
+                for url in _urls(text):
+                    found.extend(_from_url(url, resource_type))
+    if resource_type.lower() == "snowflake" and flat.get("account"):
+        account, missing = _resolve(flat["account"], properties)
+        deploy_time = deploy_time or missing
+        host = f"{account}".lower().removesuffix(".snowflakecomputing.com") + ".snowflakecomputing.com"
+        if account and not missing and _valid_host(host):
+            found.append({"scheme": "snowflake", "host": host, "port": 443})
     for key in LIST_KEYS:
         if key in flat:
             values = flat[key] if isinstance(flat[key], list) else [flat[key]]
@@ -302,13 +318,16 @@ def endpoints_of(resource: dict[str, Any], properties: dict[str, str]) -> tuple[
                     if chunk and not missing:
                         found.extend(_from_url(chunk if "://" in chunk else f"tcp://{chunk}", resource_type) or [])
     if not found:
-        host_text = next((flat[key] for key in HOST_KEYS if key in flat), None)
+        host_text = next((flat[key] for key in HOST_KEYS if flat.get(key) not in (None, "")), None)
         if host_text is not None:
             host, missing = _resolve(host_text, properties)
             deploy_time = deploy_time or missing
             port_value = next((flat[key] for key in PORT_KEYS if key in flat), None)
             port_text, port_missing = _resolve(port_value, properties) if port_value is not None else (None, False)
             deploy_time = deploy_time or port_missing
+            if port_value is None and flat.get("systemnumber") and not flat.get("messageserverhost"):
+                number, _ = _resolve(flat["systemnumber"], properties)  # SAP gateway: 33 and the system number
+                port_text = f"33{number.zfill(2)}" if number and number.isdigit() and len(number) <= 2 else None
             if host and "://" in host:
                 found.extend(_from_url(host, resource_type))
             elif _valid_host(host):

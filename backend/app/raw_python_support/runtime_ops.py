@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import os
 import time
 import uuid
@@ -42,6 +43,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+LOG = logging.getLogger('mina.python')
 CONTROL_REFRESH_SECONDS = 1.0
 STATUS_INTERVAL_SECONDS = 2.0
 MAX_FAILED_JOB_FILES = 1000
@@ -161,12 +163,20 @@ class RuntimeOps:
             state.kind = kind
         return state
 
+    @staticmethod
+    def _threshold(settings: dict[str, Any]) -> float | None:
+        breaker = settings.get('breaker')
+        return _positive(breaker.get('failureThreshold'), 100000) if isinstance(breaker, dict) else None
+
     def _blocked(self, task_id: str, state: _Starter) -> tuple[str, int, float] | None:
         """(reason, HTTP status, seconds until worth retrying) or None when admitted."""
         settings = self.settings(task_id)
         now = self._clock()
         if settings.get('paused') is True:
             return 'paused', 503, MAX_WAIT_SLICE_SECONDS
+        if state.breaker != 'CLOSED' and self._threshold(settings) is None:
+            # The operator removed the breaker: do not keep refusing work until its cooldown ends.
+            state.breaker, state.consecutive_failures = 'CLOSED', 0
         if state.breaker == 'OPEN':
             if now < state.open_until:
                 return 'circuit-open', 503, state.open_until - now
@@ -226,17 +236,21 @@ class RuntimeOps:
                 state.next_token_at = max(self._clock(), state.next_token_at - 60.0 / rate)
             return
         state.last_job_at = _stamp()
+        # Jobs admitted before the breaker opened may still end while it is open.
+        # They count, but only the trial job after the cooldown closes or re-opens it.
+        opened = state.breaker == 'OPEN'
         if ok:
             state.completed += 1
             state.consecutive_failures = 0
-            state.breaker = 'CLOSED'
+            if not opened:
+                state.breaker = 'CLOSED'
         else:
             state.failed += 1
             state.consecutive_failures += 1
             breaker = self.settings(task_id).get('breaker')
             breaker = breaker if isinstance(breaker, dict) else {}
             threshold = _positive(breaker.get('failureThreshold'), 100000)
-            if state.breaker == 'HALF_OPEN' or (threshold and state.consecutive_failures >= int(threshold)):
+            if not opened and threshold and (state.breaker == 'HALF_OPEN' or state.consecutive_failures >= int(threshold)):
                 cooldown = _positive(breaker.get('cooldownSeconds'), 86400) or 60.0
                 state.breaker, state.open_until = 'OPEN', self._clock() + cooldown
                 state.trips += 1
@@ -298,12 +312,21 @@ class RuntimeOps:
             return str(value)
         try:
             text = json.dumps(payload, ensure_ascii=False, default=fallback)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             text, lossy = json.dumps(str(payload), ensure_ascii=False), ['unserializable']
-        size = len(text.encode('utf-8'))
+        # The record must be valid UTF-8 JSON for the agent and the Control Plane: half
+        # of a surrogate pair becomes "?" and NaN/Infinity become text, reported as lossy.
+        body = text.encode('utf-8', 'replace')
+        if body != text.encode('utf-8', 'surrogatepass'):
+            lossy.append('invalid Unicode')
+
+        def constant(name):
+            lossy.append('non-finite number')
+            return name
+        size = len(body)
         if size > MAX_FAILED_INPUT_BYTES:
             return {'input': None, 'inputTruncated': True, 'inputBytes': size}
-        output: dict[str, Any] = {'input': json.loads(text), 'inputEncoding': 'json', 'inputBytes': size}
+        output: dict[str, Any] = {'input': json.loads(body, parse_constant=constant), 'inputEncoding': 'json', 'inputBytes': size}
         if lossy:
             output['inputLossy'] = sorted(set(lossy))[:10]
         return output
@@ -327,9 +350,18 @@ class RuntimeOps:
 
     def capture_failure(self, task: Any, event: Any, payload: Any, result: Any, mode: str) -> None:
         """Persist a failed job for inspection and replay. ``mode`` is how the job
-        was started: ``event`` (event output), ``entry`` (entry activity) or ``task``."""
+        was started: ``event`` (event output), ``entry`` (entry activity) or ``task``.
+
+        Never raises: a job whose record cannot be written still has to give its
+        admission back, or the Starter Task would stay at its concurrency limit."""
         if self.failed_dir is None:
             return
+        try:
+            self._capture(task, event, payload, result, mode)
+        except Exception as error:
+            LOG.warning('The failed job of Starter Task %s was not recorded for replay: %s', getattr(task, 'name', ''), type(error).__name__)
+
+    def _capture(self, task: Any, event: Any, payload: Any, result: Any, mode: str) -> None:
         record = {'id': str(uuid.uuid4()), 'format': 'mina-failed-job', 'formatVersion': 1, 'failedAt': _stamp(),
                   'instanceId': self.instance_id, 'taskId': getattr(task, 'id', ''), 'taskName': getattr(task, 'name', ''),
                   'starterType': getattr(event, 'type', '') if event is not None else '',
@@ -343,7 +375,7 @@ class RuntimeOps:
             record['trackedFields'] = tracked[:20]  # business keys (masked ones as hash + last 4)
         try:
             name = f'{time.strftime("%Y%m%dT%H%M%S", time.gmtime())}-{record["id"]}.json'
-            _write_atomic(self.failed_dir / name, json.dumps(record, ensure_ascii=False, default=str).encode('utf-8'))
+            _write_atomic(self.failed_dir / name, json.dumps(record, ensure_ascii=False, default=str).encode('utf-8', 'replace'))
             files = sorted(self.failed_dir.glob('*.json'))
             for stale in files[:max(0, len(files) - MAX_FAILED_JOB_FILES)]:
                 stale.unlink(missing_ok=True)

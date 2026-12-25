@@ -47,8 +47,9 @@ preview lists every match with its before and after text. Clear the check box
 of a match to leave it unchanged, then choose **Replace selected**. All
 replacements are one change for **Undo**. Passwords, secret settings,
 production properties, mapping constants, sample data and installed library
-objects are never changed. Replace is unavailable while Run or Debug is
-active.
+objects are never changed. Neither is the connection, schema or task an
+activity has selected, or its built-in operation: change those in the activity.
+Replace is unavailable while Run or Debug is active.
 
 Choose **Unused** in Project Search, or **Unused Items** in the **Insights** menu, to list
 connections, schemas, Subtasks and properties that nothing in the project
@@ -58,6 +59,17 @@ counts as used. Library objects, properties of disabled environments, and
 the `runtime.*` and `advanced.*` settings the runtime reads itself are not
 listed. Select an item to open it, or **Find References** to check it
 before you delete it.
+
+Choose **External Systems** in the **Insights** menu to list every host and port
+the project connects to, with one column per environment. Use it for a firewall
+request or before go-live. Addresses come from connections and from activities
+with their own URL; user names, passwords and URL paths are never listed.
+**Only what needs a look** keeps the rows where a property has no value, the
+value is not an address, production points to this computer, or production uses
+the same address as another environment. An address a task calculates is shown as
+known only while the task runs. **Download CSV** exports the rows you see, one
+line per address and environment. Ports not written in the project are the usual
+port of that protocol.
 
 ### Version history
 

@@ -247,6 +247,27 @@ class FailedJobReplayTests(RuntimeOpsTestCase):
         self.assertEqual(closed["updated"], [job["id"]])
         self.assertNotIn("input", self.ok(self.client.get(f"/api/runtime-ops/failed-jobs/{item['id']}/{job['id']}")))
 
+    def test_unusual_inputs_never_block_the_failed_job_inbox(self):
+        agent_headers = self.remote_plane()
+        item = self.deployment()
+        agent = self.real_agent(agent_headers)
+        folder = self.agent_root / item["id"] / "runtime-ops" / "failed"
+        folder.mkdir(parents=True, exist_ok=True)
+        base = {"taskId": "orders", "inputEncoding": "json", "failedAt": "2026-12-24T10:00:00Z"}
+        # A record written by an older engine: NaN is not JSON and stopped every later upload.
+        (folder / "a.json").write_text(json.dumps({**base, "id": "nan-job", "input": {"amount": float("nan")}}), encoding="utf-8")
+        (folder / "b.json").write_text(json.dumps({**base, "id": "half-job", "input": {"text": "a\ud800b"},
+                                                   "fault": {"message": "bad \udc00"}}), encoding="utf-8")
+        asyncio.run(agent.ops._upload_failed_jobs(item["id"]))
+        self.assertEqual({job["id"] for job in self.jobs(item["id"])["items"]}, {"nan-job", "half-job"})
+        self.assertFalse(list(folder.glob("*.json")))
+        for job_id, expected in (("nan-job", {"amount": "NaN"}), ("half-job", {"text": "a?b"})):
+            self.assertEqual(self.ok(self.client.get(f"/api/runtime-ops/failed-jobs/{item['id']}/{job_id}"))["input"], expected)
+        for text in ('{"text":"\\ud800"}', '{"n":NaN}'):
+            body = f'{{"deploymentId":"{item["id"]}","jobIds":["nan-job"],"reason":"edited","useEditedInput":true,"input":{text}}}'
+            response = self.client.post("/api/runtime-ops/failed-jobs/replay", content=body, headers={"Content-Type": "application/json"})
+            self.assertEqual(response.status_code, 422, response.text)
+
     def test_a_redelivered_command_is_never_run_twice(self):
         agent_headers = self.remote_plane()
         item = self.deployment()

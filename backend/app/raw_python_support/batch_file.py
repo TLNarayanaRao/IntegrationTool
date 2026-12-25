@@ -42,15 +42,16 @@ async def run_batch(run: Callable[[Any], Awaitable[Any]], input_path: str, outpu
         raise ValueError(f'Cannot read --batch-file {input_path}: {error.strerror or error}') from None
     started, counts, pending = time.perf_counter(), {'completed': 0, 'failed': 0}, deque()
 
-    async def one(number: int, line: str) -> dict[str, Any]:
+    async def one(number: int, line: str) -> tuple[str, str]:
         try:
             try:
                 payload = json.loads(line)
             except ValueError as error:
                 raise ValueError(f'The line is not valid JSON: {error}') from None
-            return {'line': number, 'status': 'completed', 'output': await run(payload)}
+            # Written here, so a result JSON cannot hold fails its own line and not the batch.
+            return 'completed', dumps_exact({'line': number, 'status': 'completed', 'output': await run(payload)}, default=str)
         except Exception as error:
-            return {'line': number, 'status': 'failed', 'error': str(error) or type(error).__name__}
+            return 'failed', dumps_exact({'line': number, 'status': 'failed', 'error': str(error) or type(error).__name__})
 
     with source:
         try:
@@ -59,9 +60,9 @@ async def run_batch(run: Callable[[Any], Awaitable[Any]], input_path: str, outpu
             raise ValueError(f'Cannot write --output-file {output_path}: {error.strerror or error}') from None
 
         async def write_oldest() -> None:
-            result = await pending.popleft()
-            counts[result['status']] += 1
-            target.write(dumps_exact(result, default=str) + '\n')
+            status, text = await pending.popleft()
+            counts[status] += 1
+            target.write(text + '\n')
         try:
             for number, line in enumerate(source, 1):
                 if not line.strip():

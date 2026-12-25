@@ -590,7 +590,9 @@ action is written to the audit trail and the hash-chained audit ledger.
   - **Maximum concurrent jobs** and **rate limit (jobs per minute)**, both per
     worker instance.
   - **Circuit breaker**: after *n* consecutive failures, intake stops for the
-    cool-down, then one trial job runs.
+    cool-down, then one trial job runs. Jobs that were already running do not
+    close the breaker or extend the cool-down. Removing the breaker lets work in
+    again at once.
 
   Controls are versioned with optimistic concurrency, and **History** can roll
   back to any revision. Running workers re-read the controls within seconds;

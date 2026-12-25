@@ -1307,7 +1307,7 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
         floats = [item for item in (left, right) if type(item) is float]
         if not exact and floats and all(math.isfinite(item) for item in floats):
             # 0.3 mod 0.1 is 0 as written, not the binary remainder 0.09999999999999998.
-            if not right: raise ZeroDivisionError('float modulo')
+            if not right: raise ZeroDivisionError('modulo by zero')
             left, right = (Decimal(repr(item)) if type(item) is float else Decimal(item) for item in (left, right))
             with localcontext() as context:
                 context.prec = 4096
@@ -1315,7 +1315,7 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
                 if remainder and (remainder < 0) != (right < 0): remainder += right
                 return _decimal_float(remainder)
         if not exact: return left % right
-        if right.is_zero(): raise ZeroDivisionError('integer modulo by zero')
+        if right.is_zero(): raise ZeroDivisionError('modulo by zero')
         with localcontext() as context:
             context.prec = 4096
             remainder = left % right  # Decimal keeps the dividend's sign; match float/int floor semantics

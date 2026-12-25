@@ -161,6 +161,50 @@ class RuntimeOpsUnitTests(unittest.TestCase):
             self.ops.capture_failure(Item(), Item(), {}, Result(), 'event')
         self.assertEqual(len(list((self.root / 'failed').glob('*.json'))), 2)
 
+    def test_jobs_that_end_while_the_breaker_is_open_do_not_trip_or_close_it(self):
+        self.set_controls({'orders': {'breaker': {'failureThreshold': 2, 'cooldownSeconds': 30}}})
+        for _ in range(6):
+            self.assertIsNone(self.ops.try_admit('orders'))
+        for _ in range(5):
+            self.ops.release('orders', False)
+        self.clock.value += 20
+        self.ops.release('orders', True)  # a slow job from before the outage
+        state = self.ops.status()['starters']['orders']
+        self.assertEqual((state['breaker'], state['breakerTrips'], state['breakerRetryInSeconds']), ('OPEN', 1, 10.0))
+        self.clock.value += 11
+        self.assertIsNone(self.ops.try_admit('orders'))
+        self.ops.release('orders', True)
+        self.assertEqual(self.ops.status()['starters']['orders']['breaker'], 'CLOSED')
+
+    def test_removing_the_breaker_admits_work_at_once(self):
+        self.set_controls({'orders': {'breaker': {'failureThreshold': 1, 'cooldownSeconds': 3600}}})
+        self.assertIsNone(self.ops.try_admit('orders'))
+        self.ops.release('orders', False)
+        self.assertEqual(self.ops.try_admit('orders')[0], 'circuit-open')
+        self.set_controls({'orders': {'maxConcurrent': 5}}, 2)
+        self.assertIsNone(self.ops.try_admit('orders'))
+        self.assertEqual(self.ops.status()['starters']['orders']['breaker'], 'CLOSED')
+
+    def test_input_that_is_not_valid_unicode_or_json_is_still_recorded(self):
+        class Result:
+            status, correlation_id, run_id, duration_ms = 'failed', 'c', 'r', 1
+            logs = [{'level': 'ERROR', 'message': 'Bad text \ud800'}]
+
+        class Item:
+            id, name, type = 'orders', 'Orders', 'http_listener'
+        self.ops.capture_failure(Item(), Item(), {'text': 'a\ud800b', 'amount': float('nan')}, Result(), 'entry')
+        path, = (self.root / 'failed').glob('*.json')
+
+        def refuse(name):
+            raise AssertionError(name)
+        record = json.loads(path.read_text(encoding='utf-8'), parse_constant=refuse)
+        self.assertEqual(record['input'], {'text': 'a?b', 'amount': 'NaN'})
+        self.assertEqual(record['inputLossy'], ['invalid Unicode', 'non-finite number'])
+        self.assertEqual(record['fault'], {'message': 'Bad text ?'})
+        with unittest.mock.patch.object(RuntimeOps, 'encode_input', side_effect=RuntimeError('unexpected')), \
+                self.assertLogs('mina.python', 'WARNING'):
+            self.ops.capture_failure(Item(), Item(), {}, Result(), 'entry')  # reported, never raised
+
 
 class ExportedEngineHookTests(unittest.TestCase):
     def project(self):

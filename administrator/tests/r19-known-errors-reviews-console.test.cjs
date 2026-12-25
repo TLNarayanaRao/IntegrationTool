@@ -41,7 +41,21 @@ test('technology-only tabs are hidden and viewers get no change buttons',async()
   const tabs=[...vm.runInContext('opdTabs().map(x=>x[0])',viewer)];
   assert.ok(tabs.includes('errors')&&!tabs.includes('announcements')&&!tabs.includes('reviews'));
   const html=await vm.runInContext('OPD_RENDER.errors()',viewer);
-  for(const action of ['known-new','known-from'])assert.ok(!html.includes(`data-opd="${action}"`),action);
+  for(const action of ['known-new','known-from','failure-replay','failure-close'])assert.ok(!html.includes(`data-opd="${action}"`),action);
+});
+
+test('all jobs of one failure are replayed or closed with what the page showed',async()=>{
+  const c=context(),sent=[],messages=[];
+  c.toast=message=>messages.push(message);c.opdLoadStub=async()=>{};vm.runInContext('opdLoad=opdLoadStub',c);
+  c.dialog=async(title,body,options)=>{assert.ok(!body.includes('<img'));return options.onSubmit({})};
+  c.json=async(url,body)=>{sent.push([url,{...body}]);return {jobs:3,done:1,remaining:2,skipped:[{application:'Orders (dev)',reason:'Offline'}]}};
+  vm.runInContext("prodDialog=dialog;prodJson=json;formValue=(form,name)=>name==='outcome'?'discard':'Fixed'",c);
+  vm.runInContext(`opd.cache.failures={groups:[{id:'g/1',message:'<img src=x>',applications:['Orders'],count:3,lastAt:'T1'}]}`,c);
+  await vm.runInContext("OPD_ACTIONS['failure-replay'](0)",c);await vm.runInContext("OPD_ACTIONS['failure-close'](0)",c);
+  assert.deepEqual(sent,[['/api/operations/failures/g%2F1/replay',{reason:'Fixed',seenUntil:'T1'}],['/api/operations/failures/g%2F1/discard',{reason:'Fixed',seenUntil:'T1'}]]);
+  assert.equal(messages[0],'1 of 3 job(s) done, 2 still open. Orders (dev): Offline');
+  const html=await vm.runInContext('OPD_RENDER.errors()',context());
+  assert.equal((html.match(/data-opd="failure-replay"/g)||[]).length,2);
 });
 
 test('a review can only be finished when every item has a decision',async()=>{

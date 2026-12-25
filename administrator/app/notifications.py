@@ -110,6 +110,8 @@ def resolve_allowed(host: str, port: int) -> list[str]:
         addresses = list(dict.fromkeys(info[4][0] for info in socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)))
     except socket.gaierror as error:
         raise DeliveryError(f"DNS lookup failed: {error.strerror or error}") from None
+    except UnicodeError:  # a name DNS cannot carry (empty or over-long label, invalid character)
+        raise DeliveryError("The destination host name is not valid", retryable=False) from None
     if not addresses or any(blocked_address(address) for address in addresses):
         raise DeliveryError("Destination resolves to a blocked address", retryable=False)
     return addresses

@@ -372,6 +372,15 @@ class TopologyTests(InsightTestCase):
         for url, expected in cases.items():
             found, _ = insight_topology.endpoints_of({"type": "jdbc", "config": {"url": url}}, {})
             self.assertEqual([(value["scheme"], value["host"], value["port"]) for value in found], [expected], url)
+        for resource_type, config, expected in (
+                ("ems", {"serverUrl": "tcp://e1:7222,tcp://e2:7222"}, [("e1", 7222), ("e2", 7222)]),
+                ("jms", {"serverUrl": "failover:(tcp://m1:61616,tcp://m2:61616)?randomize=false"}, [("m1", 61616), ("m2", 61616)]),
+                ("amqp", {"hostPort": "q1:5671,q2"}, [("q1", 5671), ("q2", 5672)]),
+                ("sap", {"applicationServerHost": "sap.example", "messageServerHost": "", "systemNumber": "01"}, [("sap.example", 3301)]),
+                ("snowflake", {"account": "acme.eu-west-1"}, [("acme.eu-west-1.snowflakecomputing.com", 443)]),
+                ("http", {"baseUrl": "https://api.example/login?next=https://other.example"}, [("api.example", 443)])):
+            found, _ = insight_topology.endpoints_of({"type": resource_type, "config": config}, {})
+            self.assertEqual([(row["host"], row["port"]) for row in found], expected)
         found, deploy_time = insight_topology.endpoints_of({"type": "smtp", "config": {"host": "%%SMTP_HOST%%"}}, {})
         self.assertEqual(found, [])
         self.assertTrue(deploy_time)

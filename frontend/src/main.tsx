@@ -198,6 +198,7 @@ const SnippetsDialog = deferredDialog(() => import("./SnippetsDialog"));
 const TrackedFieldsDialog = deferredDialog(() => import("./TrackedFieldsDialog"));
 const MypyUnitDialog = deferredDialog(() => import("./MypyUnitDialog"));
 const EnvironmentCompareDialog = deferredDialog(() => import("./EnvironmentCompareDialog"));
+const ExternalSystemsDialog = deferredDialog(() => import("./ExternalSystemsDialog"));
 const CallMapDialog = deferredDialog(() => import("./CallMapDialog"));
 const ConnectionTestDialog = deferredDialog(() => import("./ConnectionTestDialog"));
 const DeploymentExplorer = deferredDialog(() => import("./DeploymentExplorer"));
@@ -2275,6 +2276,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     }
   };
   const [environmentCompareOpen, setEnvironmentCompareOpen] = useState(false);
+  const [systemsOpen, setSystemsOpen] = useState(false);
   const [callMapOpen, setCallMapOpen] = useState(false);
   const [connectionTestOpen, setConnectionTestOpen] = useState(false);
   const [attentionOpen, setAttentionOpen] = useState(false), [attentionLaunch, setAttentionLaunch] = useState<AttentionLaunch | null>(null);
@@ -4700,6 +4702,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "Call Map", detail: "See which task calls which Subtask, and Subtasks no Starter reaches", icon: Network, action: () => setCallMapOpen(true) },
       { label: "Design Document", detail: "Download task diagrams, steps and connections as one HTML page", icon: BookOpen, action: () => void downloadDesignDocument() },
       { label: "Compare Environments", detail: "See missing and different property values side by side", icon: GitCompare, action: () => setEnvironmentCompareOpen(true) },
+      { label: "External Systems", detail: "Hosts and ports this project connects to, per environment · CSV for firewall requests", icon: Server, action: () => setSystemsOpen(true) },
       { label: "Unused Items", detail: "Connections, schemas, Subtasks and properties nothing refers to", icon: Unlink, action: () => setProjectSearch({ mode: "unused" }) },
       { label: "Arrange Task", detail: "Line up activities and loops from left to right in execution order · one Undo", icon: Workflow, action: () => void arrangeCurrentTask().catch(() => setLogs([{ level: "ERROR", message: "Studio could not load Arrange Task. Try again." }])),
         disabled: !editorOpen || !nodes.length || !!task.library_origin || executionActive },
@@ -5742,6 +5745,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setConnectionReviewProfile({ id, environment });
           setEditingConnection(project.resources.find(item => item.id === id) || null);
         }}/>}
+      {systemsOpen && <ExternalSystemsDialog project={project as any} onClose={() => setSystemsOpen(false)}
+        onOpen={location => { setSystemsOpen(false); openSearchLocation(location); }}/>}
       {environmentCompareOpen && <EnvironmentCompareDialog properties={project.properties} environments={Object.keys(project.properties)} runnable={studioEnvironmentEnabled}
         active={project.active_environment} readOnly={executionActive} onClose={() => setEnvironmentCompareOpen(false)}
         onEdit={environment => { setEnvironmentCompareOpen(false); setPropertyEditor(environment); }}
