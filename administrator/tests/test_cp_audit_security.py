@@ -76,6 +76,14 @@ class RouteSweepTests(TwoTeams):
                     # Directory sign-in: the realm list and the login form itself (see test_realms_ldap).
                     self.assertIn(route.path, {"/api/auth/login", "/api/auth/realms"})
                     self.assertNotEqual(response.status_code, 500)
+                elif route.path.startswith("/api/sandbox") and route.path != "/api/sandbox-access":
+                    # Sandbox deployments need no sign-in, and are off until the Admin turns them on.
+                    self.assertIn((method, route.path), {("GET", "/api/sandbox"), ("GET", "/api/sandbox/deployments"),
+                                                         ("GET", "/api/sandbox/deployments/{deployment_id}"), ("POST", "/api/sandbox/deployments")})
+                    if route.path == "/api/sandbox":
+                        self.assertEqual((response.status_code, response.json()["enabled"], set(response.json())), (200, False, {"enabled", "detail"}))
+                    else:
+                        self.assertEqual(response.status_code, 403, f"{method} {route.path} answered {response.status_code}")
                 else:
                     self.assertEqual(response.status_code, 401, f"{method} {route.path} answered {response.status_code}")
         self.assertGreater(checked, 120)

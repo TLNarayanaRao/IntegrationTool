@@ -636,21 +636,21 @@ print(json.dumps(asyncio.run(run_task('main', {}, sys.argv[1]))))
             self.assertEqual(client.post('/api/projects', json=item).status_code, 200)
             self.assertEqual(client.get('/api/projects/managed-app/package').status_code, 403)
             rejected = client.post('/api/projects/managed-app/package/deploy',
-                                   json={'controlPlaneUrl': 'https://other.example', 'deploymentEnvironment': 'local'})
+                                   json={'controlPlaneUrl': 'https://other.example', 'environment': 'local'})
             self.assertEqual(rejected.status_code, 403)
             original_client = httpx.AsyncClient
             received = []
             def control_plane(request):
                 received.append((request.url.host, request.url.path))
-                return httpx.Response(200, json={'packageId': 'library-package'} if request.url.path == '/api/packages' else {'id': 'deployment'})
+                return httpx.Response(200, json={'enabled': True, 'target': 'on-prem'} if request.method == 'GET' else {'deployment': {'id': 'deployment'}})
             with patch.dict(os.environ, {'MINA_LIBRARY_CONTROL_PLANE_URL': 'https://approved.example'}), \
                  patch.object(main, 'build_deployment_archive', return_value=(b'test-package', 'app.mpkg', 'application/zip', {})), \
                  patch.object(main.httpx, 'AsyncClient', side_effect=lambda **options: original_client(transport=httpx.MockTransport(control_plane), **options)):
-                request = {'controlPlaneUrl': 'https://approved.example', 'deploymentEnvironment': 'local', 'start': False}
+                request = {'controlPlaneUrl': 'https://approved.example', 'environment': 'local', 'start': False}
                 self.assertEqual(client.post('/api/projects/managed-app/package/deploy', json={**request, 'verifyTls': False}).status_code, 403)
                 approved = client.post('/api/projects/managed-app/package/deploy', json=request)
                 self.assertEqual(approved.status_code, 200, approved.text)
-                self.assertEqual(received, [('approved.example', '/api/packages'), ('approved.example', '/api/deployments')])
+                self.assertEqual(received, [('approved.example', '/api/sandbox'), ('approved.example', '/api/sandbox/deployments')])
             with patch.dict(os.environ, {libraries.ARCHIVE_KEY_ENV: base64.urlsafe_b64encode(os.urandom(32)).decode()}):
                 with self.assertRaisesRegex(ValueError, 'authenticate'):
                     libraries.read_archive(archive.content)

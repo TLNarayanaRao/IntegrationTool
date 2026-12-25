@@ -1,14 +1,22 @@
 # Control Plane access: directory realms, groups and teams
 
 The MINA Control Plane accepts five kinds of credentials. All of them are sent
-in the `X-Control-Plane-Key` (or `X-Admin-Key`) header.
+in the `X-Control-Plane-Key` (or `X-Admin-Key`) header. A service account can
+also sign in with HTTP Basic: its username, and its token as the password.
+
+Two routes lead to an environment:
+
+| Environment | How it is deployed | Sign-in |
+|---|---|---|
+| Sandbox | Studio, **Package Project → Deploy to Sandbox** | None, once the Admin turns it on (section 7) |
+| dev, qa, pre, prod | Git Actions, workflow **MINA apps deploy** | Username and password of a service account |
 
 | Credential | Who uses it | Scope |
 |---|---|---|
 | Admin account | The one person who manages the platform | Everything |
 | Owner key (`MINA_ADMIN_API_KEY`) | First setup, scripts and resetting the Admin password | Everything |
 | Delivery-team key (`ifcp_…`) | Delivery teams, until you turn team keys off | One team, one set of roles |
-| Service account (`mina-sa_…`) | CI/CD pipelines | Scopes, environments, networks |
+| Service account (username and `mina-sa_…` token) | CI/CD pipelines | Scopes, environments, networks |
 | Directory session (`mina-sess_…`) | People signing in with LDAP / AD | The teams of their imported groups |
 
 ## 1. Add a directory realm
@@ -141,13 +149,43 @@ viewer in an area set to Manage. Teams created before this feature have Manage
 everywhere. The Control Plane enforces the levels, so scripts and Studio follow
 them too. Platform pages stay with the Admin.
 
-## 7. Sign in from Studio
+## 7. Sandbox deployments without sign-in
 
-**Package Project**, **Deployment Explorer** and the library catalog accept a
-directory account as well as an access key. Set **Sign in with** to **Directory
+Studio users can deploy to one Sandbox space without a directory account or an
+access key. This is off until the Admin turns it on.
+
+1. Open **Access control → Sandbox deployments → Set up Sandbox**.
+2. Choose the machine and the namespace. A namespace that does not exist is
+   created with an Integration Runtime. Use a machine that holds no dev, qa, pre
+   or prod workloads: anyone on an allowed network can run an application there.
+   The Control Plane's own machine works only after you accept that Sandbox
+   applications then run as the Control Plane user.
+3. Check **Allowed networks**. Private network ranges are filled in. Leave it
+   empty only when any address may deploy.
+4. Save. In Studio, enter the Control Plane URL under **Deploy to Sandbox** and
+   choose **Check Sandbox**.
+
+What stays protected:
+
+* Without a credential only `/api/sandbox` answers. Packages, deployments, logs
+  and secrets of every other environment still need a sign-in.
+* A Sandbox package holds only the `sandbox` environment. A package for dev, qa,
+  pre or prod is refused.
+* Studio never sends production values to the Sandbox.
+* Deploying an application again replaces its earlier Sandbox version. A refused
+  version leaves the running one alone.
+* Each deployment is in the audit trail as `sandbox.deploy`, with the address it
+  came from. Stopping one in the Control Plane needs a sign-in.
+
+**Turn off** ends access at once. Applications that already run keep running.
+
+## 8. Sign in from Studio
+
+**Deployment Explorer** and the library catalog accept a directory account as
+well as an access key. Deployment Explorer also works without either, and then
+shows the Sandbox deployments only. Set **Sign in with** to **Directory
 account**, choose **Load directories**, then sign in. The password is sent once.
-Studio keeps the session in memory only, until you close the dialog. Users in
-several teams enter the **Team ID** they deploy for. Use an `https://` Control
+Studio keeps the session in memory only, until you close the dialog. Use an `https://` Control
 Plane address outside your own machine, because the password travels with it.
 
 ## Directory problems

@@ -31,6 +31,7 @@ State lives in ``<data>/production/governance-*.json`` so state backups include 
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextvars
 import hashlib
 import hmac
@@ -60,6 +61,7 @@ QUOTAS_FILE = "governance-quotas.json"
 SETTINGS_FILE = "governance-settings.json"
 
 TOKEN_PREFIX = "mina-sa_"
+USERNAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 SCOPES = ("read", "deploy", "operate", "secrets", "approve", "admin")
 DEFAULT_SETTINGS = {"serviceAccountDefaultDays": 90, "serviceAccountMaxDays": 365, "unusedCredentialDays": 90,
                     "secretRotationDays": 180, "secretVersionsKept": 10}
@@ -154,6 +156,7 @@ def accounts() -> list[dict[str, Any]]:
 
 def public_account(account: dict[str, Any], activity: dict[str, Any] | None = None) -> dict[str, Any]:
     output = {key: value for key, value in account.items() if key != "tokenHash"}
+    output["username"] = username_of(account)
     usage = (activity or {}).get(f"service-account:{account.get('id')}") or {}
     output["lastUsedAt"] = usage.get("lastSeenAt") or account.get("lastUsedAt")
     output["lastUsedFrom"] = usage.get("lastAddress") or account.get("lastUsedFrom")
@@ -206,8 +209,70 @@ def resolve_service_account(presented: str) -> dict[str, Any] | None:
     return account_identity(match, team)
 
 
+def username_of(account: dict[str, Any]) -> str:
+    """The HTTP Basic username. Accounts made before usernames existed use their id."""
+    return str(account.get("username") or account.get("id") or "")
+
+
+def new_username(wanted: str, name: str, values: list[dict[str, Any]]) -> str:
+    taken = {username_of(value).casefold() for value in values}
+    if wanted:
+        if not USERNAME.fullmatch(wanted):
+            raise HTTPException(422, "A username uses letters, digits, dots, hyphens and underscores (at most 64)")
+        if wanted.casefold() in taken:
+            raise HTTPException(409, f"The username {wanted} is already used by another service account")
+        return wanted
+    base = re.sub(r"[^a-z0-9._-]+", "-", name.casefold()).strip("-._")[:56] or "deployer"
+    username, index = base, 2
+    while username in taken:
+        username, index = f"{base}-{index}", index + 1
+    return username
+
+
+def basic_credential(header: str) -> str | None:
+    """The service-account token inside an ``Authorization: Basic`` header.
+
+    Only service accounts can use Basic. Any other password (a reverse proxy's
+    own Basic sign-in, for example) is ignored, never treated as a credential."""
+    scheme, _, value = header.partition(" ")
+    if scheme.casefold() != "basic":
+        return None
+    try:
+        username, separator, password = base64.b64decode(value.strip(), validate=True).decode("utf-8").partition(":")
+    except ValueError:
+        return None
+    if not separator or not password.startswith(TOKEN_PREFIX):
+        return None
+    digest = core().token_hash(password)
+    for account in accounts():
+        if hmac.compare_digest(str(account.get("tokenHash") or ""), digest):
+            if hmac.compare_digest(username_of(account).casefold().encode(), username.strip().casefold().encode()):
+                return password
+            break
+    # Answered with 401 and counted by the sign-in throttle, like a wrong key.
+    return f"{TOKEN_PREFIX}refused-{digest[:24]}"
+
+
+class BasicCredentials:
+    """Turns HTTP Basic sign-in into the header every other layer reads."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "http" and scope["path"].startswith("/api/"):
+            headers = dict(scope["headers"])
+            supplied = headers.get(b"authorization")
+            if supplied and not headers.get(b"x-control-plane-key") and not headers.get(b"x-admin-key"):
+                token = await asyncio.to_thread(basic_credential, supplied.decode("latin-1"))
+                if token:
+                    scope = {**scope, "headers": [*scope["headers"], (b"x-control-plane-key", token.encode("latin-1", "replace"))]}
+        await self.app(scope, receive, send)
+
+
 class ServiceAccountRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
+    username: str = Field(default="", max_length=64)
     description: str = Field(default="", max_length=1000)
     teamId: str | None = Field(default=None, max_length=160)
     scopes: list[str] = Field(default_factory=lambda: ["read"], max_length=len(SCOPES))
@@ -1133,6 +1198,7 @@ def register(router: APIRouter) -> None:
             values = accounts()
             if len(values) >= MAX_ACCOUNTS:
                 raise HTTPException(409, f"At most {MAX_ACCOUNTS} service accounts can exist; delete revoked ones first")
+            account["username"] = new_username(payload.username.strip(), payload.name, values)
             values.append(account)
             pc.save(ACCOUNTS_FILE, values)
         pc.audit("service-account.create", account["id"],

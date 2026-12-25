@@ -123,7 +123,8 @@ Manual ─► build from the chosen ref, or reuse the archive of run N ─► ch
      `GET /api/releases/{id}?waitSeconds=120` until `ci.done`; the job exits with `ci.exitCode`.
      The Control Plane chooses *promotion* (its own pipeline stage and approvals; waits as
      `PENDING_APPROVAL`), *rollout* (staged upgrade, health gates, automatic rollback),
-     *create* (first deployment when `MINA_CONTROL_PLANE_CREATE_DATA_PLANE` is set) or *noop*.
+     *create* (first deployment, in the delivery team's space) or *noop*. Sign-in is HTTP Basic
+     with `MINA_DEPLOY_USERNAME` and `MINA_DEPLOY_PASSWORD` (a service account and its token).
      A change freeze fails the job (HTTP 423). `dry_run` calls `POST /api/releases/plan`.
      `mode: deploy` keeps the older upload → new deployment → start path
      (`scripts/linux/deploy-application.sh`) and waits for `HEALTHY`.
@@ -145,13 +146,17 @@ Manual ─► build from the chosen ref, or reuse the archive of run N ─► ch
 | `apps.<artifact>.health_url` | HTTP route of the application used as health check (Linux and Kubernetes) |
 | `apps.<artifact>.replicas` / `enabled` | Kubernetes replicas; `enabled: false` skips the app in this environment |
 | `runtime` | process environment, e.g. `MINA_LOG_LEVEL`, `MINA_HTTP_HOST`, `MINA_HTTP_PORT`, `MINA_ENABLED_STARTERS` |
-| `deploy.target` | `linux`, `kubernetes` or `control-plane` (GitHub variable `MINA_DEPLOY_TARGET` overrides) |
+| `apps.<artifact>.delivery_team` / `data_plane` / `namespace` | Control Plane space for this application |
+| `deploy.target` | `control-plane` (shipped default), `linux` or `kubernetes` (GitHub variable `MINA_DEPLOY_TARGET` overrides) |
 | `deploy.linux.*` | `install_root`, `config_root`, `service_user`, `keep_releases`, `health_timeout_seconds` |
 | `deploy.kubernetes.*` | `namespace`, `overlay`, `replicas`, `rollout_timeout`, `secret_mode` (`generate` or `external`) |
-| `deploy.control_plane.*` | `mode` (`release` or `deploy`), `namespace`, `instances` |
+| `deploy.control_plane.*` | `mode` (`release` or `deploy`), `delivery_team`, `data_plane`, `namespace`, `instances` |
 
 The `sample-secure-partner-api` entries in the shipped files are an example; replace them
 with your applications.
+
+The Sandbox is not part of this pipeline. Studio deploys to it directly, without sign-in, when an
+Admin has turned it on (`docs/CONTROL_PLANE_ACCESS.md`, section 7).
 
 ## Secrets
 

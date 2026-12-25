@@ -96,8 +96,9 @@ export default function DeploymentExplorer({ onClose }: { onClose: () => void })
         </select></label>
         <label>Connection name<input value={target.name} disabled={busy} placeholder="QA" onChange={event => setTarget({...target, name:event.target.value})}/></label>
         <label>Control Plane URL<input type="url" required value={target.url} disabled={busy} placeholder="https://mina-qa.example.com" onChange={event => changeUrl(event.target.value)}/></label>
-        <ControlPlaneSignIn key={target.id} url={target.url} caCertificatePath={caPath} required value={accessKey} disabled={busy} onChange={setAccessKey}/>
+        <ControlPlaneSignIn key={target.id} url={target.url} caCertificatePath={caPath} value={accessKey} disabled={busy} onChange={setAccessKey}/>
         <label>CA certificate path (optional)<input value={caPath} disabled={busy} onChange={event => setCaPath(event.target.value)}/></label>
+        <p className="deployment-sandbox-note">Leave the access key empty to see Sandbox deployments. Sign in to see the other environments.</p>
         {target.id && <button type="button" disabled={busy} onClick={removeTarget}>Remove connection</button>}
       </form>
       {error && <p role="alert">{error}</p>}

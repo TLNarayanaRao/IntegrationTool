@@ -1,15 +1,15 @@
 // The single Admin account, team sign-in policy, and what each delivery team may open.
 // Server side: administrator/app/admin_account.py and section_access.py. The server enforces
 // every level; this file only hides what a team cannot use. Builds on access-realms.js.
-const accessAdmin={account:null,sections:[]};
+const accessAdmin={account:null,sections:[],sandbox:null};
 const ACCESS_LEVELS=[['none','No access'],['view','View'],['manage','Manage']];
 const ACCESS_PRESETS={apps:{applications:'manage',environments:'view'},view:'view',manage:'manage'};
 
 function accessButton(label,name,kind=''){return `<button type="button" class="${kind}" data-access-admin="${esc(name)}">${esc(label)}</button>`}
 async function loadAccessAdmin(){
   if(!isTechnology())return;
-  const [account,catalog]=await Promise.all([api('/api/auth/admin'),accessAdmin.sections.length?null:api('/api/access/sections')]);
-  accessAdmin.account=account;if(catalog)accessAdmin.sections=catalog.sections;
+  const [account,catalog,sandbox]=await Promise.all([api('/api/auth/admin'),accessAdmin.sections.length?null:api('/api/access/sections'),api('/api/sandbox-access').catch(()=>null)]);
+  accessAdmin.account=account;accessAdmin.sandbox=sandbox;if(catalog)accessAdmin.sections=catalog.sections;
 }
 function teamKeysEnabled(){return accessAdmin.account?.policy?.teamKeysEnabled!==false}
 
@@ -25,7 +25,41 @@ function adminPanels(){
     :`<p class="access-line">${status('OFF')} Delivery teams sign in with directory accounts only. Existing keys are refused, not deleted. CI/CD uses service accounts.</p>`;
   const gap=without.length&&(p.realms||0)?`<p class="access-line"><small>Teams without a directory group: ${without.map(team=>esc(team.name)).join(', ')}.</small></p>`:'';
   return panel('Admin account','The one user who manages the complete platform',admin,a.configured?accessButton(state.me?.authMethod==='admin'?'Change password':'Reset password','password'):accessButton('Create Admin account','create','primary'))
-    +panel('Delivery team sign-in','How delivery teams prove who they are',keys+gap,p.teamKeysEnabled!==false?accessButton('Turn access keys off','keys-off',p.ready?'primary':''):accessButton('Allow access keys again','keys-on'));
+    +panel('Delivery team sign-in','How delivery teams prove who they are',keys+gap,p.teamKeysEnabled!==false?accessButton('Turn access keys off','keys-off',p.ready?'primary':''):accessButton('Allow access keys again','keys-on'))
+    +sandboxPanel();
+}
+// Sandbox deployments without sign-in (sandbox_access.py). Off until the Admin chooses a machine.
+function sandboxPanel(){
+  const s=accessAdmin.sandbox;if(!s||!s.machines)return '';
+  const named=(items,id)=>esc((items||[]).find(item=>item.id===id)?.name||id||'-');
+  const body=s.enabled
+    ?`<p class="access-line">${status('ON')} Studio users deploy to <b>${esc(s.name)}</b> without signing in: machine <b>${named(s.machines,s.dataPlaneId)}</b>, namespace <b>${esc(s.namespace)}</b>, team <b>${named(s.teams,s.teamId)}</b>. ${esc(s.applications||0)} of ${esc(s.maxApplications)} applications used.</p>
+      <p class="access-line"><small>Allowed from: ${(s.allowedNetworks||[]).length?esc(s.allowedNetworks.join(', ')):'any address'}.</small></p>${s.problem?`<p class="access-line">${status('NEEDS ATTENTION')} ${esc(s.problem)}</p>`:''}`
+    :`<p class="access-line">${status('OFF')} Turn this on to let Studio users deploy to one Sandbox space without a directory account or access key.</p>`;
+  return panel('Sandbox deployments','Deploy from Studio without sign-in, to one space only',body+'<p class="access-line"><small>Every other environment still needs a credential. Git Actions deploys dev, qa, pre and prod with a service account.</small></p>',
+    accessButton(s.enabled?'Change Sandbox':'Set up Sandbox','sandbox',s.enabled?'':'primary')+(s.enabled?accessButton('Turn off','sandbox-off'):''));
+}
+async function setUpSandbox(){
+  const s=accessAdmin.sandbox||{},machines=(s.machines||[]).map(item=>[item.id,`${item.name} · ${item.status||'UNKNOWN'}`]);
+  const other=(s.machines||[]).find(item=>item.id!=='localhost');
+  const body=`<p class="notice">Anyone who can reach this Control Plane from an allowed network can run an application in this space. Use a machine that holds no dev, qa, pre or prod workloads.</p>
+    <div class="form-grid">${field('Name',input('name',s.name||'Sandbox','text','required maxlength="80"'))}${field('Machine',select('dataPlaneId',machines,s.dataPlaneId||other?.id||'localhost'))}
+    ${field('Namespace',input('namespace',s.namespace||'sandbox','text','required maxlength="63" spellcheck="false"'),'Created with a runtime when it does not exist.')}${field('Team that owns the applications',select('teamId',(s.teams||[]).map(item=>[item.id,item.name]),s.teamId||'technology-team'))}
+    ${field('Instances per application, at most',input('maxInstances',s.maxInstances||2,'number','min="1" max="20" required'))}${field('Applications, at most',input('maxApplications',s.maxApplications||50,'number','min="1" max="500" required'))}</div>
+    ${field('Allowed networks',input('allowedNetworks',(s.allowedNetworks||[]).join(', '),'text','spellcheck="false"'),'Addresses or CIDR ranges. Private networks by default. Empty allows any address.')}
+    <label class="desk-check prod-check"><input type="checkbox" name="acceptSharedMachine" ${s.acceptSharedMachine?'checked':''}> If the machine is this Control Plane's own machine: I accept that Sandbox code runs as the Control Plane user and can read its data</label>`;
+  const saved=await prodDialog(s.enabled?'Change Sandbox deployments':'Set up Sandbox deployments',body,{submit:s.enabled?'Save':'Turn on',wide:true,onSubmit:form=>prodJson('/api/sandbox-access',{
+    enabled:true,name:formValue(form,'name'),dataPlaneId:formValue(form,'dataPlaneId'),namespace:formValue(form,'namespace'),teamId:formValue(form,'teamId'),
+    maxInstances:formNumber(form,'maxInstances'),maxApplications:formNumber(form,'maxApplications'),
+    allowedNetworks:formValue(form,'allowedNetworks').split(',').map(x=>x.trim()).filter(Boolean),acceptSharedMachine:form.elements.acceptSharedMachine.checked},'PUT')});
+  if(saved){toast('Sandbox deployments are on');await load()}
+}
+async function turnSandboxOff(){
+  const s=accessAdmin.sandbox||{};
+  if(!confirm('Turn Sandbox deployments off? Studio users can no longer deploy without signing in. Applications already running in the Sandbox keep running.'))return;
+  const keep=Object.fromEntries(['name','dataPlaneId','namespace','teamId','maxInstances','maxApplications','allowedNetworks','acceptSharedMachine'].map(key=>[key,s[key]]));
+  try{await prodJson('/api/sandbox-access',{...keep,enabled:false},'PUT');toast('Sandbox deployments are off');await load()}
+  catch(error){toast(error.message,true)}
 }
 const accessAdminPreviousRender=renderAccess;
 renderAccess=function(){
@@ -68,6 +102,8 @@ q('#content')?.addEventListener('click',event=>{
   if(name==='password')return changeAdminPassword();
   if(name==='keys-off')return setTeamKeys(false);
   if(name==='keys-on')return setTeamKeys(true);
+  if(name==='sandbox')return setUpSandbox();
+  if(name==='sandbox-off')return turnSandboxOff();
 });
 
 // ----------------------------------------------- areas in the team form

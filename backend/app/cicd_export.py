@@ -56,7 +56,10 @@ _SECRET_NAME = re.compile(r'password|passwd|secret|token|private.?key|credential
 _DEPLOY_SECRET = re.compile(r'password|passwd|token|private.?key|credential|api.?key|access.?key', re.I)
 _CONFIG_KEYS = {'name', 'profile', 'base_profile', 'description', 'properties', 'required_properties',
                 'fail_on_empty_properties', 'require_profile', 'apps', 'runtime', 'deploy'}
-_APP_KEYS = {'properties', 'required_properties', 'runtime', 'health_url', 'replicas', 'enabled'}
+_APP_KEYS = {'properties', 'required_properties', 'runtime', 'health_url', 'replicas', 'enabled',
+             'delivery_team', 'data_plane', 'namespace'}
+_SPACE_KEYS = ('delivery_team', 'data_plane', 'namespace')  # where the Control Plane deploys an application
+_SPACE_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$')
 
 
 class CicdError(Exception):
@@ -71,6 +74,13 @@ def _yaml():
     except ImportError as error:  # pragma: no cover - PyYAML is a backend requirement
         raise CicdError('PyYAML is required: python -m pip install PyYAML') from error
     return yaml
+
+
+def _check_space(settings: dict, label: str) -> None:
+    for key in _SPACE_KEYS:
+        value = settings.get(key)
+        if value not in (None, '') and not _SPACE_ID.match(str(value)):
+            raise CicdError(f'{label}.{key} {value!r} is not a valid Control Plane ID')
 
 
 def load_environment(path: Path) -> dict:
@@ -104,7 +114,10 @@ def load_environment(path: Path) -> dict:
         extra = set(settings) - _APP_KEYS
         if extra:
             raise CicdError(f'{path}: apps.{app} has unknown keys {", ".join(sorted(extra))}')
+        _check_space(settings, f'{path}: apps.{app}')
     deploy = dict(data.get('deploy') or {})
+    if isinstance(deploy.get('control_plane'), dict):
+        _check_space(deploy['control_plane'], f'{path}: deploy.control_plane')
     target = str(deploy.get('target') or 'linux')
     if target not in DEPLOY_TARGETS:
         raise CicdError(f'{path}: deploy.target must be one of {", ".join(DEPLOY_TARGETS)}')
@@ -359,6 +372,9 @@ def deploy_env(config: dict, settings: dict, release: dict) -> str:
         values['MINA_KUBERNETES_REPLICAS'] = int(settings['replicas'])
     if settings.get('health_url'):
         values['MINA_HEALTH_URL'] = settings['health_url']
+    for key in _SPACE_KEYS:
+        if settings.get(key):
+            values[f'MINA_APP_{key.upper()}'] = settings[key]
     values['MINA_APP_ENABLED'] = 'false' if settings.get('enabled') is False else 'true'
     return '# Deployment settings (no secrets) for CICD deploy scripts.\n' + ''.join(
         _shell_line(key, values[key]) for key in sorted(values))

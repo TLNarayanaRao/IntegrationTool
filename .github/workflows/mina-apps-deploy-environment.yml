@@ -13,6 +13,9 @@ on:
       apps:
         type: string
         default: ''
+      delivery_team:
+        type: string
+        default: ''
       dry_run:
         type: boolean
         default: false
@@ -150,11 +153,17 @@ jobs:
       # ---------------------------------------------------------------- MINA Control Plane
       # Release API (default): upload -> POST /api/releases -> wait for ci.done. Control Plane
       # promotion stages, approvals, freezes and staged rollouts apply. dry_run uses /api/releases/plan.
+      # Sign-in is HTTP Basic: a Control Plane service account's username, and its token as the password.
+      # Store both in this GitHub Environment, so dev, qa, pre and prod each have their own account.
       - name: Deploy through the MINA Control Plane
         if: steps.target.outputs.target == 'control-plane'
         env:
           MINA_CONTROL_PLANE_URL: ${{ vars.MINA_CONTROL_PLANE_URL }}
-          MINA_CONTROL_PLANE_KEY: ${{ secrets.MINA_CONTROL_PLANE_KEY }}
+          MINA_DEPLOY_USERNAME: ${{ secrets.MINA_DEPLOY_USERNAME || vars.MINA_DEPLOY_USERNAME }}
+          MINA_DEPLOY_PASSWORD: ${{ secrets.MINA_DEPLOY_PASSWORD }}
+          MINA_CONTROL_PLANE_KEY: ${{ secrets.MINA_CONTROL_PLANE_KEY }}   # older setups without a username
+          MINA_DELIVERY_TEAM: ${{ inputs.delivery_team }}
+          MINA_ALLOW_HTTP: ${{ vars.MINA_ALLOW_HTTP }}   # 1 accepts an http:// URL on an isolated network
           MINA_CONTROL_PLANE_MODE_OVERRIDE: ${{ vars.MINA_CONTROL_PLANE_MODE }}
           MINA_CONTROL_PLANE_CREATE_DATA_PLANE: ${{ vars.MINA_CONTROL_PLANE_CREATE_DATA_PLANE }}
           MINA_CONTROL_PLANE_CREATE_NAMESPACE: ${{ vars.MINA_CONTROL_PLANE_CREATE_NAMESPACE }}
@@ -177,9 +186,11 @@ jobs:
         if: always()
         env:
           TARGET: ${{ steps.target.outputs.target }}
+          TEAM: ${{ inputs.delivery_team }}
         run: |
           {
             echo "### MINA deploy: $MINA_ENV ($TARGET)$( [[ "$MINA_DRY_RUN" == true ]] && echo ' - dry run')"
+            [[ "$TARGET" != control-plane ]] || echo "Delivery team: ${TEAM:-as configured for the app or environment}"
             echo ""
             echo "| App | Version | Archive SHA-256 |"
             echo "|---|---|---|"

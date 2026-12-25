@@ -23,7 +23,7 @@ runtime:
   MINA_SHUTDOWN_GRACE_SECONDS: 60
 
 deploy:
-  target: linux
+  target: control-plane
   linux:
     install_root: /opt/mina-apps
     config_root: /etc/mina-apps
@@ -41,5 +41,11 @@ deploy:
     # release: CI release API (promotion/rollout/create/noop, approvals in the Control Plane)
     # deploy:  legacy upload + new deployment + start
     mode: release
-    namespace: default
+    # The delivery team space that receives the applications. An app can override it (apps.<app>.delivery_team),
+    # and so can the "delivery_team" input of a manual run. Blank: the team of the deployment account.
+    # The username and password are GitHub Environment secrets: MINA_DEPLOY_USERNAME, MINA_DEPLOY_PASSWORD.
+    delivery_team: ""
+    # Used for the first deployment of an app. Blank: the team's space, when it has exactly one.
+    data_plane: ""
+    namespace: ""
     instances: 1

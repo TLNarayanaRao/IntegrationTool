@@ -47,7 +47,7 @@ Always:
 | Name | Kind | Value |
 |---|---|---|
 | `MINA_SECRETS_JSON` | secret | JSON object of application secrets keyed by the names in `release.json → requiredSecrets` (`{}` when none) |
-| `MINA_DEPLOY_TARGET` | variable, optional | `linux`, `kubernetes` or `control-plane`; overrides `deploy.target` in the YAML |
+| `MINA_DEPLOY_TARGET` | variable, optional | `control-plane` (default in the shipped YAML), `linux` or `kubernetes`; overrides `deploy.target` in the YAML |
 | `MINA_ENVIRONMENT_URL` | variable, optional | link shown on the deployment |
 
 On-prem Linux (`linux`):
@@ -70,16 +70,48 @@ Kubernetes (`kubernetes`):
 | `MINA_REGISTRY_USERNAME` / `MINA_REGISTRY_PASSWORD` | secrets, optional | for registries other than GHCR (GHCR uses the workflow token) |
 | `MINA_KUBE_CONTEXT` | variable, optional | context in the kubeconfig |
 
-MINA Control Plane (`control-plane`):
+MINA Control Plane (`control-plane`, the default):
+
+1. In the Control Plane open **Security & access → Service accounts** and create one account for
+   each environment. Give it a username such as `github-dev`, the scopes `read, deploy`, and an
+   environment scope with `deploy` for that environment. Add `secrets` when first deployments send
+   secrets.
+2. Choose its team. An account of the Technology Team can deploy to every delivery team's space.
+   An account of a delivery team can deploy to that team's space only.
+3. Store the username and the token shown once as the two secrets below. The pipeline sends them
+   with HTTP Basic, from a private file that is never on a command line or in the log.
 
 | Name | Kind | Value |
 |---|---|---|
 | `MINA_CONTROL_PLANE_URL` | variable | HTTPS base URL reachable from the runner |
-| `MINA_CONTROL_PLANE_KEY` | secret | service-account token (**Security & access → Service accounts**) with scopes `read, deploy` (package upload is not tied to an environment) and environment scopes giving `deploy` in this environment, plus `secrets` if first deployments send secrets |
+| `MINA_DEPLOY_USERNAME` | secret (or variable) | username of the service account |
+| `MINA_DEPLOY_PASSWORD` | secret | token of the service account (`mina-sa_…`) |
+| `MINA_CONTROL_PLANE_KEY` | secret, older setups | the token alone; used only when no username and password are set |
+| `MINA_ALLOW_HTTP` | variable, optional | `1` accepts an `http://` URL on an isolated network; the password then travels unencrypted |
+| `MINA_TEAM_ID` | variable, optional | delivery team that receives the applications (see below) |
 | `MINA_CONTROL_PLANE_MODE` | variable, optional | `release` (default, CI release API) or `deploy` (legacy); overrides `deploy.control_plane.mode` |
-| `MINA_CONTROL_PLANE_CREATE_DATA_PLANE` / `MINA_CONTROL_PLANE_CREATE_NAMESPACE` | variables, optional | release mode: where to create the first deployment when the app is not deployed in the environment yet |
-| `MINA_DATA_PLANE` | variable | deploy mode only: registered data-plane ID |
-| `MINA_CAPABILITY_ID` / `MINA_NAMESPACE` / `MINA_TEAM_ID` | variables, optional | deploy mode only: target capability, namespace and delivery team |
+| `MINA_DATA_PLANE` / `MINA_NAMESPACE` | variables, optional | space for the first deployment of an app; not needed when the team has exactly one space |
+| `MINA_CONTROL_PLANE_CREATE_DATA_PLANE` / `MINA_CONTROL_PLANE_CREATE_NAMESPACE` | variables, optional | older names of the two above; they win when both are set |
+| `MINA_CAPABILITY_ID` | variable, optional | deploy mode only: target capability |
+
+**Which delivery team receives an application.** The first one that is set wins:
+
+1. The **delivery_team** input of a manual run.
+2. `apps.<app>.delivery_team` in `CICD/environments/<env>.yaml`.
+3. The variable `MINA_TEAM_ID`.
+4. `deploy.control_plane.delivery_team` in the same YAML file.
+5. The team of the service account.
+
+```yaml
+apps:
+  orders-api:
+    delivery_team: orders-team
+    data_plane: linux-dev-1     # only when the team has several spaces
+    namespace: orders
+```
+
+Before anything is uploaded, the pipeline checks that the account may deploy for the team and that
+the team owns the space. If not, the job stops and names the spaces the team can use.
 
 In release mode the Control Plane decides how to deploy: an environment covered by a
 **Promotions → Pipeline** stage gets a promotion request with that stage's approvals (the
@@ -94,6 +126,9 @@ With the GitHub CLI:
 ```bash
 gh api -X PUT repos/<org>/<repo>/environments/prod   # then add reviewers in the UI
 gh secret set MINA_SECRETS_JSON --env prod < prod-secrets.json
+gh variable set MINA_CONTROL_PLANE_URL --env prod --body "https://control-plane.example.internal"
+gh secret set MINA_DEPLOY_USERNAME --env prod        # asks for the value
+gh secret set MINA_DEPLOY_PASSWORD --env prod        # asks for the value
 gh secret set MINA_SSH_PRIVATE_KEY --env prod < ~/.ssh/mina_prod_deploy
 gh variable set MINA_LINUX_HOSTS --env prod --body "app01.prod.example.internal app02.prod.example.internal"
 gh variable set MINA_SSH_KNOWN_HOSTS --env prod --body "$(ssh-keyscan -t ed25519 app01.prod.example.internal app02.prod.example.internal)"

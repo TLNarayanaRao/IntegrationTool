@@ -77,6 +77,8 @@ def smoke(artifact_dir: Path) -> None:
             'MINA_DATA_DIR': str(work / 'runtime'),
             'MINA_ADMIN_API_KEY': owner_key,
             'MINA_ADMIN_SECRET_KEY': secrets.token_urlsafe(32),
+            # This throw-away Control Plane runs the QA team's worker itself.
+            'MINA_ADMIN_ALLOW_DELIVERY_TEAMS_ON_LOCALHOST': '1',
             'MINA_ADMIN_RUNTIME_COMMAND': f'"{sys.executable}" "{worker}" --application "{{application}}" --environment "{{environment}}"',
             'MINA_CONTROL_PLANE_URL': control_plane,
             'MINA_CONTROL_PLANE_KEY': owner_key,
@@ -86,7 +88,8 @@ def smoke(artifact_dir: Path) -> None:
             'MINA_CONFIG_FILE': (ROOT / 'scripts/linux/mina-control-plane.ini').as_posix(),
             'MINA_PYTHON': sys.executable,
             'MINA_DEPLOYMENT_ID_FILE': deployment_id.as_posix(),
-            'MINA_DEPLOYMENT_SECRETS_JSON': json.dumps({'qa.port': str(flow_port), 'qa.password': password}),
+            'MINA_DEPLOYMENT_SECRETS_JSON': json.dumps({'qa.password': password}),
+            'MINA_PROP_qa.port': str(flow_port),  # a property, not a secret; the worker inherits it
         }
         log = work / 'control-plane.log'
         with log.open('wb') as out, subprocess.Popen(

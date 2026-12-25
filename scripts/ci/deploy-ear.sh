@@ -9,7 +9,9 @@ if (( $# > 3 )); then
   exit 2
 fi
 : "${MINA_CONTROL_PLANE_URL:?Set the Control Plane URL}"
-: "${MINA_CONTROL_PLANE_KEY:?Set the deployment credential}"
+if [[ -z "${MINA_DEPLOY_USERNAME:-}" || -z "${MINA_DEPLOY_PASSWORD:-}" ]]; then
+  : "${MINA_CONTROL_PLANE_KEY:?Set MINA_DEPLOY_USERNAME and MINA_DEPLOY_PASSWORD (or MINA_CONTROL_PLANE_KEY)}"
+fi
 : "${MINA_DATA_PLANE:?Set the data-plane ID}"
 : "${MINA_CAPABILITY_ID:?Set the capability ID}"
 : "${MINA_NAMESPACE:?Set the namespace}"
@@ -30,7 +32,13 @@ fi
 
 umask 077
 secrets_file=$(mktemp)
-trap 'rm -f -- "$secrets_file"' EXIT
+auth_file=$(mktemp)
+trap 'rm -f -- "$secrets_file" "$auth_file"' EXIT
+if [[ -n "${MINA_DEPLOY_USERNAME:-}" && -n "${MINA_DEPLOY_PASSWORD:-}" ]]; then
+  printf 'user = "%s:%s"\n' "$MINA_DEPLOY_USERNAME" "$MINA_DEPLOY_PASSWORD" > "$auth_file"
+else
+  printf 'header = "X-Admin-Key: %s"\n' "$MINA_CONTROL_PLANE_KEY" > "$auth_file"
+fi
 deployment_secrets="${MINA_DEPLOYMENT_SECRETS_JSON:-}"
 if [[ -z "$deployment_secrets" ]]; then deployment_secrets='{}'; fi
 printf '%s' "$deployment_secrets" > "$secrets_file"
@@ -50,7 +58,7 @@ fi
 
 for ((attempt=1; attempt<=24; attempt++)); do
   response=$(curl --fail --silent --show-error --max-time 10 \
-    -H "X-Admin-Key: $MINA_CONTROL_PLANE_KEY" \
+    --config "$auth_file" \
     "${MINA_CONTROL_PLANE_URL%/}/api/deployments/$deployment_id/health") || response='{}'
   status=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("status","UNKNOWN"))' <<< "$response")
   if [[ "$status" == HEALTHY ]]; then

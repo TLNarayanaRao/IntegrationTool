@@ -93,7 +93,9 @@ class TaskRuntimeTests(unittest.TestCase):
                 {'id': 'orders', 'application': 'Orders', 'environment': 'qa', 'state': 'RUNNING',
                  'dataPlaneId': 'linux-qa', 'health': 'HEALTHY'}
             ]})
-            self.assertEqual(self.client.post(url, json={'controlPlaneUrl': 'https://control.example'}).status_code, 400)
+            # Without a credential the Explorer shows the Sandbox only.
+            self.assertEqual(self.client.post(url, json={'controlPlaneUrl': 'https://control.example'}).status_code, 200)
+            self.assertEqual(calls[-1], ('https://control.example/api/sandbox/deployments', {}))
             self.assertEqual(self.client.post(url, json={'controlPlaneUrl': 'http://control.example', 'credential': 'test-key'}).status_code, 400)
         self.assertFalse(calls[0]['follow_redirects'])
         self.assertEqual(calls[1], ('https://control.example/qa/api/deployments', {'x-control-plane-key': 'test-key'}))
@@ -783,66 +785,68 @@ class TaskRuntimeTests(unittest.TestCase):
             self.assertFalse(any(key.startswith('resources[') for key in manifest['secretKeys']))
         self.client.delete('/api/projects/task-runtime-test')
 
+    def deploy_to_sandbox(self, info=None, refuse=None, **change):
+        """Deploy the runtime test project to a Control Plane double; returns the response, the calls and the archive."""
+        calls, archives = [], []
+        real = httpx.AsyncClient
+
+        def control_plane(request):
+            calls.append((request.method, request.url.path, dict(request.headers)))
+            if request.method == 'GET':
+                return httpx.Response(200, json=info or {'enabled': True, 'name': 'Sandbox', 'target': 'on-prem'})
+            if refuse:
+                return httpx.Response(refuse[0], json={'detail': refuse[1]})
+            start = request.content.index(b'PK\x03\x04')
+            archives.append(zipfile.ZipFile(io.BytesIO(request.content[start:request.content.rindex(b'PK\x05\x06') + 22])))
+            return httpx.Response(200, json={'packageId': 'app:1', 'replaced': 1, 'deployment': {'id': 'deployment-1', 'state': 'RUNNING'}})
+
+        with patch('app.main.httpx.AsyncClient', lambda **options: real(transport=httpx.MockTransport(control_plane))):
+            response = self.client.post('/api/projects/task-runtime-test/package/deploy', json={
+                'environment': 'dev', 'starterTaskIds': ['main'], 'controlPlaneUrl': 'https://control.example', **change})
+        return response, calls, archives
+
     def test_retired_python_deploy_uploads_engine_archive(self):
         self.assertEqual(self.client.post('/api/projects', json=self.project()).status_code, 200)
-        uploaded = []
-        class ControlPlaneClient:
-            def __init__(self, *args, **kwargs): pass
-            async def __aenter__(self): return self
-            async def __aexit__(self, *args): pass
-            async def post(self, url, **kwargs):
-                request = httpx.Request('POST', url)
-                if url.endswith('/api/packages'):
-                    with zipfile.ZipFile(io.BytesIO(kwargs['files']['file'][1])) as archive:
-                        uploaded.extend(archive.namelist())
-                        self_outer.assertEqual(json.loads(archive.read('manifest.json'))['pythonSource']['entrypoint'], 'application/main.py')
-                        self_outer.assertEqual(json.loads(archive.read('manifest.json'))['pythonSource']['mode'], 'engine')
-                    return httpx.Response(200, request=request, json={'packageId': 'task-runtime-test:1.0.0'})
-                return httpx.Response(200, request=request, json={'id': 'raw-deployment', 'state': 'DEPLOYED'})
-        self_outer = self
-        with patch('app.main.httpx.AsyncClient', ControlPlaneClient):
-            response = self.client.post('/api/projects/task-runtime-test/package/deploy', json={
-                'target': 'on-prem', 'environments': ['dev'], 'starterTaskIds': ['main'],
-                'archive': 'python-direct', 'deploymentEnvironment': 'dev', 'controlPlaneUrl': 'https://control.example',
-                'dataPlaneId': 'localhost', 'start': False,
-            })
+        self.addCleanup(self.client.delete, '/api/projects/task-runtime-test')
+        response, _, archives = self.deploy_to_sandbox(archive='python-direct', start=False)
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertIn('application/main.py', uploaded)
-        self.assertNotIn('application/project.json', uploaded)
-        self.assertIn('application/engine/runtime.py', uploaded)
-        self.client.delete('/api/projects/task-runtime-test')
+        names = archives[0].namelist()
+        source = json.loads(archives[0].read('manifest.json'))['pythonSource']
+        self.assertEqual((source['entrypoint'], source['mode'], source['defaultEnvironment']), ('application/main.py', 'engine', 'sandbox'))
+        self.assertIn('application/engine/runtime.py', names)
+        self.assertNotIn('application/project.json', names)
 
-    def test_direct_control_plane_deployment_uploads_generated_archive_then_creates_deployment(self):
-        payload = self.project()
-        self.assertEqual(self.client.post('/api/projects', json=payload).status_code, 200)
-        calls = []
-        class ControlPlaneClient:
-            def __init__(self, *args, **kwargs): pass
-            async def __aenter__(self): return self
-            async def __aexit__(self, *args): pass
-            async def post(self, url, **kwargs):
-                calls.append((url, kwargs))
-                request = httpx.Request('POST', url)
-                if url.endswith('/api/packages'):
-                    archive = kwargs['files']['file'][1]
-                    with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
-                        self_outer.assertIn('deployment/cloud/Dockerfile', bundle.namelist())
-                        self_outer.assertEqual(json.loads(bundle.read('manifest.json'))['starterTaskIds'], ['main'])
-                    return httpx.Response(200, request=request, json={'packageId':'integration-application:1.0.0'})
-                return httpx.Response(200, request=request, json={'id':'deployment-1','state':'DEPLOYED'})
-        self_outer = self
-        with patch('app.main.httpx.AsyncClient', ControlPlaneClient):
-            response = self.client.post('/api/projects/task-runtime-test/package/deploy', json={
-                'target':'cloud', 'environments':['dev'], 'starterTaskIds':['main'], 'archive':'mpkg',
-                'controlPlaneUrl':'https://control.example', 'credential':'token',
-                'deploymentEnvironment':'dev', 'dataPlaneId':'kubernetes-dev', 'namespace':'team-a',
-            })
+    def test_studio_deploys_to_the_sandbox_without_a_credential(self):
+        self.assertEqual(self.client.post('/api/projects', json=self.project()).status_code, 200)
+        self.addCleanup(self.client.delete, '/api/projects/task-runtime-test')
+        response, calls, archives = self.deploy_to_sandbox(info={'enabled': True, 'name': 'Play area', 'target': 'cloud'})
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()['deployment']['id'], 'deployment-1')
-        self.assertTrue(response.json()['submittedToDataPlane'])
-        self.assertEqual([url.rsplit('/', 1)[-1] for url, _ in calls], ['packages', 'deployments'])
-        self.assertEqual(calls[0][1]['headers']['x-control-plane-key'], 'token')
-        self.client.delete('/api/projects/task-runtime-test')
+        self.assertEqual((response.json()['sandbox'], response.json()['replaced'], response.json()['deployment']['id']), ('Play area', 1, 'deployment-1'))
+        self.assertEqual([call[:2] for call in calls], [('GET', '/api/sandbox'), ('POST', '/api/sandbox/deployments')])
+        for _, _, headers in calls:
+            self.assertEqual(headers['x-mina-sandbox'], '1')
+            self.assertFalse({'authorization', 'x-control-plane-key', 'x-admin-key'} & set(headers))
+        manifest = json.loads(archives[0].read('manifest.json'))
+        self.assertEqual((manifest.get('environments') or [manifest['environment']], manifest['target'], manifest['starterTaskIds']), (['sandbox'], 'cloud', ['main']))
+        self.assertRegex(manifest['version'], r'^\d+\.\d+\.\d+-sandbox\.\d{17}$')
+        self.assertIn('deployment/cloud/Dockerfile', archives[0].namelist())
+        self.assertEqual(set(json.loads(archives[0].read('application/project.json'))['properties']), {'sandbox'})
+        self.assertNotIn('sandbox', self.client.get('/api/projects/task-runtime-test').json()['properties'])
+
+    def test_sandbox_deployment_refusals_are_explained(self):
+        project = self.project()
+        project['properties']['prod'] = []
+        self.assertEqual(self.client.post('/api/projects', json=project).status_code, 200)
+        self.addCleanup(self.client.delete, '/api/projects/task-runtime-test')
+        for options, code, text in (
+                ({'environment': 'prod'}, 403, 'Production values'), ({'environment': 'missing'}, 400, 'environment profiles'),
+                ({'info': {'enabled': False, 'detail': 'Turned off by the Admin'}}, 409, 'Turned off by the Admin'),
+                ({'info': {'enabled': True, 'problem': 'The machine is paused'}}, 409, 'paused'),
+                ({'refuse': (422, 'Required secrets are missing: a')}, 502, 'Required secrets are missing: a')):
+            response, calls, _ = self.deploy_to_sandbox(**options)
+            self.assertEqual(response.status_code, code, response.text)
+            self.assertIn(text, response.json()['detail'])
+            self.assertEqual(len(calls), 0 if code in (400, 403) else 2 if 'refuse' in options else 1)
 
     def test_project_save_removes_retry_from_non_outbound_activities_only(self):
         payload = self.project()

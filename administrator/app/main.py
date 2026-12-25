@@ -42,7 +42,7 @@ from pydantic import BaseModel, Field
 from .time_utils import log_timestamp
 from .compat import env_value, application_environment, worker_environment
 from . import access, activity_metric_wire, activity_metrics, library_catalog, log_files, prod_common
-from . import admin_account, section_access
+from . import admin_account, sandbox_access, section_access
 from .deployment_health import check_workers, prepare_worker_heartbeat
 from .worker_process import owned_worker, process_usage, psutil, stop_recovered_worker
 from .worker_shutdown import GRACE_VARIABLE, WorkerStop, shutdown_grace, stop_workers
@@ -670,7 +670,12 @@ CONSOLE_CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src
 
 @app.middleware("http")
 async def authenticate(request: Request, call_next):
-    if request.url.path.startswith("/api/") and request.url.path not in PUBLIC_API_PATHS:
+    if sandbox_access.covers(request.url.path):
+        # Sandbox deployments need no sign-in when the Admin allows them; nothing else skips it.
+        refused = await asyncio.to_thread(sandbox_access.refusal, request)
+        if refused is not None:
+            return refused
+    elif request.url.path.startswith("/api/") and request.url.path not in PUBLIC_API_PATHS:
         credential = (request.headers.get("x-control-plane-key") or request.headers.get("x-admin-key") or "").strip()
         presented = bool(credential)
         client = request.client.host if request.client else "unknown"
@@ -4367,6 +4372,9 @@ _app_logging.install(app, sys.modules[__name__])
 # application ownership, audit forwarding to a SIEM). See administrator/app/operations_desk.py.
 from . import operations_desk as _operations_desk  # noqa: E402
 _operations_desk.install(app, sys.modules[__name__])
+# SANDBOX: /api/sandbox-access (Admin setting) and /api/sandbox/* (deploy to the Sandbox space without
+# sign-in when the Admin allows it). See administrator/app/sandbox_access.py.
+sandbox_access.install(app, sys.modules[__name__])
 
 
 # LIFECYCLE ROUTE: keep this after every specific POST /api/deployments/{id}/<name> route.
@@ -4388,6 +4396,8 @@ class ConsoleFiles(StaticFiles):
 # Large inventories compress about tenfold. Package downloads and event streams
 # are left alone, and clients that do not ask for gzip (agents) get plain bytes.
 app.add_middleware(GZipMiddleware, minimum_size=2048, compresslevel=5)
+# CI/CD pipelines may sign in with HTTP Basic: a service account's username, and its token as the password.
+app.add_middleware(_governance.BasicCredentials)
 
 
 if WEB_DIR:

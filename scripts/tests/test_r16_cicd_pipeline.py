@@ -201,7 +201,7 @@ class CliExport(unittest.TestCase):
         deploy = (self.dist / PARTNER / 'deploy-qa.env').read_text()
         self.assertIn('MINA_KUBERNETES_NAMESPACE=mina-qa\n', deploy)
         self.assertIn(f'MINA_ARCHIVE_SHA256={release["sha256"]}\n', deploy)
-        self.assertIn('MINA_DEPLOY_TARGET=linux\n', deploy)
+        self.assertIn('MINA_DEPLOY_TARGET=control-plane\n', deploy)
         self.assertIn("profile 'dev' created from 'local'", self.export_output)
 
     def test_no_secret_value_in_archive_or_dist(self):

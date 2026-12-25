@@ -53,8 +53,8 @@ const GOV_RENDER={
     const values=await api('/api/governance/service-accounts');gov.cache.accounts=values;
     const active=values.filter(a=>a.status==='ACTIVE');
     setStats([metric(active.length,'ACTIVE ACCOUNTS'),metric(values.filter(a=>a.status==='EXPIRED').length,'EXPIRED'),metric(active.filter(a=>!a.lastUsedAt).length,'NEVER USED'),metric(values.filter(a=>a.status==='REVOKED').length,'REVOKED')]);
-    const rows=values.map(a=>`<tr><td><b>${esc(a.name)}</b><small>${esc(a.description||'')}${a.description?' · ':''}${esc(a.tokenHint||'')}</small></td><td>${esc(govTeamName(a.teamId))}</td><td>${govScopeSummary(a)}${(a.allowedNetworks||[]).length?`<small>from ${esc(a.allowedNetworks.join(', '))}</small>`:''}</td><td>${status(a.status)}</td><td>${fmt(a.expiresAt)}</td><td>${a.lastUsedAt?fmt(a.lastUsedAt):'never'}<small>${esc(a.lastUsedFrom||'')}</small></td><td class="prod-row-actions">${a.status==='ACTIVE'?govButton('Edit','account-edit',a.id)+govButton('New token','account-rotate',a.id)+govButton('Revoke','account-revoke',a.id,'danger'):govButton('Delete','account-delete',a.id,'danger')}</td></tr>`);
-    return panel('Service accounts','API credentials for CI/CD pipelines, monitoring and scripts. Each token has scopes, optional per-environment scopes, an expiry and an optional network allow-list. Send it in the X-Control-Plane-Key header.',
+    const rows=values.map(a=>`<tr><td><b>${esc(a.name)}</b><small>${a.username?`username ${esc(a.username)} · `:''}${esc(a.description||'')}${a.description?' · ':''}${esc(a.tokenHint||'')}</small></td><td>${esc(govTeamName(a.teamId))}</td><td>${govScopeSummary(a)}${(a.allowedNetworks||[]).length?`<small>from ${esc(a.allowedNetworks.join(', '))}</small>`:''}</td><td>${status(a.status)}</td><td>${fmt(a.expiresAt)}</td><td>${a.lastUsedAt?fmt(a.lastUsedAt):'never'}<small>${esc(a.lastUsedFrom||'')}</small></td><td class="prod-row-actions">${a.status==='ACTIVE'?govButton('Edit','account-edit',a.id)+govButton('New token','account-rotate',a.id)+govButton('Revoke','account-revoke',a.id,'danger'):govButton('Delete','account-delete',a.id,'danger')}</td></tr>`);
+    return panel('Service accounts','API credentials for CI/CD pipelines, monitoring and scripts. Each token has scopes, optional per-environment scopes, an expiry and an optional network allow-list. Sign in with the username and token (HTTP Basic), or send the token in the X-Control-Plane-Key header.',
       govTable(['Account','Team','Scopes','Status','Expires','Last used','Actions'],rows,'No service accounts. Create one instead of sharing the admin key with automation.'),govButton('New service account','account-new','','primary'));
   },
 
@@ -97,7 +97,7 @@ const GOV_RENDER={
 
 // ------------------------------------------------------------------ actions
 function govTokenDialog(title,result){
-  const body=`<p class="notice success">Copy the token now. The Control Plane shows it once and stores only its hash.</p>${field('Token',`<input name="token" readonly value="${esc(result.token)}" autocomplete="off" spellcheck="false" class="gov-token">`)}<p>${govButton('Copy token','copy-token')}</p><p class="notice">Send it as the <code>X-Control-Plane-Key</code> header. It expires ${esc(fmt(result.account.expiresAt))}.</p>`;
+  const body=`<p class="notice success">Copy the token now. The Control Plane shows it once and stores only its hash.</p>${field('Token',`<input name="token" readonly value="${esc(result.token)}" autocomplete="off" spellcheck="false" class="gov-token">`)}<p>${govButton('Copy token','copy-token')}</p>${result.account.username?field('Username',`<input readonly value="${esc(result.account.username)}" autocomplete="off" spellcheck="false">`,'For Git Actions: store it as MINA_DEPLOY_USERNAME, and the token as MINA_DEPLOY_PASSWORD, in the GitHub Environment.'):''}<p class="notice">Sign in with this username and the token as the password (HTTP Basic), or send the token as the <code>X-Control-Plane-Key</code> header. It expires ${esc(fmt(result.account.expiresAt))}.</p>`;
   return prodDialog(title,body,{wide:true});
 }
 function govAccountForm(a={}){
@@ -105,6 +105,7 @@ function govAccountForm(a={}){
   const envs=govEnvironments();
   return (a.id?'':field('Team',select('teamId',teams,a.teamId||'technology-team'),'Delivery-team accounts can only reach that team\'s assets.'))
     +field('Name',`<input name="name" required maxlength="120" value="${esc(a.name||'')}">`)
+    +(a.id?'':field('Username','<input name="username" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\\-]*" autocomplete="off" spellcheck="false" placeholder="made from the name">','Optional. Used with the token as the password, for example by Git Actions.'))
     +field('Description',`<input name="description" maxlength="1000" value="${esc(a.description||'')}">`)
     +`<fieldset class="gov-fieldset"><legend>Scopes in every environment</legend>${checklist('scopes',GOV_SCOPES,a.scopes||['read'])}</fieldset>`
     +field('Environment-specific scopes',`<textarea name="environmentScopes" rows="4" placeholder="test: deploy, operate&#10;production:">${esc(govFormatEnvironmentScopes(a.environmentScopes))}</textarea>`,
@@ -116,7 +117,7 @@ function govAccountPayload(form,create){
   const payload={name:formValue(form,'name'),description:formValue(form,'description'),scopes:formList(form,'scopes'),
     environmentScopes:govParseEnvironmentScopes(form.elements.environmentScopes.value),
     allowedNetworks:formValue(form,'allowedNetworks').split(',').map(x=>x.trim()).filter(Boolean)};
-  if(create){payload.teamId=formValue(form,'teamId');const days=formNumber(form,'expiresInDays');if(days)payload.expiresInDays=days}
+  if(create){payload.teamId=formValue(form,'teamId');payload.username=formValue(form,'username');const days=formNumber(form,'expiresInDays');if(days)payload.expiresInDays=days}
   return payload;
 }
 function govSecretRows(key){return (gov.cache.secrets?.secrets||[]).find(g=>g.key===key)?.deployments||[]}

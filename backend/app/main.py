@@ -2996,25 +2996,6 @@ def _package_failure(item: Project, environments: list[str], error: Exception) -
         suffix = ' The diagnostic log could not be written; check log directory permissions.'
     return HTTPException(status, f'Package generation failed: {detail}.{suffix}')
 
-class ControlPlaneDeployRequest(BaseModel):
-    target: str = 'on-prem'
-    environments: list[str] = Field(default_factory=list)
-    starterTaskIds: list[str] = Field(default_factory=list)
-    archive: str = 'mpkg'
-    artifacts: list[str] = Field(default_factory=list)
-    controlPlaneUrl: str
-    credential: str = ''
-    verifyTls: bool = True
-    caCertificatePath: str = ''
-    teamId: str | None = None
-    deploymentEnvironment: str
-    dataPlaneId: str = 'localhost'
-    capabilityId: str | None = None
-    namespace: str = 'default'
-    instances: int = Field(default=1, ge=1, le=100)
-    secrets: dict[str, str] = Field(default_factory=dict)
-    start: bool = True
-
 class ControlPlaneConnectionRequest(BaseModel):
     controlPlaneUrl: str
     credential: str = ''
@@ -3022,7 +3003,7 @@ class ControlPlaneConnectionRequest(BaseModel):
     caCertificatePath: str = ''
     teamId: str = ''
 
-def _control_plane_client_options(payload: ControlPlaneDeployRequest | ControlPlaneConnectionRequest) -> tuple[str, dict, bool | str]:
+def _control_plane_client_options(payload: ControlPlaneConnectionRequest) -> tuple[str, dict, bool | str]:
     base_url = payload.controlPlaneUrl.strip().rstrip('/')
     if not re.match(r'^https?://', base_url, re.I):
         raise HTTPException(400, 'Control Plane URL must begin with http:// or https://')
@@ -3035,6 +3016,22 @@ def _control_plane_client_options(payload: ControlPlaneDeployRequest | ControlPl
         if not certificate.is_file(): raise HTTPException(400, 'Control Plane CA certificate file was not found')
         verify = str(certificate.resolve())
     return base_url, headers, verify
+
+class SandboxConnection(BaseModel):
+    """Studio deploys only to the Sandbox space of a Control Plane, and never signs in for it."""
+    controlPlaneUrl: str
+    verifyTls: bool = True
+    caCertificatePath: str = ''
+
+
+class SandboxDeployRequest(SandboxConnection):
+    environment: str  # the project profile whose values the Sandbox uses
+    starterTaskIds: list[str] = Field(default_factory=list)
+    archive: str = 'mpkg'
+    instances: int = Field(default=1, ge=1, le=100)
+    secrets: dict[str, str] = Field(default_factory=dict)
+    start: bool = True
+
 
 class ControlPlaneSignInRequest(ControlPlaneConnectionRequest):
     realm: str = Field(min_length=1, max_length=80)
@@ -3134,27 +3131,45 @@ async def control_plane_integration_libraries(action: str, payload: LibraryCatal
     except (ValueError, RuntimeError, zipfile.BadZipFile) as error:
         raise HTTPException(400, str(error)) from error
 
-@app.post('/api/control-plane/deployment-targets')
-async def control_plane_deployment_targets(payload: ControlPlaneConnectionRequest):
-    base_url, headers, verify = _control_plane_client_options(payload)
+SANDBOX_ENVIRONMENT = 'sandbox'
+
+
+async def _sandbox_call(payload: SandboxConnection, method: str, path: str, **request):
+    base_url, _, verify = _control_plane_client_options(ControlPlaneConnectionRequest(
+        controlPlaneUrl=payload.controlPlaneUrl, verifyTls=payload.verifyTls, caCertificatePath=payload.caCertificatePath))
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0), verify=verify, follow_redirects=False) as client:
-            scoped = await client.get(f'{base_url}/api/deployment-targets', headers=headers,
-                                      params={'teamId': payload.teamId.strip()} if payload.teamId.strip() else None)
-            if scoped.status_code != 404:
-                scoped.raise_for_status()
-                return scoped.json()
-            planes_response = await client.get(f'{base_url}/api/data-planes', headers=headers)
-            planes_response.raise_for_status()
-            capabilities_response = await client.get(f'{base_url}/api/capabilities', headers=headers)
-            capabilities_response.raise_for_status()
-        return {'dataPlanes': planes_response.json(), 'capabilities': capabilities_response.json()}
-    except httpx.HTTPStatusError as exc:
-        try: detail = exc.response.json().get('detail')
-        except Exception: detail = exc.response.text[:500]
-        raise HTTPException(502, f'Control Plane rejected target discovery: {detail or exc.response.reason_phrase}') from exc
-    except httpx.RequestError as exc:
-        raise HTTPException(502, f'Unable to reach Control Plane at {base_url}: {exc}') from exc
+        async with httpx.AsyncClient(timeout=httpx.Timeout(180.0 if method == 'POST' else 20.0, connect=10.0), verify=verify,
+                                     follow_redirects=False) as client:
+            response = await client.request(method, f'{base_url}{path}', headers={'x-mina-sandbox': '1'}, **request)
+        result = response.json() if response.content else None
+    except (httpx.HTTPError, httpx.InvalidURL, OSError) as error:
+        raise HTTPException(502, 'Unable to reach the Sandbox Control Plane. Check its URL and certificate.') from error
+    except ValueError as error:
+        raise HTTPException(502, 'This address did not answer like a MINA Control Plane.') from error
+    # A Control Plane from before Sandbox deployments asks for a credential or does not know the path.
+    if path == '/api/sandbox' and response.status_code in (401, 404):
+        raise HTTPException(502, 'This Control Plane does not support Sandbox deployments. Update it.')
+    if response.is_error:
+        detail = result.get('detail') if isinstance(result, dict) else None
+        raise HTTPException(502, f'The Sandbox refused the request: {detail}' if isinstance(detail, str)
+                            else f'The Control Plane returned HTTP {response.status_code}.')
+    return result
+
+
+async def _sandbox_info(payload: SandboxConnection) -> dict:
+    info = await _sandbox_call(payload, 'GET', '/api/sandbox')
+    if not isinstance(info, dict) or not isinstance(info.get('enabled'), bool):
+        raise HTTPException(502, 'This address did not answer like a MINA Control Plane.')
+    return info
+
+
+@app.post('/api/control-plane/sandbox')
+async def control_plane_sandbox(payload: SandboxConnection):
+    """What the Sandbox of a Control Plane offers. No credential is needed or sent."""
+    info = await _sandbox_info(payload)
+    fields = ('enabled', 'detail', 'name', 'environment', 'dataPlaneId', 'dataPlaneName', 'status', 'namespace', 'target',
+              'maxInstances', 'problem')
+    return {key: info[key] for key in fields if isinstance(info.get(key), (str, int))}
 
 
 @app.post('/api/control-plane/deployment-inventory')
@@ -3166,15 +3181,15 @@ async def control_plane_deployment_inventory(payload: ControlPlaneConnectionRequ
         raise HTTPException(400, 'Enter a valid Control Plane URL.') from None
     if not (url.host and not url.userinfo and not url.query and not url.fragment):
         raise HTTPException(400, 'Enter a Control Plane base URL without credentials, query, or fragment.')
-    if not headers:
-        raise HTTPException(400, 'A Control Plane access key is required.')
     if verify is False:
         raise HTTPException(400, 'TLS verification is required for deployment inventory.')
     if url.scheme == 'http' and url.host not in {'localhost', '127.0.0.1', '::1'}:
         raise HTTPException(400, 'Use the Control Plane HTTPS URL for a remote connection.')
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=8.0), verify=verify, follow_redirects=False) as client:
-            response = await client.get(f'{base_url}/api/deployments', headers=headers)
+            # Without a credential only the Sandbox is visible.
+            response = await client.get(f'{base_url}/api/deployments' if headers else f'{base_url}/api/sandbox/deployments',
+                                        headers=headers)
             response.raise_for_status()
             deployments = response.json()
         if not isinstance(deployments, list):
@@ -3201,7 +3216,8 @@ async def control_plane_deployment_inventory(payload: ControlPlaneConnectionRequ
         return {'deployments': rows}
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code in (401, 403):
-            raise HTTPException(exc.response.status_code, 'The Control Plane denied access to deployment inventory.') from None
+            raise HTTPException(exc.response.status_code, 'The Control Plane denied access to deployment inventory.' if headers else
+                                'Sandbox deployments are turned off on this Control Plane. Sign in to see other deployments.') from None
         raise HTTPException(502, f'Control Plane inventory returned HTTP {exc.response.status_code}.') from None
     except (httpx.RequestError, ValueError):
         raise HTTPException(502, 'Unable to load the Control Plane deployment inventory.') from None
@@ -3255,70 +3271,67 @@ def protected_library_deployment(item: Project) -> bool:
                 (item.libraries or any(task.library_origin for task in item.tasks)))
 
 
+def sandbox_project(item: Project, environment: str) -> Project:
+    """A copy that has only the Sandbox profile, filled from the chosen project profile.
+
+    The version gets a time stamp: a stored package version never changes, and
+    the same project version is deployed to the Sandbox many times."""
+    copy_ = item.model_copy(deep=True)
+    copy_.properties = {SANDBOX_ENVIRONMENT: copy_.properties[environment]}
+    copy_.active_environment = SANDBOX_ENVIRONMENT
+    copy_.lookup_tables = {name: {(SANDBOX_ENVIRONMENT if layer == environment else layer): rows for layer, rows in layers.items()
+                                  if layer in ('*', environment)} for name, layers in copy_.lookup_tables.items()}
+    version = str(copy_.packaging.get('version') or '1.0.0').split('+')[0]
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')[:17]
+    copy_.packaging['version'] = f"{version}{'.' if '-' in version else '-'}sandbox.{stamp}"
+    return copy_
+
+
 @app.post('/api/projects/{project_id}/package/deploy')
-async def package_and_deploy_project(project_id: str, payload: ControlPlaneDeployRequest):
+async def package_and_deploy_project(project_id: str, payload: SandboxDeployRequest):
+    """Deploy to the Sandbox. DEV, QA, PRE and PROD are deployed by the Git Actions workflows."""
     item = get_project(project_id)
     if not item: raise HTTPException(404, 'Project not found')
-    base_url, headers, verify = _control_plane_client_options(payload)
     if protected_library_deployment(item):
         approved = os.getenv('MINA_LIBRARY_CONTROL_PLANE_URL', '').strip().rstrip('/')
-        if not approved or not approved.startswith('https://') or base_url != approved or verify is not True:
+        if not approved or not approved.startswith('https://') or payload.controlPlaneUrl.strip().rstrip('/') != approved or payload.verifyTls is not True:
             raise HTTPException(403, 'Protected libraries require the operator-configured Control Plane URL with TLS verification.')
-    environments = payload.environments or [payload.deploymentEnvironment]
-    if payload.deploymentEnvironment not in environments:
-        raise HTTPException(400, 'Deployment environment must be one of the packaged environment profiles')
-    artifacts = set(payload.artifacts) if payload.artifacts else None
-    # Archive creation can include many tasks, resources, schemas, and
-    # environment profiles. Keep CPU/file work off the async API loop so the
-    # Studio remains responsive while the package is assembled.
+    if payload.environment not in item.properties:
+        raise HTTPException(400, 'Choose one of the project\'s environment profiles for the Sandbox values.')
+    if production_profile(payload.environment):
+        raise HTTPException(403, 'Production values cannot be sent to the Sandbox. Choose a non-production profile.')
+    info = await _sandbox_info(payload)
+    if not info['enabled']:
+        raise HTTPException(409, str(info.get('detail') or 'Sandbox deployments are turned off on this Control Plane.'))
+    if info.get('problem'):
+        raise HTTPException(409, f"The Sandbox is not ready: {info['problem']}")
+    # Archive creation can include many tasks, resources and schemas. Keep
+    # CPU/file work off the async API loop so the Studio remains responsive.
     try:
+        sandbox = await asyncio.to_thread(sandbox_project, item, payload.environment)
         body, filename, media, manifest = await asyncio.to_thread(
-            build_deployment_archive, item, payload.target, environments,
-            payload.starterTaskIds or None, payload.archive, artifacts,
+            build_deployment_archive, sandbox, 'cloud' if info.get('target') == 'cloud' else 'on-prem', [SANDBOX_ENVIRONMENT],
+            payload.starterTaskIds or None, payload.archive, None,
         )
     except Exception as error:
-        raise _package_failure(item, environments, error) from error
+        raise _package_failure(item, [payload.environment], error) from error
     # Secret-named text properties leave the archive; send their project values
     # through the deployment's encrypted secret store instead, unless the
     # operator supplied a value. Password properties keep their explicit entry.
-    required = set((manifest.get('secretKeysByEnvironment') or {}).get(payload.deploymentEnvironment)
-                   or manifest.get('secretKeys') or [])
-    secrets = dict(payload.secrets)
-    for prop in item.properties.get(payload.deploymentEnvironment, []):
+    required = set((manifest.get('secretKeysByEnvironment') or {}).get(SANDBOX_ENVIRONMENT) or manifest.get('secretKeys') or [])
+    # Studio pre-fills values by property name, so drop properties this package does not treat as secrets.
+    known = {prop.key for prop in item.properties.get(payload.environment, [])}
+    secrets = {key: value for key, value in payload.secrets.items() if key in required or key not in known}
+    for prop in item.properties.get(payload.environment, []):
         if (prop.key in required and prop.key not in secrets and prop.data_type == 'string'
                 and isinstance(prop.value, str) and prop.value):
             secrets[prop.key] = prop.value
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=10.0), verify=verify, follow_redirects=False) as client:
-            upload = await client.post(f'{base_url}/api/packages', params={'teamId': payload.teamId} if payload.teamId else None,
-                                       headers=headers, files={'file': (filename, body, media)})
-            upload.raise_for_status()
-            package_record = upload.json()
-            deployment_payload = {
-                'packageId': package_record['packageId'], 'teamId': payload.teamId,
-                'environment': payload.deploymentEnvironment, 'machine': payload.dataPlaneId,
-                'dataPlaneId': payload.dataPlaneId, 'capabilityId': payload.capabilityId,
-                'namespace': payload.namespace, 'instances': payload.instances, 'secrets': secrets,
-            }
-            deployed = await client.post(f'{base_url}/api/deployments', headers={**headers, 'content-type': 'application/json'}, json=deployment_payload)
-            deployed.raise_for_status()
-            deployment = deployed.json()
-            # Kubernetes deployments are reconciled by the selected data-plane
-            # agent as soon as the desired deployment is created. The lifecycle
-            # start endpoint is reserved for the local command runtime adapter.
-            if payload.start and payload.target == 'on-prem' and payload.dataPlaneId == 'localhost':
-                started = await client.post(f'{base_url}/api/deployments/{deployment["id"]}/start', headers=headers)
-                started.raise_for_status()
-                deployment = started.json()
-        return {'package': package_record, 'deployment': deployment, 'archiveName': filename,
-                'started': payload.start and payload.target == 'on-prem' and payload.dataPlaneId == 'localhost',
-                'submittedToDataPlane': payload.target == 'cloud'}
-    except httpx.HTTPStatusError as exc:
-        try: detail = exc.response.json().get('detail')
-        except Exception: detail = exc.response.text[:500]
-        raise HTTPException(502, f'Control Plane rejected the deployment: {detail or exc.response.reason_phrase}') from exc
-    except httpx.RequestError as exc:
-        raise HTTPException(502, f'Unable to reach Control Plane at {base_url}: {exc}') from exc
+    options = json.dumps({'instances': payload.instances, 'secrets': secrets, 'start': payload.start})
+    result = await _sandbox_call(payload, 'POST', '/api/sandbox/deployments', files={'file': (filename, body, media)}, data={'options': options})
+    if not isinstance(result, dict) or not isinstance(result.get('deployment'), dict):
+        raise HTTPException(502, 'This address did not answer like a MINA Control Plane.')
+    return {'packageId': result.get('packageId'), 'deployment': result['deployment'], 'archiveName': filename,
+            'replaced': result.get('replaced') or 0, 'sandbox': info.get('name') or 'Sandbox'}
 
 @app.get('/api/lookups/status')
 async def lookup_status():

@@ -99,11 +99,11 @@ class StudioDeploySecretTests(unittest.IsolatedAsyncioTestCase):
         original = httpx.AsyncClient
 
         def control_plane(request):
-            if request.url.path == '/api/packages':
-                received['package'] = request.content
-                return httpx.Response(200, json={'packageId': 'r11:1.0.0'})
-            received['deployment'] = json.loads(request.content)
-            return httpx.Response(200, json={'id': 'deployment-1', 'state': 'DEPLOYED'})
+            if request.method == 'GET':
+                return httpx.Response(200, json={'enabled': True, 'target': 'on-prem'})
+            received['package'] = request.content
+            received['deployment'] = json.loads(request.content.split(b'name="options"', 1)[1].split(b'\r\n\r\n', 1)[1].split(b'\r\n--', 1)[0])
+            return httpx.Response(200, json={'packageId': 'r11:1.0.0', 'deployment': {'id': 'deployment-1', 'state': 'RUNNING'}})
 
         with patch.object(main, 'get_project', return_value=project()), \
                 patch.object(main.httpx, 'AsyncClient',
@@ -111,11 +111,14 @@ class StudioDeploySecretTests(unittest.IsolatedAsyncioTestCase):
             transport = httpx.ASGITransport(app=main.app, client=('127.0.0.1', 52000))
             async with original(transport=transport, base_url='http://127.0.0.1:8787') as client:
                 response = await client.post('/api/projects/r11-secrets/package/deploy', json={
-                    'controlPlaneUrl': 'https://cp.example.test', 'deploymentEnvironment': 'dev',
-                    'environments': ['dev'], 'start': False,
+                    'controlPlaneUrl': 'https://cp.example.test', 'environment': 'dev', 'start': False,
                     'secrets': {'oauth.clientSecret': 'operator-supplied'}})
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertNotIn(TOKEN.encode(), received['package'])
+        form = received['package']
+        packaged = entries(form[form.index(b'PK\x03\x04'):form.rindex(b'PK\x05\x06') + 22], 'mpkg')
+        self.assertTrue(packaged)
+        for name, content in packaged.items():
+            self.assertNotIn(TOKEN.encode(), content, name)
         secrets = received['deployment']['secrets']
         self.assertEqual(secrets['crmApiToken'], TOKEN)
         # An operator-supplied value wins over the project value.

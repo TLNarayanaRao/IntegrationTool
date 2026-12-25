@@ -15,7 +15,9 @@ A MINA EAR is a deployment archive that contains the integration definition and 
 | Variable `MINA_CAPABILITY_ID` | Runtime capability ID registered for that data plane and namespace |
 | Variable `MINA_NAMESPACE` | Target namespace registered in Control Plane |
 | Variable `MINA_TEAM_ID` | Default delivery-team ID when the workflow leaves `delivery_team` blank |
-| Secret `MINA_CONTROL_PLANE_KEY` | Credential authorized to upload, deploy, start, and read health for the target team |
+| Secret `MINA_DEPLOY_USERNAME` | Username of a Control Plane service account that can upload, deploy, start, and read health for the target team |
+| Secret `MINA_DEPLOY_PASSWORD` | Token of that service account. The scripts send both with HTTP Basic |
+| Secret `MINA_CONTROL_PLANE_KEY` | Older setups: a key alone, used when no username and password are set |
 | Secret `MINA_DEPLOYMENT_SECRETS_JSON` | JSON object keyed by the packaged secret names required by the app. Leave empty when the app has no deployment secrets. |
 
 ## Build and deploy
@@ -29,7 +31,7 @@ Deploying a new version creates a separate deployment. For an existing listener 
 The deploy script prints the generated deployment name with its ID. Names such
 as `Orders_2` let a delivery team distinguish deployments of the same package.
 
-The team parameter takes precedence over `MINA_TEAM_ID`. Configure the selected GitHub environment with a deployment key and data-plane target authorized for that team. The workflow still uses the selected GitHub environment for its approvals and credentials.
+The team parameter takes precedence over `MINA_TEAM_ID`. Configure the selected GitHub environment with a deployment account and data-plane target authorized for that team. The workflow still uses the selected GitHub environment for its approvals and credentials.
 
 ```bash
 gh workflow run mina-ear.yml --ref main -f project=integration/orders.mpackage \

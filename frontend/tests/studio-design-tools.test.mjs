@@ -79,6 +79,18 @@ test("Studio offers the new tools and account sign-in where a Control Plane is u
   const main = read("main.tsx"), signIn = read("ControlPlaneSignIn.tsx");
   for (const label of ["Arrange Task", "Compare Environments", "Design Document"]) assert.match(main, new RegExp(`label: "${label}"`));
   assert.match(main, /Not built from your requirement/);
-  for (const name of ["PackageDialog.tsx", "DeploymentExplorer.tsx", "IntegrationLibraries.tsx"]) assert.match(read(name), /<ControlPlaneSignIn /);
+  for (const name of ["DeploymentExplorer.tsx", "IntegrationLibraries.tsx"]) assert.match(read(name), /<ControlPlaneSignIn /);
   assert.doesNotMatch(signIn, /localStorage|sessionStorage/);
+});
+
+test("Studio deploys to the Sandbox only, without any sign-in field", () => {
+  const dialog = read("PackageDialog.tsx"), main = read("main.tsx");
+  assert.doesNotMatch(dialog, /ControlPlaneSignIn|credential:|teamId|dataPlaneId|capabilityId/);
+  assert.match(dialog, /Deploy to Sandbox<\/button>/);
+  assert.match(dialog, /DEV, QA, PRE and PROD are deployed by the Git Actions workflow/);
+  // The Sandbox takes values from non-production profiles only.
+  assert.match(dialog, /sandboxProfiles: string\[\] = environments\.filter\(\(name: string\) => studioEnvironmentEnabled\(name\)\)/);
+  const deploy = main.slice(main.indexOf("const deployDeploymentPackage"), main.indexOf("const openExecutionSetup"));
+  assert.match(deploy, /environment: settings\.sandboxProfile/);
+  assert.doesNotMatch(deploy, /credential|teamId|dataPlaneId/);
 });

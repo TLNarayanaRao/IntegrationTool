@@ -64,8 +64,9 @@
 .deployment-connection,.deployment-filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr)); align-items:end; gap:10px; }
 .deployment-filters { margin:18px 0 10px; }
 .deployment-table { overflow:auto; }
-.deployment-table table { width:100%; border-collapse:collapse; text-align:left; }
-.deployment-table :is(th,td) { padding:8px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+.deployment-sandbox-note { grid-column:1 / -1; margin:0; font-size:12px; }
+.deployment-table table { width:100%; min-width:900px; border-collapse:collapse; text-align:left; }
+.deployment-table :is(th,td) { padding:8px; border-bottom:1px solid var(--line); overflow-wrap:break-word; }
 .mapping-test-cases { width:min(920px,calc(100vw - 24px)); }
 .mapping-case-chooser,.mapping-case-payloads { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); align-items:end; gap:10px; }
 .mapping-test-cases form { display:grid; gap:10px; margin-block:12px; }

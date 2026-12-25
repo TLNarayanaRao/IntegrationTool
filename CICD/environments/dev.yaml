@@ -21,6 +21,7 @@ apps:
     required_properties: [partner.graphqlUrl]
     # health_url: http://127.0.0.1:8787/orders/health   # an HTTP route of the app itself
     # replicas: 1                                        # Kubernetes only
+    # delivery_team: payments-team                       # Control Plane only; also data_plane, namespace
 
 # Exported to the application process (systemd EnvironmentFile / Kubernetes ConfigMap).
 runtime:
@@ -30,7 +31,7 @@ runtime:
 
 deploy:
   # linux | kubernetes | control-plane  (a GitHub variable MINA_DEPLOY_TARGET overrides it)
-  target: linux
+  target: control-plane
   linux:
     install_root: /opt/mina-apps
     config_root: /etc/mina-apps
@@ -48,5 +49,11 @@ deploy:
     # release: CI release API (promotion/rollout/create/noop, approvals in the Control Plane)
     # deploy:  legacy upload + new deployment + start
     mode: release
-    namespace: default
+    # The delivery team space that receives the applications. An app can override it (apps.<app>.delivery_team),
+    # and so can the "delivery_team" input of a manual run. Blank: the team of the deployment account.
+    # The username and password are GitHub Environment secrets: MINA_DEPLOY_USERNAME, MINA_DEPLOY_PASSWORD.
+    delivery_team: ""
+    # Used for the first deployment of an app. Blank: the team's space, when it has exactly one.
+    data_plane: ""
+    namespace: ""
     instances: 1

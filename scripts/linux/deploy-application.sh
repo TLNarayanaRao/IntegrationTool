@@ -6,7 +6,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # Upload, create, and start an MINA application deployment.
 # No systemctl is used.
 # Usage: ./deploy-application.sh <package.mpkg|package.ear|package.pympkg> <environment> [delivery-team-id]
-# Required: MINA_CONTROL_PLANE_KEY (or MINA_ADMIN_API_KEY)
+# Required: MINA_DEPLOY_USERNAME and MINA_DEPLOY_PASSWORD (a service account and its token, HTTP Basic),
+#           or MINA_CONTROL_PLANE_KEY (or MINA_ADMIN_API_KEY)
 # Optional: MINA_CONTROL_PLANE_URL, MINA_DATA_PLANE, MINA_NAMESPACE,
 #           MINA_CAPABILITY_ID, MINA_TEAM_ID, MINA_INSTANCES,
 #           MINA_SECRETS_FILE, MINA_START_AFTER_DEPLOY=false
@@ -26,13 +27,22 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 command -v curl >/dev/null 2>&1 || die "curl is required"
 command -v python3 >/dev/null 2>&1 || die "python3 is required"
 [[ -f "$PACKAGE_FILE" ]] || die "Package not found. Usage: $0 <package> <environment>"
-[[ -n "$KEY" ]] || die "Set MINA_CONTROL_PLANE_KEY"
+[[ -n "$KEY" || ( -n "${MINA_DEPLOY_USERNAME:-}" && -n "${MINA_DEPLOY_PASSWORD:-}" ) ]] \
+  || die "Set MINA_DEPLOY_USERNAME and MINA_DEPLOY_PASSWORD, or MINA_CONTROL_PLANE_KEY"
 [[ "$INSTANCES" =~ ^[1-9][0-9]*$ ]] || die "MINA_INSTANCES must be a positive integer"
 (( $# <= 3 )) || die "Usage: $0 <package> <environment> [delivery-team-id]"
 if [[ -n "$TEAM_ID" ]]; then
   [[ "$TEAM_ID" =~ ^[A-Za-z0-9_.-]+$ && "$TEAM_ID" != . && "$TEAM_ID" != .. ]] || die "Invalid delivery team ID"
 fi
 AUTH=(-H "X-Admin-Key: $KEY")
+if [[ -n "${MINA_DEPLOY_USERNAME:-}" && -n "${MINA_DEPLOY_PASSWORD:-}" ]]; then
+  [[ "$MINA_DEPLOY_USERNAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "Invalid MINA_DEPLOY_USERNAME"
+  [[ "$MINA_DEPLOY_PASSWORD" =~ ^mina-sa_[A-Za-z0-9_-]+$ ]] || die "MINA_DEPLOY_PASSWORD must be a service-account token"
+  # Read by curl from a private file, so the password is never on a command line.
+  AUTH_FILE="$(umask 077; mktemp)"; trap 'rm -f -- "$AUTH_FILE"' EXIT
+  printf 'user = "%s:%s"\n' "$MINA_DEPLOY_USERNAME" "$MINA_DEPLOY_PASSWORD" > "$AUTH_FILE"
+  AUTH=(--config "$AUTH_FILE")
+fi
 
 # Step 1: verify the target Control Plane is reachable.
 curl --fail-with-body --silent --show-error "${AUTH[@]}" "$BASE_URL/api/health" >/dev/null || die "Control Plane is unreachable: $BASE_URL"

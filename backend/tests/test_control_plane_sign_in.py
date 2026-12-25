@@ -61,6 +61,17 @@ class ControlPlaneSignInTests(unittest.TestCase):
         self.answer = down
         self.assertEqual(self.sign_in().status_code, 502)
 
+    def test_the_sandbox_is_checked_without_a_credential(self):
+        self.answer = lambda request: httpx.Response(200, json={'enabled': True, 'name': 'Sandbox', 'maxInstances': 2, 'other': 'x'})
+        result = self.client.post('/api/control-plane/sandbox', json={'controlPlaneUrl': URL})
+        self.assertEqual(result.json(), {'enabled': True, 'name': 'Sandbox', 'maxInstances': 2})
+        self.assertNotIn('x-control-plane-key', self.requests[0].headers)
+        for status in (401, 404):
+            self.answer = lambda request: httpx.Response(status, json={'detail': 'no'})
+            self.assertIn('Update it', self.client.post('/api/control-plane/sandbox', json={'controlPlaneUrl': URL}).json()['detail'])
+        self.answer = lambda request: httpx.Response(200, json=[])
+        self.assertEqual(self.client.post('/api/control-plane/sandbox', json={'controlPlaneUrl': URL}).status_code, 502)
+
     def test_the_chosen_team_is_the_active_team(self):
         request = main.ControlPlaneConnectionRequest(controlPlaneUrl=URL, credential='mina-sess_x', teamId='orders-team')
         self.assertEqual(main._control_plane_client_options(request)[1]['x-mina-team'], 'orders-team')

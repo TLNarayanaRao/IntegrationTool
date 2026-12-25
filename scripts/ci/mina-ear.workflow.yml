@@ -169,6 +169,8 @@ jobs:
           MINA_NAMESPACE: ${{ vars.MINA_NAMESPACE }}
           MINA_TEAM_ID: ${{ vars.MINA_TEAM_ID }}
           MINA_DELIVERY_TEAM: ${{ inputs.delivery_team }}
+          MINA_DEPLOY_USERNAME: ${{ secrets.MINA_DEPLOY_USERNAME || vars.MINA_DEPLOY_USERNAME }}
+          MINA_DEPLOY_PASSWORD: ${{ secrets.MINA_DEPLOY_PASSWORD }}
           MINA_CONTROL_PLANE_KEY: ${{ secrets.MINA_CONTROL_PLANE_KEY }}
           MINA_DEPLOYMENT_SECRETS_JSON: ${{ secrets.MINA_DEPLOYMENT_SECRETS_JSON }}
         run: bash scripts/ci/deploy-ear.sh dist/ear "$MINA_PROFILE" "$MINA_DELIVERY_TEAM"

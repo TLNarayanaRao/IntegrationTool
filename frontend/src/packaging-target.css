@@ -20,3 +20,7 @@
   .package-modal > footer { gap: 5px; padding: 8px; }
   .package-modal > footer button { padding: 6px 9px; }
 }
+.package-sandbox-note, .package-sandbox-status { grid-column: 1 / -1; margin: 0; font-size: 12px; line-height: 1.45; }
+.package-sandbox-status { display: flex; align-items: flex-start; gap: 8px; }
+.package-sandbox-status svg { flex: 0 0 16px; width: 16px; height: 16px; color: #d99a2b; }
+.package-sandbox-status.ready svg { color: #37b98f; }

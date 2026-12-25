@@ -1,6 +1,6 @@
 {
   "version": "1.0.3",
-  "fingerprint": "4a43635514b82740105dfe92e5fa90ef287afc42e52d91c4f317dae3e56a562e",
+  "fingerprint": "66db05819354ca28343ce5f196973caf89ba6149abd9224489e6dff1a7c89269",
   "counts": {
     "activities": 204,
     "groups": 15,
@@ -10412,7 +10412,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:4266\nasync def invoke_listener("
+                  "backend/app/main.py:4279\nasync def invoke_listener("
                 ],
                 [
                   "Engine application hosting",
@@ -10601,7 +10601,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 4266,
+          "line": 4279,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -13008,7 +13008,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:4266\nasync def invoke_listener("
+                  "backend/app/main.py:4279\nasync def invoke_listener("
                 ],
                 [
                   "Engine application hosting",
@@ -13197,7 +13197,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 4266,
+          "line": 4279,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -13351,7 +13351,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:4266\nasync def invoke_listener("
+                  "backend/app/main.py:4279\nasync def invoke_listener("
                 ],
                 [
                   "Engine application hosting",
@@ -13534,7 +13534,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 4266,
+          "line": 4279,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -13688,7 +13688,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:4266\nasync def invoke_listener("
+                  "backend/app/main.py:4279\nasync def invoke_listener("
                 ],
                 [
                   "Engine application hosting",
@@ -13871,7 +13871,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 4266,
+          "line": 4279,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -14029,7 +14029,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:4266\nasync def invoke_listener("
+                  "backend/app/main.py:4279\nasync def invoke_listener("
                 ],
                 [
                   "Engine application hosting",
@@ -14218,7 +14218,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 4266,
+          "line": 4279,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -14376,7 +14376,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:4266\nasync def invoke_listener("
+                  "backend/app/main.py:4279\nasync def invoke_listener("
                 ],
                 [
                   "Engine application hosting",
@@ -14565,7 +14565,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 4266,
+          "line": 4279,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -67906,7 +67906,7 @@
               "rows": [
                 [
                   "Run action",
-                  "frontend/src/main.tsx:3939\nconst run = async"
+                  "frontend/src/main.tsx:3932\nconst run = async"
                 ],
                 [
                   "Run API",
@@ -67962,7 +67962,7 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 3939,
+          "line": 3932,
           "symbol": "const run = async",
           "role": "Run action"
         },
@@ -68046,15 +68046,15 @@
               "rows": [
                 [
                   "Start debug request",
-                  "frontend/src/main.tsx:3981\ndebug = async"
+                  "frontend/src/main.tsx:3974\ndebug = async"
                 ],
                 [
                   "Debug action transport",
-                  "frontend/src/main.tsx:4042\ndebugAction = async"
+                  "frontend/src/main.tsx:4035\ndebugAction = async"
                 ],
                 [
                   "Ribbon controls",
-                  "frontend/src/main.tsx:9017\nfunction DebugRibbon("
+                  "frontend/src/main.tsx:9010\nfunction DebugRibbon("
                 ],
                 [
                   "Test bench/tools",
@@ -68082,11 +68082,11 @@
                 ],
                 [
                   "Debug API",
-                  "backend/app/main.py:3925\nasync def start_debug("
+                  "backend/app/main.py:3938\nasync def start_debug("
                 ],
                 [
                   "Trace and metrics API",
-                  "backend/app/main.py:4236\nasync def debug_trace("
+                  "backend/app/main.py:4249\nasync def debug_trace("
                 ],
                 [
                   "Bounded session telemetry",
@@ -68146,19 +68146,19 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 3981,
+          "line": 3974,
           "symbol": "debug = async",
           "role": "Start debug request"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 4042,
+          "line": 4035,
           "symbol": "debugAction = async",
           "role": "Debug action transport"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 9017,
+          "line": 9010,
           "symbol": "function DebugRibbon(",
           "role": "Ribbon controls"
         },
@@ -68200,13 +68200,13 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 3925,
+          "line": 3938,
           "symbol": "async def start_debug(",
           "role": "Debug API"
         },
         {
           "file": "backend/app/main.py",
-          "line": 4236,
+          "line": 4249,
           "symbol": "async def debug_trace(",
           "role": "Trace and metrics API"
         },
@@ -68340,7 +68340,7 @@
                 ],
                 [
                   "Map & Test endpoint",
-                  "backend/app/main.py:3722\ndef mapper_test("
+                  "backend/app/main.py:3735\ndef mapper_test("
                 ],
                 [
                   "Regression suite: mapper_code_general",
@@ -68438,7 +68438,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 3722,
+          "line": 3735,
           "symbol": "def mapper_test(",
           "role": "Map & Test endpoint"
         },
@@ -68836,11 +68836,11 @@
               "rows": [
                 [
                   "Palette drag source",
-                  "frontend/src/main.tsx:5303\nonDragStart={(e) =>"
+                  "frontend/src/main.tsx:5296\nonDragStart={(e) =>"
                 ],
                 [
                   "Canvas drop target",
-                  "frontend/src/main.tsx:5381\nonDrop={(e) =>"
+                  "frontend/src/main.tsx:5374\nonDrop={(e) =>"
                 ],
                 [
                   "Activity creation",
@@ -68868,7 +68868,7 @@
                 ],
                 [
                   "Loop condition drop target",
-                  "frontend/src/main.tsx:6285\nfunction GroupExpressionTarget("
+                  "frontend/src/main.tsx:6278\nfunction GroupExpressionTarget("
                 ],
                 [
                   "Selection visuals",
@@ -68896,13 +68896,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5303,
+          "line": 5296,
           "symbol": "onDragStart={(e) =>",
           "role": "Palette drag source"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5381,
+          "line": 5374,
           "symbol": "onDrop={(e) =>",
           "role": "Canvas drop target"
         },
@@ -68944,7 +68944,7 @@
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6285,
+          "line": 6278,
           "symbol": "function GroupExpressionTarget(",
           "role": "Loop condition drop target"
         },
@@ -68990,11 +68990,11 @@
                 ],
                 [
                   "Editor defaults",
-                  "frontend/src/main.tsx:6299\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:6292\nfunction groupConfigDefaults("
                 ],
                 [
                   "Loop configuration",
-                  "frontend/src/main.tsx:6308\nfunction GroupEditor("
+                  "frontend/src/main.tsx:6301\nfunction GroupEditor("
                 ],
                 [
                   "Loop rendering",
@@ -69072,13 +69072,13 @@
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6299,
+          "line": 6292,
           "symbol": "function groupConfigDefaults(",
           "role": "Editor defaults"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6308,
+          "line": 6301,
           "symbol": "function GroupEditor(",
           "role": "Loop configuration"
         },
@@ -69190,11 +69190,11 @@
               "rows": [
                 [
                   "If defaults; match loop type if",
-                  "frontend/src/main.tsx:6299\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:6292\nfunction groupConfigDefaults("
                 ],
                 [
                   "Loop-specific condition/iteration controls",
-                  "frontend/src/main.tsx:6308\nfunction GroupEditor("
+                  "frontend/src/main.tsx:6301\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -69246,13 +69246,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6299,
+          "line": 6292,
           "symbol": "function groupConfigDefaults(",
           "role": "If defaults; match loop type if"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6308,
+          "line": 6301,
           "symbol": "function GroupEditor(",
           "role": "Loop-specific condition/iteration controls"
         },
@@ -69340,11 +69340,11 @@
               "rows": [
                 [
                   "While True defaults; match loop type while",
-                  "frontend/src/main.tsx:6299\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:6292\nfunction groupConfigDefaults("
                 ],
                 [
                   "Loop-specific condition/iteration controls",
-                  "frontend/src/main.tsx:6308\nfunction GroupEditor("
+                  "frontend/src/main.tsx:6301\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -69396,13 +69396,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6299,
+          "line": 6292,
           "symbol": "function groupConfigDefaults(",
           "role": "While True defaults; match loop type while"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6308,
+          "line": 6301,
           "symbol": "function GroupEditor(",
           "role": "Loop-specific condition/iteration controls"
         },
@@ -69490,11 +69490,11 @@
               "rows": [
                 [
                   "For Each defaults; match loop type for-each",
-                  "frontend/src/main.tsx:6299\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:6292\nfunction groupConfigDefaults("
                 ],
                 [
                   "Loop-specific condition/iteration controls",
-                  "frontend/src/main.tsx:6308\nfunction GroupEditor("
+                  "frontend/src/main.tsx:6301\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -69546,13 +69546,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6299,
+          "line": 6292,
           "symbol": "function groupConfigDefaults(",
           "role": "For Each defaults; match loop type for-each"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6308,
+          "line": 6301,
           "symbol": "function GroupEditor(",
           "role": "Loop-specific condition/iteration controls"
         },
@@ -69640,11 +69640,11 @@
               "rows": [
                 [
                   "Iterate defaults; match loop type iterate",
-                  "frontend/src/main.tsx:6299\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:6292\nfunction groupConfigDefaults("
                 ],
                 [
                   "Loop-specific condition/iteration controls",
-                  "frontend/src/main.tsx:6308\nfunction GroupEditor("
+                  "frontend/src/main.tsx:6301\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -69696,13 +69696,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6299,
+          "line": 6292,
           "symbol": "function groupConfigDefaults(",
           "role": "Iterate defaults; match loop type iterate"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6308,
+          "line": 6301,
           "symbol": "function GroupEditor(",
           "role": "Loop-specific condition/iteration controls"
         },
@@ -69790,11 +69790,11 @@
               "rows": [
                 [
                   "Repeat Until True defaults; match loop type repeat",
-                  "frontend/src/main.tsx:6299\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:6292\nfunction groupConfigDefaults("
                 ],
                 [
                   "Loop-specific condition/iteration controls",
-                  "frontend/src/main.tsx:6308\nfunction GroupEditor("
+                  "frontend/src/main.tsx:6301\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -69846,13 +69846,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6299,
+          "line": 6292,
           "symbol": "function groupConfigDefaults(",
           "role": "Repeat Until True defaults; match loop type repeat"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6308,
+          "line": 6301,
           "symbol": "function GroupEditor(",
           "role": "Loop-specific condition/iteration controls"
         },
@@ -69940,11 +69940,11 @@
               "rows": [
                 [
                   "Repeat on Error Until True defaults; match loop type repeat-on-error",
-                  "frontend/src/main.tsx:6299\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:6292\nfunction groupConfigDefaults("
                 ],
                 [
                   "Loop-specific condition/iteration controls",
-                  "frontend/src/main.tsx:6308\nfunction GroupEditor("
+                  "frontend/src/main.tsx:6301\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -69996,13 +69996,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6299,
+          "line": 6292,
           "symbol": "function groupConfigDefaults(",
           "role": "Repeat on Error Until True defaults; match loop type repeat-on-error"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6308,
+          "line": 6301,
           "symbol": "function GroupEditor(",
           "role": "Loop-specific condition/iteration controls"
         },
@@ -70090,11 +70090,11 @@
               "rows": [
                 [
                   "Scope defaults; match loop type scope",
-                  "frontend/src/main.tsx:6299\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:6292\nfunction groupConfigDefaults("
                 ],
                 [
                   "Loop-specific condition/iteration controls",
-                  "frontend/src/main.tsx:6308\nfunction GroupEditor("
+                  "frontend/src/main.tsx:6301\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -70146,13 +70146,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6299,
+          "line": 6292,
           "symbol": "function groupConfigDefaults(",
           "role": "Scope defaults; match loop type scope"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6308,
+          "line": 6301,
           "symbol": "function GroupEditor(",
           "role": "Loop-specific condition/iteration controls"
         },
@@ -70240,11 +70240,11 @@
               "rows": [
                 [
                   "None defaults; match loop type none",
-                  "frontend/src/main.tsx:6299\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:6292\nfunction groupConfigDefaults("
                 ],
                 [
                   "Loop-specific condition/iteration controls",
-                  "frontend/src/main.tsx:6308\nfunction GroupEditor("
+                  "frontend/src/main.tsx:6301\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -70296,13 +70296,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6299,
+          "line": 6292,
           "symbol": "function groupConfigDefaults(",
           "role": "None defaults; match loop type none"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6308,
+          "line": 6301,
           "symbol": "function GroupEditor(",
           "role": "Loop-specific condition/iteration controls"
         },
@@ -70390,11 +70390,11 @@
               "rows": [
                 [
                   "Critical Section defaults; match loop type critical-section",
-                  "frontend/src/main.tsx:6299\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:6292\nfunction groupConfigDefaults("
                 ],
                 [
                   "Loop-specific condition/iteration controls",
-                  "frontend/src/main.tsx:6308\nfunction GroupEditor("
+                  "frontend/src/main.tsx:6301\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -70446,13 +70446,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6299,
+          "line": 6292,
           "symbol": "function groupConfigDefaults(",
           "role": "Critical Section defaults; match loop type critical-section"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6308,
+          "line": 6301,
           "symbol": "function GroupEditor(",
           "role": "Loop-specific condition/iteration controls"
         },
@@ -70540,11 +70540,11 @@
               "rows": [
                 [
                   "JDBC Transaction defaults; match loop type transaction-jdbc",
-                  "frontend/src/main.tsx:6299\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:6292\nfunction groupConfigDefaults("
                 ],
                 [
                   "Loop-specific condition/iteration controls",
-                  "frontend/src/main.tsx:6308\nfunction GroupEditor("
+                  "frontend/src/main.tsx:6301\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -70596,13 +70596,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6299,
+          "line": 6292,
           "symbol": "function groupConfigDefaults(",
           "role": "JDBC Transaction defaults; match loop type transaction-jdbc"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6308,
+          "line": 6301,
           "symbol": "function GroupEditor(",
           "role": "Loop-specific condition/iteration controls"
         },
@@ -70690,11 +70690,11 @@
               "rows": [
                 [
                   "Pick First defaults; match loop type pick-first",
-                  "frontend/src/main.tsx:6299\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:6292\nfunction groupConfigDefaults("
                 ],
                 [
                   "Loop-specific condition/iteration controls",
-                  "frontend/src/main.tsx:6308\nfunction GroupEditor("
+                  "frontend/src/main.tsx:6301\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -70746,13 +70746,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6299,
+          "line": 6292,
           "symbol": "function groupConfigDefaults(",
           "role": "Pick First defaults; match loop type pick-first"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6308,
+          "line": 6301,
           "symbol": "function GroupEditor(",
           "role": "Loop-specific condition/iteration controls"
         },
@@ -70840,11 +70840,11 @@
               "rows": [
                 [
                   "Parallel For Each defaults; match loop type parallel-for-each",
-                  "frontend/src/main.tsx:6299\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:6292\nfunction groupConfigDefaults("
                 ],
                 [
                   "Loop-specific condition/iteration controls",
-                  "frontend/src/main.tsx:6308\nfunction GroupEditor("
+                  "frontend/src/main.tsx:6301\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -70896,13 +70896,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6299,
+          "line": 6292,
           "symbol": "function groupConfigDefaults(",
           "role": "Parallel For Each defaults; match loop type parallel-for-each"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6308,
+          "line": 6301,
           "symbol": "function GroupEditor(",
           "role": "Loop-specific condition/iteration controls"
         },
@@ -70990,11 +70990,11 @@
               "rows": [
                 [
                   "Scatter-Gather defaults; match loop type scatter-gather",
-                  "frontend/src/main.tsx:6299\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:6292\nfunction groupConfigDefaults("
                 ],
                 [
                   "Loop-specific condition/iteration controls",
-                  "frontend/src/main.tsx:6308\nfunction GroupEditor("
+                  "frontend/src/main.tsx:6301\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -71046,13 +71046,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6299,
+          "line": 6292,
           "symbol": "function groupConfigDefaults(",
           "role": "Scatter-Gather defaults; match loop type scatter-gather"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6308,
+          "line": 6301,
           "symbol": "function GroupEditor(",
           "role": "Loop-specific condition/iteration controls"
         },
@@ -71140,11 +71140,11 @@
               "rows": [
                 [
                   "First Successful defaults; match loop type first-successful",
-                  "frontend/src/main.tsx:6299\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:6292\nfunction groupConfigDefaults("
                 ],
                 [
                   "Loop-specific condition/iteration controls",
-                  "frontend/src/main.tsx:6308\nfunction GroupEditor("
+                  "frontend/src/main.tsx:6301\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -71196,13 +71196,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6299,
+          "line": 6292,
           "symbol": "function groupConfigDefaults(",
           "role": "First Successful defaults; match loop type first-successful"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6308,
+          "line": 6301,
           "symbol": "function GroupEditor(",
           "role": "Loop-specific condition/iteration controls"
         },
@@ -71290,11 +71290,11 @@
               "rows": [
                 [
                   "Background Scope defaults; match loop type async",
-                  "frontend/src/main.tsx:6299\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:6292\nfunction groupConfigDefaults("
                 ],
                 [
                   "Loop-specific condition/iteration controls",
-                  "frontend/src/main.tsx:6308\nfunction GroupEditor("
+                  "frontend/src/main.tsx:6301\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -71346,13 +71346,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6299,
+          "line": 6292,
           "symbol": "function groupConfigDefaults(",
           "role": "Background Scope defaults; match loop type async"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 6308,
+          "line": 6301,
           "symbol": "function GroupEditor(",
           "role": "Loop-specific condition/iteration controls"
         },
@@ -71436,7 +71436,7 @@
               "rows": [
                 [
                   "Packaging UI",
-                  "frontend/src/PackageDialog.tsx:30\nfunction PackageDialog("
+                  "frontend/src/PackageDialog.tsx:33\nfunction PackageDialog("
                 ],
                 [
                   "Archive orchestration",
@@ -71484,7 +71484,7 @@
       "sourceRefs": [
         {
           "file": "frontend/src/PackageDialog.tsx",
-          "line": 30,
+          "line": 33,
           "symbol": "function PackageDialog(",
           "role": "Packaging UI"
         },
@@ -72106,7 +72106,7 @@
               "rows": [
                 [
                   "Project, tool and test tabs",
-                  "frontend/src/main.tsx:7867\nfunction SampleGallery("
+                  "frontend/src/main.tsx:7860\nfunction SampleGallery("
                 ],
                 [
                   "Runnable tool fixtures",
@@ -72146,7 +72146,7 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 7867,
+          "line": 7860,
           "symbol": "function SampleGallery(",
           "role": "Project, tool and test tabs"
         },
@@ -72406,11 +72406,11 @@
               "rows": [
                 [
                   "Health sampling",
-                  "administrator/app/main.py:2349\ndef sample_deployment_health()"
+                  "administrator/app/main.py:2354\ndef sample_deployment_health()"
                 ],
                 [
                   "Rolling replacement and recovery",
-                  "administrator/app/main.py:3035\ndef roll_local_workers("
+                  "administrator/app/main.py:3040\ndef roll_local_workers("
                 ],
                 [
                   "Operator controls",
@@ -72438,13 +72438,13 @@
       "sourceRefs": [
         {
           "file": "administrator/app/main.py",
-          "line": 2349,
+          "line": 2354,
           "symbol": "def sample_deployment_health()",
           "role": "Health sampling"
         },
         {
           "file": "administrator/app/main.py",
-          "line": 3035,
+          "line": 3040,
           "symbol": "def roll_local_workers(",
           "role": "Rolling replacement and recovery"
         },

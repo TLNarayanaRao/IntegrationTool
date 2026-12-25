@@ -6,7 +6,11 @@
 #                               -> the selected environment
 #
 # Approvals, branch/tag rules and secrets live in GitHub Environments named
-# dev, qa, pre and prod. See CICD/README.md.
+# dev, qa, pre and prod. Each holds the username and password that sign in to the
+# Control Plane (MINA_DEPLOY_USERNAME / MINA_DEPLOY_PASSWORD). The delivery team
+# that receives the applications is chosen here or in CICD/environments/<env>.yaml.
+# The Sandbox is not part of this pipeline: Studio deploys to it directly.
+# See CICD/README.md.
 name: MINA apps deploy
 
 on:
@@ -30,6 +34,10 @@ on:
         default: ''
       apps:
         description: Space separated subset of app (artifact) names (blank = all)
+        type: string
+        default: ''
+      delivery_team:
+        description: Delivery team ID whose space receives the apps (blank = the team set for the app or environment)
         type: string
         default: ''
       dry_run:
@@ -127,6 +135,7 @@ jobs:
     with:
       environment: dev
       apps: ${{ inputs.apps || '' }}
+      delivery_team: ${{ inputs.delivery_team || '' }}
       dry_run: ${{ inputs.dry_run == true }}
     secrets: inherit
 
@@ -144,6 +153,7 @@ jobs:
     with:
       environment: qa
       apps: ${{ inputs.apps || '' }}
+      delivery_team: ${{ inputs.delivery_team || '' }}
       dry_run: ${{ inputs.dry_run == true }}
     secrets: inherit
 
@@ -158,6 +168,7 @@ jobs:
     with:
       environment: pre
       apps: ${{ inputs.apps || '' }}
+      delivery_team: ${{ inputs.delivery_team || '' }}
       dry_run: ${{ inputs.dry_run == true }}
     secrets: inherit
 
@@ -175,5 +186,6 @@ jobs:
     with:
       environment: prod
       apps: ${{ inputs.apps || '' }}
+      delivery_team: ${{ inputs.delivery_team || '' }}
       dry_run: ${{ inputs.dry_run == true }}
     secrets: inherit

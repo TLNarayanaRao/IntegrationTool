@@ -3789,7 +3789,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   // Connection credentials and workstation paths belong only to the current operation.
   const deploymentProject = (settings: Record<string, any>, selectedFormat: string) => {
     const persistedSettings = { ...settings };
-    for (const key of ["credential", "secretsText", "controlPlaneUrl", "caCertificatePath", "outputPath"]) {
+    for (const key of ["secretsText", "controlPlaneUrl", "caCertificatePath", "outputPath"]) {
       delete persistedSettings[key];
     }
     return {
@@ -3835,36 +3835,29 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     } finally { setWorkStatus(""); }
   };
   const deployDeploymentPackage = async (settings: Record<string, any>) => {
-    setWorkStatus("Packaging and deploying through the Control Plane…");
+    setWorkStatus("Packaging and deploying to the Sandbox…");
     try {
-      await validatePackage(settings, "Deployment");
+      await validatePackage({ ...settings, environments: [settings.sandboxProfile] }, "Deployment");
       let secrets: Record<string, string> = {};
       try { secrets = settings.secretsText?.trim() ? JSON.parse(settings.secretsText) : {}; }
       catch { throw new Error("Deployment secrets must be a JSON object of property names and values."); }
-      if (!secrets || Array.isArray(secrets) || typeof secrets !== "object") throw new Error("Deployment secrets must be a JSON object.");
-      const { credential, controlPlaneUrl, caCertificatePath, format: requestedFormat } = settings;
-      const selectedFormat = savedArchiveFormat(requestedFormat).id;
-      const next = deploymentProject(settings, selectedFormat);
+      if (!secrets || Array.isArray(secrets) || typeof secrets !== "object" || Object.values(secrets).some(value => typeof value !== "string")) throw new Error("Deployment secrets must be a JSON object with text values.");
+      const next = deploymentProject(settings, savedArchiveFormat(settings.format).id);
       const saved = await putProjectExplicit(project.id, JSON.stringify(next));
       if (!saved.ok) throw new Error("Unable to save packaging configuration.");
       setProject(normalizeProject(await saved.json()));
       const response = await fetch(`/api/projects/${project.id}/package/deploy`, {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
-          target: settings.target, environments: settings.environments, starterTaskIds: settings.starterTaskIds,
-          archive: settings.format, artifacts: settings.format.startsWith("python") ? [] : settings.artifacts, controlPlaneUrl, credential,
-          verifyTls: settings.verifyTls, caCertificatePath, teamId: settings.teamId || null,
-          deploymentEnvironment: settings.deploymentEnvironment, dataPlaneId: settings.dataPlaneId,
-          capabilityId: settings.capabilityId || null, namespace: settings.namespace,
-          instances: settings.target === "cloud" ? settings.replicas : settings.instances,
-          secrets, start: settings.target === "cloud" ? true : !!settings.startOnBoot,
+          environment: settings.sandboxProfile, starterTaskIds: settings.starterTaskIds, archive: settings.format, controlPlaneUrl: settings.controlPlaneUrl,
+          verifyTls: settings.verifyTls, caCertificatePath: settings.caCertificatePath, instances: settings.sandboxInstances, secrets, start: !!settings.sandboxStart,
         }),
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail || "Control Plane deployment failed.");
-      setLogs([{ level: "INFO", message: `${result.archiveName} uploaded; deployment ${result.deployment?.id || "created"} is ${result.deployment?.state || "submitted"}.` }]);
+      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Sandbox deployment failed.");
+      setLogs([{ level: "INFO", message: `${result.archiveName} deployed to ${result.sandbox}${result.replaced ? ", replacing the previous version" : ""}; ${result.deployment?.application || "the application"} is ${result.deployment?.state || "submitted"}.` }]);
       setPackageOpen(false);
     } catch (error: any) {
-      setLogs([{ level: "ERROR", message: error?.message || "Control Plane deployment failed" }]);
+      setLogs([{ level: "ERROR", message: error?.message || "Sandbox deployment failed" }]);
       throw error;
     } finally { setWorkStatus(""); }
   };
