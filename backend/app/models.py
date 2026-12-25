@@ -246,6 +246,25 @@ class TaskDefinition(ProcessDefinition):
     output_schema: dict[str, Any] = Field(default_factory=dict)
     library_origin: dict[str, Any] | None = None
 
+def mcp_tool_lines(value) -> list[tuple[str, str, str]]:
+    """(Sub Task reference, tool name, description) of each line of an MCP Server activity."""
+    lines = value if isinstance(value, list) else str(value or '').splitlines()
+    parts = [[part.strip() for part in str(line).split('|', 2)] + ['', ''] for line in lines]
+    return [(row[0], row[1], row[2]) for row in parts if row[0]]
+
+
+def mcp_tool_tasks(activity: Activity) -> list[str]:
+    """Sub Tasks an activity offers as MCP tools: dependencies, like the target of a Call Sub Task."""
+    if activity.type != 'basic' or activity.config.get('operation') != 'mcp_server':
+        return []
+    return [row[0] for row in mcp_tool_lines(activity.config.get('mcpTools'))]
+
+
+def map_mcp_tools(value, replace) -> str:
+    """The tool list with every Sub Task reference passed through ``replace``."""
+    return '\n'.join(' | '.join([replace(task), name, description]).rstrip(' |') for task, name, description in mcp_tool_lines(value))
+
+
 def find_subtask(tasks: list[TaskDefinition], reference: str, *, caller_id: str | None = None,
                  by_id: dict[str, TaskDefinition] | None = None) -> TaskDefinition | None:
     def lookup(identity):

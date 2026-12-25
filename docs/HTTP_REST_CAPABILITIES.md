@@ -196,6 +196,24 @@ Set **Requests per client/window** above zero to enable fixed-window throttling.
 
 Set **Circuit breaker failures** above zero to open a runtime-local circuit after consecutive connectivity/server failures. **Circuit recovery delay** controls when one half-open probe may run; success closes the circuit and failure reopens it. Configuration/client validation errors do not count as server failures. Circuit state is local, while optional Redis throttling/replay state is shared.
 
+### Backup endpoints and load balancing
+
+Enter **Backup base URLs** on an HTTP Client connection, one per line, when a service runs at several addresses. **Endpoint selection** `failover` uses the base URL whenever it works; `round_robin` takes all addresses in turn.
+
+An endpoint fails when it cannot be reached or answers with a **Failover status code** (`502,503,504` by default). The request then goes to the next address, and the failed one is left out for **First suspension**. Each further failure multiplies the suspension by the growth factor, up to **Longest suspension**. When every endpoint is suspended, the one that is due first is tried. The activity output `endpoint` names the address that answered.
+
+POST and PATCH move to another endpoint only if the first one was not reached, if the request carries an `Idempotency-Key`, or if the non-idempotent retry override is set. A request that sets its own address (an absolute URL, or a mapped host or port) goes only to that address. All endpoints receive the same credentials and TLS settings, so list only addresses of the same service. Suspension is kept in the running application, not shared between instances.
+
+### Offer Sub Tasks to AI agents (MCP)
+
+**MCP Server** answers Model Context Protocol requests, so an AI agent can call Sub Tasks as tools.
+
+1. Add an HTTP Listener for `POST /mcp`, protected by authentication and TLS.
+2. Add **MCP Server**. List one Sub Task per line: `Sub Task | tool name | description`.
+3. Add HTTP Response and map `statusCode`, `contentType` and `body`.
+
+The Start schema of a Sub Task is the input schema of the tool, and arguments are checked against it before the Sub Task runs. Only listed Sub Tasks can be called. Requests from a web page are refused unless its origin is listed under **Allowed browser origins**. The agent learns only that a tool failed, unless **Tell the agent why a tool failed** is on. The endpoint answers with JSON and has no sessions or server-sent streams. A request may hold up to 50 messages for protocol 2025-03-26 and older; newer protocols send one message per request.
+
 ### Binary bodies and large files
 
 Listeners preserve binary request bytes and expose base64 `binaryContent`, complete repeated `headerPairs`, and scalar-or-list query/header values. `?tag=a&tag=b` preserves both tags. Ambiguous duplicate Authorization/Host/Content-Type/Content-Length/Origin headers are rejected. Existing routes return 405 with `Allow` for unsupported methods; GET routes support HEAD and listeners answer OPTIONS automatically.

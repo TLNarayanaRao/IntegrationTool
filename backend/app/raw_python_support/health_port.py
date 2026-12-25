@@ -28,7 +28,10 @@ async def with_health_port(work: Awaitable[Any], state: Callable[[], dict[str, A
         raise ValueError(f'MINA_HEALTH_PORT must be a port number between 1 and 65535, not {value}') from None
     host = (os.environ.get('MINA_HEALTH_HOST') or '127.0.0.1').strip()
 
+    answering: set = set()
+
     async def answer(reader, writer):
+        answering.add(asyncio.current_task())
         try:
             request = (await asyncio.wait_for(reader.readline(), 5)).decode('latin-1').split()
             while (await asyncio.wait_for(reader.readline(), 5)).strip():
@@ -51,6 +54,7 @@ async def with_health_port(work: Awaitable[Any], state: Callable[[], dict[str, A
         except (OSError, ValueError, asyncio.TimeoutError):
             pass  # a probe that hung up or sent something that is not HTTP
         finally:
+            answering.discard(asyncio.current_task())
             writer.close()
 
     try:
@@ -63,3 +67,5 @@ async def with_health_port(work: Awaitable[Any], state: Callable[[], dict[str, A
         return await work
     finally:
         server.close()
+        if answering:  # let a probe that is being answered end before the loop closes
+            await asyncio.wait(set(answering), timeout=1)

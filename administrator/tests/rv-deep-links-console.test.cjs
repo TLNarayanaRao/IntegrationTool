@@ -4,9 +4,9 @@ const vm=require('node:vm');
 const fs=require('node:fs');
 const path=require('node:path');
 const web=name=>fs.readFileSync(path.join(path.dirname(__dirname),'web',name),'utf8');
-function context(hash,{hidden=[]}={}){
+function context(hash,{hidden=[],session={}}={}){
   const listeners={},log=[],views=['home','reliability','production','audit'];
-  const c=vm.createContext({setTimeout:fn=>fn(),location:{hash},log,listeners,state:{view:'home',session:{}},
+  const c=vm.createContext({setTimeout:fn=>fn(),location:{hash},log,listeners,state:{view:'home',session},
     pageMeta:Object.fromEntries(views.map(view=>[view,['',view,'']])),q:()=>({textContent:'Page'}),
     history:{pushState:(a,b,link)=>{log.push(['push',link]);c.location.hash=link},replaceState:(a,b,link)=>{log.push(['replace',link]);c.location.hash=link}}});
   c.window={addEventListener:(name,fn)=>{listeners[name]=fn}};
@@ -27,6 +27,12 @@ test('a refresh opens the page and tab of the address once the session is known'
   run(signedIn);
   assert.equal(c.state.view,'reliability');
   assert.equal(run('rel.tab'),'second');
+  assert.equal(c.location.hash,'#/reliability/second');
+});
+
+test('a page whose lists arrived before the last script still opens the linked page',()=>{
+  const {c,run}=context('#/reliability/second',{session:{teamId:'technology-team'}});
+  assert.equal(c.state.view,'reliability');assert.equal(run('rel.tab'),'second');
   assert.equal(c.location.hash,'#/reliability/second');
 });
 

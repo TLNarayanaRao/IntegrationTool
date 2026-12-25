@@ -9,6 +9,9 @@ export const activityReferenceName = (value: unknown) => String(value || "Activi
   .replace(/-+/g, "-")
   .replace(/^-|-$/g, "") || "Activity";
 
+/** First words of a reference that never mean an activity (runtime.py input_mapping_source). */
+export const reservedReferenceNames: ReadonlySet<string> = new Set(["activities", "input", "last", "vars", "properties", "tasks", "context", "attributes", "connections"]);
+
 export function newStudioId(): string {
   return crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,"0")).join("");
 }
@@ -43,6 +46,31 @@ export function resolveWorkspaceSubtask<T extends NamedPackageObject & {kind:str
   const key = (value:string) => value.split('/').map(studioNameKey).join('/');
   const matches = subtasks.filter(task => key(reference.includes('/') ? `${task.package_path || 'Default'}/${task.name}` : task.name) === key(reference));
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** The Subtask lines of an MCP Server activity with every reference passed through replace. */
+export const mapMcpTools = (value: unknown, replace: (task: string) => string) => String(value ?? '').split('\n').map(line => {
+  const [task, ...rest] = line.split('|');
+  return task.trim() ? [task.replace(task.trim(), () => replace(task.trim())), ...rest].join('|') : line;
+}).join('\n');
+
+/** Before a Subtask is renamed: calls that name it by its path switch to its ID, which never changes. */
+export function pinTaskCalls<A extends {config: Record<string, any>}, T extends NamedPackageObject & {kind:string; library_origin?:unknown; activities:A[]}>(tasks: readonly T[], id: string): T[] {
+  return tasks.map(task => {
+    if (task.library_origin) return task;
+    const activities = task.activities.map(activity => {
+      const named = ['taskId', 'dynamicTaskId'].filter(field => {
+        const value = activity.config?.[field];
+        return typeof value === 'string' && value.trim() !== '' && value !== id && resolveWorkspaceSubtask(tasks, value.trim())?.id === id;
+      });
+      if (typeof activity.config?.mcpTools === 'string') {
+        const mcpTools = mapMcpTools(activity.config.mcpTools, name => resolveWorkspaceSubtask(tasks, name)?.id === id ? id : name);
+        if (mcpTools !== activity.config.mcpTools) return {...activity, config: {...activity.config, mcpTools}};
+      }
+      return named.length ? {...activity, config: {...activity.config, ...Object.fromEntries(named.map(field => [field, id]))}} : activity;
+    });
+    return activities.some((activity, index) => activity !== task.activities[index]) ? {...task, activities} : task;
+  });
 }
 
 // Production properties can be edited in Studio, but never used for Run, Debug or tests.

@@ -99,7 +99,10 @@ def _sheet_result(name, index, headers, source, maximum, nested, skip_blank, emp
 
 
 def read_excel(cfg: dict) -> dict:
-    path = Path(str(cfg.get('filePath') or cfg.get('path') or '')).expanduser()
+    location = str(cfg.get('filePath') or cfg.get('path') or '').strip()
+    if not location:
+        raise ValueError('The Excel workbook path is empty. Set File path, or check the property or mapping that supplies it')
+    path = Path(location).expanduser()
     if not path.is_file():
         raise FileNotFoundError(f'Excel workbook not found: {path}')
     requested = str(cfg.get('sheetName') or '').strip()

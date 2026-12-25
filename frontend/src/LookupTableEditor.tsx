@@ -1,4 +1,4 @@
-import {useMemo, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
 
 type Table = Record<string, unknown>;
 const hasKey = (table: Table, key: string) => Object.prototype.hasOwnProperty.call(table, key);
@@ -13,12 +13,25 @@ function typedValue(raw: string, type: string) {
   throw new Error(type === 'boolean' ? 'Enter true or false.' : 'Enter a valid number. Keep large identifiers as text.');
 }
 
-export function Entries({name, table, save}: {name: string; table: Table; save: (table: Table) => void}) {
+/** The parts of a combined key, which is stored as a JSON list of text. */
+export function keyParts(key: string): string[] {
+  if (!key.startsWith('[')) return [];
+  try {
+    const parts = JSON.parse(key);
+    return Array.isArray(parts) && parts.length > 0 && parts.every(part => typeof part === 'string') && JSON.stringify(parts) === key ? parts : [];
+  } catch { return []; }
+}
+
+export function Entries({name, table, inherited, save, onPending}: {name: string; table: Table; inherited?: Table; save: (table: Table) => void;
+  /** What was typed but not added yet; "" when there is nothing. */
+  onPending?: (key: string) => void}) {
   const [filter, setFilter] = useState(''), [limit, setLimit] = useState(20);
   const [key, setKey] = useState(''), [value, setValue] = useState(''), [type, setType] = useState('text');
   const [parts,setParts] = useState<string[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
   const [paste, setPaste] = useState(''), [error, setError] = useState('');
+  const pending = key || value || paste ? key || 'the entry you typed' : '';
+  useEffect(() => { onPending?.(pending); return () => onPending?.(''); }, [pending, onPending]);
   const rows = useMemo(() => Object.entries(table).filter(([k,v]) =>
     !filter || (k + ' ' + JSON.stringify(v)).toLowerCase().includes(filter.toLowerCase())), [table, filter]);
   function clear() {
@@ -70,9 +83,9 @@ export function Entries({name, table, save}: {name: string; table: Table; save: 
     {filter && <p role="status">{hasKey(table,filter) ? 'Exact match → ' + JSON.stringify(table[filter]) : 'No exact match. Keys are case-sensitive.'}</p>}
     <p>{rows.length} matching entries · <code>{'requireLookup(${input.code}, ' + JSON.stringify(name) + ')'}</code></p>
     <div className="lookup-entries">{rows.slice(0,limit).map(([code,v])=><div key={code}>
-      <code>{code}</code><span>{JSON.stringify(v)}</span>
+      <code>{code}</code><span>{JSON.stringify(v)}{inherited && hasKey(inherited, code) && <small> · overrides {JSON.stringify(inherited[code])}</small>}</span>
       <button type="button" disabled={!['string','number','boolean'].includes(typeof v) || /[\r\n]/.test(code+v)}
-        onClick={()=>{setParts([]);setKey(code);setValue(String(v));setType(typeof v === 'string'?'text':typeof v);setEditing(code);setError('');}}>Edit</button>
+        onClick={()=>{setParts(keyParts(code));setKey(code);setValue(String(v));setType(typeof v === 'string'?'text':typeof v);setEditing(code);setError('');}}>Edit</button>
       <button type="button" onClick={()=>{const next={...table};delete next[code];save(next);if (editing===code) clear();}}>Remove</button>
     </div>)}</div>
     {rows.length > limit && <button type="button" onClick={()=>setLimit(limit+20)}>Show 20 more</button>}

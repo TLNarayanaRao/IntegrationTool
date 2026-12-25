@@ -30,3 +30,19 @@ export function typedPropertyValue(item: Property): Property {
   }
   return item;
 }
+
+/** A date picker shows a value with a time zone or an expression as empty, so those are edited as text. */
+export const pickerDateTime = (value: unknown) => value == null || value === "" ||
+  /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,3})?)?$/.test(String(value));
+
+/** Why these rows cannot be shown as text without losing something, or "". */
+export function propertyViewError(rows: readonly Property[], view: "json" | "plain"): string {
+  const seen = new Set<string>();
+  for (const { key, value } of rows) {
+    if (!key.trim()) return "Name or delete the property without a name first.";
+    if (seen.has(key)) return `Property ${key} is listed twice. Rename or delete one first.`;
+    seen.add(key);
+    if (view === "plain" && typeof value === "string" && /[\r\n]/.test(value)) return `Property ${key} has more than one line. Use the JSON view instead.`;
+  }
+  return "";
+}

@@ -50,3 +50,6 @@ window.addEventListener('popstate',()=>{
   for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
   if(!linkOpen(target))linkSync(true);
 });
+// The lists can arrive before this last script does. The first page is then already
+// drawn, so open the linked one now.
+if(linkPending&&state.session?.teamId)render();

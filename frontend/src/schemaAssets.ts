@@ -67,3 +67,18 @@ export function avroMappingSchema(text: string): object {
   }
   return project(source, "");
 }
+
+/** XSD and JSON Schema files, by name or by content. Samples and Avro are documents. */
+export function opensInDesigner(asset: { name: string; content: string; source_path?: string; sample?: boolean }) {
+  if (asset.sample || isAvroSchemaAsset(asset)) return false;
+  if (isXsdSchema(asset.content) || /\.xsd$/i.test(asset.name)) return true;
+  if (asset.content.trimStart().startsWith("<")) return false;
+  if ([asset.source_path, asset.name].some(name => /\.schema(?:\.json)?$/i.test(name || ""))) return true;
+  let value: any;
+  try { value = JSON.parse(asset.content); } catch { return false; }
+  if (!value || typeof value !== "object" || Array.isArray(value) || value.type === "record") return false;
+  if (["$schema", "$ref", "$defs", "anyOf", "oneOf", "allOf", "patternProperties", "prefixItems"].some(key => key in value)) return true;
+  const fields = value.properties;
+  return !!fields && typeof fields === "object" && !Array.isArray(fields) && Object.values(fields).every(item => typeof item === "boolean" || !!item && typeof item === "object" && !Array.isArray(item))
+    || value.type === "array" && !!value.items && typeof value.items === "object";
+}

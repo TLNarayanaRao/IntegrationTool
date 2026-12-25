@@ -55,7 +55,8 @@ class HTTP3Transport(httpx.BaseTransport):
                     return
                 if isinstance(event, ConnectionTerminated):
                     if self.stream is not None:
-                        result.set_exception(ConnectionError('HTTP/3 connection closed before the response completed'))
+                        # The server may have processed it, so this is not a failed connection.
+                        result.set_exception(httpx.RemoteProtocolError('HTTP/3 connection closed before the response completed', request=request))
                     return
                 for message in self.http.handle_event(event):
                     if result.done() or getattr(message, 'stream_id', None) != self.stream:
@@ -85,12 +86,17 @@ class HTTP3Transport(httpx.BaseTransport):
         headers.append((b'accept-encoding', b'identity'))
         timeouts = request.extensions.get('timeout') or {}
         phase = sum(timeouts.get(name) or self.timeout for name in ('connect', 'read'))
-        async with asyncio.timeout(min(self.timeout, phase)):
+        async with asyncio.timeout(min(self.timeout, phase, request.extensions.get('mina_remaining') or self.timeout)):
             async with connect(request.url.host, request.url.port or 443, configuration=configuration,
                                create_protocol=Protocol) as protocol:
                 protocol.stream = protocol._quic.get_next_available_stream_id()
                 protocol.http.send_headers(protocol.stream, headers, end_stream=not content)
                 if content:
                     protocol.http.send_data(protocol.stream, bytes(content), end_stream=True)
-                protocol.transmit()
-                return await result
+                try:
+                    protocol.transmit()
+                    return await result
+                except OSError as error:
+                    if isinstance(error, TimeoutError):
+                        raise
+                    raise httpx.WriteError('HTTP/3 connection failed after the request was sent', request=request) from error

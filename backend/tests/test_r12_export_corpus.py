@@ -299,7 +299,7 @@ class ExportCorpus(unittest.TestCase):
                                  'application/requirements.py', 'application/diagnostics.py', 'legal/DEPENDENCIES.json',
                                  'README.md', 'requirements.txt'):
                     self.assertIn(required, files)
-                stray = [path for path in files if not (path.endswith('.py') or path in ('manifest.json', 'README.md', 'requirements.txt') or path.startswith('legal/'))]
+                stray = [path for path in files if not (path.endswith('.py') or path in ('manifest.json', 'README.md', 'requirements.txt', 'constraints.txt', 'service.sh', 'Dockerfile') or path.startswith('legal/'))]
                 self.assertEqual(stray, [])
                 manifest = self.manifests[name]
                 self.assertEqual((manifest['runtime'], manifest['pythonSource']['entrypoint']),

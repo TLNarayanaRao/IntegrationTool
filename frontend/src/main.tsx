@@ -2,7 +2,7 @@ import { savedArchiveFormat, archiveName } from "./archiveFormats";
 import { deleteGroup, groupsWithinSelection, pasteGroups, pruneGroupMembers } from "./groupEditing";
 import { connectionInstalled, groupInstalled, installedPacks, installedPaletteGroups, missingActivityGroup, paletteGroupsUserManaged, sampleInstalled, TRANSPORT_PALETTE_GROUPS } from "./installedGroups";
 import { aiDraftChanges, historyLabel, loadAiHistory, rememberAiRequirement } from "./aiBuildHistory";
-import { applyJmsProvider, DEFAULT_JBOSS_PROVIDER, preferredJmsConnection } from "./jbossMq";
+import { DEFAULT_JBOSS_PROVIDER, preferredJmsConnection } from "./jbossMq";
 import TransportsDialog from "./TransportsDialog";
 import { securityActivityDefaults, securityActivityIssues } from "./securityActivities";
 import ExecutionDock from "./ExecutionDock";
@@ -21,7 +21,7 @@ import {mypyUnitSampleCards} from "./mypyUnitSampleCards";
 import TaskVariablesDialog, { type SharedVariable, type TaskVariable } from "./TaskVariablesDialog";
 import type { TrackedField } from "./trackedFields";
 import TrackedFieldChips from "./TrackedFieldChips";
-import { PropertiesIcon, SharedVariableIcon, TaskVariableIcon } from "./VariableIcons";
+import { PropertiesIcon, TaskVariableIcon } from "./VariableIcons";
 import { bindSharedVariableConfig, isSharedVariableActivity, literalVariableBinding, sharedVariableForConfig, sharedVariableKey } from "./sharedVariableResources";
 import StudioDiagnosticsDialog from "./StudioDiagnosticsDialog";
 import { recordStudioDiagnostic } from "./studioDiagnostics";
@@ -33,6 +33,8 @@ import AIRuleFields, { type AIRuleField } from "./AIRuleFields";
 import { projectTabCloseTargets, type TabCloseMode } from "./projectTabClose";
 import "./workspace-tabs.css";
 import type { ProjectSource } from "./ProjectSourceDialog";
+import { pathAfterRemoval, removePackage } from "./packageRemoval";
+import { askToDelete } from "./deletePrompt";
 import { pickLocalFiles, projectFileExtensions, projectPickerTypes } from "./projectFiles";
 import IntegrationLibraries, { type LibraryDialogMode, type LibraryOrigin, type LibraryPin } from "./IntegrationLibraries";
 import { followRenamedActivities, toggleBreakpointRules, type DebugBreakpointPhase, type DebugBreakpointRule } from "./debugBreakpoints";
@@ -50,23 +52,24 @@ import JiraStoryDialog, { jiraInsertionTransitions, type JiraProjectSeed, type J
 import { validateAiDraftIds, appendAiDraftTasks, mergeAiSuites, reuseAiDraftSchemas, rebindAiAssets } from "./aiDraftTasks";
 import { closeTaskEditors, discardedActivityNames, discardTaskChanges, projectContent, rememberClosedTaskEditors, trackTaskChanges, unsavedTaskIds, type ActivityRename, type CloseEditorsMode } from "./taskEditors";
 import StudioCommands, { type StudioCommand } from "./StudioCommands";
-import { isEventActivity, starterMode, taskEntryActivities, taskEntryMode } from "./taskEntry";
+import { isEventActivity, mcpToolTasks, starterMode, taskEntryActivities, taskEntryMode } from "./taskEntry";
 import { configureRouterSample, isRouterSample, routerTemplateFile } from "./routerSample";
 import TaskEntryIcon from "./TaskEntryIcon";
 import ActivityIcon from "./ActivityIcon";
 import { activityIconAsset, builtInActivityLabel, connectionIconUrl } from "./studioIcons";
-import { studioEnvironmentEnabled, newStudioId, resolveWorkspaceSubtask, schemaObjectName, studioNameKey, studioObjectName, workspaceNameConflict } from "./studioObjectName";
+import { mapMcpTools, pinTaskCalls, studioEnvironmentEnabled, newStudioId, resolveWorkspaceSubtask, schemaObjectName, studioNameKey, studioObjectName, workspaceNameConflict } from "./studioObjectName";
 import { isTaskSelectionChange, locationKey, navigationIndex, recentNavigationEntries, rememberLocation, type StudioLocation, type StudioNavigation } from "./studioNavigation";
 import { GitCompare, History as HistoryIcon, Pencil, Replace, TextSearch, Unlink } from "lucide-react";
 import { ArrowLeft, ArrowRight, Binary, CalendarClock, Clock, Fingerprint, Focus, Hash, Link2, Maximize, Ruler, Server, Wrench } from "lucide-react";
-import EditorNavigation, { RecentLocations } from "./EditorNavigation";
+import { RecentLocations } from "./EditorNavigation";
 import "./project-search.css";
 import { describeGroupWiring, groupCatalog, groupCategories, groupTypes, type GroupType } from "./groupDesigner";
 import type { InputTargetRequest } from "./InputTargetSearch";
 import type { InputTarget } from "./inputTargetNavigation";
 import ValidationReview, { type ValidationIssue } from "./ValidationReview";
 import AttentionCenter, { type AttentionLaunch } from "./AttentionCenter";
-import type { AssetReferenceTarget, ReferenceTarget, SearchLocation } from "./projectSearch";
+import type { AssetReferenceTarget, SearchLocation } from "./projectSearch";
+import type { DeleteReference } from "./deleteReferences";
 import "./execution-analytics.css";
 import { transitionLanes } from "./transitionIndex";
 import LookupResources, {LookupContext, resolvedTables, type Resources as LookupTables} from "./LookupResources";
@@ -84,7 +87,6 @@ import {
   ArrowDown,
   ArrowUp,
   BookOpen,
-  LibraryBig,
   Boxes,
   Bug,
   Cable,
@@ -135,7 +137,7 @@ import SchemaStudio, { SchemaDoc } from "./SchemaStudio";
 import { prepareSampleContractRefresh, relinkRenamedSchema } from "./sampleContractRefresh";
 import { sampleMappingImpact } from "./sampleMappingImpact";
 import ActivityEditor, { activityContract, activityReferenceName, activityMappingIssues, activityInputMappingTypes, activityGroupVariables, boundaryFields, possibleTaskExceptions, DataSourcePane, upstreamActivitySources } from "./ActivityEditor";
-import TransitionConditionEditor, { renameTransitionReference } from "./TransitionConditionEditor";
+import TransitionConditionEditor from "./TransitionConditionEditor";
 import { GENERAL_FAULT, handledExceptionTypes, planExceptionHandlers } from "./catchAIHandlers";
 import { aiRequestError, readJsonBody } from "./aiRequestErrors";
 import AIDeveloperPanel from "./AIDeveloperPanel";
@@ -189,6 +191,11 @@ import "./studio-themes-2026.css";
 import "./configuration-layout.css";
 import "./primary-actions.css";
 import { deferredDialog } from "./deferredDialog";
+import ResourceVendorIcon from "./ResourceVendorIcon";
+import ResourceFolders, { type ResourceTarget } from "./ResourceFolders";
+import ConnectionConfig from "./ConnectionConfig";
+
+const SharedConnectionDialog = deferredDialog<any>(() => import("./SharedConnectionDialog"));
 
 const PackageDialog = deferredDialog(() => import("./PackageDialog"));
 const DebugToolsDialog = deferredDialog(() => import("./DebugToolsDialog"));
@@ -198,7 +205,7 @@ const SnippetsDialog = deferredDialog(() => import("./SnippetsDialog"));
 const TrackedFieldsDialog = deferredDialog(() => import("./TrackedFieldsDialog"));
 const MypyUnitDialog = deferredDialog(() => import("./MypyUnitDialog"));
 const EnvironmentCompareDialog = deferredDialog(() => import("./EnvironmentCompareDialog"));
-const ExternalSystemsDialog = deferredDialog(() => import("./ExternalSystemsDialog"));
+const ProjectReportDialog = deferredDialog(() => import("./ProjectReportDialog"));
 const CallMapDialog = deferredDialog(() => import("./CallMapDialog"));
 const ConnectionTestDialog = deferredDialog(() => import("./ConnectionTestDialog"));
 const DeploymentExplorer = deferredDialog(() => import("./DeploymentExplorer"));
@@ -443,10 +450,6 @@ function IntegrationApplicationIcon(props: React.SVGProps<SVGSVGElement>) {
     </svg>
   );
 }
-const ResourceVendorIcon = ({ type, role }: { type: string; role?: string }) => {
-  const src = connectionIconUrl(type, role);
-  return src ? <img className={`resource-vendor-icon resource-${type}`} src={src} alt=""/> : <Database/>;
-};
 const packs: { name: string; icon: any; items: Def[] }[] = [
   {
     name: "Starters & Tasks",
@@ -553,6 +556,7 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       { type: "basic", operation: "graphql_invoke", label: "GraphQL Invoke", asset: "graphql.svg" },
       { type: "basic", operation: "grpc_invoke", label: "gRPC Invoke", asset: "http-request.svg" },
       { type: "basic", operation: "odata_query", label: "OData Query", asset: "odata-query.svg" },
+      { type: "basic", operation: "mcp_server", label: "MCP Server", asset: "mcp-server.svg" },
       {
         type: "http_response",
         operation: "response",
@@ -798,6 +802,13 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       { type: "basic", operation: "claim_check_delete", label: "Claim Check Delete", asset: "pattern-claim-check.svg" },
       { type: "basic", operation: "resequence", label: "Resequence Messages", asset: "pattern-resequence.svg" },
       { type: "basic", operation: "schedule_window", label: "Check Schedule Window", asset: "pattern-schedule-window.svg" },
+      { type: "basic", operation: "store_message", label: "Store Message", asset: "pattern-store-message.svg" },
+      { type: "basic", operation: "take_message", label: "Take Message", asset: "pattern-take-message.svg" },
+      { type: "basic", operation: "settle_message", label: "Settle Message", asset: "pattern-settle-message.svg" },
+      { type: "basic", operation: "find_changes", label: "Find Changes", asset: "pattern-find-changes.svg" },
+      { type: "basic", operation: "confirm_changes", label: "Confirm Changes", asset: "pattern-confirm-changes.svg" },
+      { type: "basic", operation: "golden_match", label: "Match Golden Record", asset: "pattern-golden-match.svg" },
+      { type: "basic", operation: "golden_get", label: "Get Golden Record", asset: "pattern-golden-get.svg" },
       { type: "basic", operation: "signal_wait", label: "Wait for Signal", asset: "general-sleep.svg" },
       { type: "basic", operation: "signal_notify", label: "Notify Signal", asset: "general-confirm.svg" },
     ],
@@ -1465,6 +1476,15 @@ const normalizeObjectNames = (project: Project, previous?: Project): Project => 
     const groups = task.groups?.map(named);
     const activities = task.activities.map(activity => {
       const node = named(activity);
+      if (typeof node.config?.mcpTools === "string" && previous?.id === project.id) {
+        // A tool line that no longer finds its Subtask follows it to its new name or package.
+        const mcpTools = mapMcpTools(node.config.mcpTools, name => {
+          if (resolveWorkspaceSubtask(project.tasks, name)) return name;
+          const former = resolveWorkspaceSubtask(previous.tasks, name), now = former && project.tasks.find(task => task.id === former.id);
+          return now ? `${now.package_path || "Default"}/${studioObjectName(now.name)}` : name;
+        });
+        return mcpTools === node.config.mcpTools ? node : { ...node, config: { ...node.config, mcpTools } };
+      }
       if (node.type !== "call_task") return node;
       const config = { ...node.config };
       let changed = false;
@@ -1728,6 +1748,7 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
       if (!dynamic && !fallbackValid) add("error", "Task", `${item.name} has no valid Sub Task or dynamic override.`, "Select a fallback Sub Task or enter a dynamic ID/name expression.", item.id);
       if (dynamic.startsWith("${") && !dynamic.endsWith("}")) add("error", "Task", `${item.name} has an incomplete dynamic Sub Task expression.`, "Close the expression with } or enter a literal Sub Task ID/name.", item.id);
     }
+    for (const name of mcpToolTasks(item)) if (!resolveWorkspaceSubtask(project.tasks, name)) add("error", "Task", `${item.name} offers the unknown Sub Task ${name} as a tool.`, "Correct the name in Tools. Use Package/Name when two Sub Tasks have the same name.", item.id);
     if (["mapper", "transform", "ai_transform"].includes(item.type)) {
       if (!Object.keys(item.config.targetSchema || {}).length && !String(item.config.targetSchemaText || "").trim() && !item.config.targetSchemaId) add("mapping", "DataCompose", `${item.name} has no target schema.`, "Select an XSD from Project Schemas or define an inline target schema.", item.id);
       if (!(item.config.mappings || []).length) add("mapping", "DataCompose", `${item.name} has no field mappings.`, "Map execution-path fields to the target schema.", item.id, {kind:"input"});
@@ -2030,7 +2051,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     lastStudioRun.current = {taskId, input: input && typeof input === "object" && !Array.isArray(input) ? input : {}};
   };
   const [historyProject, setHistoryProject] = useState<string>();
-  const [projectSearch, setProjectSearch] = useState<{ target?: ReferenceTarget; mode?: "names" | "content" | "replace" | "unused" } | null>(null);
+  const [projectSearch, setProjectSearch] = useState<{ target?: ResourceTarget; mode?: "names" | "content" | "replace" | "unused" } | null>(null);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [snippetsOpen, setSnippetsOpen] = useState(false);
   const [commandsOpen, setCommandsOpen] = useState(false);
@@ -2276,9 +2297,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     }
   };
   const [environmentCompareOpen, setEnvironmentCompareOpen] = useState(false);
-  const [systemsOpen, setSystemsOpen] = useState(false);
+  const [report, setReport] = useState("");
   const [callMapOpen, setCallMapOpen] = useState(false);
-  const [connectionTestOpen, setConnectionTestOpen] = useState(false);
+  const [connectionTestOpen, setConnectionTestOpen] = useState<string | null>(null);
   const [attentionOpen, setAttentionOpen] = useState(false), [attentionLaunch, setAttentionLaunch] = useState<AttentionLaunch | null>(null);
   const canFitTask = !!(nodes.length || task.groups?.length);
   const canFitSelection = !!(selectedIds.length || edge);
@@ -2318,40 +2339,61 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       return seedAddedProtocols(previous, namesChanged ? normalizeObjectNames(updated, previous) : updated);
     });
   }, []);
-  const mutateTask = (fn: (t: Task) => Task, activityRename?: [string, string]) => {
+  const mutateTask = (fn: (t: Task) => Task) => {
     if (!editorOpen || task.library_origin) return;
-    if (activityRename && activityRename[0] !== activityRename[1]) {
-      const snapshot = savedProjectSnapshot.current;
-      if (activityRenames.current.snapshot !== snapshot) activityRenames.current = { snapshot, log: [] };
-      activityRenames.current.log.push({ task: project.active_task_id, from: activityRename[0], to: activityRename[1] });
-    }
     setProject((p) => ({
       ...p,
       tasks: p.tasks.map((t) => (t.id === p.active_task_id ? fn(t) : t)),
-      ...(activityRename && p.test_suites
-        ? {test_suites: remapSuiteActivities(p.test_suites, new Map([[p.active_task_id, new Map([activityRename])]]))}
-        : {}),
       process: undefined,
     }));
   };
-  const saveTaskVariables = (taskId: string, variables: TaskVariable[]) =>
-    setProject(current => ({
-      ...current, process: undefined,
-      tasks: current.tasks.map(item => item.id === taskId && !item.library_origin ? {...item, task_variables: variables} : item),
-    }));
+  /** Renames an activity and everything that names it. False when the user cancelled. */
+  const renameActivity = async (id: string, name: string): Promise<boolean> => {
+    if (!editorOpen || task.library_origin) return false;
+    const { planActivityRename } = await import("./activityRename");
+    const plan = planActivityRename(project, task.id, id, name), to = activityReferenceName(name);
+    if (!plan) return false;
+    const count = plan.changes.length;
+    if ((count || plan.review.length) && !await askToDelete({
+      title: `Rename “${id}” to “${to}”?`, message: "Undo (Ctrl+Z) restores the previous name everywhere.",
+      references: plan.changes, summary: count ? `Used in ${count} place${count === 1 ? "" : "s"}. Studio updates ${count === 1 ? "it" : "all of them"} to the new name.` : "Studio found no reference it can update.",
+      review: plan.review, confirmLabel: "Rename and update", harmless: true, onOpen: openDeleteReference,
+    })) return false;
+    const snapshot = savedProjectSnapshot.current;
+    if (activityRenames.current.snapshot !== snapshot) activityRenames.current = { snapshot, log: [] };
+    activityRenames.current.log.push({ task: task.id, from: id, to });
+    setProject(current => planActivityRename(current, task.id, id, name)?.project ?? current);
+    setSelected(current => current === id ? to : current);
+    setSelectedIds(ids => ids.map(item => item === id ? to : item));
+    if (count || plan.review.length) setLogs([{ level: plan.review.length ? "WARN" : "INFO", message: `Renamed ${id} to ${to}${count ? ` and updated ${count} reference${count === 1 ? "" : "s"}` : ""}.${
+      plan.review.length ? ` Check by hand: ${plan.review.map(row => row.name).join(", ")}.` : ""}` }]);
+    return true;
+  };
+  // A used variable that was renamed takes its references with it. Returns why it could not be saved.
+  const saveTaskVariables = async (taskId: string, variables: TaskVariable[], originals: (string | undefined)[]) => {
+    const { planTaskVariablesSave } = await import("./studioRefactor");
+    const plan = planTaskVariablesSave(project, taskId, variables, originals);
+    if (!plan.project) return plan.error;
+    setProject(current => planTaskVariablesSave(current, taskId, variables, originals).project ?? current);
+    setTaskVariablesFor(null);
+    if (plan.renamed.length) setLogs([{ level: "INFO", message: `Renamed ${plan.renamed.map(([from, to]) => `${from} to ${to}`).join(", ")} and updated the references. Undo (Ctrl+Z) restores them.` }]);
+    return "";
+  };
   const taskVariableOwners = project.tasks.filter(item => !item.library_origin);
   const taskVariableOwner = taskVariableOwners.find(item => item.id === taskVariablesFor);
-  const openTaskVariables = (taskId = task.id) => {
+  const [variableFocus, setVariableFocus] = useState("");
+  const openTaskVariables = (taskId = task.id, name = "") => {
+    setVariableFocus(name);
     const owner = taskVariableOwners.find(item => item.id === taskId) ?? taskVariableOwners[0];
     if (!owner) return;
     setOpen(current => ({...current, Resources: true, TaskVariables: true}));
     setTaskVariablesFor(owner.id);
   };
-  const [lookupOpen,setLookupOpen] = useState(false);
+  const [lookupOpen,setLookupOpen] = useState<string | null>(null);
   const lookups = useMemo(()=>resolvedTables(project.lookup_tables,
     project.active_environment, node?.config?.lookupTables),
     [project.lookup_tables,project.active_environment,node?.config?.lookupTables]);
-  const [sharedVariablesOpen, setSharedVariablesOpen] = useState(false);
+  const [sharedVariablesOpen, setSharedVariablesOpen] = useState<string | null>(null);
   const upsertSapIdocSchema = (idoc: any) => {
     if (!idoc?.schema || !idoc?.idocType) return "";
     const suffix = [idoc.extensionType, idoc.release].filter(Boolean).join("-");
@@ -2933,7 +2975,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       propertySearchKey.current = location.key;
       setPropertyEditor(location.environment);
     } else if (location.kind === "library") {
-      openLibraries("install");
+      openLibraries("install", location.alias);
+    } else if (location.kind === "lookup") {
+      setLookupOpen(location.name);
+    } else if (location.kind === "sharedVariables") {
+      setSharedVariablesOpen(location.id);
     } else if (location.kind === "inputMapping") {
       openInputMapping(location.taskId, location.activityId, location.field);
     } else if (location.kind === "transition") {
@@ -2945,6 +2991,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     } else {
       navigateTo(location);
     }
+  };
+  /** Opens a place listed in the delete pop-up. */
+  const openDeleteReference = (location: NonNullable<DeleteReference["location"]>) => {
+    if (location.kind === "taskVariables") openTaskVariables(location.taskId, location.name);
+    else openSearchLocation(location);
   };
   const navigationBack = navigationIndex(navigation, -1, isNavigationAvailable);
   const navigationForward = navigationIndex(navigation, 1, isNavigationAvailable);
@@ -3130,6 +3181,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       resequence: { namespace: "default", action: "submit", firstSequence: 1, maxBuffered: 1000, gapTimeoutSeconds: 300 },
       schedule_window: { timezone: "UTC", windows: "Mon-Fri 08:00-18:00", holidays: "", outsideAction: "route" },
       signal_wait: { timeoutSeconds: 60 },
+      store_message: { storeName: "", uniqueKey: false, maxMessages: 10000 },
+      take_message: { storeName: "", maxAttempts: 4, failAction: "deactivate", leaseSeconds: 300, keepOrder: true },
+      settle_message: { storeName: "", outcome: "delivered", retrySeconds: 30 },
+      find_changes: { changeProfile: "", recordKey: "id", confirmMode: "confirm", reportDeletes: true },
+      confirm_changes: { changeProfile: "" },
+      golden_match: { goldenDomain: "", matchRules: "", whenNew: "create", updateMode: "latest" },
+      golden_get: { goldenDomain: "" },
+      mcp_server: { mcpTools: "", serverVersion: "1.0.0", includeErrorDetails: false },
       signal_notify: { retainSeconds: 300, broadcast: false },
       hl7_parse: { hl7DecodeValues: true },
       hl7_render: { hl7Terminator: "CR", hl7EscapeValues: true },
@@ -3217,7 +3276,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       const existingEvent = nodes.find(isEventActivity);
       if (existingEvent) {
         if (n.type !== "start" && task.kind === "subtask" && project.tasks.some(caller => caller.activities.some(activity =>
-          activity.type === "call_task" && [task.id, task.name].includes(activity.config.taskId)))) {
+          mcpToolTasks(activity).some(name => resolveWorkspaceSubtask(project.tasks, name)?.id === task.id) || activity.type === "call_task" && [task.id, task.name].includes(activity.config.taskId)))) {
           setLogs([{ level: "WARN", message: "This Subtask is called by another task. Create a separate Starter Task for the event." }]);
           return;
         }
@@ -3324,30 +3383,44 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     setLogs([{ level: "WARN", message: editorOpen ? "Library tasks are read-only." : "Open a task in the designer first." }]);
     return true;
   };
-  const deleteSelectedActivity = () => {
+  const deleteSelectedActivity = async (cut = false) => {
     if (taskReadOnly()) return;
     const targets = selectedIds.length ? nodes.filter((item) => selectedIds.includes(item.id)) : node ? [node] : [];
     if (!targets.length) return;
     if (targets.some(isEventActivity) && nodes.filter(isEventActivity).every((item) => targets.some((target) => target.id === item.id))) {
-      setLogs([{ level: "WARN", message: "A Task must retain one event activity. Add a replacement event to replace this starter." }]);
+      const message = "A Task must retain one event activity. Add a replacement event to replace this starter.";
+      setLogs([{ level: "WARN", message }]);
+      await askToDelete({ title: `Cannot ${cut ? "cut" : "delete"} the event activity`, message, blocked: true });
       return;
     }
     if (targets.some(isTaskTerminal) && nodes.filter(isTaskTerminal).every(item => targets.some(target => target.id === item.id))) {
-      setLogs([{ level: "WARN", message: "A Task must retain a terminal activity. Drag it to reposition it instead of deleting it." }]);
+      const message = "A Task must retain a terminal activity. Drag it to reposition it instead of deleting it.";
+      setLogs([{ level: "WARN", message }]);
+      await askToDelete({ title: `Cannot ${cut ? "cut" : "delete"} the terminal activity`, message, blocked: true });
       return;
     }
-    if (!confirm(targets.length === 1 ? `Delete activity “${targets[0].name}” and its connected transitions?` : `Delete ${targets.length} selected activities and their connected transitions?`)) return;
     const targetIds = new Set(targets.map((item) => item.id));
+    const { activityDeleteReferences } = await import("./deleteReferences");
+    if (!await askToDelete({
+      title: `${cut ? "Cut" : "Delete"} ${targets.length === 1 ? `the activity “${targets[0].name}”` : `${targets.length} selected activities`}?`,
+      message: `${targets.length === 1 ? "Its" : "Their"} connected transitions are deleted too. Undo (Ctrl+Z) restores everything.`,
+      references: activityDeleteReferences(project, task.id, [...targetIds]),
+      ...(cut ? { consequence: "They stay broken until you paste the activities back into this task.", confirmLabel: "Cut" } : {}),
+      onOpen: openDeleteReference,
+    })) return;
     mutateTask((current) => ({ ...current, activities: current.activities.filter((activity) => !targetIds.has(activity.id)), transitions: current.transitions.filter((transition) => !targetIds.has(transition.source) && !targetIds.has(transition.target)),
       ...(current.groups ? { groups: pruneGroupMembers(current.groups, targetIds) } : {}) }));
     const remaining = nodes.filter((activity) => !targetIds.has(activity.id));
     setSelected(remaining[0]?.id || ""); setSelectedIds(remaining[0] ? [remaining[0].id] : []); setSelectedEdge(null); setSelectedResource(null);
   };
-  const deleteSelectedTransition = () => {
+  const deleteSelectedTransition = async () => {
     if (!edge || taskReadOnly()) return;
     const sourceName = byId[edge.source]?.name || "source activity";
     const targetName = byId[edge.target]?.name || "target activity";
-    if (!confirm(`Delete the transition from “${sourceName}” to “${targetName}”?`)) return;
+    const { transitionDeleteReferences } = await import("./deleteReferences");
+    const affected = transitionDeleteReferences(project, task.id, edge.id);
+    if (!await askToDelete({ title: `Delete the transition from “${sourceName}” to “${targetName}”?`, message: "Undo (Ctrl+Z) restores it.",
+      references: affected, consequence: "These activities no longer run, or no longer receive the data they use.", onOpen: openDeleteReference })) return;
     mutateTask((current) => ({ ...current, transitions: current.transitions.filter((transition) => transition.id !== edge.id) }));
     setSelectedEdge(null);
     setSelected(nodes[0]?.id || ""); setSelectedIds(nodes[0] ? [nodes[0].id] : []);
@@ -3391,8 +3464,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         position: { x: anchorX + item.position.x - left, y: anchorY + item.position.y - top } }));
       const insertedEdges = clipboard.transitions.filter(item => ids[item.source] && ids[item.target]).map((item, index) => ({ ...structuredClone(item),
         id: `edge-${now}-${index}`, condition: rewriteReferences(structuredClone(item.condition), ids), bw_xpath: rewriteBwEdgeVariables(item, ids), source: ids[item.source], target: ids[item.target] }));
+      const loopNames = new Set((task.groups || []).map(group => group.name.trim().toLowerCase()));
       const insertedGroups = pasteGroups(clipboard.groups || [], ids, (_group, index) => `group-${now}-${index}`)
-        .map(group => ({ ...group, config: rewriteReferences(group.config, ids) }));
+        .map(group => ({ ...group, name: uniqueActivityName(group.name, loopNames, "Loop"), config: rewriteReferences(group.config, ids) }));
       mutateTask((current) => ({ ...current, activities: [...current.activities, ...inserted], transitions: [...current.transitions, ...insertedEdges],
         ...(insertedGroups.length ? { groups: [...(current.groups || []), ...insertedGroups] } : {}) }));
       setSelected(inserted[0].id); setSelectedIds(inserted.map((item) => item.id)); setSelectedEdge(null); setSelectedResource(null);
@@ -3418,7 +3492,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     copySelection();
     // Cut activities keep their names when pasted, so references to them still work.
     if (selectedIds.length && activityClipboard.current) activityClipboard.current.cut = true;
-    deleteSelectedActivity();
+    void deleteSelectedActivity(true);
   };
   const showValidation = (issues: ValidationIssue[], target?: Task) => {
     const title = target ? `Validate Task · ${target.name}` : `Validate Project · ${project.name}`;
@@ -3497,8 +3571,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     if (eventBelongsToEditableControl(event) || visibleStudioElement(".viewport-modal-layer")) return;
     if (!node && !edge) return;
     event.preventDefault();
-    if (edge) deleteSelectedTransition();
-    else deleteSelectedActivity();
+    if (edge) void deleteSelectedTransition();
+    else void deleteSelectedActivity();
   });
   useEffect(() => {
     window.addEventListener("keydown", removeSelection);
@@ -4406,6 +4480,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       : null;
     if (value) { explorerClipboard.current = { type, value: structuredClone(value) }; setLogs([{ level: "INFO", message: `Copied ${type} ${id || ""} to Project Explorer clipboard.` }]); }
   };
+  const explorerPasteType = (target: string) => ({ tasks: "task", resources: "resource", "resources-root": "resource", schemas: "schema", properties: "property" } as Record<string, string>)[target];
+  // A message in the closed execution panel was never seen.
+  const explorerWarning = (message: string) => { setLogs([{ level: "WARN", message }]); setExecutionPanelOpen(true); };
   const explorerPaste = (target: string, path?: string) => {
     const copied = explorerClipboard.current;
     if (!copied) { setLogs([{ level: "WARN", message: "Project Explorer clipboard is empty." }]); return; }
@@ -4433,6 +4510,12 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       });
     } else { setLogs([{ level: "WARN", message: `A ${copied.type} cannot be pasted into ${target}.` }]); return; }
     setLogs([{ level: "INFO", message: `Pasted ${copied.type} into ${target}.` }]);
+  };
+  const explorerDuplicate = (type: string, id: string, target: string, path?: string) => {
+    const held = explorerClipboard.current;
+    explorerCopy(type, id);
+    explorerPaste(target, path);
+    explorerClipboard.current = held;
   };
   const importBwDataFormat = async (file: File, path: string, mode = "auto") => {
     const form = new FormData();
@@ -4479,25 +4562,31 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const renamedObject = renamedCategory ? project[renamedCategory].find(item => item.id === renameExplorerItem?.id) : null;
   const explorerRemove = async (type: string, id?: string) => {
     if (type === "application") { void deleteCurrent(); return; }
-    if (type === "schema" && id) {
-      const sharedReference = project.shared_variables?.some(variable => variable.schema_id === id);
-      const taskReference = project.tasks.some(item => item.task_variables?.some(variable => variable.schema_id === id));
-      if (sharedReference || taskReference) {
-        setLogs([{level: "WARN", message: "This schema is used by a variable. Update its declaration in Resources before removing the schema."}]);
-        setExecutionPanelOpen(true);
-        return;
-      }
+    if (type === "task" && project.tasks.filter(item => !item.library_origin).length === 1) { explorerWarning("A project must keep at least one Task."); return; }
+    if (type === "property" && !Object.keys(project.properties).some(name => name !== id && studioEnvironmentEnabled(name))) {
+      explorerWarning("Keep at least one environment that is not production, so you can run and debug.");
+      return;
     }
-    // Removing a used task, connection or schema leaves broken references; say where.
-    const used = id && (type === "task" || type === "resource" || type === "schema")
-      ? await import("./projectSearch").then(search => search.removalWarning(project, { kind: type, id }), () => "") : "";
-    if (!confirm(`Remove this ${type} from ${project.name}?${used ? `\n\n${used}` : ""}`)) return;
-    if (type === "task" && id) { if (project.tasks.length === 1) { setLogs([{ level: "WARN", message: "A project must keep at least one Task." }]); return; } const remaining = project.tasks.filter((item) => item.id !== id); setProject((current) => ({ ...current, tasks: remaining, active_task_id: current.active_task_id === id ? remaining[0].id : current.active_task_id })); }
+    if (!id) return;
+    // Deleting a used object leaves broken references; list them before asking.
+    const { environmentDeleteReferences, objectDeleteReferences } = await import("./deleteReferences");
+    const environment = type === "property", kind = type === "task" ? "task" : type === "resource" ? "connection" : type === "schema" ? "schema" : "environment";
+    const name = environment ? id : (type === "task" ? project.tasks : type === "resource" ? project.resources : project.schemas).find(item => item.id === id)?.name || id;
+    if (!await askToDelete({
+      title: `Delete the ${kind} “${name}”?`,
+      message: `${environment ? `Its ${project.properties[id]?.length || 0} property values are deleted. ` : ""}${environment && project.active_environment === id ? "It is the active environment; Studio switches to another one. " : ""}Undo (Ctrl+Z) restores it.`,
+      references: environment ? environmentDeleteReferences(project, id) : objectDeleteReferences(project, { kind: type as "task" | "resource" | "schema", id }),
+      ...(environment ? { consequence: "These values stay in the tables but nothing reads them." } : {}),
+      onOpen: openDeleteReference,
+    })) return;
+    if (type === "task" && id) setProject((current) => { const remaining = current.tasks.filter((item) => item.id !== id), first = remaining.find(item => !item.library_origin); return first ? { ...current, tasks: remaining, active_task_id: current.active_task_id === id ? first.id : current.active_task_id } : current; });
     if (type === "resource") setProject((current) => ({ ...current, resources: current.resources.filter((item) => item.id !== id) }));
     if (type === "schema") setProject((current) => ({ ...current, schemas: current.schemas.filter((item) => item.id !== id) }));
     if (type === "property" && id) setProject((current) => { const properties = { ...current.properties }; delete properties[id]; return { ...current, properties, active_environment: current.active_environment === id ? Object.keys(properties).find(studioEnvironmentEnabled) || "local" : current.active_environment }; });
   };
   const explorerRefresh = async () => {
+    if ((lastRuntimeWrite.current?.id !== project.id || lastRuntimeWrite.current.body !== projectSnapshot) &&
+      !confirm(`Your latest changes to ${project.name} are not stored yet. Refresh and lose them?`)) return;
     setWorkStatus("Refreshing project workspace…");
     try {
       const response = await fetch(`/api/projects/${encodeURIComponent(project.id)}`, { cache: "no-store" });
@@ -4515,9 +4604,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setExecutionPanelOpen(true);
     } finally { setWorkStatus(""); }
   };
-  const explorerPackagePaths = (category: PackageCategory) => packagePaths(project.object_packages?.[category], project[category]);
+  // Installed library items are listed under Resources > Libraries, so their folders do not belong in these trees.
+  const packageItems = (category: PackageCategory) => (project[category] as { id: string; package_path?: string; library_origin?: unknown }[]).filter(item => !item.library_origin);
+  const explorerPackagePaths = (category: PackageCategory) => packagePaths(project.object_packages?.[category], packageItems(category));
   const visiblePackagePaths = (category: PackageCategory) => {
-    const paths = packagePaths(project.object_packages?.[category], project[category], false);
+    const paths = packagePaths(project.object_packages?.[category], packageItems(category), false);
     return paths.length ? paths : [DEFAULT_PACKAGE];
   };
   const packageTreeProps = (category: PackageCategory) => ({
@@ -4533,14 +4624,20 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     },
     onMenu: (event: React.MouseEvent, path: string) => setMenu({type: category, path, x: event.clientX, y: event.clientY}),
   });
+  const removeObjectPackage = async (category: PackageCategory, path: string) => {
+    const { moved, error } = removePackage(project, category, path);
+    if (error) { explorerWarning(error); return; }
+    if (moved && !await askToDelete({ title: `Remove the package “${path}”?`, confirmLabel: "Remove",
+      message: `Its ${moved} item${moved === 1 ? "" : "s"} will move to ${pathAfterRemoval(path, path)}. Nothing in the package is deleted, and references keep working.` })) return;
+    setNavigation(history => ({ ...history, entries: history.entries.map(entry => entry.kind === "package" && entry.category === category
+      ? { ...entry, path: pathAfterRemoval(entry.path, path) } : entry) }));
+    setProject(current => removePackage(current, category, path).project);
+  };
   const packageDestinationConflict = (path: string) => {
     if (!objectPackageDialog) return "";
     const {category, itemId, renaming} = objectPackageDialog;
-    if (renaming) setNavigation(history => ({
-      ...history, entries: history.entries.map(entry => entry.kind === "package" && entry.category === category ?
-        { ...entry, path: renamedPackagePath(entry.path, renaming, path) } : entry),
-    }));
     for (const item of project[category]) {
+      if (item.library_origin) continue;
       const previous = packagePath(item.package_path);
       const destination = item.id === itemId ? path : renaming ? renamedPackagePath(previous,renaming,path) : previous;
       if (studioNameKey(previous) === studioNameKey(destination)) continue;
@@ -4552,11 +4649,16 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const saveObjectPackage = (path: string) => {
     if (!objectPackageDialog || packageDestinationConflict(path)) return;
     const {category, itemId, renaming} = objectPackageDialog;
+    if (renaming) setNavigation(history => ({
+      ...history, entries: history.entries.map(entry => entry.kind === "package" && entry.category === category ?
+        { ...entry, path: renamedPackagePath(entry.path, renaming, path) } : entry),
+    }));
     setProject(current => {
       const rewrite = (value: string) => renaming ? renamedPackagePath(value, renaming, path) : value;
       return {
         ...current,
         ...(itemId || renaming ? {[category]: current[category].map(item => {
+          if (item.library_origin) return item;
           const previous = packagePath(item.package_path);
           const next = item.id === itemId ? path : rewrite(previous);
           return next !== previous ? {...item, package_path: next} : item;
@@ -4702,7 +4804,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "Call Map", detail: "See which task calls which Subtask, and Subtasks no Starter reaches", icon: Network, action: () => setCallMapOpen(true) },
       { label: "Design Document", detail: "Download task diagrams, steps and connections as one HTML page", icon: BookOpen, action: () => void downloadDesignDocument() },
       { label: "Compare Environments", detail: "See missing and different property values side by side", icon: GitCompare, action: () => setEnvironmentCompareOpen(true) },
-      { label: "External Systems", detail: "Hosts and ports this project connects to, per environment · CSV for firewall requests", icon: Server, action: () => setSystemsOpen(true) },
+      { label: "External Systems", detail: "Hosts and ports this project connects to, per environment · CSV for firewall requests", icon: Server, action: () => setReport("systems") },
+      { label: "Failure Handling", detail: "Retries and error paths of every call to another system", icon: ShieldAlert, action: () => setReport("failures") },
       { label: "Unused Items", detail: "Connections, schemas, Subtasks and properties nothing refers to", icon: Unlink, action: () => setProjectSearch({ mode: "unused" }) },
       { label: "Arrange Task", detail: "Line up activities and loops from left to right in execution order · one Undo", icon: Workflow, action: () => void arrangeCurrentTask().catch(() => setLogs([{ level: "ERROR", message: "Studio could not load Arrange Task. Try again." }])),
         disabled: !editorOpen || !nodes.length || !!task.library_origin || executionActive },
@@ -4732,7 +4835,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "Execution Analytics", detail: "Timings, bottlenecks and graph reports", icon: Activity, action: () => setAnalyticsOpen(true) },
       { section: "TEST AND VALIDATE", label: "Attention", detail: "See everything still to set up before this project can run", icon: AlertTriangle, action: () => setAttentionOpen(true), disabled: closed },
       { label: "MYPYUnit", detail: "Run automated flow suites with mocks and invocation checks", icon: ShieldCheck, action: () => setMypyUnitOpen(true), disabled: executionActive },
-      { label: "Test All Connections", detail: "Check every shared connection with one environment's values", icon: ShieldCheck, action: () => setConnectionTestOpen(true) },
+      { label: "Test All Connections", detail: "Check every shared connection with one environment's values", icon: ShieldCheck, action: () => setConnectionTestOpen("") },
       { label: "Validate Current Task", detail: "Check flow, mappings, connections, and configuration", icon: ShieldCheck, action: () => runValidation("task"), disabled: !editorOpen },
       { label: "Validate Project", detail: "Check every task, environment, mapping, and package", icon: ShieldCheck, action: () => runValidation("project") },
       { label: "Review Findings", detail: "Recheck the last validation scope and resume the review", icon: ShieldCheck, action: refreshValidation, disabled: !currentValidation },
@@ -5107,7 +5210,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                 }}
               >
                 {open.Connections ? <ChevronDown /> : <ChevronRight />}
-                <Cable /> Connections
+                <Cable /> Connections <small>{project.resources.filter(item => !item.library_origin || item.library_origin.public).length}</small>
               </button>
               {open.Connections &&
                 <PackageTree {...packageTreeProps("resources")} items={project.resources.filter(item => !item.library_origin)} renderItem={r => (
@@ -5123,66 +5226,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                     <small>{r.type}</small>
                   </button>
                 )}/>}
-              {open.Connections && project.resources.filter(r => r.library_origin?.public).map(r => (
-                <button type="button" key={r.id} className="tree-row indent3"
-                  title={`${r.name} · Imported from library ${r.library_origin!.alias} ${r.library_origin!.version} · Read only`}
-                  onClick={() => openLibraries("install", r.library_origin!.alias)}>
-                  <ResourceVendorIcon type={r.type} role={r.config?.connectorMode}/>
-                  <span className="explorer-item-name">{r.name}</span>
-                  <small style={{maxWidth:"45%", overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap"}}>Library · {r.library_origin!.alias}</small>
-                </button>
-              ))}
-              <button type="button" className="tree-row indent2" aria-expanded={!!open.Libraries}
-                onClick={() => setOpen(o => ({...o, Libraries: !o.Libraries}))}>
-                {open.Libraries ? <ChevronDown/> : <ChevronRight/>}
-                <LibraryBig/> Libraries <small>{project.libraries?.length || 0}</small>
-              </button>
-              {open.Libraries && <>
-                <button type="button" className="tree-row indent3" title="Import Integration Library" onClick={() => openLibraries("install")}>
-                  <Download/><span className="explorer-item-name">Import Integration Library</span>
-                </button>
-                {project.libraries?.map(pin => (
-                  <button type="button" key={pin.alias} className="tree-row indent3"
-                    title={`${pin.library.name} · ${pin.alias} · ${pin.library.version}`}
-                    onClick={() => openLibraries("install", pin.alias)}>
-                    <BookOpen/><span className="explorer-item-name">{pin.library.name} ({pin.alias})</span>
-                    <small>{pin.library.version}</small>
-                  </button>
-                ))}
-              </>}
-              <button type="button" className="tree-row indent2" onClick={()=>setLookupOpen(true)}>
-                <Table2/><span className="explorer-item-name">Lookup Tables</span>
-                <small>{Object.keys(project.lookup_tables || {}).length}</small>
-              </button>
-              <button className="tree-row indent2" aria-expanded={!!open.SharedVariables}
-                onClick={() => setOpen(current => ({...current, SharedVariables: !current.SharedVariables}))}>
-                {open.SharedVariables ? <ChevronDown/> : <ChevronRight/>}<SharedVariableIcon/> Shared Variables
-              </button>
-              {open.SharedVariables && <>
-                <button type="button" className="tree-row indent3" onClick={() => setSharedVariablesOpen(true)}>
-                  <SharedVariableIcon/><span className="explorer-item-name">Manage shared variables</span>
-                </button>
-                {(project.shared_variables || []).map(variable => <button type="button" className="tree-row indent3"
-                  key={sharedVariableKey(variable)} onClick={() => setSharedVariablesOpen(true)}>
-                  <SharedVariableIcon scope={variable.scope}/><span className="explorer-item-name" title={variable.name}>{variable.name}</span>
-                  <small>{variable.scope === "job" ? "Job" : "Application"}</small>
-                </button>)}
-              </>}
-              <button type="button" className="tree-row indent2" aria-expanded={!!open.TaskVariables}
-                onClick={() => setOpen(current => ({...current, TaskVariables: !current.TaskVariables}))}>
-                {open.TaskVariables ? <ChevronDown/> : <ChevronRight/>}<TaskVariableIcon aria-hidden="true"/> Task Variables
-              </button>
-              {open.TaskVariables && <>
-                <button type="button" className="tree-row indent3" disabled={!taskVariableOwners.length} onClick={() => openTaskVariables()}>
-                  <TaskVariableIcon aria-hidden="true"/><span className="explorer-item-name">Manage task variables</span>
-                </button>
-                {taskVariableOwners.flatMap(owner => (owner.task_variables || []).map((variable, index) => (
-                  <button type="button" className="tree-row indent3" key={`${owner.id}:${index}`}
-                    title={`${packagePath(owner.package_path)}/${owner.name} · ${variable.name}`} onClick={() => openTaskVariables(owner.id)}>
-                    <TaskVariableIcon aria-hidden="true"/><span className="explorer-item-name">{variable.name}</span><small className="task-variable-owner-name">{owner.name}</small>
-                  </button>
-                )))}
-              </>}
+              <ResourceFolders project={project} open={open} readOnly={executionActive}
+                toggle={key => setOpen(current => ({...current, [key]: !current[key]}))}
+                onLibraries={openLibraries} onLookups={setLookupOpen} onSharedVariables={setSharedVariablesOpen}
+                onTaskVariables={openTaskVariables} onReferences={target => setProjectSearch({target})} onOpenReference={openDeleteReference}
+                onTest={setConnectionTestOpen} onChange={apply => setProject(current => apply(current))}/>
             </>
           )}
           <button
@@ -5338,7 +5386,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           {lastClosedTask && <button onClick={reopenTaskTab}>Reopen Closed Task Tab</button>}
         </ViewportMenu>}
         {editorOpen ? <><div className="canvas-toolbar">
-          <span>
+          <span title={entryMode === "unconfigured" ? "Add a Start or event activity as the task entry point" : undefined}>
             <Activity /> Task Designer{entryMode === "unconfigured" && <small>Add a Start or event activity as the task entry point</small>}
           </span>
           {!task.library_origin && <button type="button" className="group-selected-button"
@@ -5641,7 +5689,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               ),
             ) : <span className="configuration-tab-label">Configuration</span>}
             {fullScreenButton}<FontControl scope="Configuration" value={configFont} onChange={setConfigFont} />
-            {node && !task.library_origin && <button className="delete-selected-activity" title="Delete selected activity (Delete or Backspace)" onClick={deleteSelectedActivity}><Trash2/> Delete Activity</button>}
+            {node && !task.library_origin && <button className="delete-selected-activity" title="Delete selected activity (Delete or Backspace)" onClick={() => void deleteSelectedActivity()}><Trash2/> Delete Activity</button>}
           </div>
           {node ? (
             <LookupContext.Provider value={lookups}><ActivityEditor
@@ -5656,34 +5704,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               tasks={project.tasks.filter(item => !item.library_origin || item.library_origin.public)}
               schemas={project.schemas.filter(item => !item.library_origin || item.library_origin.public)}
               sharedVariables={task.library_origin ? undefined : project.shared_variables}
-              manageSharedVariables={task.library_origin ? undefined : () => {setOpen(current => ({...current, Resources: true, SharedVariables: true})); setSharedVariablesOpen(true);}}
+              manageSharedVariables={task.library_origin ? undefined : () => {setOpen(current => ({...current, Resources: true, SharedVariables: true})); setSharedVariablesOpen(sharedVariableForConfig(node?.config || {}, project.shared_variables || [])?.id || "");}}
               customFunctions={project.custom_functions || []}
               updateCustomFunctions={(customFunctions: any[]) => setProject((current) => ({ ...current, custom_functions: customFunctions }))}
               properties={project.properties[project.active_environment] || []}
               tab={visibleActivityTab}
               update={(c: any) => {
-                const renamed = c.name !== undefined, nextSelected = renamed ? activityReferenceName(c.name) : selected;
-                if (renamed) { setSelected(nextSelected); setSelectedIds((ids) => ids.map((id) => id === selected ? nextSelected : id)); }
-                mutateTask((t) => {
-                  const current = t.activities.find((activity) => activity.id === selected);
-                  const from = activityReferenceName(current?.name);
-                  const to = c.name === undefined ? from : activityReferenceName(c.name);
-                  const ids = c.name === undefined ? {} : { [selected]: to, [from]: to };
-                  return {
-                    ...t,
-                    activities: t.activities.map((n) => n.id === selected
-                      ? { ...n, ...c, id: to, name: to }
-                      : { ...n, config: rewriteReferences(n.config, ids) }),
-                    transitions: t.transitions.map((edge) => ({
-                      ...edge,
-                      condition: renameTransitionReference(edge.condition, selected, from, to),
-                      bw_xpath: rewriteBwEdgeVariables(edge, { [selected]: to }),
-                      source: edge.source === selected ? to : edge.source, target: edge.target === selected ? to : edge.target,
-                    })),
-                    groups: (t.groups || []).map((group) => ({ ...group, config: rewriteReferences(group.config, ids), member_activity_ids: group.member_activity_ids.map((id) => id === selected ? to : id) })),
-                    ...(t.tracked_fields ? { tracked_fields: rewriteReferences(t.tracked_fields, ids) } : {}),
-                  };
-                }, renamed && selected !== nextSelected ? [selected, nextSelected] : undefined);
+                if (c.name !== undefined) return renameActivity(selected, c.name);
+                mutateTask((t) => ({ ...t, activities: t.activities.map((n) => n.id === selected ? { ...n, ...c } : n) }));
               }}
               handleExceptions={(types: string[]) => createExceptionHandlers(node.id, types)}
               navigateTask={selectTask}
@@ -5706,17 +5734,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               onDelete={deleteSelectedTransition}
             />
           ) : resource ? (
-            <ConnectionConfig
-              resource={resource}
-              update={(c: any) =>
-                setProject((p) => ({
-                  ...p,
-                  resources: p.resources.map((r) =>
-                    r.id === resource.id ? { ...r, ...c } : r,
-                  ),
-                }))
-              }
-            />
+            <ConnectionConfig key={resource.id} resource={resource} readOnly={!!resource.library_origin}
+              onEdit={() => navigateTo({ kind: "resource", id: resource.id })} onTest={() => setConnectionTestOpen(resource.id)}
+              onChange={config => setProject(p => ({ ...p, resources: p.resources.map(r => r.id === resource.id ? { ...r, config } : r) }))}/>
           ) : !task.library_origin ? (
             <div className="task-variable-config">
               <b className="resource-icon-label"><TaskVariableIcon aria-hidden="true"/>Task Variables</b>
@@ -5733,20 +5753,23 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       {commandsOpen && <StudioCommands groups={commandGroups} onClose={() => setCommandsOpen(false)}/>}
       {projectSearch && <ProjectSearch key={project.id} project={project} initialTarget={projectSearch.target} initialMode={projectSearch.mode}
         onOpen={openSearchLocation} onClose={() => setProjectSearch(null)}
-        onOpenTaskVariables={taskId => { setProjectSearch(null); openTaskVariables(taskId); }}
+        onOpenTaskVariables={(taskId, name) => { setProjectSearch(null); openTaskVariables(taskId, name); }}
         onRefactor={executionActive ? undefined : (apply, summary) => { setProject(current => apply(current)); setLogs([{ level: "INFO", message: summary }]); }}/>}
       {callMapOpen && <CallMapDialog tasks={project.tasks} onClose={() => setCallMapOpen(false)}
         onOpen={(id, activityId) => { setCallMapOpen(false); selectTask(id, activityId); }}/>}
-      {connectionTestOpen && <ConnectionTestDialog connections={project.resources} properties={project.properties} active={project.active_environment}
+      {connectionTestOpen !== null && <ConnectionTestDialog key={connectionTestOpen} autoTest={connectionTestOpen} connections={project.resources} properties={project.properties} active={project.active_environment}
         environments={Object.keys(project.properties).filter(studioEnvironmentEnabled)} typeLabel={item => item.type.toUpperCase().replace(/_/g, " ")}
-        missingFields={missingConnectionFields} onClose={() => setConnectionTestOpen(false)}
+        missingFields={missingConnectionFields} onClose={() => setConnectionTestOpen(null)}
         onEdit={(id, environment) => {
-          setConnectionTestOpen(false);
+          const connection = project.resources.find(item => item.id === id);
+          if (!connection) return;
+          // A library connection is read-only here; its settings are the library's.
+          if (connection.library_origin) { setConnectionTestOpen(null); openLibraries("install", connection.library_origin.alias); return; }
           setConnectionReviewProfile({ id, environment });
-          setEditingConnection(project.resources.find(item => item.id === id) || null);
+          setEditingConnection(connection);
         }}/>}
-      {systemsOpen && <ExternalSystemsDialog project={project as any} onClose={() => setSystemsOpen(false)}
-        onOpen={location => { setSystemsOpen(false); openSearchLocation(location); }}/>}
+      {report && <ProjectReportDialog report={report} project={project as any} onClose={() => setReport("")}
+        onOpen={location => { setReport(""); openSearchLocation(location); }}/>}
       {environmentCompareOpen && <EnvironmentCompareDialog properties={project.properties} environments={Object.keys(project.properties)} runnable={studioEnvironmentEnabled}
         active={project.active_environment} readOnly={executionActive} onClose={() => setEnvironmentCompareOpen(false)}
         onEdit={environment => { setEnvironmentCompareOpen(false); setPropertyEditor(environment); }}
@@ -5770,6 +5793,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         onInsert={snippet => insertActivities(snippet as any, snippet.name)}
         onClose={() => setSnippetsOpen(false)}/>}
       {libraryDialogMode && <IntegrationLibraries key={libraryDialogMode} project={project} initialMode={libraryDialogMode} initialAlias={libraryAlias} initialRelease={libraryRelease}
+        onOpenLocation={location => { setLibraryDialogMode(null); openSearchLocation(location); }}
         onChange={updated => {
           setProject(current => current.id === updated.id ? normalizeProject(updated) : current);
           setOpen(o => ({...o, Resources: true, Libraries: true, Connections: true}));
@@ -5865,7 +5889,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           <AlertTriangle aria-hidden="true"/> Autosave failed · Retry</button>}
         {currentSampleWarnings && <button type="button" className="sample-mapping-warning-button" onClick={() => setSampleWarnings({ ...currentSampleWarnings, open: true })}><AlertTriangle aria-hidden="true"/> Sample mapping warnings</button>}
         {!closed && <AttentionCenter key={project.id} project={project} rules={attentionRules} open={attentionOpen} setOpen={setAttentionOpen} launch={attentionLaunch} setLaunch={setAttentionLaunch}
-          locate={findingLocation} onFix={openFinding} onTestConnections={() => setConnectionTestOpen(true)}/>}
+          locate={findingLocation} onFix={openFinding} onTestConnections={() => setConnectionTestOpen("")}/>}
         <span className="status-environment">{project.active_environment.toUpperCase()}</span>
         <RuntimeStatus work={designerWork} projectId={project.id} watching={executionActive} debugStatus={debugState?.status} debugActivities={debugActivityNames}/>
       </footer>
@@ -5881,7 +5905,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           createConnection={(kind: ConnectionKind) => setConnectionDialog({kind, path:menu.path})}
           actions={{
             newProject, importProject: openGenericProject, exportProject, save, refresh: explorerRefresh,
-            rename: explorerRename, copy: explorerCopy, paste: explorerPaste, remove: explorerRemove,
+            rename: explorerRename, duplicate: explorerDuplicate, testConnection: setConnectionTestOpen, copy: explorerCopy, paste: explorerPaste, remove: explorerRemove,
             references: (kind: AssetReferenceTarget["kind"], id: string) => setProjectSearch({ target: { kind, id } }),
             activityReferences: (id: string) => setProjectSearch({ target: { kind: "activity", taskId: task.id, id } }),
             newObjectPackage: (category: PackageCategory) => setObjectPackageDialog({category, parent:menu.path}),
@@ -5889,12 +5913,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               const path = menu.path;
               if (path) setObjectPackageDialog({category, renaming:path, parent:path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : undefined});
             },
+            removeObjectPackage: (category: PackageCategory) => { if (menu.path) removeObjectPackage(category, menu.path); },
+            canPaste: (target: string) => explorerPasteType(target) === explorerClipboard.current?.type,
             renameArtifact: () => setRenameArtifactOpen(true),
             moveToPackage: (category: PackageCategory) => setObjectPackageDialog({category, itemId:menu.id, moving:packagePath(menu.path)}),
             run: (id?: string) => openExecutionSetup("run", id), debug: (id?: string) => openExecutionSetup("debug", id), validate: (id?: string) => { if (id) selectTask(id); runValidation(id ? "task" : "project", id); },
             properties: (type: string, id?: string) => { if (type === "application") setRenameOpen(true); else if (type === "task" && id) selectTask(id); else if (type === "activity" && id) { inspectActivity(id); } else if (type === "resource" && id) navigateTo({ kind: "resource", id }); else if (type === "schema" && id) navigateTo({ kind: "schema", id }); else if (type === "property" && id) setPropertyEditor(id); else if (type === "packaging" || type === "artifact") setPackageOpen(true); },
             copyActivity: copySelection, cutActivity: cutSelection, pasteActivity: pasteSelection,
-            deleteActivity: deleteSelectedActivity,
+            deleteActivity: () => void deleteSelectedActivity(),
             toggleBreakpoint: toggleActivityBreakpoint,
             groupActivity: createGroup,
             newSchema: () => { setSchemaPackage(packagePath(menu.path)); setSchemaEditor("new"); },
@@ -6006,6 +6032,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           requireInitialRole={!!connectionDialog.select}
           validateName={(name: string) => workspaceNameConflict(project, name, packagePath(connectionDialog.path))}
           properties={project.properties[project.active_environment] || []}
+          {...connectionDialogProps(["http_client", "http_server"].includes(connectionDialog.kind) ? "http" : connectionDialog.kind === "jboss" ? "jms" : connectionDialog.kind, true)}
           onSapSchemaFetched={(idoc: any) => upsertSapIdocSchema(idoc)}
           onClose={() => setConnectionDialog(null)}
           onCreate={(r: Resource) => {
@@ -6022,6 +6049,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           key={editingConnection.id}
           navigation={navigationActions}
           type={editingConnection.type}
+          {...connectionDialogProps(editingConnection.type)}
           initial={editingConnection}
           validateName={(name: string) => workspaceNameConflict(project, name, packagePath(editingConnection.package_path), {category:"resources",id:editingConnection.id})}
           reviewEnvironment={connectionReviewProfile?.id === editingConnection.id ? connectionReviewProfile.environment : undefined}
@@ -6038,15 +6066,16 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       )}
       {taskVariableOwner && <TaskVariablesDialog key={taskVariableOwner.id}
         taskName={taskVariableOwner.name} variables={taskVariableOwner.task_variables || []}
-        taskOwner={{
+        initialVariable={variableFocus} taskOwner={{
           id: taskVariableOwner.id,
           choices: taskVariableOwners.map(owner => ({id: owner.id, label: `${packagePath(owner.package_path)}/${owner.name}`})),
           onChange: setTaskVariablesFor,
         }}
         schemas={project.schemas.filter(asset => !asset.library_origin || asset.library_origin.public)} readOnly={executionActive}
         referenceOwners={name => taskVariableReferenceOwners(taskVariableOwner, name)}
+        references={async name => (await import("./deleteReferences")).objectDeleteReferences(project, { kind: "variable", taskId: taskVariableOwner.id, id: name })}
         onClose={() => setTaskVariablesFor(null)}
-        onSave={variables => {saveTaskVariables(taskVariableOwner.id, variables); setTaskVariablesFor(null);}}/>}
+        onSave={(variables, originals) => saveTaskVariables(taskVariableOwner.id, variables, originals)}/>}
       {(() => {
         const owner = trackedFieldsFor ? project.tasks.find(item => item.id === trackedFieldsFor && !item.library_origin) : undefined;
         return owner && <TrackedFieldsDialog key={owner.id} task={owner} project={project} readOnly={executionActive}
@@ -6057,10 +6086,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             setTrackedFieldsFor(null);
           }}/>;
       })()}
-      {lookupOpen && <LookupResources project={project} close={()=>setLookupOpen(false)} save={(lookup_tables: LookupTables,tasks:Project["tasks"])=>{
-        setProject(current=>({...current,lookup_tables,tasks}));setLookupOpen(false);
+      {lookupOpen !== null && <LookupResources project={project} initialTable={lookupOpen} close={()=>setLookupOpen(null)} save={(lookup_tables: LookupTables,tasks:Project["tasks"],custom_functions:Project["custom_functions"])=>{
+        setProject(current=>({...current,process:tasks===current.tasks?current.process:undefined,lookup_tables,tasks,custom_functions}));setLookupOpen(null);
       }}/>}
-      {sharedVariablesOpen && <TaskVariablesDialog shared taskName={project.name} variables={project.shared_variables || []}
+      {sharedVariablesOpen !== null && <TaskVariablesDialog shared initialVariable={sharedVariablesOpen} taskName={project.name} variables={project.shared_variables || []}
         schemas={project.schemas.filter(asset => !asset.library_origin || asset.library_origin.public)} readOnly={executionActive}
         referenceOwners={(_name, _scope, id) => project.tasks.filter(task => !task.library_origin).flatMap(task => task.activities
           .filter(activity => {
@@ -6069,7 +6098,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             return declaration && sharedVariableKey(declaration) === id;
           })
           .map(activity => `${task.name} / ${activity.name}`))}
-        onClose={() => setSharedVariablesOpen(false)}
+        references={async (_name, id) => (await import("./deleteReferences")).objectDeleteReferences(project, { kind: "sharedVariable", id })}
+        onClose={() => setSharedVariablesOpen(null)}
         onSave={variables => {
           setProject(current => {
             const declared: SharedVariable[] = variables.map(variable => ({...variable, scope: variable.scope || "application"}));
@@ -6085,14 +6115,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             });
             return {...current, shared_variables: declared, tasks};
           });
-          setSharedVariablesOpen(false);
+          setSharedVariablesOpen(null);
         }}/>}
       {schemaEditor && (
         <SchemaStudio
           key={schemaEditor === "new" ? "new" : schemaEditor.id}
           navigation={schemaEditor === "new" ? undefined : navigationActions}
           schema={schemaEditor === "new" ? undefined : schemaEditor}
-          initialTab={schemaEditor === "new" ? "design" : "overview"}
+          assets={project.schemas}
           validateName={name => workspaceNameConflict(project, name, schemaEditor === "new" ? schemaPackage : packagePath(schemaEditor.package_path),
             schemaEditor === "new" ? undefined : {category:"schemas",id:schemaEditor.id})}
           onClose={() => setSchemaEditor(null)}
@@ -6119,7 +6149,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               recordNavigation({ kind: "schema", id: s.id });
               setSchemaEditor(null);
             };
-            const refresh = schemaEditor === "new" ? undefined : prepareSampleContractRefresh(project.tasks, schemaEditor, s, signal, project.schemas);
+            const refresh = schemaEditor === "new" || s.id !== schemaEditor.id ? undefined : prepareSampleContractRefresh(project.tasks, schemaEditor, s, signal, project.schemas);
             return refresh ? refresh.then(save) : save();
           }}
         />
@@ -6157,7 +6187,12 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setGroupEditor(null);
           setNewGroup(null);
         }}
-        onDelete={(id: string) => {
+        onDelete={async (id: string) => {
+          const { loopDeleteReferences } = await import("./deleteReferences");
+          if (!await askToDelete({ title: `Delete the loop “${(task.groups || []).find(item => item.id === id)?.name || id}”?`,
+            message: "Its activities stay in the task and run once. Undo (Ctrl+Z) restores it.",
+            references: loopDeleteReferences(project, task.id, id), consequence: "They use a variable that only this loop sets.",
+            onOpen: location => { setGroupEditor(null); openDeleteReference(location); } })) return;
           mutateTask(current => ({ ...current, groups: deleteGroup(current.groups || [], id) }));
           setGroupEditor(null);
         }}/>}
@@ -6266,6 +6301,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                 return { ...current, tasks: relinkRenamedSchema(current.tasks, schema, name, current.schemas),
                   schemas: current.schemas.map(item => item.id === id ? { ...item, name } : item) };
               }
+              if (renamedCategory === "tasks") return {...current, tasks: pinTaskCalls(current.tasks, id).map(item => item.id === id ? {...item, name} : item)};
               if (renamedCategory) return {...current, [renamedCategory]:current[renamedCategory].map(item => item.id === id ? {...item,name} : item)};
               const properties = {...current.properties};
               if (name === id || !properties[id]) return current;
@@ -6312,6 +6348,8 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
       ? "collection" : stored.iterationMode === "range" || (stored.start != null && stored.end != null) ? "range" : "collection";
     return { ...initial, config };
   });
+  const [opened] = useState(() => JSON.stringify(draft));
+  const close = () => { if (JSON.stringify(draft) === opened || confirm("Discard your changes to this loop?")) onClose(); };
   const [section, setSection] = useState<"Setup" | "Activities" | "Advanced">("Setup");
   const [memberQuery, setMemberQuery] = useState("");
   const [showUnavailable, setShowUnavailable] = useState(false);
@@ -6332,6 +6370,13 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
   const invalidLocals = localVariables.some(({ name }) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) ||
     new Set(localVariables.map(({ name }) => name)).size !== localVariables.length;
   const collectionGroup = ["iterate", "for_each", "parallel_for_each"].includes(draft.type);
+  const loopVariables = [
+    ...(collectionGroup || ["while", "repeat", "repeat_on_error"].includes(draft.type) ? [draft.config.indexVariable || "index"] : []),
+    ...(collectionGroup ? [draft.config.currentElementName || draft.config.itemVariable || "currentElement"] : []),
+    ...(collectionGroup && draft.config.accumulateOutput && draft.config.accumulatorVariable ? [draft.config.accumulatorVariable] : []),
+  ].map(value => String(value).trim());
+  const loopVariableError = loopVariables.some(value => !/^[A-Za-z_][\w-]*$/.test(value)) ? "Use a letter or _ first, then letters, digits, _ or - in loop variable names."
+    : new Set(loopVariables).size !== loopVariables.length ? "Give each loop variable a different name." : "";
   const enclosingItem = collectionGroup && draft.parent_group_id && activityGroupVariables(undefined, {...task, groups},
     tasks, schemas, resources, false, draft.parent_group_id).some(variable => variable.iterationItem);
   const routedGroup = ["parallel_for_each", "scatter_gather", "first_successful", "async"].includes(draft.type);
@@ -6384,6 +6429,10 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
     : undefined;
   const save = () => {
     const config = { ...draft.config };
+    for (const key of ["indexVariable", "currentElementName", "itemVariable", "accumulatorVariable"]) if (typeof config[key] === "string") {
+      config[key] = config[key].trim();
+      if (!config[key]) delete config[key];
+    }
     for (const key of optionalNumbers) if (typeof config[key] === "string" && !config[key].trim()) delete config[key];
     if (draft.type === "transaction_jdbc" && !config.resourceId && inferredConnection) config.resourceId = inferredConnection;
     onSave({ ...draft, name: studioObjectName(draft.name), config, parent_group_id: draft.type === "async" ? null : draft.parent_group_id });
@@ -6392,7 +6441,7 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
     <div ref={dialog} className="runtime-modal group-editor-dialog" role="dialog" aria-modal="true" aria-labelledby={headingId}
       onKeyDown={event => {
         event.stopPropagation();
-        if (event.key === "Escape") { event.preventDefault(); onClose(); }
+        if (event.key === "Escape") { event.preventDefault(); close(); }
         if (event.key !== "Tab") return;
         const controls = [...(dialog.current?.querySelectorAll<HTMLElement>("button:enabled, input:enabled, select:enabled, textarea:enabled, summary, [tabindex='0']") ?? [])]
           .filter(element => element.getClientRects().length > 0);
@@ -6403,7 +6452,7 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
         }
       }}>
     <header><span><Workflow aria-hidden="true"/><b id={headingId}>{isNew ? "Create loop" : "Edit loop"}</b></span>
-      <button type="button" aria-label="Close loop editor" onClick={onClose}>×</button></header>
+      <button type="button" aria-label="Close loop editor" onClick={close}>×</button></header>
     <nav className="group-editor-nav" aria-label="Loop settings">
       {(["Setup", "Activities", "Advanced"] as const).map(label => <button type="button" key={label}
         aria-pressed={section === label} onClick={() => setSection(label)}>{label}{label === "Activities" && <span> · {memberIds.size}</span>}</button>)}
@@ -6488,8 +6537,9 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
       </div>)}
       <button type="button" onClick={() => patchConfig("faultHandlers", [...faultHandlers, { action: "continue", types: [] }])}>Add fault handler</button>
     </section>}
-    {["iterate", "for_each", "parallel_for_each", "while", "repeat", "repeat_on_error"].includes(draft.type) && <label>Index variable<input value={draft.config.indexVariable || "index"} onChange={(event) => patchConfig("indexVariable", event.target.value)}/></label>}
-    {collectionGroup && <><label>Current element name<input value={draft.config.currentElementName || draft.config.itemVariable || "currentElement"} onChange={(event) => setDraft((current) => ({ ...current, config: { ...current.config, currentElementName: event.target.value, itemVariable: event.target.value } }))}/><small>Available to every enclosed activity as a loop variable.</small></label>{!routedGroup && <><label className="group-check"><input type="checkbox" checked={draft.config.accumulateOutput === true} onChange={(event) => patchConfig("accumulateOutput", event.target.checked)}/><span><b>Accumulate iteration output</b><small>Collect the loop exit output after every successful iteration.</small></span></label>{draft.config.accumulateOutput && <label>Accumulated output variable<input value={draft.config.accumulatorVariable || `${draft.id}Results`} onChange={(event) => patchConfig("accumulatorVariable", event.target.value)}/></label>}</>}</>}
+    {["iterate", "for_each", "parallel_for_each", "while", "repeat", "repeat_on_error"].includes(draft.type) && <label>Index variable<input placeholder="index" value={draft.config.indexVariable ?? "index"} onChange={(event) => patchConfig("indexVariable", event.target.value)}/></label>}
+    {collectionGroup && <><label>Current element name<input placeholder="currentElement" value={draft.config.currentElementName ?? draft.config.itemVariable ?? "currentElement"} onChange={(event) => setDraft((current) => ({ ...current, config: { ...current.config, currentElementName: event.target.value, itemVariable: event.target.value } }))}/><small>Available to every enclosed activity as a loop variable.</small></label>{!routedGroup && <><label className="group-check"><input type="checkbox" checked={draft.config.accumulateOutput === true} onChange={(event) => patchConfig("accumulateOutput", event.target.checked)}/><span><b>Accumulate iteration output</b><small>Collect the loop exit output after every successful iteration.</small></span></label>{draft.config.accumulateOutput && <label>Accumulated output variable<input placeholder={`${draft.id}Results`} value={draft.config.accumulatorVariable ?? `${draft.id}Results`} onChange={(event) => patchConfig("accumulatorVariable", event.target.value)}/></label>}</>}</>}
+    {loopVariableError && <p className="group-setup-status" role="alert">{loopVariableError}</p>}
     </section>
     <section className="group-editor-panel" hidden={section !== "Activities"}>
       <section className="group-wiring" aria-label="Loop wiring">
@@ -6519,10 +6569,11 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
   <footer>
     {!isNew && <button type="button" className="danger" onClick={() => onDelete(draft.id)}><Trash2/> Delete loop</button>}
     <span className="group-footer-status">{invalidLocals ? <button type="button" onClick={() => setSection("Advanced")}>Review local variable names</button>
+      : loopVariableError ? <button type="button" onClick={() => setSection("Advanced")}>Review loop variable names</button>
       : setupError ? <button type="button" onClick={() => setSection("Setup")}>{setupError}</button>
       : wiring.issues.length ? <button type="button" onClick={() => setSection("Activities")}>Review wiring ({wiring.issues.length})</button> : null}</span>
-    <button type="button" onClick={onClose}>Cancel</button>
-    <button type="button" className="primary" disabled={nameConflict || invalidLocals || !draft.name.trim() || !memberIds.size} onClick={save}><Save/> {isNew ? "Create loop" : "Save loop"}</button>
+    <button type="button" onClick={close}>Cancel</button>
+    <button type="button" className="primary" disabled={nameConflict || invalidLocals || !!loopVariableError || !draft.name.trim() || !memberIds.size} onClick={save}><Save/> {isNew ? "Create loop" : "Save loop"}</button>
   </footer></div></ModalLayer>;
 }
 
@@ -7784,6 +7835,7 @@ function RenameApplication({ name, onClose, onSave, entity = "application", norm
             {label}
             <input
               autoFocus
+              onFocus={event => event.target.select()}
               value={value}
               onChange={(e) => setValue(e.target.value)}
             />
@@ -8120,10 +8172,13 @@ function Context({
   const fileCommands = <div className="explorer-context-commands">
     {["task", "resource", "schema"].includes(menu.type) &&
       item("Find References", "Show configured usages in this project", Search, () => actions.references(menu.type, menu.id))}
-    {item("Copy", "Copy this explorer item", ClipboardCopy, () => actions.copy(menu.type, menu.id), !["task", "resource", "schema", "property"].includes(menu.type))}
-    {item("Paste", `Paste into ${menu.path || targetFolder}`, ClipboardPaste, () => actions.paste(targetFolder, menu.path), !["tasks", "resources", "resources-root", "schemas", "properties"].includes(targetFolder))}
-    {item("Rename", "Change the displayed name", Settings2, () => actions.rename(menu.type, menu.id), !["application", "task", "resource", "schema", "property"].includes(menu.type))}
-    {item("Remove", "Remove from this project", Trash2, () => actions.remove(menu.type, menu.id), !["application", "task", "resource", "schema", "property"].includes(menu.type))}
+    {["task", "resource", "schema", "property"].includes(menu.type) && item("Copy", "Copy this explorer item", ClipboardCopy, () => actions.copy(menu.type, menu.id))}
+    {["task", "resource", "schema", "property"].includes(menu.type) && item("Duplicate", "Add a copy next to this item", Plus, () => actions.duplicate(menu.type, menu.id, targetFolder, menu.path))}
+    {["tasks", "resources", "resources-root", "schemas", "properties"].includes(targetFolder) && item("Paste", actions.canPaste(targetFolder) ? `Paste into ${menu.path || targetFolder}` : "Copy an item of this kind first", ClipboardPaste, () => actions.paste(targetFolder, menu.path), !actions.canPaste(targetFolder))}
+    {["application", "task", "resource", "schema", "property"].includes(menu.type) && <>
+      {item("Rename", "Change the displayed name", Settings2, () => actions.rename(menu.type, menu.id))}
+      {item("Remove", "Remove from this project", Trash2, () => actions.remove(menu.type, menu.id))}
+    </>}
     {item("Refresh", "Reload saved project state", Redo2, actions.refresh)}
     {["application", "task", "resource", "schema", "property", "packaging", "artifact"].includes(menu.type) &&
       item("Show Properties", "Open the selected item editor", Settings2, () => actions.properties(menu.type, menu.id))}
@@ -8141,6 +8196,8 @@ function Context({
         item("New Package", menu.path ? `Create a package inside ${menu.path}` : "Create a top-level package", Folder, () => actions.newObjectPackage(targetFolder))}
       {menu.path && ["tasks", "resources", "schemas"].includes(menu.type) &&
         item("Rename Package", "Rename this folder and keep its contents", Settings2, () => actions.renameObjectPackage(targetFolder))}
+      {menu.path && menu.path !== DEFAULT_PACKAGE && ["tasks", "resources", "schemas"].includes(menu.type) &&
+        item("Remove Package", "Its contents move up one level", Trash2, () => void actions.removeObjectPackage(targetFolder))}
       {["packaging", "artifact"].includes(menu.type) && item("Rename Package", "Change the artifact name for future exports", Settings2, actions.renameArtifact)}
       {["task", "resource", "schema"].includes(menu.type) &&
         item("Move to Package", "Keep existing references and change the folder", FolderOpen, () => actions.moveToPackage(targetFolder))}
@@ -8167,7 +8224,9 @@ function Context({
       )}
       {menu.type === "application" && <>{item("New Project", "Create another integration application", IntegrationApplicationIcon, actions.newProject)}{item("Run Task", "Choose a task to run", Zap, () => actions.run())}{item("Debug Task", "Choose a task to debug", Bug, () => actions.debug())}</>}
       {menu.type === "task" && <>{item("Run Task", "Execute this task", Zap, () => actions.run(menu.id))}{item("Debug Task", "Debug this task", Bug, () => actions.debug(menu.id))}{item("Validate Task", "Validate configuration and mappings", ShieldCheck, () => actions.validate(menu.id))}</>}
-      {menu.type === "schemas" && item("New XSD Schema", "Open the schema designer", CodeXml, actions.newSchema)}
+      {menu.type === "resource" && item("Test Connection", "Check it with an environment's values", ShieldCheck, () => actions.testConnection(menu.id))}
+      {["resources", "resources-root"].includes(menu.type) && item("Test All Connections", "Check every shared connection", ShieldCheck, () => actions.testConnection(""))}
+      {menu.type === "schemas" && item("New Schema", "Design an XSD or JSON Schema", CodeXml, actions.newSchema)}
       {menu.type === "schemas" && item("Import Schema or Data Format", "Load XSD, JSON Schema, XML, Avro .avsc, or a Data Format", CodeXml, () => actions.importBwDataFormat("auto"))}
       {menu.type === "schemas" && item("Infer Schema from Sample", "Load a JSON or XML payload and generate its schema", Upload, () => actions.importBwDataFormat("sample"))}
       {menu.type === "properties" && item("New Environment", "Create another properties environment", Plus, actions.newEnvironment)}
@@ -8225,9 +8284,12 @@ function TaskDialog({ kind, packages, initialPackage, validateName, resources, s
   onClose: () => void;
   onCreate: (name: string, kind: "starter" | "subtask", event: string, path: string, endpoint?: EndpointConfig) => void;
 }) {
-  const [name, setName] = useState(
-      kind === "starter" ? "New Starter Task" : "New Sub Task",
-    ),
+  const [name, setName] = useState(() => {
+      const base = kind === "starter" ? "New Starter Task" : "New Sub Task";
+      let candidate = base;
+      for (let suffix = 2; suffix < 1000 && validateName(candidate, initialPackage); suffix++) candidate = `${base} ${suffix}`;
+      return candidate;
+    }),
     [event, setEvent] = useState("http_listener");
   const [endpoint, setEndpoint] = useState(newEndpointDraft);
   const [taskPackage, setTaskPackage] = useState(initialPackage);
@@ -8252,7 +8314,8 @@ function TaskDialog({ kind, packages, initialPackage, validateName, resources, s
         <main>
           <label>
             Task name
-            <input value={name} aria-invalid={!!nameError} aria-describedby={nameError ? "task-name-error" : undefined} onChange={(e) => setName(e.target.value)} />
+            <input value={name} aria-invalid={!!nameError} aria-describedby={nameError ? "task-name-error" : undefined} autoFocus onFocus={event => event.target.select()}
+              onChange={(e) => setName(e.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); create(); } }} />
           </label>
           <label>Task package<select value={taskPackage} required onChange={event => setTaskPackage(event.target.value)}>
             {packages.map(path => <option key={path}>{path}</option>)}
@@ -8265,11 +8328,8 @@ function TaskDialog({ kind, packages, initialPackage, validateName, resources, s
                 <option value="rest">REST API Receiver</option>
                 <option value="file">File Poller</option>
                 <option value="timer">Scheduler</option>
-                <option value="ems">EMS Queue Receiver</option>
-                <option value="kafka">Kafka Receive Message</option>
-                <option value="pubsub">GCP Pub/Sub Subscriber</option>
-                <option value="amqp">AMQP Receive Message</option>
-                <option value="sap">SAP IDoc Listener</option>
+                {[["ems", "EMS Queue Receiver"], ["kafka", "Kafka Receive Message"], ["pubsub", "GCP Pub/Sub Subscriber"], ["amqp", "AMQP Receive Message"], ["sap", "SAP IDoc Listener"]]
+                  .filter(([type]) => connectionInstalled(type, installedGroupNames)).map(([type, label]) => <option key={type} value={type}>{label}</option>)}
               </select>
             </label>
           )}
@@ -8297,7 +8357,6 @@ function TaskDialog({ kind, packages, initialPackage, validateName, resources, s
     </ModalLayer>
   );
 }
-const propertyExpression = (key: string) => `\${properties.${key}}`;
 const amqpTlsEnabled = (config: any) => /^(true|1|yes|on)$/i.test(String(config.sslEnabled).trim());
 
 const connectionFieldSets: Record<string, any[]> = {
@@ -8372,7 +8431,8 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "connectionMode", label: "Connection runtime", options: ["jdbc", "python"], when: (config: any) => ["sqlserver", "mssql", "oracle"].includes(config.driver) },
     { key: "driverDirectory", label: "JDBC driver JAR directory", placeholder: "Blank uses the MINA driver directory", when: (config: any) => ["sqlserver", "mssql", "oracle"].includes(config.driver) && config.connectionMode !== "python" },
     { key: "driverClass", label: "JDBC driver class (blank = vendor default)", when: (config: any) => ["sqlserver", "mssql", "oracle"].includes(config.driver) && config.connectionMode !== "python" },
-    { key: "url", label: "JDBC URL" }, { key: "host", label: "Host" }, { key: "port", label: "Port" },
+    { key: "url", label: "JDBC URL", placeholder: "Optional. Blank uses Host, Port and Database name",
+      help: (config: any) => config.driver === "postgresql" && config.url && config.host ? "This URL is used. Host, Port and Database name are ignored until it is blank." : undefined }, { key: "host", label: "Host" }, { key: "port", label: "Port" },
     { key: "database", label: "Database name" }, { key: "schema", label: "Schema" },
     { key: "postgresSslMode", label: "PostgreSQL TLS mode", options: ["", "disable", "allow", "prefer", "require", "verify-ca", "verify-full"], when: (config: any) => config.driver === "postgresql" },
     { key: "postgresSslRootCert", label: "PostgreSQL trusted root certificate", when: (config: any) => config.driver === "postgresql" },
@@ -8505,6 +8565,12 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "retryNonIdempotent", label: "Allow retries of non-idempotent methods", options: ["false", "true"], help: "Enable only when the downstream operation safely deduplicates repeated POST/PATCH calls. Prefer a mapped Idempotency-Key.", when: (config: any) => config.connectorMode !== "server" },
     { key: "circuitFailureThreshold", label: "Circuit breaker failures (0 disabled)", help: "Consecutive connectivity/server failures before opening this runtime's outbound circuit. A half-open probe tests recovery.", when: (config: any) => config.connectorMode !== "server" },
     { key: "circuitResetSeconds", label: "Circuit recovery delay (seconds)", help: "Wait before permitting one half-open probe. Success closes the circuit; failure reopens it.", when: (config: any) => config.connectorMode !== "server" },
+    { key: "backupUrls", label: "Backup base URLs", multiline: true, placeholder: "https://backup.example.com/api", help: "One URL per line. When the base URL cannot be reached or answers with a failover status, the request goes to the next URL and the failed one is left out for a while. POST and PATCH are repeated only when the endpoint was not reached, with an Idempotency-Key, or with the retry override. Every URL receives the same credentials.", when: (config: any) => config.connectorMode !== "server" },
+    { key: "loadBalancing", label: "Endpoint selection", options: ["failover", "round_robin"], help: "failover uses the base URL whenever it works. round_robin takes the base URL and backup URLs in turn.", when: (config: any) => config.connectorMode !== "server" && Boolean(config.backupUrls) },
+    { key: "failoverStatusCodes", label: "Failover status codes", placeholder: "502,503,504", help: "Comma-separated HTTP statuses that count as a failed endpoint. Defaults to 502,503,504.", when: (config: any) => config.connectorMode !== "server" && Boolean(config.backupUrls) },
+    { key: "suspendSeconds", label: "First suspension (seconds)", placeholder: "30", help: "How long a failed endpoint is left out. Defaults to 30.", when: (config: any) => config.connectorMode !== "server" && Boolean(config.backupUrls) },
+    { key: "suspendFactor", label: "Suspension growth factor", placeholder: "2", help: "Every further failure multiplies the suspension by this number. Defaults to 2.", when: (config: any) => config.connectorMode !== "server" && Boolean(config.backupUrls) },
+    { key: "suspendMaximumSeconds", label: "Longest suspension (seconds)", placeholder: "600", help: "Upper limit of the suspension. Defaults to 600.", when: (config: any) => config.connectorMode !== "server" && Boolean(config.backupUrls) },
     { key: "corsAllowedOrigins", label: "Allowed browser origins", help: "Space/comma-separated exact origins. Empty disables CORS. Wildcard cannot be combined with credentialed requests.", when: (config: any) => config.connectorMode !== "client" },
     { key: "corsAllowCredentials", label: "Allow credentialed CORS", options: ["false", "true"], help: "Permit browser credentials only for explicitly listed origins; never combine with a wildcard origin.", when: (config: any) => config.connectorMode !== "client" },
     { key: "corsAllowedHeaders", label: "Allowed CORS request headers", help: "Comma-separated header names permitted by preflight. Defaults to content-type and authorization.", when: (config: any) => config.connectorMode !== "client" },
@@ -8708,8 +8774,14 @@ function missingConnectionFields(resource: any): string[] {
 }
 const attentionRules = {
   validate: (project: Project) => validateProjectDefinition(project), missingFields: missingConnectionFields,
-  activityFields: (activity: any) => activityContract(activity).configuration,
+  // A field that the current settings hide is not used, so it cannot be missing.
+  activityFields: (activity: any) => activityContract(activity).configuration.filter((field: any) => !field.when || field.when(activity.config)),
 };
+/** What the connection dialog needs to know about a connector. */
+const connectionDialogProps = (type: string, creating = false) => ({
+  fields: connectionFieldSets[type] || [], defaults: connectionDefaults(type), propertyPrefix: connectorPropertyPrefix(type),
+  newProperties: creating ? protocolPropertyTemplates([type]) : [],
+});
 function connectionDefaults(type: string) {
   const prefix = type === "sap_tid" ? "connections.sapTid" : `connections.${type}`;
   const defaults = new Map(defaultProperties.map(item => [item.key, item.value]));
@@ -8724,247 +8796,13 @@ function connectionDefaults(type: string) {
   if (type === "smtp") Object.assign(values, { security: "starttls", verifyTls: "true", timeoutSeconds: 30 });
   if (type === "imap") Object.assign(values, { security: "ssl", verifyTls: "true", timeoutSeconds: 30 });
   if (type === "ldap") Object.assign(values, { startTls: "true", verifyTls: "true", timeoutSeconds: 10 });
-  if (type === "jdbc") Object.assign(values, { driver: "postgresql", connectionMode: "python", authentication: "SQL Server Authentication", encrypt: "true", trustServerCertificate: "false" });
+  if (type === "jdbc") Object.assign(values, { url: "", driver: "postgresql", connectionMode: "python", authentication: "SQL Server Authentication", encrypt: "true", trustServerCertificate: "false" });
   if (type === "ems") Object.assign(values, { connectionFactoryType: "Direct", connectionTimeoutSeconds: 30 });
   if (type === "jms") Object.assign(values, { connectionFactoryType: "Direct", connectionTimeoutSeconds: 30 });
   if (type === "snowflake") Object.assign(values, { mode: "external", authenticationType: "Username/Password", provider: "Snowflake" });
   if (type === "amqp") Object.assign(values, { brokerType: "RabbitMQ", amqpVersion: "AMQP-0-9-1", authenticationType: "SAS", connectionRecovery: "true", sslEnabled: "false" });
   if (type === "pubsub") Object.assign(values, { authenticationType: "Service Account JSON", projectId: "", serviceAccountJson: "", batchMaxMessages: 100, batchMaxBytes: 1048576, flowControlMaxMessages: 1000, flowControlMaxBytes: 10485760 });
   return values;
-}
-function SharedConnectionDialog({ type, initial, initialRole, initialProvider, requireInitialRole, validateName, properties, onClose, onCreate, onSapSchemaFetched, navigation, reviewEnvironment }: any) {
-  const fields = connectionFieldSets[type] || [];
-  const testOutputRef = useRef<HTMLDivElement>(null);
-  const idocBrowserRef = useRef<HTMLElement>(null);
-  const snowflakeBrowserRef = useRef<HTMLElement>(null);
-  const [draft, setDraft] = useState<any>(() => {
-    const value = initial ? structuredClone(initial) : { id: `${type}-${Date.now()}`, type, name: type === "trading_partner" ? "Trading Partner" : `${type === "sap" ? "SAP ECC" : type.toUpperCase()} Connection`, config: connectionDefaults(type) };
-    if (!initial && initialRole) { value.config.connectorMode = initialRole; value.name = `HTTP ${initialRole === "client" ? "Client" : "Server"} Connection`; }
-    if (!initial && initialProvider) { value.config = applyJmsProvider(value.config, initialProvider); value.name = "JBoss MQ Connection"; }
-    // The old design-time memory/external selector is no longer part of real
-    // shared connections. Editing an older resource upgrades it automatically.
-    if (["ems", "jms", "kafka", "pubsub", "amqp"].includes(type)) delete value.config.mode;
-    if (type === "pubsub" && !value.config.authenticationType) value.config.authenticationType = "Service Account JSON";
-    return value;
-  });
-  const originalDraft = useRef(draft);
-  const [status, setStatus] = useState(""), [statusOk, setStatusOk] = useState<boolean | null>(null), [copied, setCopied] = useState(false), [testing, setTesting] = useState(false);
-  const [target, setTarget] = useState<string | null>(null), [propertySearch, setPropertySearch] = useState("");
-  const [idocs, setIdocs] = useState<any[]>([]), [idocSearch, setIdocSearch] = useState(""), [idocLoading, setIdocLoading] = useState(false), [idocError, setIdocError] = useState(""), [idocPickerOpen, setIdocPickerOpen] = useState(false);
-  const [snowflakeEntities, setSnowflakeEntities] = useState<any[]>([]), [snowflakeSearch, setSnowflakeSearch] = useState(""), [snowflakeLoading, setSnowflakeLoading] = useState(false), [snowflakeError, setSnowflakeError] = useState("");
-  const set = (key: string, value: any) => setDraft((current: any) => ({ ...current, config: { ...current.config, [key]: value } }));
-  const setConnectionField = (key: string, value: any) => setDraft((current: any) => {
-    const config = { ...current.config, [key]: value };
-    if (type === "http" && config.connectorMode !== "client") {
-      const scheme = key === "scheme" ? value : key === "tlsEnabled" ? (value === "true" ? "https" : "http") : null;
-      if (scheme === "http" || scheme === "https") {
-        config.scheme = scheme;
-        config.tlsEnabled = scheme === "https" ? "true" : "false";
-        if (scheme === "http") {
-          config.confidentiality = "false";
-          config.defaultConfidentiality = "false";
-          if (["2", "3"].includes(String(config.httpVersion))) config.httpVersion = "1.1";
-        }
-      }
-    }
-    if (type === "http" && key === "connectorMode") {
-      if ((value === "client" && config.authentication === "LDAP") || (value === "server" && ["Digest", "NTLM"].includes(config.authentication))) config.authentication = "None";
-    }
-    if (type === "jms" && key === "provider") return { ...current, config: applyJmsProvider(config, value) };
-    if (type === "kafka" && key === "authenticationType") {
-      config.saslMechanism = value === "API Key / Secret" ? "PLAIN" : ["PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512", "GSSAPI", "OAUTHBEARER"].includes(value) ? value : "";
-      if (value !== "None" && !String(config.securityProtocol || "").includes("SASL")) config.securityProtocol = "SASL_SSL";
-    }
-    if (type === "kafka" && key === "securityProtocol" && !String(value).includes("SASL")) {
-      config.authenticationType = "None";
-      config.saslMechanism = "";
-    }
-    if (type === "jdbc" && key === "driver") {
-      const defaults: Record<string, any> = {
-        sqlite: { url: "integration.db", host: "", port: "", database: "", schema: "main" },
-        postgresql: { url: "", port: 5432, schema: "public" }, mysql: { url: "", port: 3306, schema: "" },
-        mariadb: { url: "", port: 3306, schema: "" },
-        sqlserver: { url: "", port: 1433, schema: "dbo", connectionMode: "jdbc", driverClass: "com.microsoft.sqlserver.jdbc.SQLServerDriver", authentication: "SQL Server Authentication", encrypt: "true", trustServerCertificate: "false" },
-        oracle: { url: "", port: 1521, schema: "", connectionMode: "jdbc", driverClass: "oracle.jdbc.OracleDriver" }, db2: { url: "", port: 50000, schema: "" },
-        snowflake: { url: "", port: "", schema: "PUBLIC" },
-        databricks: { url: "", port: 443, schema: "default", authentication: "Personal Access Token", useCloudFetch: "true" },
-      };
-      Object.assign(config, defaults[value] || {});
-    }
-    return { ...current, config };
-  });
-  const connectorPrefix = connectorPropertyPrefix(type);
-  const availableProperties = addMissingProperties(properties, initial ? [] : protocolPropertyTemplates([type]));
-  const visibleProperties = [...availableProperties]
-    .filter((item) => item.key.toLowerCase().includes(propertySearch.toLowerCase()))
-    .sort((left, right) => Number(right.key.startsWith(connectorPrefix)) - Number(left.key.startsWith(connectorPrefix)) || left.key.localeCompare(right.key));
-  const runtimeResource = () => {
-    const values = Object.fromEntries(availableProperties.map((item) => [item.key, item.value]));
-    const resolved = Object.fromEntries(Object.entries(draft.config).map(([key, value]) => {
-      const binding = propertyBindingKey(value);
-      return [key, binding ? values[binding] : value];
-    }));
-    return { ...draft, config: resolved };
-  };
-  const displayedValue = (value: any) => {
-    const key = propertyBindingKey(value);
-    return key ? availableProperties.find((item) => item.key === key)?.value ?? "" : value ?? "";
-  };
-  const fieldIsRequired = (field: any, config = draft.config) => typeof field.required === "function" ? !!field.required(config) : !!field.required;
-  const missingRequiredFields = (resource: any) => fields.filter((field: any) => (!field.when || field.when(resource.config)) && fieldIsRequired(field, resource.config) && String(resource.config[field.key] ?? "").trim() === "").map((field: any) => field.label);
-  const configurationError = (resource: any) => {
-    if (type !== "pubsub" || resource.config.authenticationType !== "Service Account JSON") return "";
-    if (String(resource.config.credentialsFile || "").trim() && !String(resource.config.serviceAccountJson || "").trim()) return "";
-    if (!String(resource.config.serviceAccountJson || "").trim()) return "Provide an inline service-account JSON document or bind a service-account JSON file property.";
-    // A property may resolve this field to a path instead of JSON text. The
-    // backend owns the connection and will read that path on the machine
-    // where the backend/control plane is running.
-    if (!String(resource.config.serviceAccountJson || "").trim().startsWith("{")) return "";
-    try {
-      const parsed = typeof resource.config.serviceAccountJson === "string" ? JSON.parse(resource.config.serviceAccountJson) : resource.config.serviceAccountJson;
-      if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") return "Service account JSON must contain one JSON object.";
-      const requiredKeys = ["type", "project_id", "client_email", "private_key", "token_uri"];
-      const missing = requiredKeys.filter((key) => !String(parsed[key] || "").trim());
-      if (parsed.type !== "service_account") return "Credential JSON type must be service_account.";
-      if (missing.length) return `Service account JSON is missing: ${missing.join(", ")}.`;
-      return "";
-    } catch (error: any) { return `Service account JSON is invalid: ${error.message}`; }
-  };
-  const fetchIdocs = async () => {
-    setIdocPickerOpen(true);
-    setIdocLoading(true); setIdocError("");
-    // A new retrieval is authoritative. Remove the currently selected
-    // metadata/schema before discovery so a failed or changed SAP response
-    // cannot leave an old IDoc definition attached to the connection.
-    setDraft((current: any) => ({ ...current, config: { ...current.config, selectedIdoc: undefined, idocCatalog: [] } }));
-    requestAnimationFrame(() => idocBrowserRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
-    try {
-      const response = await fetch("/api/sap/idocs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ resource: runtimeResource(), search: idocSearch, limit: 250 }) });
-      const output = await response.json();
-      if (!response.ok) throw new Error(output.detail || "IDoc discovery failed");
-      setIdocs(output.idocs || []);
-    } catch (error: any) { setIdocError(error?.message || "IDoc discovery failed"); }
-    finally { setIdocLoading(false); }
-  };
-  const selectIdoc = async (item: any) => {
-    setIdocLoading(true); setIdocError("");
-    try {
-      const configuredRelease = draft.config.release;
-      const metadataRelease = configuredRelease && configuredRelease !== "current" ? configuredRelease : item.release;
-      const response = await fetch("/api/sap/idocs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ resource: runtimeResource(), idocType: item.idocType, extensionType: item.extensionType, release: metadataRelease }) });
-      const output = await response.json();
-      if (!response.ok) throw new Error(output.detail || "IDoc metadata download failed");
-      const selected = output.idoc;
-      const schemaId = onSapSchemaFetched?.(selected);
-      const selectedWithSchema = { ...selected, schemaId: schemaId || selected.schemaId };
-      setDraft((current: any) => ({ ...current, config: { ...current.config, selectedIdoc: selectedWithSchema, idocSchema: selectedWithSchema.schema, schemaId: selectedWithSchema.schemaId, idocCatalog: [...(current.config.idocCatalog || []).filter((entry: any) => !(entry.idocType === selected.idocType && (entry.extensionType || "") === (selected.extensionType || "") && (entry.release || "") === (selected.release || ""))), selectedWithSchema] } }));
-      setIdocPickerOpen(false);
-    } catch (error: any) { setIdocError(error?.message || "IDoc metadata download failed"); }
-    finally { setIdocLoading(false); }
-  };
-  const fetchSnowflakeEntities = async () => {
-    setSnowflakeLoading(true); setSnowflakeError("");
-    requestAnimationFrame(() => snowflakeBrowserRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
-    try {
-      const response = await fetch("/api/snowflake/entities", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ resource: runtimeResource(), database: draft.config.database, schema: draft.config.schema, pattern: snowflakeSearch || "%" }) });
-      const output = await response.json();
-      if (!response.ok) throw new Error(output.detail || "Snowflake entity discovery failed");
-      setSnowflakeEntities(output.entities || []);
-    } catch (error: any) { setSnowflakeError(error?.message || "Snowflake entity discovery failed"); }
-    finally { setSnowflakeLoading(false); }
-  };
-  const selectSnowflakeEntity = async (item: any) => {
-    setSnowflakeLoading(true); setSnowflakeError("");
-    try {
-      const response = await fetch("/api/snowflake/entities", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ resource: runtimeResource(), database: item.database, schema: item.schema, entity: item.name }) });
-      const output = await response.json();
-      if (!response.ok) throw new Error(output.detail || "Snowflake metadata download failed");
-      const selected = output.entity;
-      setDraft((current: any) => ({ ...current, config: { ...current.config, entityCatalog: [...(current.config.entityCatalog || []).filter((entry: any) => !(entry.database === selected.database && entry.schema === selected.schema && entry.name === selected.name)), selected] } }));
-    } catch (error: any) { setSnowflakeError(error?.message || "Snowflake metadata download failed"); }
-    finally { setSnowflakeLoading(false); }
-  };
-  const clearSnowflakeMetadata = () => setDraft((current: any) => ({ ...current, config: { ...current.config, entityCatalog: [] } }));
-  const test = async () => {
-    const resource = runtimeResource();
-    const missing = missingRequiredFields(resource);
-    if (missing.length) { setStatus(`Required connection values are missing: ${missing.join(", ")}`); setStatusOk(false); return; }
-    const invalid = configurationError(resource);
-    if (invalid) { setStatus(invalid); setStatusOk(false); return; }
-    setStatus("Testing connection…"); setStatusOk(null); setCopied(false); setTesting(true);
-    const controller = new AbortController();
-    const configuredTimeout = Number(resource.config.connectionTimeoutMilliseconds || resource.config.connectionTimeoutMsec || Number(resource.config.connectionTimeoutSeconds || 30) * 1000);
-    const timeout = window.setTimeout(() => controller.abort(), Math.min(65000, Math.max(5000, configuredTimeout + 3000)));
-    try {
-      const response = await fetch("/api/connections/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(resource), signal: controller.signal });
-      const output = await response.json();
-      setStatus(output.message || output.detail || JSON.stringify(output, null, 2)); setStatusOk(response.ok && output.ok !== false);
-    } catch (error: any) { setStatus(error?.name === "AbortError" ? "Connection test timed out. Verify the URL, port, firewall, and broker listener protocol." : error?.message || "Connection test failed"); setStatusOk(false); }
-    finally { window.clearTimeout(timeout); setTesting(false); }
-  };
-  const save = () => {
-    const resource = runtimeResource(), missing = missingRequiredFields(resource);
-    if (requireInitialRole && initialRole && ![initialRole, "both"].includes(resource.config.connectorMode)) {
-      setStatus(`Choose an HTTP connection that supports the ${initialRole} role.`);
-      setStatusOk(false);
-      return;
-    }
-    if (missing.length) { setStatus(`Required connection values are missing: ${missing.join(", ")}`); setStatusOk(false); return; }
-    const invalid = configurationError(resource);
-    if (invalid) { setStatus(invalid); setStatusOk(false); return; }
-    const name = studioObjectName(draft.name || ""), conflict = validateName?.(name);
-    if (conflict) { setStatus(conflict); setStatusOk(false); return; }
-    onCreate({...draft,name});
-  };
-  const copyStatus = () => {
-    setCopied(true);
-    void navigator.clipboard?.writeText(status).catch(() => {
-      const output = document.querySelector<HTMLTextAreaElement>(".connection-test-output textarea"); output?.focus(); output?.select(); document.execCommand("copy");
-    });
-  };
-  useEffect(() => {
-    if (!status) return;
-    const frame = requestAnimationFrame(() => testOutputRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
-    return () => cancelAnimationFrame(frame);
-  }, [status, statusOk]);
-  const resolvedConfig = runtimeResource().config;
-  const nameError = validateName?.(draft.name || "");
-  return <ModalLayer className="modal-backdrop"><div className="runtime-modal connection-dialog" role="dialog" aria-modal="true" aria-labelledby="shared-connection-dialog-title">
-    <header><span className="connection-dialog-title"><ResourceVendorIcon type={type} role={draft.config?.connectorMode}/><span><b id="shared-connection-dialog-title">{initial ? "Edit" : "Create"} {type === "sap" ? "SAP ECC" : type === "snowflake" ? "Snowflake JDBC" : type === "trading_partner" ? "Trading Partner" : type === "sap_tid" ? "SAP TID" : type === "jms" && String(draft.config.provider || "").startsWith("JBoss") ? "JBoss MQ" : type.toUpperCase()} shared connection</b><small>{reviewEnvironment ? `Test environment: ${reviewEnvironment}` : initial ? "Update the reusable project connection" : "Reusable across every task in this project"}</small></span></span><span className="connection-header-actions">{navigation && <EditorNavigation actions={navigation} isDirty={() => JSON.stringify(draft) !== JSON.stringify(originalDraft.current)}/>}{type === "sap" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchIdocs} disabled={idocLoading}><Download/> {idocLoading ? "Retrieving…" : "Retrieve IDoc types"}</button>}{type === "snowflake" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchSnowflakeEntities} disabled={snowflakeLoading}><Download/> {snowflakeLoading ? "Retrieving…" : "Retrieve entities"}</button>}<button aria-label="Close" onClick={onClose}>×</button></span></header>
-    <main>
-      <label>Name<input value={draft.name} aria-invalid={!!nameError} onChange={(event) => setDraft({ ...draft, name: event.target.value })}/>{nameError && <small className="endpoint-setup-error" role="alert">{nameError}</small>}</label>
-      {target && <section className="connection-property-picker">
-        <header><span><b className="resource-icon-label"><PropertiesIcon aria-hidden="true"/>SELECT PROPERTY</b><small>Map to {fields.find((field: any) => field.key === target)?.label}</small></span><button aria-label="Close property picker" onClick={() => setTarget(null)}>×</button></header>
-        <div className="property-picker-search"><Search/><input autoFocus aria-label="Find connection property" value={propertySearch} onChange={(event) => setPropertySearch(event.target.value)} placeholder="Search connector properties…"/></div>
-        <div className="property-browser-list">{visibleProperties.map((item) => <button key={item.key} onClick={() => { set(target, propertyExpression(item.key)); setTarget(null); setPropertySearch(""); }}><span><b>{item.key}</b><small>{item.data_type}</small></span><code>{item.data_type === "password" ? "••••••" : String(item.value)}</code></button>)}{!visibleProperties.length && <p>No matching connector properties.</p>}</div>
-      </section>}
-      {fields.filter((field: any) => !field.when || field.when(resolvedConfig)).map((field: any) => {
-        const required = fieldIsRequired(field, resolvedConfig), binding = propertyBindingKey(draft.config[field.key]), value = displayedValue(draft.config[field.key]);
-        const title = <span className="connection-field-label"><span>{field.label}{required && <i>*</i>}</span><small>{required ? "Required" : "Optional"}</small></span>;
-        const mapped = binding && <small className="resolved-property-value">Value resolved from <code>{binding}</code></small>;
-        const help = typeof field.help === "function" ? field.help(resolvedConfig) : field.help;
-        const textValue = typeof value === "string" ? value : JSON.stringify(value, null, 2);
-        const propertyPicker = <button type="button" title={`Browse properties for ${field.label}`} aria-label={`Browse properties for ${field.label}`} onClick={() => { setTarget(field.key); setPropertySearch(""); }}><PropertiesIcon aria-hidden="true"/></button>;
-        const options: string[] | undefined = field.options?.filter((option: string) => type !== "http" || field.key !== "authentication" || resolvedConfig.connectorMode === "both" || (resolvedConfig.connectorMode === "server" ? ["None","Basic","Bearer","OAuth2","JWT","HMAC","LDAP","Certificate"] : ["None","Basic","Digest","NTLM","Bearer","OAuth2","JWT","HMAC","Certificate"]).includes(option));
-        const selectValue = binding ? String(draft.config[field.key]) : String(value);
-        return <label className={required ? "connection-field-required" : "connection-field-optional"} key={`${field.key}-${field.label}`}>
-          {title}<span className={`property-field-wrap${options ? " has-options" : ""}${field.multiline ? " multiline" : ""}`}>
-            {options ? <select required={required} value={selectValue} onChange={(event) => setConnectionField(field.key, event.target.value)}>
-              {binding && <option value={selectValue}>{binding}{value === "" ? "" : ` (${value})`}</option>}
-              {options.map(option => <option key={option} value={option}>{option}</option>)}
-            </select> : field.multiline ? <textarea required={required} rows={9} spellCheck={false} placeholder={field.placeholder || "Paste the complete service-account JSON object"} value={textValue} onChange={(event) => setConnectionField(field.key, event.target.value)}/> : <input required={required} placeholder={field.placeholder || (required ? "Required value" : "Optional")} type={field.password ? "password" : "text"} value={textValue} onChange={(event) => setConnectionField(field.key, event.target.value)}/>}
-            {propertyPicker}
-            {field.jsonFile && <input className="service-account-file" aria-label="Upload service account JSON" type="file" accept="application/json,.json" onChange={async (event) => { const file = event.target.files?.[0]; if (!file) return; const content = await file.text(); setDraft((current: any) => { const config = { ...current.config, [field.key]: content }; try { const parsed = JSON.parse(content); if (parsed.project_id) config.projectId = parsed.project_id; } catch {} return { ...current, config }; }); event.currentTarget.value = ""; }}/>} {mapped}{help && <small className="connection-field-help">{help}</small>}
-          </span>
-        </label>;
-      })}
-      {type === "sap" && <section ref={idocBrowserRef} className="sap-idoc-browser"><header><span><b>SAP IDOC METADATA</b><small>Target release: {draft.config.release === "720" ? "SAP 7.20" : draft.config.release === "730" ? "SAP 7.30" : "Current / auto-detect"}. Retrieve and store the matching schema in this shared connection.</small></span><button type="button" onClick={fetchIdocs} disabled={idocLoading}><Download/> {idocLoading ? "Retrieving…" : "Retrieve IDoc types"}</button></header><div className="sap-idoc-search"><Search/><input value={idocSearch} onChange={(event) => setIdocSearch(event.target.value)} onKeyDown={(event) => event.key === "Enter" && fetchIdocs()} placeholder="Filter IDoc types, for example ORDERS…"/></div>{idocError && <p className="sap-idoc-error">{idocError}</p>}<div className="sap-idoc-list">{idocs.map((item) => { const selected = draft.config.selectedIdoc?.idocType === item.idocType; return <button type="button" className={selected ? "selected" : ""} key={`${item.idocType}-${item.release}`} onClick={() => selectIdoc(item)}><span><b>{item.idocType}</b><small>{item.description || "SAP IDoc"}</small></span><code>{item.extensionType || "basic"} · {item.release || "current"}</code>{selected && <i>Schema fetched</i>}</button>; })}{!idocs.length && <p>Test the SAP connection, then retrieve the available IDoc types.</p>}</div>{draft.config.selectedIdoc && <footer><CheckCircle2/><span><b>{draft.config.selectedIdoc.idocType}</b><small>{draft.config.selectedIdoc.segments?.length || 0} metadata rows · SAP release {draft.config.selectedIdoc.release || draft.config.release} · schema stored with shared connection</small></span></footer>}</section>}
-      {type === "snowflake" && <section ref={snowflakeBrowserRef} className="sap-idoc-browser snowflake-entity-browser"><header><span><b>SNOWFLAKE SCHEMA METADATA</b><small>Retrieve TABLE and VIEW entities from the configured database and schema, then select each entity whose column metadata should be stored.</small></span><button type="button" onClick={fetchSnowflakeEntities} disabled={snowflakeLoading}><Download/> {snowflakeLoading ? "Retrieving…" : "Retrieve entities"}</button></header><div className="sap-idoc-search"><Search/><input value={snowflakeSearch} onChange={(event) => setSnowflakeSearch(event.target.value)} onKeyDown={(event) => event.key === "Enter" && fetchSnowflakeEntities()} placeholder="Entity name pattern, for example ORDER_%…"/></div>{snowflakeError && <p className="sap-idoc-error">{snowflakeError}</p>}<div className="sap-idoc-list">{snowflakeEntities.map((item) => { const stored = (draft.config.entityCatalog || []).some((entry: any) => entry.database === item.database && entry.schema === item.schema && entry.name === item.name); return <button type="button" className={stored ? "selected" : ""} key={`${item.database}.${item.schema}.${item.name}`} onClick={() => selectSnowflakeEntity(item)}><span><b>{item.name}</b><small>{item.database}.{item.schema}</small></span><code>{item.entityType || "TABLE"}</code>{stored && <i>Metadata fetched</i>}</button>; })}{!snowflakeEntities.length && <p>Test the Snowflake connection, then retrieve tables and views.</p>}</div>{!!draft.config.entityCatalog?.length && <footer><CheckCircle2/><span><b>{draft.config.entityCatalog.length} entities stored</b><small>{draft.config.entityCatalog.reduce((count: number, item: any) => count + (item.columns?.length || 0), 0)} columns available to Snowflake activity input/output editors</small></span><button type="button" onClick={clearSnowflakeMetadata}>Remove metadata</button></footer>}</section>}
-      {status && <div ref={testOutputRef} role="status" aria-live="polite" className={`connection-test-output ${statusOk === true ? "success" : statusOk === false ? "failure" : "pending"}`}><header><span><b>{statusOk === true ? "CONNECTION SUCCEEDED" : statusOk === false ? "CONNECTION FAILED" : "CONNECTION TEST"}</b><small>Selectable test response</small></span><button onClick={copyStatus}><ClipboardCopy/> {copied ? "Copied" : "Copy output"}</button></header><textarea aria-label="Connection test output" readOnly value={status} onFocus={(event) => event.currentTarget.select()}/></div>}
-      {type === "sap" && idocPickerOpen && <ModalLayer className="sap-idoc-picker" role="dialog" aria-modal="true" aria-label="Select SAP IDoc type" onMouseDown={(event) => { if (event.target === event.currentTarget) setIdocPickerOpen(false); }}><div className="sap-idoc-picker-card"><header><span><b>SELECT SAP IDOC TYPE</b><small>Search SAP and select one type to retrieve its structure and schema.</small></span><button type="button" aria-label="Close IDoc picker" onClick={() => setIdocPickerOpen(false)}>×</button></header><div className="sap-idoc-picker-search"><Search/><input autoFocus value={idocSearch} onChange={(event) => setIdocSearch(event.target.value)} onKeyDown={(event) => event.key === "Enter" && fetchIdocs()} placeholder="Search IDoc types, for example ORDERS…"/><button type="button" onClick={fetchIdocs} disabled={idocLoading}>{idocLoading ? "Searching…" : "Search"}</button></div>{idocError && <p className="sap-idoc-error">{idocError}</p>}<div className="sap-idoc-picker-list">{idocs.map((item) => { const selected = draft.config.selectedIdoc?.idocType === item.idocType; return <button type="button" className={selected ? "selected" : ""} key={`${item.idocType}-${item.release}`} onClick={() => selectIdoc(item)} disabled={idocLoading}><span><b>{item.idocType}</b><small>{item.description || "SAP IDoc"}</small></span><code>{item.extensionType || "basic"} · {item.release || "current"}</code>{selected && <i>Schema fetched</i>}</button>; })}{!idocs.length && !idocLoading && <p>No IDoc types found. Adjust the search and try again.</p>}</div><footer><small>{idocs.length} IDoc type(s) found · Select one to retrieve metadata</small></footer></div></ModalLayer>}
-    </main>
-    <footer><button onClick={test} disabled={testing}>{testing ? "Testing…" : "Test Connection"}</button><button onClick={onClose}>Cancel</button><button className="primary" disabled={!!nameError} onClick={save}>{initial ? "Save changes" : "Create connection"}</button></footer>
-  </div></ModalLayer>;
 }
 function EdgeConfig({ edge, project, task, update, onDelete }: {
   edge: Edge; project: Project; task: Task; update: (patch: Partial<Edge>) => void; onDelete: () => void;
@@ -8983,35 +8821,6 @@ function EdgeConfig({ edge, project, task, update, onDelete }: {
     {edge.type !== "success_condition" && <p className="transition-help">{edge.type === "success_no_match" ? "Runs when none of the conditions on the source activity match. Plain Success transitions can also run." : edge.type === "error" ? "Runs when the source activity raises an unhandled error." : "Runs whenever the source activity completes successfully."}</p>}
   </div>;
 }
-function ConnectionConfig({ resource, update }: any) {
-  return (
-    <div className="config-body">
-      <label>
-        Name
-        <input
-          value={resource.name}
-          onChange={(e) => update({ name: e.target.value })}
-        />
-      </label>
-      <label>
-        Type
-        <input disabled value={resource.type.toUpperCase()} />
-      </label>
-      <label className="wide">
-        Configuration JSON
-        <textarea
-          value={JSON.stringify(resource.config, null, 2)}
-          onChange={(e) => {
-            try {
-              update({ config: JSON.parse(e.target.value) });
-            } catch {}
-          }}
-        />
-      </label>
-    </div>
-  );
-}
-
 function DebugRibbon({ state, act, stop, openLogs, openJobData, openTools, runToSelected, canRunTo, setNextToSelected, canSetNext, openTrace, inspectCurrent }: any) {
   const paused = state.status === "paused";
   const stopping = state.status === "stopping";

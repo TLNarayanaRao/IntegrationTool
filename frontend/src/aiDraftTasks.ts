@@ -1,4 +1,4 @@
-import { studioNameKey, studioObjectName } from "./studioObjectName";
+import { mapMcpTools, studioNameKey, studioObjectName } from "./studioObjectName";
 import type { Project, Task } from "./main";
 
 type WorkspaceAssets = Pick<Project, "tasks" | "resources" | "schemas">;
@@ -187,6 +187,8 @@ export function appendAiDraftTasks(workspace: WorkspaceAssets, generated: Task[]
     ...task,
     activities: task.activities.map(activity => {
       const config = paths(activity.config);
+      if (config.operation === "mcp_server" && typeof config.mcpTools === "string") return { ...activity, config: { ...config,
+        mcpTools: mapMcpTools(config.mcpTools, task => String(remap(task))) } };
       if (activity.type !== "call_task") return { ...activity, config };
       return { ...activity, config: {
         ...config,

@@ -11,7 +11,7 @@ const url = async (path, imports = {}) => {
 };
 const { scanAttention, attentionForLaunch } = await import(await url('attention.ts', {
   './connectionChecks': await url('connectionChecks.ts'), './executionSetup': await url('executionSetup.ts', {
-    './taskEntry': 'data:text/javascript,export const starterMode = 0, taskEntryActivities = 0' }) }));
+    './taskEntry': 'data:text/javascript,export const starterMode = 0, taskEntryActivities = 0, mcpToolTasks = () => []' }) }));
 
 const activity = (id, type, config = {}) => ({ id, name: id, type, config });
 const task = (id, activities, more = {}) => ({ id, name: id, kind: 'starter', activities, transitions: [], groups: [], ...more });
@@ -50,6 +50,11 @@ test('mapped inputs and settings with a runtime default are not reported', () =>
     activity('Zero', 'basic', { fields: [required('port', 'Port')], port: 0 }),
   ])] });
   assert.deepEqual(scan(value), []);
+});
+
+test('a required field that the settings hide is not missing', async () => {
+  const main = await read('main.tsx');
+  assert.match(main, /activityFields: .*configuration\.filter\(\(field: any\) => !field\.when \|\| field\.when\(activity\.config\)\)/);
 });
 
 test('in-memory connections and a Parse that reads the previous step do not stop a run', () => {

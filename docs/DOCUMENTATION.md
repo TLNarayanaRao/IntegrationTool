@@ -154,8 +154,11 @@ determined at runtime, the mapping tree shows the general Shared Variables symbo
 Each declaration has its own section with a full-width initial value editor.
 **Add variable** stays in the footer and focuses the new variable's name.
 Click **Add variable**, enter a name, select a **Data type**, and enter an
-initial JSON value such as `"new"`, `0`, or `{"count": 0}`. The initial value
-must match the selected type. **Any JSON value** also accepts `null`.
+initial value. Type **String** values as plain text, without quotes. **Boolean**
+offers true and false. **Object**, **Array** and **Any JSON value** take JSON,
+such as `{"count": 0}` or `null`. If a value does not match its type, Studio
+moves to that variable and says what to enter. The copy button beside a variable
+duplicates it, and lists of more than five variables have a search box.
 Optionally select a file from **Schemas**. JSON schemas and samples use JSON
 values. XML and XSD use XML text, and an XSD with multiple document roots
 lets you choose which root to validate. The selected schema validates the
@@ -170,7 +173,9 @@ Each starter job and subtask call initializes its own values. Parallel
 branches within a task start with separate copies of the values at the fork.
 Branch-local changes end with the branch. Pass values through task inputs
 and outputs when another task needs them.
-Update the task's mappings before removing or renaming a variable they use.
+Each variable shows the activities that use it. Give a used variable a new name
+and save to update its references as well; Undo restores the previous name.
+Studio does not remove a variable while something uses it.
 When a loop accumulator has the same name as a task variable, the task value
 is restored when the loop exits.
 In **Assign** and **Get Task Variable**, choose the variable from the **Task
@@ -206,7 +211,7 @@ Test Bench uses an isolated copy of the two scopes.
 To declare a reusable value, open **Resources → Shared Variables → Manage
 shared variables**. Choose **Application** or **Job**, then select **Constant
 (no schema)** or a project JSON, XML, or XSD asset. For an XSD, choose the
-document root. Enter the initial value as JSON, or as XML text for XML and XSD
+document root. Enter the initial value for its data type, or as XML text for XML and XSD
 assets. **Use sample value** fills the initial value from a sample asset.
 Scroll through the declarations while keeping **Cancel** and **Save variables**
 in the footer.
@@ -222,6 +227,8 @@ The initial value applies when the scope has no assigned value. Set validates
 the new value before storing it. Names can be reused across the two scopes.
 Get Shared Variable returns the value in **Output**. Existing name-and-scope
 bindings still execute, including flows that resolve a name at runtime.
+A published library carries the name, scope and initial value of the Shared
+Variables its Subtasks use, and keeps its values separate from the project's.
 Studio checks legacy literal bindings before removing a declaration. Saving
 Shared Variables links matching literal bindings to the resource ID so those
 activities follow later changes to the resource.
@@ -289,6 +296,10 @@ The canvas, activity palette, and activity picker share one activity icon catalo
 Tasks, shared connections, and schemas belong to packages. Right-click their category or an existing package and choose **New Package** to create a top-level or nested folder. Choose the package when creating an item. **Default** is available for each category. Right-click an existing item and choose **Move to Package** to organize it without changing its references. Studio replaces spaces with hyphens in object names.
 
 To rename a package, right-click the folder under **Tasks**, **Resources → Connections**, or **Schemas** and choose **Rename Package**. Its nested folders and items move with it, keeping task, connection, and schema references intact. Under **Packaging**, right-click the deployment artifact and choose **Rename Package** to update its name for future exports while keeping its version and settings. Save the project to keep these changes.
+
+To remove a package, right-click it and choose **Remove Package**. Nothing in it is deleted: its items and nested packages move up one level, or to **Default** for a top-level package. Studio keeps the package when a moved item would have the same name as an existing one. **Default** cannot be removed. Items of installed libraries are listed under **Resources → Libraries**, not in the package trees.
+
+Click an environment under **Properties** to edit its values. Use **Find a property** to search a long list by name or value. If you remove a property that is still used, Studio lists where before it applies the change. Right-click an environment and choose **Duplicate** to start a new one from its values. A project keeps at least one environment that is not production.
 
 Task, connection, and schema names must be unique within the same package. Studio ignores case and treats spaces as hyphens when checking a name. You can reuse a name in a different package. For dynamic **Call Sub Task** routing, use the task ID or the qualified name (for example, `Orders/Validate`) if more than one subtask has the same name. **Validate Project** reports conflicts already present in older projects.
 
@@ -376,6 +387,79 @@ The footer and details use the same live runtime health check. If an older runti
 
 The welcome screen shows packets moving along the integration routes. Use the **Live MINA** controls below the diagram to pause or play the route animation. Until you choose a setting, the packets follow the Windows or browser reduced-motion preference. Studio remembers your choice. Morning Sun and Night Moon use a still diagram.
 
+## Manage the Resources folder
+
+**Resources** in Project Explorer holds **Connections**, **Libraries**, **Lookup Tables**, **Shared Variables** and **Task Variables**. The number beside each folder counts its items. Click an item to open it. Right-click it for its commands, such as **Find References**. Project Search also finds libraries, lookup tables and variables by name. Studio offers to show where an item is used instead of removing it while something depends on it; for connections it warns first.
+
+**Connections.** Right-click **Connections** to create a connection or to choose **Test All Connections**. Right-click a connection for **Test Connection**, **Duplicate** and **Rename**. A setting bound to an environment property shows the property's value and cannot be typed over; choose **Enter a value instead** to remove the binding. For PostgreSQL, a **JDBC URL** takes the place of Host, Port and Database name. Leave it blank to use those fields. **Test Connection** checks the unsaved settings with the active environment's values, and **Stop test** ends a slow one. FTP and SFTP tests sign in and open the working directory. Kafka tests use the same certificates and client properties as the activities. An SAP TID test checks that the storage file's folder exists and is writable. Closing a dialog with unsaved changes asks before discarding them.
+
+**Lookup Tables.** Use **Rename** to change a table's name and every expression that uses it, or **Duplicate** to copy a table with its environment overrides. Select **Replace existing keys** before an import that should update entries. A row in an environment layer shows the common value it overrides. An entry you typed must be added or cleared before **Save tables**.
+
+**Libraries.** Open an installed library to see its contents and where the project uses it. When the catalog has a newer release, **Update to** opens the version review for it. **Delete from catalog** removes a release you published or imported from this Studio; projects that use it keep their copy, and libraries supplied with Studio cannot be deleted. To publish again, open **Create a library** and choose the library under **Start from**. Studio fills in its exports and the next version number.
+
+## Design XSD and JSON Schema files
+
+In Project Explorer, right-click **Schemas** and choose **New Schema**, or
+open an XSD or JSON Schema file from the project. Samples, Avro and other
+documents open in the text editor.
+
+To build a new schema by hand, open **Design**. Choose **XSD** or **JSON
+Schema**, type the name of the root, press Enter, and add the fields one after
+another.
+
+**Quick create** makes a schema with little typing. Choose **XSD** or **JSON
+Schema**, then type an outline, or paste a JSON, XML or CSV sample. The schema
+appears next to it while you type. An outline has one field per line, and the
+fields of a structure are indented:
+
+```text
+order
+  @version?: string
+  orderId: string(1..30)
+  status: "NEW" | "PAID"
+  lines+
+    sku: string
+    quantity: integer(1..999)
+  note?: string  // Free text from the customer
+```
+
+`?` means optional, `*` a list, `+` at least one, `{2,5}` an exact range and
+`@` an attribute. In JSON samples, values in quotes stay text. In XML and CSV
+samples, a value with leading zeros such as `007` also stays text. Review
+which fields are optional, because a sample shows only what it contains.
+
+**Design** shows the schema as a diagram or a grid:
+
+- Press **Enter** to add the next field, **Insert** to add one inside, **F2**
+  to rename, **Delete** to remove, **Alt+Up** and **Alt+Down** to move, and
+  **Ctrl+D** to duplicate. Names accept the outline notation, for example
+  `price: decimal?`. Leave a new name empty to stop adding.
+- Drag a field onto another to move it before, after or inside.
+- **Properties** sets the type, how often a field occurs, its description,
+  restrictions such as allowed values, lengths, ranges and patterns, a default
+  value, and whether it may be null.
+- **Share as type** turns a structure into a type that other fields can use.
+  Changes to a shared type apply everywhere it is used.
+- Dashed boxes are optional. Boxes with a second edge can repeat.
+- **Default structure** selects the entry structure of an XSD. Each activity
+  can still choose its own.
+
+**Source** edits the text, with suggestions as you type or with
+**Ctrl+Space**. The designer changes only the part you edit: comments and
+parts that it does not know stay as they are. List and union types, wildcards
+and imports are edited in Source.
+
+**Example & test** makes an example document and checks a document against the
+schema. **Convert** creates a new file in the other format and keeps the
+original. Rules without a counterpart are left out, and Studio lists what to
+review.
+
+Studio checks the schema while you work, including the project files that it
+imports. Select the problem count to go to a problem. You can save a schema
+with problems after a confirmation, but not one that is incomplete XML or
+JSON. An XSD with many hundreds of optional or repeating fields is fully
+checked when you save.
+
 ## Transform payload bytes inside a flow
 
 Use an activity’s **Input** tab to map runtime values. Open **Input defaults and
@@ -410,6 +494,33 @@ serialization. The default input and output limit is 16 MiB each, adjustable
 on **Input** up to 64 MiB. Decompression enforces its output limit while
 expanding the stream. For HTTP integrations, set any required **Content-Encoding**
 header in the HTTP activity.
+
+## Delete and rename safely
+
+Before Studio deletes a task, activity, loop, transition, connection, schema, environment, package, lookup table or variable, it searches the project for places that use it. If there are any, a pop-up lists them. Select a row to open the place, choose **Delete anyway**, or cancel.
+
+When you rename an activity that other places use, Studio lists the references it will update. Confirm to rename the activity and update them, or cancel to keep the name. Places that Studio cannot change safely, such as a name inside a script or a name that two activities share, are listed for you to check. Names that already have a meaning in expressions, such as `input`, `last` and `vars`, cannot be used.
+
+## Deliver messages later with a message store
+
+Use a store when a target system may be down and the sender must not wait.
+
+1. In the receiving task, add **Store Message** and answer the caller.
+2. In a Timer task, add **Take Message** and continue only while `found` is true.
+3. Deliver the message and call **Settle Message** with outcome `delivered`.
+4. In the Catch path, call **Settle Message** with outcome `failed`.
+
+After the last attempt, Take Message pauses the store, drops the message, or moves it to a fail store. The Control Plane shows each store under **Runtime operations > Message stores**. An operator can read a message, retry it, delete it, move it back and resume a paused store. Delivery is at least once: make the target accept a repeated message.
+
+## Send only changed records
+
+**Find Changes** compares a full list of records with the last confirmed run and returns `added`, `updated` and `deleted`. Deliver them, then add **Confirm Changes** with the `changeToken`. If the flow fails before that, the next run returns the same changes again. Clear **Report missing records as deleted** when the source returns only part of its records.
+
+## Keep one golden record per customer or product
+
+**Match Golden Record** links records from several systems to one golden record. Write one match rule per line; fields separated by a comma must all match. The first rule that finds a golden record wins. Uncertain records wait in quarantine, where a data steward links, creates or rejects them in the Control Plane under **Runtime operations > Golden records**. **Get Golden Record** also translates the ID of one system into the ID of another.
+
+Message stores, changes and golden records are kept in one file on each runtime host. Instances on that host share it; instances on other hosts do not. The Control Plane pages need a Python application on a host-based Data Plane that was exported with this version of Studio.
 
 ## Resume incremental imports with watermarks
 
@@ -759,6 +870,9 @@ When the source message is JSON and the selected contract is an XSD, specify
 JSON once against that XSD. Transformation End shows the return mapping.
 In **DataCompose → Map & Test**, paste the original XML or JSON, including
 root arrays, to test the generated rules without starting the transport.
+Choose **Create sample** to fill in an example instead. It follows the JSON
+source schema, or holds the fields that your mappings read when there is no
+schema. Change the values as needed; **Reset** brings the saved input back.
 AI Build and Jira Build use DataCompose for generated visual mappings.
 For an XSD target, DataCompose can render and validate XML directly from the
 visual mappings. Use **Render XML from target XSD** in its transformation policies.

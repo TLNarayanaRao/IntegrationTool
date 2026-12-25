@@ -2,14 +2,16 @@
 // for message starters), intake controls (pause intake, concurrency, rate
 // limits, circuit breakers), schedule control (pause/resume/run now, blackout
 // windows), operator runbooks with safe automated actions, capacity and the
-// runtime command queue. API: /api/runtime-ops/*.
+// runtime command queue. Message stores and golden records (data stewardship)
+// ask the running application through its agent. API: /api/runtime-ops/*.
 // Every value from the API is rendered through esc(); actions use data-rops
 // attributes and one delegated click handler (no inline script). Dialogs reuse
 // prodDialog() from production.js (native <dialog>, scrollable body, actions
 // always visible), so this file must load after production.js.
 const rops={tab:'overview',serial:0,cache:{},timer:null,
-  jobs:{deploymentId:'',status:'',kind:'',deadLetter:false,q:'',offset:0,limit:50},window:'1h',commandStatus:''};
+  jobs:{deploymentId:'',status:'',kind:'',deadLetter:false,q:'',offset:0,limit:50},window:'1h',commandStatus:'',storeView:null};
 const ROPS_TABS=[['overview','Overview'],['failed','Failed jobs'],['intake','Intake controls'],['schedules','Schedules'],
+  ['stores','Message stores'],['golden','Golden records'],
   ['runbooks','Runbooks'],['capacity','Capacity'],['commands','Command queue']];
 const ROPS_KINDS=[['message','Message consumers and listeners'],['http','HTTP listeners'],['timer','Timers'],['direct','Direct starters']];
 const ROPS_ACTIONS=[['pause-intake','Pause intake'],['resume-intake','Resume intake'],['restart','Restart workers'],['replay-failed','Replay recent failed jobs']];
@@ -49,6 +51,8 @@ const ROPS_RENDER={
     const tiles=[['failed','Failed jobs & replay','Inspect the fault and input of failed jobs, replay one or many (optionally with an edited payload) or close them. Message starters form the dead-letter view.'],
       ['intake','Intake controls','Pause intake, cap concurrency, rate-limit and add circuit breakers per starter. Applied live, no restart or redeploy.'],
       ['schedules','Schedules','Pause, resume or run timers now, see the next run and define blackout windows. Timers can pause during maintenance windows.'],
+      ['stores','Message stores','Messages waiting for delivery: browse, redeliver or drop them, pause or resume a store, and see which backup endpoints are in use.'],
+      ['golden','Golden records','Data stewardship: approve, link or reject records that no match rule could decide, search golden records and merge duplicates.'],
       ['runbooks','Runbooks','Operator steps attached to alerts, with safe automated actions: pause or resume intake, restart, replay failed jobs.'],
       ['capacity','Capacity','Per machine CPU, memory, in-flight work, failed-job backlog and job latency p50/p95/p99 with trends.'],
       ['commands','Command queue','Replays and manual runs on their way to the Data Plane agents, with results.']];
@@ -94,6 +98,30 @@ const ROPS_RENDER={
     }).join('');
   },
 
+  async stores(){
+    const values=(await api('/api/runtime-ops/stores')).filter(v=>v.stores.length||v.endpoints.length);
+    const manage=ropsCanManage(),empty='Stores appear here when a running application uses the Store Message activity.';
+    if(!values.length)return panel('Message stores','Store and forward for running flows',`<div class="empty">${esc(empty)}</div>`);
+    const after=s=>s.failAction==='move'?`then move to ${s.failStore}`:s.failAction==='drop'?'then drop':'then pause the store';
+    return values.map(v=>{
+      const rows=v.stores.map(s=>`<tr><td><b>${esc(s.name)}</b><small>${esc(s.maxAttempts)} attempt(s), ${esc(after(s))}</small></td><td>${status(s.active?'ACTIVE':'PAUSED')}${s.reason?`<small>${esc(s.reason)}</small>`:''}</td><td>${esc(ropsNumber(s.waiting,0))}<small>${esc(ropsNumber(s.inDelivery,0))} in delivery</small></td><td>${esc(ropsNumber(s.failed,0))}</td><td>${s.oldestAt?fmt(s.oldestAt):'—'}</td><td class="prod-row-actions">${manage?ropsButton('Browse','store-open',`${v.deploymentId}/${s.name}`)+(s.active?ropsButton('Pause','store-pause',`${v.deploymentId}/${s.name}`):ropsButton('Resume','store-resume',`${v.deploymentId}/${s.name}`,'primary')):''}</td></tr>`);
+      const ends=v.endpoints.map(e=>`<tr><td><b>${esc(e.endpoint)}</b><small>${esc(e.instanceId||'')}</small></td><td>${esc(e.error||'')}</td><td>${esc(ropsNumber(e.failures,0))}</td><td>${Number(e.retryInSeconds)>0?`in ${esc(ropsNumber(e.retryInSeconds,0))} s`:'with the next request'}</td></tr>`);
+      return panel(ropsName(v),`${v.dataPlaneId}${v.statusAgeSeconds==null?'':` · reported ${Math.round(v.statusAgeSeconds)} s ago`}`,(v.agentLastSeenSeconds==null||v.agentLastSeenSeconds>120?`<p class="rops-applied">${ropsAgentNote(v.agentLastSeenSeconds)}</p>`:'')
+        +ropsTable(['Store','State','Waiting','Failed at least once','Oldest message','Actions'],rows,empty)
+        +(ends.length?`<h3 class="rops-subtitle">Endpoints out of use (backup in use)</h3>`+ropsTable(['Endpoint','Last problem','Failures','Tried again'],ends,''):'')+ropsStoreDetail(v.deploymentId,'stores'));
+    }).join('');
+  },
+
+  async golden(){
+    const values=(await api('/api/runtime-ops/stores')).filter(v=>v.golden.length);const manage=ropsCanManage();
+    if(!values.length)return panel('Golden records','Data stewardship','<div class="empty">Record types appear here when a running application uses the Match Golden Record activity.</div>');
+    return values.map(v=>{
+      const rows=v.golden.map(g=>`<tr><td><b>${esc(g.domain)}</b></td><td>${esc(ropsNumber(g.records,0))}</td><td>${g.quarantined?`<em class="prod-tag danger">${esc(ropsNumber(g.quarantined,0))} to decide</em>`:'0'}</td><td class="prod-row-actions">${manage?ropsButton('Search records','golden-open',`${v.deploymentId}/${g.domain}`)+ropsButton('Review quarantine','quarantine-open',`${v.deploymentId}/${g.domain}`,g.quarantined?'primary':''):''}</td></tr>`);
+      return panel(ropsName(v),v.dataPlaneId,(v.agentLastSeenSeconds==null||v.agentLastSeenSeconds>120?`<p class="rops-applied">${ropsAgentNote(v.agentLastSeenSeconds)}</p>`:'')
+        +ropsTable(['Record type','Golden records','Quarantine','Actions'],rows,'')+ropsStoreDetail(v.deploymentId,'golden'));
+    }).join('');
+  },
+
   async runbooks(){
     const [values,runs]=await Promise.all([api('/api/runtime-ops/runbooks'),api('/api/runtime-ops/runbook-runs?limit=50'),ropsDeployments().catch(()=>[])]);rops.cache.runbooks=values;
     const manage=ropsCanManage();
@@ -120,11 +148,53 @@ const ROPS_RENDER={
 
   async commands(){
     const values=await api('/api/runtime-ops/commands'+prodQuery({status:rops.commandStatus,limit:200}));
-    const rows=values.map(c=>`<tr><td><b>${esc(c.spec?.taskId)}</b><small>${esc(c.application)} · ${esc(c.origin?.kind||'')}</small></td><td>${status(c.status)}${c.attempts>1?`<small>${esc(c.attempts)} deliveries</small>`:''}</td><td>${esc(c.dataPlaneId)}</td><td>${esc(c.createdBy?.name||'')}<small>${esc(c.reason||'')}</small></td><td>${fmt(c.createdAt)}<small>${c.completedAt?`finished ${fmt(c.completedAt)}`:`expires ${fmt(c.expiresAt)}`}</small></td><td>${esc(c.result?.fault?.message||c.result?.message||c.result?.status||'')}</td><td class="prod-row-actions">${c.status==='QUEUED'&&ropsCanManage()?ropsButton('Cancel','command-cancel',c.id,'danger'):''}</td></tr>`);
+    const rows=values.map(c=>`<tr><td><b>${esc(c.spec?.taskId||c.origin?.label||'')}</b><small>${esc(c.application)} · ${esc(c.origin?.kind||'')}</small></td><td>${status(c.status)}${c.attempts>1?`<small>${esc(c.attempts)} deliveries</small>`:''}</td><td>${esc(c.dataPlaneId)}</td><td>${esc(c.createdBy?.name||'')}<small>${esc(c.reason||'')}</small></td><td>${fmt(c.createdAt)}<small>${c.completedAt?`finished ${fmt(c.completedAt)}`:`expires ${fmt(c.expiresAt)}`}</small></td><td>${esc(c.result?.fault?.message||c.result?.message||c.result?.status||'')}</td><td class="prod-row-actions">${c.status==='QUEUED'&&ropsCanManage()?ropsButton('Cancel','command-cancel',c.id,'danger'):''}</td></tr>`);
     const form=`<form class="prod-filter rops-filter" data-rops-form="commands">${field('Status',select('status',[['','Any status'],...['QUEUED','DELIVERED','SUCCEEDED','FAILED','EXPIRED','CANCELLED','UNKNOWN'].map(s=>[s,s])],rops.commandStatus))}<button type="submit">Filter</button></form>`;
     return panel('Command queue','Commands are delivered on the agent\'s next poll and run at most once. Undelivered commands expire; a lost run is reported UNKNOWN, never repeated.',form+ropsTable(['Task','Status','Machine','Requested by','When','Result','Actions'],rows,'No commands.'),ropsButton('Refresh','refresh'));
   },
 };
+
+// ------------------------------------ message stores and golden records
+const ROPS_REASONS={AMBIGUOUS:'More than one golden record matches',NEEDS_APPROVAL:'No golden record matches; a new one needs approval',POTENTIAL_DUPLICATE:'This source already has another record for the matching golden record'};
+function ropsStoreDetail(deploymentId,tab){
+  const v=rops.storeView;if(!v||v.deploymentId!==deploymentId||v.tab!==tab)return '';
+  const title={browse:'Messages in',golden:'Golden records of type',quarantine:'Quarantine of'}[v.action];
+  const head=`<h3 class="rops-subtitle">${esc(title)} ${esc(v.name)}</h3>`,close=ropsButton('Close','store-close');
+  if(v.error)return head+`<p class="notice failure">${esc(v.error)}</p><div class="rops-bulk">${ropsButton('Try again','store-reload')}${close}</div>`;
+  if(!v.result)return head+`<p class="notice" role="status">Asking the application on its Data Plane…</p><div class="rops-bulk">${close}</div>`;
+  const items=Array.isArray(v.result.items)?v.result.items:[],total=Number(v.result.total)||0,row=id=>`${deploymentId}/${id}`;
+  const pager=`<div class="rops-pager"><span>${esc(total?`${v.offset+1}–${v.offset+items.length} of ${total}`:'0')}</span>${ropsButton('Previous','store-page','prev','',v.offset<=0?'disabled':'')}${ropsButton('Next','store-page','next','',v.offset+v.limit>=total?'disabled':'')}</div>`;
+  if(v.action==='browse')return head+`<div class="rops-bulk">${ropsButton('Select all on page','jobs-select-all')}${ropsButton('Redeliver selected','store-redeliver','','primary')}${ropsButton('Drop selected','store-drop','','danger')}${ropsButton('Refresh','store-reload')}${close}</div>`
+    +ropsTable(['','Message','State','Attempts','Last error','Content'],items.map(m=>`<tr><td><input type="checkbox" data-rops-select value="${esc(row(m.id))}" aria-label="Select message ${esc(m.messageKey||m.id)}"></td><td><b>${esc(m.messageKey||m.id)}</b><small>stored ${fmt(m.storedAt)}${m.origin?` · from ${esc(m.origin)}`:''}</small></td><td>${esc(m.state)}${m.nextAttemptAt?`<small>${fmt(m.nextAttemptAt)}</small>`:''}</td><td>${esc(m.attempts)}</td><td>${esc(m.error||'—')}</td><td><pre class="rops-pre rops-preview">${esc(m.preview)}</pre></td></tr>`),'The store is empty.')+pager;
+  if(v.action==='quarantine')return head+`<div class="rops-bulk">${ropsButton('Refresh','store-reload')}${close}</div>`
+    +ropsTable(['Source record','Why it waits','Content','Matching golden records','Actions'],items.map(m=>`<tr><td><b>${esc(m.source)}</b><small>${esc(m.sourceId)} · ${fmt(m.createdAt)}</small></td><td>${esc(ROPS_REASONS[m.reason]||m.reason)}</td><td><pre class="rops-pre rops-preview">${esc(m.preview)}</pre></td><td>${(m.candidates||[]).map(c=>`<small>${esc(c.goldenId)}</small><pre class="rops-pre rops-preview">${esc(c.preview)}</pre>${ropsButton('Link to this record','steward-link',`${m.id}/${c.goldenId}`)}`).join('')||'—'}</td><td class="prod-row-actions">${ropsButton('Approve as new','steward-approve',m.id,'primary')}${ropsButton('Link to another','steward-link',`${m.id}/`)}${ropsButton('Reject','steward-reject',m.id,'danger')}</td></tr>`),'Nothing waits for a decision.')+pager;
+  return head+`<form class="prod-filter rops-filter" data-rops-form="golden">${field('Search',input('q',v.q,'search','maxlength="200" placeholder="Golden ID, source record ID or text"'))}<button type="submit">Search</button>${close}</form>`
+    +ropsTable(['Golden record','Content','Source records','Actions'],items.map(m=>`<tr><td><b>${esc(m.goldenId)}</b><small>version ${esc(m.version)} · ${fmt(m.updatedAt)}</small></td><td><pre class="rops-pre rops-preview">${esc(m.preview)}</pre></td><td>${esc((m.sources||[]).map(s=>`${s.source}: ${s.sourceId}`).join(', ')||'—')}</td><td class="prod-row-actions">${ropsButton('Merge a duplicate','golden-merge',m.goldenId)}</td></tr>`),'No golden record matches.')+pager;
+}
+async function ropsStoreCall(deploymentId,payload,current=()=>true){
+  const queued=await prodJson(`/api/runtime-ops/stores/${encodeURIComponent(deploymentId)}/actions`,payload);
+  for(let attempt=0;attempt<180&&current();attempt++){
+    const r=await api(`/api/runtime-ops/stores/results/${encodeURIComponent(queued.commandId)}`);
+    if(r.finished){if(r.status!=='SUCCEEDED')throw Error(r.message||`The request ended as ${r.status}`);if(!r.output)throw Error('The answer is no longer available; try again');return r.output}
+    await new Promise(resolve=>setTimeout(resolve,1000));
+  }
+  if(!current())return null;
+  throw Error('The application did not answer in time. The request stays in the command queue until it expires.');
+}
+async function ropsStoreOpen(deploymentId,name,action,offset=0,q=''){
+  const v=rops.storeView={deploymentId,name,action,tab:action==='browse'?'stores':'golden',offset,limit:25,q,result:null,error:''};
+  const current=()=>rops.storeView===v;
+  await ropsLoad();
+  try{v.result=await ropsStoreCall(deploymentId,{action,limit:v.limit,offset,...(action==='browse'?{storeName:name}:{goldenDomain:name}),...(q?{q}:{})},current)}
+  catch(error){v.error=error.message}
+  if(current()&&rops.tab===v.tab)await ropsLoad();
+}
+async function ropsStoreReload(){const v=rops.storeView;if(v)await ropsStoreOpen(v.deploymentId,v.name,v.action,v.offset,v.q)}
+async function ropsStoreChange(deploymentId,title,text,submit,payload,done,fields=''){
+  const result=await prodDialog(title,`<p>${esc(text)}</p>${fields}${ropsReason()}`,{submit,onSubmit:form=>ropsStoreCall(deploymentId,{...(typeof payload==='function'?payload(form):payload),reason:formValue(form,'reason')},()=>form.isConnected)});
+  if(!result)return;toast(done(result));
+  if(rops.storeView?.deploymentId===deploymentId)await ropsStoreReload();else await ropsLoad();
+}
 
 // ------------------------------------------------------------------ actions
 function ropsSplit(id){const index=String(id).indexOf('/');return [id.slice(0,index),id.slice(index+1)]}
@@ -133,7 +203,7 @@ function ropsGroup(pairs){const groups={};for(const [d,j] of pairs)(groups[d]||=
 function ropsParseInput(text){if(!text.trim())throw Error('Enter the payload as JSON');try{return JSON.parse(text)}catch(error){throw Error(`The payload is not valid JSON: ${error.message}`)}}
 
 const ROPS_ACTIONS_HANDLERS={
-  async tab(id){rops.tab=id;renderRuntimeOps()},
+  async tab(id){rops.tab=id;rops.storeView=null;renderRuntimeOps()},
   async refresh(){await ropsLoad()},
   async 'jobs-page'(direction){const f=rops.jobs;f.offset=Math.max(0,f.offset+(direction==='next'?f.limit:-f.limit));await ropsLoad()},
   async 'jobs-select-all'(){document.querySelectorAll('#ropsPanel input[data-rops-select]').forEach(x=>{x.checked=true})},
@@ -199,6 +269,21 @@ const ROPS_ACTIONS_HANDLERS={
     if(result)await ropsAfter(`Rolled back (new revision ${result.revision})`);
   },
 
+  async 'store-open'(id){const [d,name]=ropsSplit(id);await ropsStoreOpen(d,name,'browse')},
+  async 'golden-open'(id){const [d,name]=ropsSplit(id);await ropsStoreOpen(d,name,'golden')},
+  async 'quarantine-open'(id){const [d,name]=ropsSplit(id);await ropsStoreOpen(d,name,'quarantine')},
+  async 'store-close'(){rops.storeView=null;await ropsLoad()},
+  async 'store-reload'(){await ropsStoreReload()},
+  async 'store-page'(direction){const v=rops.storeView;if(v)await ropsStoreOpen(v.deploymentId,v.name,v.action,Math.max(0,v.offset+(direction==='next'?v.limit:-v.limit)),v.q)},
+  async 'store-pause'(id){const [d,name]=ropsSplit(id);await ropsStoreChange(d,`Pause ${name}`,'Take Message finds nothing until the store is resumed. New messages are still stored, and a delivery in progress can finish.','Pause',{action:'deactivate',storeName:name},()=>`${name} is paused; the table follows within seconds`)},
+  async 'store-resume'(id){const [d,name]=ropsSplit(id);await ropsStoreChange(d,`Resume ${name}`,'Deliveries start again. Waiting messages get a new set of attempts.','Resume',{action:'activate',storeName:name},()=>`${name} is active; the table follows within seconds`)},
+  async 'store-redeliver'(){await ropsStoreMessages('redeliver','Redeliver','The messages get a new set of attempts and are delivered as soon as possible. A message in a fail store returns to the store it came from. Messages being delivered right now are skipped.')},
+  async 'store-drop'(){await ropsStoreMessages('drop','Drop','The messages are deleted from the store. This cannot be undone. Messages being delivered right now are skipped.')},
+  async 'steward-approve'(id){const v=rops.storeView;await ropsStoreChange(v.deploymentId,'Approve as a new golden record','The record becomes a new golden record, linked to its source record.','Approve',{action:'approve',goldenDomain:v.name,quarantineId:id},()=>'Golden record created')},
+  async 'steward-reject'(id){const v=rops.storeView;await ropsStoreChange(v.deploymentId,'Reject record','The record leaves the quarantine without a golden record. It comes back when the source sends it again.','Reject',{action:'reject',goldenDomain:v.name,quarantineId:id},()=>'Record rejected')},
+  async 'steward-link'(id){const v=rops.storeView,[quarantineId,goldenId]=ropsSplit(id);await ropsStoreChange(v.deploymentId,'Link to a golden record','The source record is linked and updates the golden record.','Link',form=>({action:'link',goldenDomain:v.name,quarantineId,goldenId:formValue(form,'goldenId')}),()=>'Record linked',field('Golden ID',input('goldenId',goldenId,'text','required maxlength="200"')))},
+  async 'golden-merge'(id){const v=rops.storeView;await ropsStoreChange(v.deploymentId,'Merge a duplicate',`Keeps ${id}. Its empty fields are filled from the duplicate, and the duplicate's source records are linked to it. The duplicate is then removed; this cannot be undone.`,'Merge',form=>({action:'merge',goldenDomain:v.name,goldenId:id,mergeGoldenId:formValue(form,'mergeGoldenId')}),()=>'Golden records merged',field('Golden ID of the duplicate',input('mergeGoldenId','','text','required maxlength="200"')))},
+
   async 'schedule-pause'(id){await ropsScheduleAction(id,'pause','Pause timer','The timer stops starting new jobs until resumed. Running jobs finish.','Pause')},
   async 'schedule-resume'(id){await ropsScheduleAction(id,'resume','Resume timer','The timer starts jobs again on its schedule, unless a blackout window is active.','Resume')},
   async 'schedule-run'(id){
@@ -257,6 +342,10 @@ const ROPS_ACTIONS_HANDLERS={
   },
 };
 
+async function ropsStoreMessages(action,label,text){
+  const v=rops.storeView,ids=ropsSelected().map(([,id])=>id);if(!v||!ids.length){toast('Select messages first',true);return}
+  await ropsStoreChange(v.deploymentId,`${label} ${ids.length} message(s)`,text,label,{action,storeName:v.name,messageIds:ids},r=>`${r.changed} message(s) ${action==='drop'?'dropped':'queued for delivery'}${r.skipped?`, ${r.skipped} skipped`:''}`);
+}
 async function ropsBulkIntake(deploymentId,action,title,text){
   const body=`<p>${esc(text)}</p>`+field('Starter kinds',checklist('kinds',ROPS_KINDS.filter(([k])=>k!=='timer'),['message','http']))+ropsReason();
   const result=await prodDialog(title,body,{submit:title,onSubmit:form=>prodJson(`/api/runtime-ops/intake/${encodeURIComponent(deploymentId)}/${action}`,{kinds:formList(form,'kinds'),reason:formValue(form,'reason')})});
@@ -299,11 +388,12 @@ document.addEventListener('submit',event=>{
   const form=event.target.closest('[data-rops-form]');if(!form)return;event.preventDefault();
   if(form.dataset.ropsForm==='jobs')Object.assign(rops.jobs,{deploymentId:formValue(form,'deploymentId'),status:formValue(form,'status'),kind:formValue(form,'kind'),q:formValue(form,'q'),deadLetter:formChecked(form,'deadLetter'),offset:0});
   if(form.dataset.ropsForm==='capacity')rops.window=formValue(form,'window')||'1h';
+  if(form.dataset.ropsForm==='golden'){const v=rops.storeView;if(v)ropsStoreOpen(v.deploymentId,v.name,'golden',0,formValue(form,'q')).catch(error=>toast(error.message,true));return}
   if(form.dataset.ropsForm==='commands')rops.commandStatus=formValue(form,'status');
   ropsLoad();
 });
 // Live tabs refresh while visible; never while a dialog is open or a row is selected.
-rops.timer=setInterval(()=>{if(state.view==='runtimeOps'&&['overview','intake','schedules','capacity','commands'].includes(rops.tab)&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]'))ropsLoad()},15000);
+rops.timer=setInterval(()=>{if(state.view==='runtimeOps'&&(['overview','intake','schedules','capacity','commands'].includes(rops.tab)||['stores','golden'].includes(rops.tab)&&!rops.storeView)&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]'))ropsLoad()},15000);
 
 pageMeta.runtimeOps=['RUN & DELIVER','Runtime operations','Failed-job replay, intake and schedule control, runbooks and capacity for running integration flows.'];
 const previousRuntimeOpsRender=render;

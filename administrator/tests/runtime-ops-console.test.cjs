@@ -37,12 +37,15 @@ const responses={
     queue:{inFlight:1,startersWaiting:0,openFailedJobs:2,pendingCommands:1,breakersOpen:[hostile]}}],
     deployments:[{id:'d1',application:hostile,environment:'prod',dataPlaneId:'p',state:'RUNNING',metricsEnabled:false,jobs:{jobs:0},queue:{inFlight:0,openFailedJobs:0}}]},
   '/api/runtime-ops/commands':[{id:'c"><script>',spec:{taskId:hostile},application:hostile,origin:{kind:hostile},status:'QUEUED',dataPlaneId:hostile,createdBy:{name:hostile},reason:hostile,result:{message:hostile}}],
+  '/api/runtime-ops/stores':[{deploymentId:'d1',application:hostile,environment:'prod',dataPlaneId:hostile,agentLastSeenSeconds:1,statusAgeSeconds:2,
+    stores:[{name:hostile,active:false,maxAttempts:4,failAction:'move',failStore:hostile,reason:hostile,waiting:3,failed:1,inDelivery:0,oldestAt:'2026-12-19T00:00:00Z'}],
+    golden:[{domain:hostile,records:2,quarantined:1}],endpoints:[{endpoint:hostile,error:hostile,failures:2,retryInSeconds:5,instanceId:hostile}]}],
   '/api/runtime-ops/overview':{deployments:1,openFailedJobs:2,pausedStarters:1,openBreakers:1,pendingCommands:0},
 };
 
 test('every tab escapes hostile values from the API',async()=>{
   const c=context(undefined,responses);
-  for(const tab of ['overview','failed','intake','schedules','runbooks','capacity','commands']){
+  for(const tab of ['overview','failed','intake','schedules','stores','golden','runbooks','capacity','commands']){
     const html=await vm.runInContext(`ROPS_RENDER.${tab}()`,c);
     assert.ok(!html.includes('<img'),tab);assert.ok(!html.includes('"><script>'),tab);assert.ok(!html.includes('url(x)'),tab);
     if(tab!=='overview')assert.ok(html.includes('&lt;img'),tab);
@@ -61,6 +64,33 @@ test('operator actions appear for managers only',async()=>{
   assert.ok(!intakeViewer.includes('data-rops="intake-edit"'));assert.ok(intakeViewer.includes('data-rops="intake-history"'));
   const commands=await vm.runInContext('ROPS_RENDER.commands()',manager);
   assert.ok(commands.includes('data-rops="command-cancel"'));
+});
+
+test('message and record content is escaped, and only managers see the actions',async()=>{
+  const c=context(undefined,responses);
+  const views={browse:{items:[{id:hostile,messageKey:hostile,state:hostile,attempts:1,error:hostile,origin:hostile,preview:hostile}],total:1},
+    quarantine:{items:[{id:'q',source:hostile,sourceId:hostile,reason:hostile,preview:hostile,candidates:[{goldenId:hostile,preview:hostile}]}],total:1},
+    golden:{items:[{goldenId:hostile,preview:hostile,version:1,sources:[{source:hostile,sourceId:hostile}]}],total:1}};
+  for(const [action,result] of Object.entries(views)){
+    const tab=action==='browse'?'stores':'golden';
+    c.view={deploymentId:'d1',tab,action,name:hostile,offset:0,limit:25,q:hostile,result};
+    const html=await vm.runInContext(`rops.storeView=view;ROPS_RENDER.${tab}()`,c);
+    assert.ok(!html.includes('<img'),action);assert.ok(html.includes('&lt;img'),action);assert.ok(html.includes('data-rops="store-close"'),action);
+  }
+  const viewer=context({teamId:'payments',roles:['Application Viewer']},responses);
+  assert.ok(!/data-rops="store-/.test(await vm.runInContext('ROPS_RENDER.stores()',viewer)));
+  assert.ok(!/data-rops="(golden|quarantine)-/.test(await vm.runInContext('ROPS_RENDER.golden()',viewer)));
+});
+
+test('a store request waits for the answer of the application',async()=>{
+  const c=context(undefined,responses);let polls=0;
+  c.setTimeout=resolve=>resolve();
+  c.prodJson=async(url,body)=>{c.sent={url,body};return {commandId:'c/1'}};
+  c.api=async url=>{assert.equal(url,'/api/runtime-ops/stores/results/c%2F1');return ++polls<3?{status:'QUEUED',finished:false}:{status:'SUCCEEDED',finished:true,output:{total:0,items:[]}}};
+  assert.equal((await vm.runInContext("ropsStoreCall('d1',{action:'browse',storeName:'s'})",c)).total,0);
+  assert.equal(polls,3);assert.equal(c.sent.url,'/api/runtime-ops/stores/d1/actions');
+  c.api=async()=>({status:'FAILED',finished:true,message:'Message store s does not exist'});
+  await assert.rejects(vm.runInContext("ropsStoreCall('d1',{action:'browse',storeName:'s'})",c),/does not exist/);
 });
 
 test('intake shows pending application, controls and offline agents',async()=>{

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { X } from "lucide-react";
 import ModalLayer from "./ModalLayer";
+import { downloadCsv } from "./csvDownload";
 import { cellText, externalSystems, systemsCsv, type SystemProject } from "./externalSystems";
 import type { SearchLocation } from "./projectSearch";
 import "./environment-compare.css";
@@ -21,14 +22,7 @@ export default function ExternalSystemsDialog({ project, onOpen, onClose }: {
   const words = query.trim().toLowerCase();
   const visible = rows.filter(row => (!onlyProblems || problem(row)) && (!words ||
     [row.name, row.kind, row.setting, ...names.map(name => cellText(row.cells[name])), ...row.usedBy.map(use => use.name)].join(" ").toLowerCase().includes(words)));
-  const download = () => {
-    const url = URL.createObjectURL(new Blob(["\ufeff", systemsCsv(visible, names)], { type: "text/csv;charset=utf-8" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${project.name.replace(/[^\w.-]+/g, "-") || "project"}-external-systems.csv`;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
+  const download = () => downloadCsv(project.name, "external-systems", systemsCsv(visible, names));
   return <ModalLayer onEscape={onClose}>
     <section className="environment-compare" role="dialog" aria-modal="true" aria-labelledby="external-systems-title">
       <header><h2 id="external-systems-title">External Systems</h2>

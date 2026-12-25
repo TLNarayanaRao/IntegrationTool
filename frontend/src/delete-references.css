@@ -1,0 +1,33 @@
+.delete-references {
+  display: flex;
+  flex-direction: column;
+  width: min(36rem, 100%);
+  max-height: min(34rem, calc(100dvh - 24px));
+  overflow: hidden;
+  color: var(--text, #e6f2fa);
+  background: var(--panel, #112131);
+  border: 1px solid var(--line, #42617b);
+  border-radius: 9px;
+}
+.delete-references > :is(header, footer) { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 14px; flex-shrink: 0; }
+.delete-references > header { flex-wrap: nowrap; border-bottom: 1px solid var(--line, #42617b); }
+.delete-references h2 { flex: 1; min-width: 0; margin: 0; font-size: 1.1em; overflow-wrap: anywhere; }
+.delete-references svg { width: 17px; height: 17px; flex: none; }
+.delete-references .delete-references-warning { color: var(--warning, #ffb84d); }
+.delete-references > .delete-references-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 4px 14px 10px; }
+.delete-references p { margin: 8px 0; white-space: pre-line; overflow-wrap: anywhere; }
+.delete-references ul { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line, #42617b); border-radius: 6px; }
+.delete-references li + li { border-top: 1px solid var(--line, #42617b); }
+.delete-references li > * { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; text-align: left; }
+.delete-references li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.delete-references li > span { display: block; box-sizing: border-box; }
+.delete-references li small { display: block; color: var(--muted, #94adbd); }
+.delete-references button { color: inherit; background: var(--surface, #0c1a28); border: 1px solid var(--line, #42617b); border-radius: 4px; padding: 6px 12px; font: inherit; cursor: pointer; }
+.delete-references li > button { background: none; border: 0; border-radius: 0; }
+.delete-references li > button:hover { background: color-mix(in srgb, var(--accent, #54d7fa) 12%, transparent); }
+.delete-references > header > button { display: flex; padding: 4px; background: none; border: 0; }
+.delete-references :focus-visible { outline: 2px solid var(--accent, #54d7fa); outline-offset: -2px; }
+.delete-references > footer { justify-content: flex-end; border-top: 1px solid var(--line, #42617b); }
+.delete-references > footer small { flex: 1 1 12rem; color: var(--muted, #94adbd); }
+.delete-references .primary { color: var(--accent, #54d7fa); border-color: currentColor; font-weight: 600; }
+.delete-references .danger { color: #fff; background: #b3303f; border-color: #d35c68; }

@@ -145,6 +145,9 @@ in a package or checked into source control.
 
 For Python archive deployments, the Control Plane (for host workers) and the
 Python Data Plane agent also inject the Runtime operations hooks:
+- `MINA_INTEGRATION_STORES_FILE` is the file that keeps message stores, Find
+  Changes records and golden records. It defaults to the data folder of the
+  application. Put it on a local disk, not on a network share.
 - `MINA_CONTROL_FILE` holds the intake controls. The engine re-reads it within
   seconds.
 - `MINA_FAILED_JOBS_DIR` is where failed jobs are captured for replay.

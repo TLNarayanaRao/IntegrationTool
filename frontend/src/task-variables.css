@@ -68,6 +68,9 @@
 .task-variable-metadata:has(> label:nth-child(3)) {
   grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)) auto;
 }
+.task-variable-row-actions { display: inline-flex; gap: 6px; }
+.task-variable-usage { color: var(--muted); overflow-wrap: anywhere; }
+.task-variables-dialog .task-variable-fields [aria-invalid="true"] { border-color: var(--danger, #ff92a4); }
 .task-variable-source {
   display: flex;
   align-items: flex-end;
@@ -113,8 +116,8 @@
     position: relative;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .task-variable-metadata > label:first-child { grid-column: 1 / -1; padding-inline-end: 42px; }
-  .task-variable-metadata > .task-variable-remove { position: absolute; inset: 1.3em 0 auto auto; }
+  .task-variable-metadata > label:first-child { grid-column: 1 / -1; padding-inline-end: 84px; }
+  .task-variable-metadata > .task-variable-row-actions { position: absolute; inset: 1.3em 0 auto auto; }
 }
 @media (max-width: 390px) {
   .task-variables-dialog .task-variable-owner { grid-template-columns: minmax(0, 1fr); }

@@ -21,7 +21,7 @@ from xml.etree import ElementTree
 
 from pydantic import BaseModel, Field, ValidationInfo, model_validator
 
-from .models import LookupResources, validate_lookup_resources, CustomFunction, EnvironmentProperty, LibraryPin, Project, SchemaAsset, SharedResource, TaskDefinition, find_subtask
+from .models import LookupResources, validate_lookup_resources, CustomFunction, EnvironmentProperty, LibraryPin, Project, SchemaAsset, SharedResource, TaskDefinition, find_subtask, map_mcp_tools, mcp_tool_tasks
 
 FORMAT = 'mina-integration-library'
 PREFIX = 'mina-library-'
@@ -111,6 +111,8 @@ class LibraryRelease(BaseModel):
                 if (not saved and isinstance(resource, str) and resource.strip()
                         and '${' not in resource and resource not in resource_ids):
                     raise ValueError(f'{task.name} / {activity.name} references a missing library connection: {resource}.')
+                if any(target not in task_ids for target in mcp_tool_tasks(activity)):
+                    raise ValueError(f'{task.name} / {activity.name} needs every MCP tool Sub Task included in this library.')
                 if activity.type != 'call_task':
                     continue
                 targets = [str(activity.config[key]) for key in ('taskId', 'dynamicTaskId') if activity.config.get(key)]
@@ -444,6 +446,8 @@ def summary(release: LibraryRelease) -> dict:
                      for item in release.settings],
         'exports': {category: [{'id': asset.id, 'name': asset.name} for asset in getattr(release, category)
                                if asset.id in release.exports.get(category, [])] for category in ASSETS},
+        # Built-in samples have no catalog file and cannot be deleted.
+        'removable': (catalog_location() / release.id / f'{release.version}.json').is_file(),
     }
 
 
@@ -525,6 +529,21 @@ def read_archive(raw: bytes) -> LibraryRelease:
     return release
 
 
+def portable_shared_variable(activity, declarations):
+    """Shared Variable resources stay in the authoring project, so their IDs mean
+    nothing to a consumer. Publish the name, scope and initial value instead; the
+    runtime keeps a library's shared values separate for each alias."""
+    config = activity.config
+    identity = config.get('sharedVariableId')
+    if activity.type != 'basic' or config.get('operation') not in ('get_shared_variable', 'set_shared_variable') or not identity:
+        return
+    declaration = next((item for item in declarations if item.id == identity), None)
+    if declaration is None:
+        raise ValueError(f'{activity.name} uses a Shared Variable that is no longer in the project.')
+    config = {key: value for key, value in config.items() if key != 'sharedVariableId'}
+    activity.config = {**config, 'name': declaration.name, 'scope': declaration.scope, 'default': deepcopy(declaration.value)}
+
+
 def publish(project: Project, identity: str, name: str, version: str, description: str, exports: dict, *, extra_settings=()) -> LibraryRelease:
     if exports.get('lookup_tables'):
         raise ValueError('Lookup tables belong to projects. Publish only subtasks, connections and schemas.')
@@ -569,6 +588,17 @@ def publish(project: Project, identity: str, name: str, version: str, descriptio
         if task.kind != 'subtask':
             raise ValueError(f'{task.name} is a Starter Task. Publish a Sub Task instead.')
         for activity in task.activities:
+            portable_shared_variable(activity, project.shared_variables)
+            if mcp_tool_tasks(activity):
+                def included(reference):
+                    target = find_subtask(project.tasks, reference, caller_id=task.id, by_id=by_id['tasks'])
+                    if not target:
+                        raise ValueError(f'{activity.name} references an unknown Sub Task.')
+                    if target.id not in selected['tasks']:
+                        selected['tasks'].add(target.id)
+                        pending.append(target.id)
+                    return target.id
+                activity.config['mcpTools'] = map_mcp_tools(activity.config['mcpTools'], included)
             if activity.type != 'call_task':
                 continue
             for field in ('taskId', 'dynamicTaskId'):
@@ -916,6 +946,8 @@ def materialize(project: Project) -> None:
                 value = ids['resources'].get(value, value)
             elif category == 'schemas':
                 value = ids['schemas'].get(value, schema_names.get(value, value))
+            elif field == 'mcpTools':
+                value = map_mcp_tools(value, lambda task_id: ids['tasks'].get(task_id, task_id))
             def reference(match):
                 parts = match[1].split('.')
                 if parts[0] == 'properties':
@@ -1016,6 +1048,11 @@ def reachable_tasks(project: Project, environment: str, task_id: str | None):
     while pending:
         caller = tasks[pending.pop()]
         for activity in caller.activities:
+            for reference in mcp_tool_tasks(activity):
+                target = find_subtask(project.tasks, reference, caller_id=caller.id, by_id=tasks)
+                if target and target.id not in selected:
+                    selected.add(target.id)
+                    pending.append(target.id)
             if activity.type != 'call_task':
                 continue
             # A nonempty profile-selected target replaces the fixed fallback
@@ -1251,6 +1288,23 @@ def save_release(release: LibraryRelease) -> LibraryRelease:
         if digest(previous) != hashlib.sha256(payload).hexdigest():
             raise ValueError('This library version already exists with different content. Publish a new version.')
         return previous
+
+
+def delete_release(identity: str, version: str) -> bool:
+    """Delete one catalog release. Installed copies are pinned inside their projects."""
+    if not re.fullmatch(IDENTITY, identity) or not re.fullmatch(VERSION, version):
+        return False
+    from .store import STORE_LOCK
+    with STORE_LOCK:
+        path = catalog_location() / identity / f'{version}.json'
+        if not path.is_file():
+            if any((item.id, item.version) == (identity, version) for item in sample_libraries()):
+                raise ValueError('Libraries supplied with Studio cannot be deleted.')
+            return False
+        path.unlink()
+        try: path.parent.rmdir()
+        except OSError: pass  # Other versions remain.
+    return True
 
 
 def sample_libraries() -> list[LibraryRelease]:

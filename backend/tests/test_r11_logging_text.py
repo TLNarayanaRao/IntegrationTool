@@ -38,7 +38,9 @@ class NoMojibake(unittest.TestCase):
         task = TaskDefinition(id='task', name='Task', kind='starter', activities=[timer], transitions=[])
         project = Project(id='p', name='P', tasks=[task], active_environment='local')
         self.assertEqual(_event_subscription(project, task, timer, 'local')['url'],
-                         'TIMER \u00b7 unconfigured connection \u00b7 configured schedule')
+                         'TIMER \u00b7 configured schedule')  # a Scheduler has no connection
+        queue = Activity(id='q', type='ems', name='Queue', config={'queue': 'orders'})
+        self.assertEqual(_event_subscription(project, task, queue, 'local')['url'], 'EMS \u00b7 unconfigured connection \u00b7 orders')
 
 
 if __name__ == '__main__':

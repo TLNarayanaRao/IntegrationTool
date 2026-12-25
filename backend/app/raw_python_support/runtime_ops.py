@@ -76,6 +76,17 @@ def _thread_counts() -> dict[str, Any] | None:
     return {key: inventory[key] for key in ('total', 'minaTotal', 'mina')}
 
 
+def _engine_module(name: str) -> Any:
+    """An engine module, or None when this application does not use it."""
+    import importlib
+    for package in ('application.engine', 'app'):  # exported application, Studio source tree
+        try:
+            return importlib.import_module(f'{package}.{name}')
+        except ImportError:
+            continue
+    return None
+
+
 def _write_atomic(path: Path, body: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
@@ -119,7 +130,10 @@ class RuntimeOps:
         self._control_checked = 0.0
         self._starters: dict[str, _Starter] = {}
         self._status_written = 0.0
+        self.store_scope: str | None = None  # set when the application uses message stores or golden records
+        self.failover = False  # set when an HTTP connection has backup URLs
         self._clock = time.monotonic
+        self._store_status: dict[str, Any] = {}
 
     @classmethod
     def from_environment(cls) -> 'RuntimeOps':
@@ -276,7 +290,26 @@ class RuntimeOps:
                 'lastJobAt': state.last_job_at, 'nextRunAt': state.next_run_at}
         return {'instanceId': self.instance_id, 'pid': os.getpid(), 'updatedAt': _stamp(),
                 'controlRevision': self.controls().get('revision'), 'starters': starters,
-                'threads': _thread_counts()}
+                'threads': _thread_counts(), **self._store_status}
+
+    def watch(self, project: Any) -> None:
+        """Report the stores and backup endpoints this application uses."""
+        operations = {activity.config.get('operation') for task in project.tasks for activity in task.activities if activity.type == 'basic'}
+        if operations & {'store_message', 'take_message', 'golden_match'}:
+            module = _engine_module('integration_stores')
+            self.store_scope = module.scope_of(project.id, project.active_environment) if module else None
+        self.failover = any(resource.type == 'http' and resource.config.get('backupUrls') for resource in project.resources)
+
+    def _stores(self) -> dict[str, Any]:
+        output: dict[str, Any] = {}
+        try:
+            if self.store_scope is not None:
+                output['stores'] = _engine_module('integration_stores').overview(self.store_scope)
+            if self.failover:
+                output['endpoints'] = _engine_module('http_failover').snapshot()
+        except Exception as error:  # a status report must never stop a worker
+            LOG.debug('Store status is unavailable: %s', error)
+        return output
 
     def write_status(self, force: bool = False) -> None:
         if self.status_path is None:
@@ -294,6 +327,9 @@ class RuntimeOps:
         if self.status_path is None:
             return
         while True:
+            # The store file may be busy for a moment; never hold up the event loop for it.
+            # Only this read leaves the loop: controls and counters are not thread-safe.
+            self._store_status = await asyncio.to_thread(self._stores)
             self.write_status(force=True)
             await asyncio.sleep(5)
 

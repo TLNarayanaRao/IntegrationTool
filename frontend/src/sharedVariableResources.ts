@@ -1,4 +1,5 @@
 import type { SharedVariable } from "./TaskVariablesDialog";
+import type { SearchLocation } from "./projectSearch";
 
 export const isSharedVariableActivity = (node: {type: string; config?: Record<string, any>}) => node.type === "basic" &&
   ["get_shared_variable", "set_shared_variable"].includes(node.config?.operation);
@@ -36,6 +37,20 @@ export function sharedVariableForConfig(config: Record<string, any>, variables: 
     ? literalVariableBinding(config.inputMappings.name) : String(config.name || "").trim();
   const scope = legacySharedVariableScope(config);
   return variables.find(variable => variable.name === name && variable.scope === scope);
+}
+
+type UsageTask = { id: string; name: string; package_path?: string; library_origin?: unknown;
+  activities: { id: string; name: string; type: string; config?: Record<string, any> }[] };
+/** The Get and Set activities that use a shared variable. Library tasks keep their own values. */
+export function sharedVariableUsages(tasks: UsageTask[], variables: SharedVariable[], id: string) {
+  return tasks.filter(task => !task.library_origin).flatMap(task => task.activities.filter(activity => {
+    const used = isSharedVariableActivity(activity) && sharedVariableForConfig(activity.config || {}, variables);
+    return !!used && sharedVariableKey(used) === id;
+  }).map(activity => ({
+    key: JSON.stringify([task.id, activity.id]), name: activity.name, kind: "Activity",
+    detail: `${task.package_path || "Default"}/${task.name} · ${activity.config?.operation === "set_shared_variable" ? "sets" : "reads"} the value`,
+    location: { kind: "task", id: task.id, activityId: activity.id } as SearchLocation,
+  })));
 }
 
 export function bindSharedVariableConfig(config: Record<string, any>, variable: SharedVariable) {

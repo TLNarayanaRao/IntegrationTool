@@ -172,8 +172,10 @@ def differences(expected, actual, path='$', limit=100):
                 if index >= len(received): add('missing', child, wanted[index])
                 elif index >= len(wanted): add('unexpected', child, received=received[index])
                 else: walk(wanted[index], received[index], child)
-        elif (type(wanted) is not type(received) and not (type(wanted) in NUMBERS and type(received) in NUMBERS)
-              or wanted != received):
+        elif type(wanted) in NUMBERS and type(received) in NUMBERS:
+            # Decimal('0.2') != 0.2 in Python, but both are the JSON number 0.2.
+            if wanted != received and Decimal(str(wanted)) != Decimal(str(received)): add('changed', current, wanted, received)
+        elif type(wanted) is not type(received) or wanted != received:
             add('changed', current, wanted, received)
     walk(expected, actual, path)
     return result
@@ -273,6 +275,12 @@ def read_template(asset):
     expected = template(config, asset.get('name'), asset.get('version'))
     if asset.get('sha256') != expected['sha256']: raise ValueError('Transformation template checksum does not match')
     return copy.deepcopy(config)
+
+
+def absent_settings(config):
+    """Settings an imported or restored version does not have, so that none stay from the
+    mapping it replaces (a stylesheet would win over the rules). Saved tests are kept."""
+    return [key for key in ASSET_KEYS if key not in config and key != 'testCases']
 
 
 def execute_batches(records, config, batch_size=100):

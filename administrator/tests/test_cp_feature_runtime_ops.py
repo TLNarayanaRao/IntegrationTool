@@ -48,6 +48,13 @@ if '--replay-file' in arguments:
     if isinstance(job.get('input'), dict) and job['input'].get('fail'):
         print(json.dumps({'status': 'failed', 'correlationId': 'order-42', 'fault': {'message': 'Partner still down', 'faultCode': 'E503'}}))
         sys.exit(4)
+    if job.get('mode') == 'store':
+        action = job['input']['action']
+        if job['input'].get('storeName') == 'missing':
+            print(json.dumps({'status': 'failed', 'fault': {'message': 'Message store missing does not exist', 'faultCode': 'STORE_NOT_FOUND'}}))
+            sys.exit(4)
+        print(json.dumps({'status': 'completed', 'output': {'action': action, 'items': [{'preview': 'STORE-' + 'CONTENT-1'}]}}))
+        sys.exit(0)
     print(json.dumps({'status': 'completed', 'correlationId': 'order-42', 'durationMs': 3.5, 'output': {'echo': job.get('input')}}))
     sys.exit(0)
 
@@ -67,7 +74,10 @@ while True:
         paused = False
     if os.environ.get('MINA_RUNTIME_STATUS_FILE'):
         write(os.environ['MINA_RUNTIME_STATUS_FILE'], {'instanceId': os.environ.get('MINA_INSTANCE_ID'), 'pid': os.getpid(),
-              'updatedAt': '2026-12-19T00:00:00+00:00', 'controlRevision': revision,
+              'updatedAt': '2026-12-19T00:00:00+00:00', 'controlRevision': revision,              
+              'stores': {'stores': [{'name': 'orders-out', 'active': False, 'waiting': 2, 'failed': 'x', 'reason': 'down', 'secret': 'EVIL'}, 7],
+                         'golden': [{'domain': 'customer', 'records': 5, 'quarantined': 1}]},
+              'endpoints': [{'endpoint': 'https://a.example', 'error': 'refused', 'retryInSeconds': 9, 'failures': 1}],
               'starters': {'orders': {'type': 'jms', 'paused': paused, 'inFlight': 1, 'admitted': 7, 'completed': 6, 'failed': 1,
                                       'breaker': 'OPEN', 'waitingFor': 'paused' if paused else None, 'evil': '<script>'}}})
     time.sleep(0.2)
@@ -189,6 +199,59 @@ class RuntimeOpsTestCase(unittest.TestCase):
                                                             "namespaceScopes": [{"dataPlaneId": "remote", "namespace": "orders"}],
                                                             "initialAccessKey": {"name": "ci", "roles": [role]}}))
         return {"X-Admin-Key": team["initialAccessKey"]["token"]}
+
+
+class StoreOperationTests(RuntimeOpsTestCase):
+    def stores(self, **kwargs):
+        return self.ok(self.client.get("/api/runtime-ops/stores", **kwargs))
+
+    def ask(self, item, agent, codes=(200,), **payload):
+        queued = self.ok(self.client.post(f"/api/runtime-ops/stores/{item['id']}/actions", json=payload), *codes)
+        url = f"/api/runtime-ops/stores/results/{queued['commandId']}"
+        self.cycle(agent, until=lambda: self.ok(self.client.get(url))["finished"])
+        return self.ok(self.client.get(url)), url
+
+    def test_stores_are_reported_browsed_and_controlled_through_a_real_agent(self):
+        agent_headers = self.remote_plane()
+        item = self.deployment()
+        agent = self.real_agent(agent_headers)
+        self.cycle(agent, until=lambda: any(row["stores"] for row in self.stores()))
+        row = self.stores()[0]
+        self.assertEqual([(value["name"], value["active"], value["waiting"], value["failed"]) for value in row["stores"]], [("orders-out", False, 2, 0)])
+        self.assertEqual((row["golden"], row["endpoints"][0]["endpoint"]), ([{"domain": "customer", "records": 5, "quarantined": 1}], "https://a.example"))
+        self.assertNotIn("EVIL", json.dumps(row))
+
+        browsed, url = self.ask(item, agent, action="browse", storeName="orders-out")
+        self.assertEqual((browsed["status"], browsed["output"]["items"][0]["preview"]), ("SUCCEEDED", "STORE-CONTENT-1"))
+        # Content is held in memory for the person who asked only.
+        for path in main.DATA_DIR.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"STORE-CONTENT-1", path.read_bytes(), path)
+        self.assertNotIn("STORE-CONTENT-1", (self.agent_root / "runtime-ops-journal.json").read_text(encoding="utf-8"))
+        self.assertEqual(self.ok(self.client.get("/api/runtime-ops/commands")), [])
+        other = self.team()
+        self.assertEqual(self.client.get(url, headers=other).status_code, 404)
+
+        actions = f"/api/runtime-ops/stores/{item['id']}/actions"
+        self.assertEqual(self.client.post(actions, json={"action": "activate", "storeName": "orders-out"}).status_code, 422)
+        self.assertEqual(self.client.post(actions, json={"action": "drop", "storeName": "orders-out", "reason": "clean up"}).status_code, 422)
+        self.assertEqual(self.client.post(actions, json={"action": "merge", "goldenDomain": "c", "goldenId": "1", "reason": "same"}).status_code, 422)
+        done, _url = self.ask(item, agent, action="activate", storeName="orders-out", reason="Partner is back")
+        self.assertEqual(done["output"]["action"], "activate")
+        command = self.ok(self.client.get("/api/runtime-ops/commands"))[0]
+        self.assertEqual((command["origin"]["label"], command["status"]), ("activate orders-out", "SUCCEEDED"))
+        audit = self.ok(self.client.get("/api/audit"))
+        self.assertIn("store.activate", json.dumps(audit))
+        failed, _url = self.ask(item, agent, action="browse", storeName="missing")
+        self.assertEqual((failed["status"], failed["message"], failed["output"]), ("FAILED", "Message store missing does not exist", None))
+
+    def test_viewers_see_counts_but_no_content(self):
+        self.remote_plane()
+        viewer = self.team(role="Application Viewer")
+        item = self.deployment(team="payments")
+        self.assertEqual(len(self.stores(headers=viewer)), 1)
+        self.assertEqual(self.client.post(f"/api/runtime-ops/stores/{item['id']}/actions", headers=viewer,
+                                          json={"action": "browse", "storeName": "s"}).status_code, 403)
 
 
 class FailedJobReplayTests(RuntimeOpsTestCase):

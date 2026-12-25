@@ -88,4 +88,10 @@ test('schemaless Parse JSON returns the document itself to downstream mappings',
   assert.match(validateMapping('${Parse-JSON.orders[0].typo}', 'string', bound), /Source field not found/);
   const declared = pathsFor([{...source, activity: {...source.activity, config: {operation: 'parse', schemaId: 's'}}}]);
   assert.match(validateMapping('${Parse-JSON.typo}', 'string', declared), /Source field not found/);
+  // A Start without an interface returns whatever the caller sends; with one, only its fields.
+  const start = {activity: {type: 'start', id: 'Start', name: 'Start', config: {}}, distance: 1, fields: [{key: 'payload', type: 'object'}], inputFields: []};
+  for (const name of ['Start.id', 'last.id', 'input.id', 'activities.Start.output.id'])
+    assert.equal(validateMapping('${' + name + '}', 'string', pathsFor([start])), '', name);
+  const described = [{key: 'id', type: 'string'}, {key: 'name', type: 'string'}];
+  assert.match(validateMapping('${Start.typo}', 'string', pathsFor([{...start, fields: described, inputFields: described}])), /Source field not found/);
 });

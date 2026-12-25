@@ -52,9 +52,9 @@ test('a ModalLayer without onEscape keeps its own key handler untouched', () => 
 // Editors that hold unsaved drafts deliberately ignore Escape so an accidental
 // key press cannot discard work; every other dialog must close on Escape.
 const draftEditors = new Set([
-  'main.tsx:property-editor-modal', 'main.tsx:connection-dialog', 'main.tsx:ai-builder', 'main.tsx:execution-dock',
-  'SchemaStudio.tsx:schema-studio', 'PackageDialog.tsx:package-modal', 'LookupResources.tsx:lookup-resources',
-  'ExecutionDock.tsx:execution-dock', 'main.tsx:group-editor-dialog', 'main.tsx:sap-idoc-picker',
+  'main.tsx:property-editor-modal', 'main.tsx:ai-builder', 'main.tsx:execution-dock',
+  'SchemaStudio.tsx:schema-studio', 'PackageDialog.tsx:package-modal',
+  'ExecutionDock.tsx:execution-dock', 'main.tsx:group-editor-dialog',
 ]);
 // These dialogs close on Escape through a key handler declared away from the layer.
 const handledElsewhere = [

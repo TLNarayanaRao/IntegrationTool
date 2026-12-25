@@ -25,7 +25,11 @@ const snippets = await load("activitySnippets.ts");
 const assertions = await load("mypyUnitAssertions.ts");
 const studioObjectName = moduleUrl(await read("studioObjectName.ts"));
 const mapperLoopMappings = moduleUrl(await read("mapperLoopMappings.ts"));
-const projectSearch = moduleUrl((await read("projectSearch.ts")).replace('"./studioObjectName"', JSON.stringify(studioObjectName))
+const lookupReferences = moduleUrl(await read("lookupReferences.ts"));
+const sharedVariableResources = moduleUrl(await read("sharedVariableResources.ts"));
+const projectSearch = moduleUrl((await read("projectSearch.ts"))
+  .replace('"./lookupReferences"', JSON.stringify(lookupReferences)).replace('"./sharedVariableResources"', JSON.stringify(sharedVariableResources)).replace('"./studioObjectName"', JSON.stringify(studioObjectName))
+  .replace('"./studioRefactor"', JSON.stringify(moduleUrl(await read("studioRefactor.ts"))))
   .replace('"./mapperLoopMappings"', JSON.stringify(mapperLoopMappings)));
 const unused = await load("unusedItems.ts", { "./projectSearch": projectSearch, "./studioObjectName": studioObjectName });
 

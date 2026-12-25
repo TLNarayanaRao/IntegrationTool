@@ -32,7 +32,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
 import zlib
 from pydantic import BaseModel, Field, StrictInt, ValidationError
-from .models import AIBuildAssetInspection, AIBuildRequest, CONTINUOUS_EVENT_OPERATIONS, DebugAction, DebugInputCasesRequest, DebugRequest, LibraryPin, ProcessDefinition, Project, RunRequest, SharedResource, SubtaskInputRequest, SubtaskRunRequest, PackagePath, effective_event_activities, find_subtask, transport_placeholder_message
+from .models import AIBuildAssetInspection, AIBuildRequest, CONTINUOUS_EVENT_OPERATIONS, DebugAction, DebugInputCasesRequest, DebugRequest, LibraryPin, ProcessDefinition, Project, RunRequest, SharedResource, SubtaskInputRequest, SubtaskRunRequest, PackagePath, effective_event_activities, find_subtask, mcp_tool_tasks, transport_placeholder_message
 from . import integration_libraries as libraries
 from . import execution_history
 from .store import (STORE_LOCK, InvalidIdentifierError, ProjectRevisionConflict, WorkspaceReadError, backup_project,
@@ -857,7 +857,7 @@ def _event_subscription(item: Project, task, activity, environment: str) -> dict
     # SAP gateway/program settings usually live on the shared resource, not
     # on the listener activity itself.
     effective = {**resource_config, **config}
-    resource_name = resource.name if resource else str(config.get('resourceId') or 'unconfigured connection')
+    resource_name = resource.name if resource else str(config.get('resourceId') or ('' if activity.type in ('timer', 'file') else 'unconfigured connection'))
     if activity.type == 'sap':
         messaging_source = str(effective.get('messagingSource') or 'NoMessaging')
         if messaging_source.lower().replace(' ', '') not in ('', 'nomessaging', 'direct'):
@@ -874,7 +874,7 @@ def _event_subscription(item: Project, task, activity, environment: str) -> dict
     return {
         'taskId': task.id, 'activityId': activity.id, 'name': activity.name, 'type': activity.type,
         'kind': 'subscription', 'methods': ['EVENT'], 'status': 'ready', 'destination': str(destination),
-        'resourceName': resource_name, 'url': f'{technology} · {resource_name} · {destination}',
+        'resourceName': resource_name, 'url': ' · '.join(filter(None, (technology, resource_name, str(destination)))),
     }
 
 def _listener_context(item: Project, task, resources: dict, properties: dict, environment: str, debug_session_id: str | None = None) -> dict:
@@ -1526,6 +1526,18 @@ async def install_integration_library(file: UploadFile = File(...)):
         raise HTTPException(400, 'Invalid or truncated Integration Library archive.') from error
     except (ValueError, RuntimeError, zipfile.BadZipFile) as error:
         raise HTTPException(400, str(error)) from error
+
+
+@app.delete('/api/libraries/{library_id}/{version}')
+def delete_integration_library(library_id: str, version: str):
+    """Remove a release from this Studio's catalog. Projects carry their own copy."""
+    try:
+        removed = libraries.delete_release(library_id, version)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    if not removed:
+        raise HTTPException(404, 'Integration Library version not found.')
+    return {'deleted': True}
 
 
 @app.get('/api/libraries/{library_id}/{version}/archive')
@@ -2244,10 +2256,11 @@ def packaging_task_ids(item: Project, starter_ids: list[str] | None,
         included.append(task_id)
         children = []
         for activity in tasks[task_id].activities:
-            if activity.type != 'call_task': continue
+            tools = mcp_tool_tasks(activity)
+            if activity.type != 'call_task' and not tools: continue
             configured = str(activity.config.get('taskId') or '').strip()
             dynamic = str(activity.config.get('dynamicTaskId') or '').strip()
-            candidates = [configured] if configured else []
+            candidates = tools or ([configured] if configured else [])
             if match := libraries.PROPERTY.fullmatch(dynamic):
                 candidates.extend(str(profile[match[1]]).strip() for profile in profiles if profile.get(match[1]))
                 if not configured and any(not str(profile.get(match[1]) or '').strip() for profile in profiles):
@@ -2865,7 +2878,7 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
         manifest['runtimeLookupTables'] = sorted(selected.lookup_tables)
         manifest['runtimeLookupVersion'] = 1
     if python_export:
-        from .raw_python import engine_python_files, python_archive_requirements, python_archive_resource_ids
+        from .raw_python import engine_python_files, python_archive_requirements, python_archive_resource_ids, referenced_secret_keys
         # The standard package builder provides exactly the same secret
         # sanitization and selected profile closure.  Its JSON descriptors
         # are input to the compiler only; none enter the raw archive.
@@ -2898,7 +2911,7 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
                 if resource_id is not None and resource_id not in linked_resource_ids:
                     continue
                 normalized.append(key)
-            return sorted(set(normalized))
+            return referenced_secret_keys(project_payload, sorted(set(normalized)))
         manifest['secretKeys'] = raw_secret_keys(manifest.get('secretKeys') or [])
         if isinstance(manifest.get('secretKeysByEnvironment'), dict):
             manifest['secretKeysByEnvironment'] = {
@@ -2921,9 +2934,12 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
         ]
         files = python_files
         # Hand-off documents: names only, never property or secret values.
-        from .engine_handoff import readme_md, requirements_txt
+        from .engine_handoff import constraints_txt, dockerfile, readme_md, requirements_txt, service_script
         files['README.md'] = readme_md(manifest, dependency_checks, external_files, profile_values, required_secrets)
         files['requirements.txt'] = requirements_txt(dependency_checks, str(manifest.get('applicationName') or manifest.get('artifact') or 'MINA application'))
+        files['constraints.txt'] = constraints_txt(dependency_checks)
+        files['service.sh'] = service_script()
+        files['Dockerfile'] = dockerfile(dependency_checks)
     files['manifest.json'] = json.dumps(manifest, indent=2).encode()
     artifact = re.sub(r'[^A-Za-z0-9_.-]+', '-', str(selected.packaging.get('artifact_name') or selected.id)).strip('-')
     version = re.sub(r'[^A-Za-z0-9_.-]+', '-', str(selected.packaging.get('version') or '1.0.0')).strip('-')
@@ -3472,6 +3488,22 @@ async def resolve_document_contract(data: DocumentContractRequest):
     return {'content': text}
 
 
+class SchemaCheckRequest(BaseModel):
+    content: str = Field(max_length=8 * 1024 * 1024)
+    name: str = Field(default='', max_length=1000)
+    documents: list[tuple[str, str]] = Field(default_factory=list, max_length=512)
+    instance: str | None = Field(default=None, max_length=8 * 1024 * 1024)
+
+
+@app.post('/api/schemas/check')
+async def check_schema_document(data: SchemaCheckRequest):
+    from .schema_studio import check_schema
+    try:
+        return await asyncio.to_thread(check_schema, data.content, data.name, data.documents, data.instance)
+    except (ValueError, RecursionError) as error:
+        raise HTTPException(400, f'Cannot check this schema: {error}') from error
+
+
 @app.post('/api/connections/test')
 async def test_connection(resource: SharedResource):
     cfg = resource.config
@@ -3501,7 +3533,11 @@ async def test_connection(resource: SharedResource):
             return await asyncio.wait_for(asyncio.to_thread(amqp_adapter.test, cfg), timeout=timeout)
         except asyncio.TimeoutError: return {'ok':False,'message':'AMQP connection test timed out. Verify the endpoint, port, TLS, and firewall settings.'}
         except Exception as exc: return {'ok':False,'message':str(exc)}
-    if resource.type == 'sap_tid' and cfg.get('mode','none') == 'none': return {'ok':True,'message':'SAP TID duplicate management is disabled'}
+    if resource.type == 'sap_tid' and str(cfg.get('mode') or 'none').lower() in ('none', 'disabled', 'off', 'false', '0'):
+        return {'ok':True,'message':'SAP TID duplicate management is disabled'}
+    if resource.type == 'sap_tid' and cfg.get('storageFile'):
+        from .connection_checks import check_tid_store
+        return await asyncio.to_thread(check_tid_store, str(cfg['storageFile']))
     if resource.type == 'sap_tid' and cfg.get('driver','sqlite') == 'sqlite':
         from contextlib import closing
         try:
@@ -3550,13 +3586,9 @@ async def test_connection(resource: SharedResource):
         try:
             from confluent_kafka.admin import AdminClient
             if not str(cfg.get('bootstrapServers') or '').strip(): return {'ok':False,'message':'Kafka bootstrap servers are required'}
-            settings = {'bootstrap.servers':cfg['bootstrapServers'], 'client.id':cfg.get('clientId') or f'mina-{uuid4()}'}
-            if cfg.get('securityProtocol'): settings['security.protocol'] = cfg['securityProtocol']
-            sasl_mechanism = cfg.get('saslMechanism') or ('PLAIN' if str(cfg.get('authenticationType') or '').strip().lower() == 'api key / secret' else '')
-            if sasl_mechanism: settings['sasl.mechanism'] = sasl_mechanism
-            if cfg.get('username'): settings['sasl.username'] = cfg['username']
-            if cfg.get('password'): settings['sasl.password'] = cfg['password']
-            metadata = await __import__('asyncio').to_thread(AdminClient(settings).list_topics, None, float(cfg.get('requestTimeoutMilliseconds',30000))/1000)
+            from .connection_checks import kafka_client_settings
+            settings = kafka_client_settings(cfg, f'mina-{uuid4()}')
+            metadata = await __import__('asyncio').to_thread(AdminClient(settings).list_topics, None, float(cfg.get('requestTimeoutMilliseconds') or 30000)/1000)
             return {'ok':True,'message':f'Kafka connection succeeded; {len(metadata.brokers)} broker(s) and {len(metadata.topics)} topic(s) discovered'}
         except ImportError: return {'ok':False,'message':'External Kafka testing requires confluent-kafka'}
         except Exception as exc: return {'ok':False,'message':f'Kafka connection failed: {exc}'}
@@ -3598,6 +3630,9 @@ async def test_connection(resource: SharedResource):
         except asyncio.TimeoutError: return {'ok':False,'message':'Google Pub/Sub connection test timed out. Verify credentials, endpoint, proxy, and firewall settings.'}
         except ImportError: return {'ok':False,'message':'External Google Pub/Sub testing requires google-cloud-pubsub'}
         except Exception as exc: return {'ok':False,'message':f'Google Pub/Sub connection failed: {exc}'}
+    if resource.type in ('ftp', 'sftp'):
+        from .connection_checks import check_file_server
+        return await asyncio.to_thread(check_file_server, resource.type, cfg)
     host = cfg.get('host') or cfg.get('bootstrapServers','').split(',')[0].split(':')[0] or cfg.get('emulatorHost','').split(':')[0]
     port = cfg.get('port') or (cfg.get('bootstrapServers','').split(',')[0].split(':')[1] if ':' in cfg.get('bootstrapServers','') else None) or (cfg.get('emulatorHost','').split(':')[1] if ':' in cfg.get('emulatorHost','') else None)
     if host and port:
@@ -3784,9 +3819,11 @@ def mapper_schema_impact(payload: dict):
 
 @app.post('/api/mapper/template')
 def mapper_template(payload: dict):
-    from .transformation import template, read_template
+    from .transformation import absent_settings, template, read_template
     try:
-        if payload.get('asset'): return {'config': read_template(payload['asset']), 'name': payload['asset']['name'], 'version': payload['asset']['version']}
+        if payload.get('asset'):
+            config = read_template(payload['asset'])
+            return {'config': config, 'absent': absent_settings(config), 'name': payload['asset']['name'], 'version': payload['asset']['version']}
         return template(payload.get('config') or {}, payload.get('name'), payload.get('version'))
     except (ValueError, TypeError, KeyError) as error: raise HTTPException(400, str(error))
 

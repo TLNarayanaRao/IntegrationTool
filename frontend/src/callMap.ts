@@ -1,5 +1,6 @@
 // Which task calls which Subtask: one tree per Starter Task, then the Subtasks no Starter reaches.
 import { debugCallTarget } from "./debugTaskTree";
+import { mcpToolTasks } from "./taskEntry";
 
 type Activity = { id: string; name: string; type: string; config?: Record<string, any> };
 export type CallMapTask = { id: string; name: string; kind: string; package_path?: string; activities: Activity[] };
@@ -15,7 +16,7 @@ export type CallMapRow = {
 const normalized = (name: string) => name.split("/").map(part => part.normalize("NFKC").trim().replace(/\s+/g, "-").toLowerCase()).join("/");
 export const callMapPath = (task: CallMapTask) => `${task.package_path || "Default"}/${task.name}`;
 
-function callOf(tasks: CallMapTask[], activity: Activity) {
+export function callOf(tasks: CallMapTask[], activity: Activity) {
   const found = debugCallTarget(tasks, activity);
   const requested = String(activity.config?.dynamicTaskId || activity.config?.taskId || "").trim();
   if (found.target || !requested || requested.includes("${")) return { ...found, requested, deferred: found.deferred || requested.includes("${") };
@@ -24,7 +25,8 @@ function callOf(tasks: CallMapTask[], activity: Activity) {
 }
 
 export function callMap(tasks: CallMapTask[]) {
-  const calls = new Map(tasks.map(task => [task.id, task.activities.filter(item => item.type === "call_task").map(activity => ({ activity, ...callOf(tasks, activity) }))]));
+  const calls = new Map(tasks.map(task => [task.id, task.activities.flatMap(activity => activity.type === "call_task" ? [{ activity, ...callOf(tasks, activity) }]
+    : mcpToolTasks(activity).map(taskId => ({ activity, ...callOf(tasks, { ...activity, config: { taskId } }) })))]));
   const rows: CallMapRow[] = [], expanded = new Set<string>();
   let recursion = 0, missing = 0, dynamic = 0;
   const visit = (root: CallMapTask) => {

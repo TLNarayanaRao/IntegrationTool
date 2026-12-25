@@ -86,6 +86,6 @@ test('long menus are split in two, at a section heading near the middle', async 
 
 test('every Edit and Insights item has its own icon', () => {
   const icons = ['editCommands', 'insightCommands'].flatMap(name => [...commands(name).matchAll(/icon: (\w+)/g)].map(match => match[1]));
-  assert.equal(icons.length, 15);
+  assert.equal(icons.length, 16);
   assert.equal(new Set(icons).size, icons.length, icons.join(', '));
 });

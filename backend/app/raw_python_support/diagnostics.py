@@ -6,7 +6,10 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
+import sys
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +55,69 @@ def _module_available(name: str) -> bool:
     except (ImportError, ModuleNotFoundError, ValueError): return False
 
 
+MINIMUM_PYTHON = (3, 11)
+_SPECIFIER = re.compile(r'^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?((?:[<>=!~]=?[^,;]+,?)+)$')
+
+
+def _release(version: str) -> tuple[int, ...] | None:
+    match = re.match(r'\s*v?(\d+(?:\.\d+)*)', version)
+    if not match:
+        return None
+    numbers = [int(part) for part in match[1].split('.')]
+    while len(numbers) > 1 and numbers[-1] == 0:
+        numbers.pop()
+    return tuple(numbers)
+
+
+def _outside(installed: str, specifier: str) -> str:
+    """'' when the version is in range, 'old' below the minimum, 'other' for any other mismatch."""
+    found = _release(installed)
+    for part in specifier.split(','):
+        match = re.match(r'\s*(>=|<=|==|!=|~=|<|>)\s*(.+)', part)
+        wanted = _release(match[2]) if match else None
+        if found is None or wanted is None or match[2].strip().endswith('*'):
+            continue
+        operator = match[1]
+        if operator in ('>=', '~=') and found < wanted or operator == '>' and found <= wanted:
+            return 'old'
+        if operator == '<' and found >= wanted or operator == '<=' and found > wanted \
+                or operator == '==' and found != wanted or operator == '!=' and found == wanted:
+            return 'other'
+    return ''
+
+
+def _version_checks() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Installed packages against the versions this application needs.
+
+    A version below the minimum fails the check. Any other difference is only
+    a warning: a newer release usually works, and the target may need it.
+    """
+    failed, warnings, seen = [], [], set()
+    if sys.version_info < MINIMUM_PYTHON:
+        failed.append({'name': 'Python', 'kind': 'python-version', 'ok': False,
+                       'required': ['>=' + '.'.join(map(str, MINIMUM_PYTHON))], 'found': '.'.join(map(str, sys.version_info[:3])),
+                       'install': 'Use Python 3.11 or later.'})
+    for item in CHECKS:
+        install = str(item.get('install') or '')
+        if item.get('any') or ' pip install ' not in install:
+            continue
+        for word in shlex.split(install.split(' pip install ', 1)[1]):
+            match = _SPECIFIER.match(word)
+            if not match or word in seen:
+                continue
+            seen.add(word)
+            try:
+                installed = metadata.version(match[1])
+            except (metadata.PackageNotFoundError, ValueError):
+                continue  # a missing package is reported by the import check
+            problem = _outside(installed or '', match[2])
+            if problem:
+                (failed if problem == 'old' else warnings).append(
+                    {'name': match[1], 'kind': 'python-version', 'ok': problem != 'old', 'required': [match[2]],
+                     'found': installed, 'install': f'python -m pip install "{word}"'})
+    return failed, warnings
+
+
 def _bridge_java() -> str | None:
     """Use the bridge's runtime selection without importing optional adapters."""
     override = os.environ.get('MINA_JAVA') or os.environ.get('FABRIC_JAVA')
@@ -95,6 +161,8 @@ def check_runtime(environment: str | None = None) -> dict[str, Any]:
             available = [name for name in executables if shutil.which(name)]
             checks.append({'name': item['name'], 'kind': 'executable', 'ok': len(available) == len(executables),
                            'required': executables, 'found': available, 'install': item.get('install', '')})
+    outdated, warnings = _version_checks()
+    checks.extend(outdated)
     if any(item.get('java') for item in CHECKS):
         java = _bridge_java()
         checks.append({'name': 'Java runtime', 'kind': 'executable', 'ok': bool(java), 'found': java,
@@ -160,7 +228,7 @@ def check_runtime(environment: str | None = None) -> dict[str, Any]:
         checks.append({'name': value, 'kind': 'external-file', 'ok': found, 'found': visible,
                        'required': [value], 'install': install})
     failures = [item for item in checks if not item['ok']]
-    return {'ready': not failures, 'checks': checks, 'failures': failures}
+    return {'ready': not failures, 'checks': checks, 'failures': failures, 'warnings': warnings}
 
 
 def main() -> int:

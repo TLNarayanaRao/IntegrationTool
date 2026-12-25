@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { ClipboardCopy, Plus, Trash2, X } from "lucide-react";
 import ModalLayer from "./ModalLayer";
 import { PASSWORD_PREFIX } from "./PasswordTool";
+import { projectReferences } from "./projectSearch";
+import { askToDelete } from "./deletePrompt";
 import { studioObjectName } from "./studioObjectName";
 import { planPropertyEditorSave, type RefactorProject } from "./studioRefactor";
 import { PropertiesIcon } from "./VariableIcons";
 import "./property-editor.css";
-import { typedPropertyValue, type Property, type PropertyType } from "./propertyValues";
+import { pickerDateTime, propertyViewError, typedPropertyValue, type Property, type PropertyType } from "./propertyValues";
 export type { Property, PropertyType };
 type Row = Property & { original?: string };
 
@@ -30,7 +32,11 @@ export default function PropertyEditorDialog({ environment, properties, project,
     [mode, setMode] = useState<"table" | "json" | "plain">("table"),
     [text, setText] = useState(""),
     [error, setError] = useState(""),
-    [dirty, setDirty] = useState(false);
+    [dirty, setDirty] = useState(false),
+    [filter, setFilter] = useState("");
+  const wanted = filter.trim().toLowerCase();
+  const shows = (row: Row) => !wanted || row.key.toLowerCase().includes(wanted) ||
+    (row.data_type !== "password" && String(typeof row.value === "object" ? JSON.stringify(row.value) : row.value).toLowerCase().includes(wanted));
   const focusedProperty = useRef<HTMLInputElement>(null);
   useEffect(() => {
     focusedProperty.current?.scrollIntoView({ block: "nearest" });
@@ -48,6 +54,8 @@ export default function PropertyEditorDialog({ environment, properties, project,
       try { rows = parseText(); setDraft(rows); }
       catch (e: any) { setError(e.message); return; }
     }
+    const problem = next === "table" ? "" : propertyViewError(rows, next);
+    if (problem) { setError(problem); return; }
     setMode(next);
     setError("");
     setText(next === "json"
@@ -61,7 +69,9 @@ export default function PropertyEditorDialog({ environment, properties, project,
     const originals = new Set(draft.map(row => row.original).filter(Boolean));
     const withOriginal = (item: Property): Row => ({ ...item, original: originals.has(item.key) ? item.key : undefined });
     if (mode === "json") {
-      const data = JSON.parse(text);
+      let data: any;
+      try { data = JSON.parse(text); }
+      catch (e: any) { throw new Error(`This is not valid JSON. ${e.message}`); }
       if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Enter a JSON object of properties.");
       return Object.entries(data).map(([key, item]: any) => withOriginal({
         key,
@@ -77,7 +87,7 @@ export default function PropertyEditorDialog({ environment, properties, project,
       return withOriginal({ key: match[1].trim(), value: match[3], data_type: (match[2] || "string") as PropertyType });
     });
   };
-  const commit = () => {
+  const commit = async () => {
     try {
       const rows = mode === "table" ? draft : parseText();
       const existingKeys = new Set(properties.map(item => item.key));
@@ -90,6 +100,15 @@ export default function PropertyEditorDialog({ environment, properties, project,
         return typedPropertyValue({ ...item, key });
       });
       const originals = rows.map(row => row.original);
+      const removed = properties.map(item => item.key).filter(key => !originals.includes(key) && !keys.has(key));
+      const used = removed.flatMap(key => {
+        return projectReferences(project as unknown as Parameters<typeof projectReferences>[0], { kind: "property", id: key })
+          .map(row => ({ ...row, key: `${key}:${row.key}`, detail: removed.length > 1 ? `${row.detail} · uses ${key}` : row.detail }));
+      });
+      if (used.length && !await askToDelete({
+        title: removed.length === 1 ? `Delete the property “${removed[0]}”?` : `Delete ${removed.length} properties?`,
+        message: `You removed ${removed.length === 1 ? "it" : "them"} from ${environment}.properties.`, references: used,
+        consequence: `They have no value when the project runs with ${environment}.` })) return;
       const plan = planPropertyEditorSave(project, environment, items, originals);
       if (!plan.project) throw new Error(plan.error);
       const summary = plan.renamed.length
@@ -100,6 +119,8 @@ export default function PropertyEditorDialog({ environment, properties, project,
         return again.project ?? { ...current, properties: { ...current.properties, [environment]: items } };
       }, summary);
     } catch (e: any) {
+      // The row to correct must not stay hidden by the search.
+      setFilter("");
       setError(e.message);
     }
   };
@@ -124,6 +145,9 @@ export default function PropertyEditorDialog({ environment, properties, project,
         </div>
         {mode === "table" ? (
           <main className="property-grid">
+            {draft.length > 8 && <div className="property-filter"><input type="search" value={filter} placeholder="Find a property by name or value"
+              aria-label="Find a property" onChange={event => setFilter(event.target.value)}/>
+              <small role="status">{wanted ? `${draft.filter(shows).length} of ${draft.length}` : `${draft.length} properties`}</small></div>}
             <header>
               <b>Key</b>
               <b>Value</b>
@@ -131,6 +155,7 @@ export default function PropertyEditorDialog({ environment, properties, project,
               <span />
             </header>
             {draft.map((p, i) => {
+              if (!shows(p)) return null;
               const encrypted = p.data_type === "password" && typeof p.value === "string" && p.value.startsWith(PASSWORD_PREFIX)
                 && /^[A-Za-z\d_-]{98,}={0,2}$/.test(p.value.slice(PASSWORD_PREFIX.length));
               const changeValue = (value: string) => edit(current => current.map((item, index) => index === i ? { ...item, value } : item));
@@ -143,6 +168,7 @@ export default function PropertyEditorDialog({ environment, properties, project,
                   aria-label={`Name of ${label}`}
                   title={p.original && p.original !== p.key ? `Renaming ${p.original}: references are updated when you apply` : undefined}
                   placeholder="property.name"
+                  autoFocus={!p.key && !p.original}
                   onChange={e => edit(x => x.map((v, j) => j === i ? { ...v, key: e.target.value } : v))}
                 />
                 {encrypted ? <div className="saved-password-property">
@@ -154,7 +180,7 @@ export default function PropertyEditorDialog({ environment, properties, project,
                   }}><ClipboardCopy aria-hidden="true"/></button>
                   <button type="button" title="Clear password" aria-label={`Clear password for ${p.key}`} onClick={() => changeValue("")}><X aria-hidden="true"/></button>
                 </div> : <input
-                  type={p.data_type === "password" ? "password" : p.data_type === "dateTime" ? "datetime-local" : "text"}
+                  type={p.data_type === "password" ? "password" : p.data_type === "dateTime" && pickerDateTime(p.value) ? "datetime-local" : "text"}
                   aria-label={`Value of ${label}`}
                   value={typeof p.value === "object" ? JSON.stringify(p.value) : String(p.value)}
                   autoComplete={p.data_type === "password" ? "new-password" : undefined}
@@ -174,7 +200,7 @@ export default function PropertyEditorDialog({ environment, properties, project,
                 </button>
               </div>
             ); })}
-            <button type="button" className="add-property" onClick={() => edit(x => [...x, { key: "", value: "", data_type: "string" }])}>
+            <button type="button" className="add-property" onClick={() => { setFilter(""); edit(x => [...x, { key: "", value: "", data_type: "string" }]); }}>
               <Plus aria-hidden="true"/> Add property
             </button>
           </main>

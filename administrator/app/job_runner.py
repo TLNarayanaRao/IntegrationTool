@@ -63,7 +63,8 @@ def run_job_process(arguments: list[str], cwd: Path, environment: dict[str, str]
         if stopped_for_shutdown:
             return "UNKNOWN", {"message": "The job was stopped because its host (Control Plane or data-plane agent) shut down; "
                                           "it may or may not have completed and is not re-run.", "exitCode": process.returncode}
-        return interpret(process.returncode, stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace"))
+        return interpret(process.returncode, stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace"),
+                         keep_output=job.get("mode") == "store")
     finally:
         try:
             os.unlink(path)
@@ -111,7 +112,7 @@ def _stop_tree(process: subprocess.Popen) -> None:
             pass
 
 
-def interpret(exit_code: int | None, stdout: str, stderr: str) -> tuple[str, dict[str, Any]]:
+def interpret(exit_code: int | None, stdout: str, stderr: str, keep_output: bool = False) -> tuple[str, dict[str, Any]]:
     report: dict[str, Any] = {}
     for line in reversed([line for line in stdout.splitlines() if line.strip()]):
         try:
@@ -125,6 +126,10 @@ def interpret(exit_code: int | None, stdout: str, stderr: str) -> tuple[str, dic
               "runId": report.get("runId"), "durationMs": report.get("durationMs"), "fault": report.get("fault"),
               "outputPreview": json.dumps(report.get("output"), default=str)[:4000] if "output" in report else None,
               "stderrTail": "\n".join(stderr.splitlines()[-40:])[-8000:]}
+    if keep_output:  # an answer for the operator who asked (message stores, golden records), not a job result
+        result["outputPreview"] = None
+        if isinstance(report.get("output"), dict):
+            result["output"] = report["output"]
     if exit_code == 0 and report.get("status") == "completed":
         return "SUCCEEDED", {**result, "message": "Job completed"}
     message = (report.get("fault") or {}).get("message") if isinstance(report.get("fault"), dict) else None

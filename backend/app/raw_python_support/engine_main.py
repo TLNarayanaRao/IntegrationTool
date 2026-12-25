@@ -380,6 +380,18 @@ async def _replay_job(path, environment):
     if not isinstance(job, dict):
         raise ValueError(f'{path} is not a MINA failed-job record (expected a JSON object)')
     project = prepare(environment)
+    if job.get('mode') == 'store':
+        # An operator action from the Control Plane on message stores or golden records; no Task runs.
+        try:
+            from application.engine import integration_stores
+        except ImportError:
+            return {'status': 'failed', 'fault': {'message': 'This application does not use message stores or golden records'}}
+        try:
+            output = await asyncio.to_thread(integration_stores.control, integration_stores.scope_of(project.id, project.active_environment),
+                                             job.get('input') if isinstance(job.get('input'), dict) else {})
+        except integration_stores.StoreFault as error:
+            return {'status': 'failed', 'fault': {'message': str(error), 'faultCode': error.fault_type}}
+        return {'status': 'completed', 'output': output}
     task = next((item for item in project.tasks if item.id == job.get('taskId')), None)
     if task is None:
         raise ValueError(f'Unknown task: {job.get("taskId")}')
@@ -564,12 +576,15 @@ async def _serve_http(project, listeners, environment: str) -> None:
     resources = {item.id: item for item in project.resources}; properties = _properties(project, environment)
     context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}}
     routes=[]
+    port = (os.environ.get('MINA_HTTP_PORT') or '').strip()
+    if port and not (port.isascii() and port.isdigit() and 1 <= int(port[:6]) <= 65535):
+        raise ValueError(f'MINA_HTTP_PORT must be a port number between 1 and 65535, not {port}')
     for task,event in listeners:
         config=RUNTIME.resolve(event.config,context)
         resource=resources.get(str(config.get('resourceId') or ''))
         connection=RUNTIME.resolve(resource.config,context) if resource else {}
         if os.environ.get('MINA_HTTP_HOST'):config['host']=os.environ['MINA_HTTP_HOST']
-        if os.environ.get('MINA_HTTP_PORT'):config['port']=int(os.environ['MINA_HTTP_PORT'])
+        if port:config['port']=int(port)
         routes.append(((task,event),connection,config))
     async def handle(metadata,payload):
         task, event = metadata
@@ -616,6 +631,7 @@ async def run_application(environment_name: str | None = None) -> None:
     project = prepare(environment_name)
     environment_name = project.active_environment
     _warn_missing_secrets(environment_name)
+    OPS.watch(project)
     enabled = os.environ.get('MINA_ENABLED_STARTERS')
     enabled_ids = _enabled_starters(enabled, project) if enabled else None
     starters = [task for task in project.tasks if task.kind == 'starter' and (enabled_ids is None or task.id in enabled_ids)]

@@ -7,6 +7,7 @@
 // replacing text, so a rename never touches similar names, constants or
 // unrelated data. A rename refuses anything it cannot rewrite with certainty.
 import type { SearchLocation } from "./projectSearch";
+import type { TaskVariable } from "./TaskVariablesDialog";
 
 type Config = Record<string, any>;
 type RActivity = { id: string; name: string; type: string; config: Config; [key: string]: any };
@@ -28,7 +29,7 @@ export type RefactorProject = {
 };
 
 export type VariableTarget = { kind: "variable"; taskId: string; id: string };
-export type RefactorLocation = SearchLocation | { kind: "taskVariables"; taskId: string };
+export type RefactorLocation = SearchLocation | { kind: "taskVariables"; taskId: string; name?: string };
 export type ContentRow = { key: string; name: string; kind: string; detail: string; snippet: string; location: RefactorLocation };
 export type RefactorChange = { key: string; where: string; field: string; before: string; after: string; location: RefactorLocation };
 export type RenamePlan<P> = { error: string; changes: RefactorChange[]; warnings: string[]; project: P | null };
@@ -81,7 +82,7 @@ function mappingField(config: Config, path: string[]): { path: string; occurrenc
 
 type OwnedValue = { owner: Owner; value: unknown; root: string[] };
 
-// Activities, then groups, then transitions: the order the rename code relies on.
+// Activities, then groups, then transitions, then tracked fields: the order the rename code relies on.
 function taskOwners(task: RefactorTask): OwnedValue[] {
   const context = assetPath(task);
   const names = new Map((task.activities || []).map(item => [item.id, item.name]));
@@ -107,6 +108,11 @@ function taskOwners(task: RefactorTask): OwnedValue[] {
         value: edge.condition, root: ["condition"],
       };
     }),
+    ...(task.tracked_fields || []).map((field: Config) => ({
+      owner: { name: String(field?.name || "Tracked field"), kind: "Tracked field", where: `${context} / Tracked fields / ${field?.name || ""}`, context,
+        location: (): RefactorLocation => ({ kind: "task", id: task.id }) },
+      value: field as unknown, root: [] as string[],
+    })),
   ];
 }
 
@@ -239,7 +245,7 @@ export function variableSearchRows(project: RefactorProject) {
   return project.tasks.filter(visible).flatMap(task => (task.task_variables || []).map(variable => ({
     key: JSON.stringify(["variable", task.id, variable.name]), name: variable.name, kind: "Variable",
     detail: `${assetPath(task)} · ${variable.data_type || "any"}`,
-    location: { kind: "taskVariables" as const, taskId: task.id },
+    location: { kind: "taskVariables" as const, taskId: task.id, name: variable.name },
     target: { kind: "variable" as const, taskId: task.id, id: variable.name },
   })));
 }
@@ -365,7 +371,14 @@ function rewriteTask(task: RefactorTask, rewriter: Rewriter, changes: RefactorCh
     changed = true;
     return { ...edge, condition };
   });
-  return changed ? { ...task, activities, ...(task.transitions ? { transitions } : {}), ...(task.groups ? { groups } : {}) } : task;
+  const first = activities.length + groups.length + transitions.length;
+  const tracked = (task.tracked_fields || []).map((field: Config, index: number) => {
+    const next = rewriteOwned(owners[first + index], rewriter, changes, blockers, warnings) as Config;
+    if (next !== field) changed = true;
+    return next;
+  });
+  return changed ? { ...task, activities, ...(task.transitions ? { transitions } : {}), ...(task.groups ? { groups } : {}),
+    ...(task.tracked_fields ? { tracked_fields: tracked } : {}) } : task;
 }
 
 // `process` is a legacy copy of one task; Studio rebuilds it, as after any task edit.
@@ -381,7 +394,7 @@ export function propertyKeys(project: RefactorProject) {
 }
 
 /** Which property key a `${...}` body refers to, and the path after it. */
-function propertyReference(body: string, keys: Set<string>): { key: string; suffix: string; prefix: string } | undefined {
+export function propertyReference(body: string, keys: Set<string>): { key: string; suffix: string; prefix: string } | undefined {
   if (body.startsWith("properties.")) {
     const rest = body.slice("properties.".length);
     if (keys.has(rest)) return { key: rest, suffix: "", prefix: "properties." };
@@ -611,4 +624,41 @@ export function planVariableRename<P extends RefactorProject>(project: P, target
     ...renamed, task_variables: (task.task_variables || []).map(variable => variable.name === from ? { ...variable, name: to } : variable),
   };
   return { error: "", changes, warnings, project: { ...project, tasks: project.tasks.map(item => item.id === task.id ? result : item), ...stale(project) } };
+}
+
+/** Save the variables of one task. A variable that is in use and was given a new
+ * name goes through planVariableRename, so its references follow. `originals[i]`
+ * is the name variable i had when the editor opened, undefined for a new one. */
+export function planTaskVariablesSave<P extends RefactorProject>(project: P, taskId: string, variables: TaskVariable[],
+  originals: (string | undefined)[]): { error: string; project: P | null; renamed: [string, string][]; changes: number } {
+  const refuse = (error: string) => ({ error, project: null, renamed: [], changes: 0 });
+  const kept = new Set(originals.filter(Boolean));
+  const withVariables = (current: P, change: (items: RVariable[]) => RVariable[]): P => ({ ...current, ...stale(current),
+    tasks: current.tasks.map(task => task.id === taskId && visible(task) ? { ...task, task_variables: change(task.task_variables || []) } : task) });
+  // A deleted variable no longer blocks a rename to its name.
+  let next = withVariables(project, items => items.filter(item => kept.has(item.name)));
+  const pending = variables.flatMap((variable, index): [string, string][] => {
+    const from = originals[index];
+    return from && from !== variable.name && variableUsages(project, { kind: "variable", taskId, id: from }).length ? [[from, variable.name]] : [];
+  });
+  // Unused variables simply take their new name; that also frees the old one.
+  const used = new Set(pending.map(([from]) => from));
+  const plain = new Map(variables.flatMap((variable, index): [string, string][] => {
+    const from = originals[index];
+    return from && from !== variable.name && !used.has(from) ? [[from, variable.name]] : [];
+  }));
+  next = withVariables(next, items => items.map(item => plain.has(item.name) ? { ...item, name: plain.get(item.name)! } : item));
+  const renamed: [string, string][] = [];
+  let changes = 0;
+  while (pending.length) {
+    // a → b runs after b → c. A swap (a ↔ b) is refused as "already exists".
+    const index = pending.findIndex(([, to]) => !pending.some(([from]) => from === to));
+    const [from, to] = pending.splice(Math.max(index, 0), 1)[0];
+    const plan = planVariableRename(next, { kind: "variable", taskId, id: from }, to);
+    if (!plan.project) return refuse(`Cannot rename "${from}" to "${to}". ${plan.error}`);
+    next = plan.project;
+    changes += plan.changes.length - 1;
+    renamed.push([from, to]);
+  }
+  return { error: "", project: withVariables(next, () => variables), renamed, changes };
 }

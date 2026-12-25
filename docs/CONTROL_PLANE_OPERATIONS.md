@@ -170,6 +170,15 @@ signed in with. A finished review cannot be changed and can be exported as CSV;
 the newest 60 are kept. The admin key and machine agent keys are not included:
 rotate those.
 
+**Coming up.** Change freezes, maintenance windows, scheduled changes, expiry
+dates, on-call handovers, access reviews and announcements in one list by day,
+for the next 7 to 90 days. A scheduled change shows a warning when it is not
+approved yet, or when a freeze makes it wait or expire. **Open** goes to the page
+that keeps the entry. **Download calendar (.ics)** saves the next 90 days for a
+calendar program. The file is a copy: download it again after changes. A delivery
+team sees its own changes, the windows that cover its applications and its own
+access keys, and nothing from an area the Admin has switched off.
+
 **Versions.** One row per application and one column per environment, in the
 order of your promotion pipeline. **behind** means a newer version already runs
 in an earlier environment. **mixed versions** means one environment runs more

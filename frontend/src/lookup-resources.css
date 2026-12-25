@@ -17,3 +17,6 @@
 .lookup-resources .lookup-entries>div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto auto;gap:8px;border-bottom:1px solid var(--line);align-items:center;overflow-wrap:anywhere}
 .lookup-resources [role=alert]{color:var(--danger,#ef6464)}
 
+.lookup-resources .lookup-check{display:flex;align-items:center;flex:0 1 auto}
+.lookup-resources .lookup-check input{flex:none;width:auto}
+.lookup-resources .lookup-entries small{opacity:.8}

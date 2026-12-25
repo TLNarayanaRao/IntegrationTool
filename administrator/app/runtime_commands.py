@@ -124,6 +124,8 @@ def _notify(command: dict[str, Any]) -> None:
 def finish(command_id: str, status: str, result: dict[str, Any], *, plane_id: str | None = None,
            allow_unknown: bool = False) -> dict[str, Any]:
     """Record a result once. Repeated results for a finished command are ignored (idempotent)."""
+    output = result.get("output")
+    result = {key: value for key, value in result.items() if key != "output"}  # content is never written to the command file
     if status not in {"SUCCEEDED", "FAILED"} and not (allow_unknown and status == "UNKNOWN"):
         raise HTTPException(422, "status must be SUCCEEDED or FAILED")
     with oc.lock():
@@ -140,6 +142,9 @@ def finish(command_id: str, status: str, result: dict[str, Any], *, plane_id: st
             result = {**result, "lateResult": True}
         command.update(status=status, completedAt=pc.utcnow().isoformat(), result=result)
         command.pop("sealedInput", None)  # the job input is not kept after the command finished
+        if isinstance(output, dict) and (command.get("origin") or {}).get("kind") in {"store", "store-read"}:
+            from . import store_operations
+            store_operations.keep_result(command_id, output)  # before the command shows as finished
         oc.save(COMMANDS_FILE, values)
     _notify(command)
     return public(command)
@@ -342,6 +347,7 @@ def register(router: APIRouter, agent_router: APIRouter) -> None:
     def list_commands(request: Request, deploymentId: str | None = None, status: str | None = None, limit: int = 100):
         visible = oc.visible_ids(request)
         values = [public(value) for value in reversed(commands()) if value["deploymentId"] in visible
+                  and (value.get("origin") or {}).get("kind") != "store-read"
                   and (not deploymentId or value["deploymentId"] == deploymentId)
                   and (not status or value["status"] == status.upper())]
         return values[:max(1, min(limit, 500))]
@@ -354,7 +360,7 @@ def register(router: APIRouter, agent_router: APIRouter) -> None:
     def command_result(plane_id: str, command_id: str, payload: ResultRequest, request: Request):
         pc.core().require_runtime_agent(request, plane_id)
         result = {key: value for key, value in (payload.report or {}).items()
-                  if key in {"jobStatus", "correlationId", "runId", "durationMs", "fault", "outputPreview", "exitCode"}}
+                  if key in {"jobStatus", "correlationId", "runId", "durationMs", "fault", "outputPreview", "exitCode", "output"}}
         result = {**{key: pc.text(value, 4000) if isinstance(value, str) else value for key, value in result.items()},
                   "exitCode": payload.exitCode, "stderrTail": payload.stderrTail[-8000:],
                   "message": pc.text(payload.message, 2000) or ("Job completed" if payload.status == "SUCCEEDED" else "Job failed")}

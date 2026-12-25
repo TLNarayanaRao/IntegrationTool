@@ -3,6 +3,7 @@
 // project snapshot. Only scheme, host and port are reported: user names,
 // passwords and paths in a URL are left out, and a password property is never
 // read. An address that is only known while a task runs is reported as such.
+import { csvText } from "./csvDownload";
 import { projectReferences, type SearchLocation, type SearchProject } from "./projectSearch";
 
 type Config = Record<string, unknown>;
@@ -178,8 +179,6 @@ export function cellText(value: SystemCell): string {
 
 /** One line per address and environment, ready to attach to a firewall request. */
 export function systemsCsv(rows: SystemRow[], environments: string[]): string {
-  // A cell that starts like a formula would run when a spreadsheet opens the file.
-  const quote = (value: string | number) => `"${String(value).replace(/^([=+\-@\t\r])/, "'$1").replace(/"/g, '""')}"`;
   const lines = [["Environment", "Protocol", "Host", "Port", "Connection or activity", "Type", "Setting", "Used by", "Note"]];
   for (const environment of environments) for (const row of rows) {
     const value = row.cells[environment];
@@ -188,5 +187,5 @@ export function systemsCsv(rows: SystemRow[], environments: string[]): string {
     if (value.state !== "ok") lines.push([environment, "", "", "", ...tail, cellText(value)]);
     else for (const item of value.addresses) lines.push([environment, item.scheme, item.host, item.port ? String(item.port) : "", ...tail, row.warning]);
   }
-  return lines.map(line => line.map(quote).join(",")).join("\r\n") + "\r\n";
+  return csvText(lines);
 }

@@ -56,6 +56,7 @@ export default function TransitionConditionEditor({ edge, project, task, onClose
     ]) };
   }, [source, task, project.tasks, project.schemas, project.resources, project.shared_variables, properties]);
 
+  const close = () => { if (condition === (edge.condition || "") || window.confirm("Discard your changes to this condition?")) onClose(); };
   const clearResult = () => {
     pending.current?.abort();
     setResult(null);
@@ -83,14 +84,16 @@ export default function TransitionConditionEditor({ edge, project, task, onClose
     setTesting(true);
     setResult(null);
     try {
-      const context = JSON.parse(sample);
+      let context: unknown;
+      try { context = JSON.parse(sample); }
+      catch (error) { throw new Error(`The sample context is not valid JSON. ${(error as Error).message}`); }
       if (!context || typeof context !== "object" || Array.isArray(context)) throw new Error("Enter a JSON object for the sample context.");
       const response = await fetch("/api/conditions/evaluate", {
         method: "POST", signal: controller.signal, headers: { "content-type": "application/json" },
         body: JSON.stringify({ expression: condition, context, custom_functions: project.custom_functions,
           bw_xpath: condition === (edge.condition || "") ? edge.bw_xpath : undefined }),
       });
-      const output = await response.json();
+      const output = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(typeof output.detail === "string" ? output.detail : "Evaluation failed");
       if (!controller.signal.aborted) setResult(output.result);
     } catch (error) {
@@ -105,11 +108,11 @@ export default function TransitionConditionEditor({ edge, project, task, onClose
       onKeyDown={event => {
         if (event.key === "Escape" && !event.defaultPrevented) {
           event.stopPropagation();
-          onClose();
+          close();
         }
       }}>
       <header><span><b id={title}>Transition condition</b><small>{source?.name} → {target?.name}</small></span>
-        <button type="button" aria-label="Close condition editor" onClick={onClose}><X/></button>
+        <button type="button" aria-label="Close condition editor" onClick={close}><X/></button>
       </header>
       <main className="dialog-data-pane">
         <DataSourcePane properties={properties} sources={sources} customFunctions={project.custom_functions}
@@ -145,7 +148,7 @@ export default function TransitionConditionEditor({ edge, project, task, onClose
           </section>
         </div>
       </main>
-      <footer><button type="button" onClick={onClose}>Cancel</button>
+      <footer><button type="button" onClick={close}>Cancel</button>
         <button type="button" className="primary" disabled={!condition.trim()} onClick={() => onApply(condition)}>Apply condition</button>
       </footer>
     </div>

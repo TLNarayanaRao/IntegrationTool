@@ -71,6 +71,15 @@ known only while the task runs. **Download CSV** exports the rows you see, one
 line per address and environment. Ports not written in the project are the usual
 port of that protocol.
 
+Choose **Failure Handling** in the **Insights** menu to see what happens when one
+of those systems is down. It lists every activity that calls another system, its
+retries in the open environment, and where a failure goes: **Handled** by an
+Error path, a Catch, a loop or the calling task, **Partly handled** when only some
+fault types are, **Hidden** when the activity ignores errors and the task goes on,
+or **Not handled**, so the job ends. A Subtask is followed to the tasks that call
+it. Select an activity to open it. **Not handled** is not always wrong: a message
+starter may rely on redelivery.
+
 ### Version history
 
 Each time you save a project, Studio keeps that version. Studio also saves

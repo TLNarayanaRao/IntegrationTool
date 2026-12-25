@@ -51,6 +51,6 @@ test('the Task Designer bar keeps its task buttons together at the right', async
   const main = await read('main.tsx');
   assert.doesNotMatch(main, /Starts when its configured event fires|Group selected/);
   assert.match(main, /onClick=\{createGroup\}[^>]*><Workflow\/> Loops<\/button>/);
-  assert.match(await read('canvas-selection.css'), /\.canvas-toolbar > span:first-child \{ margin-right: auto; \}/);
+  assert.match(await read('canvas-selection.css'), /\.canvas-toolbar > span:first-child \{ margin-right: auto;[^}]*\}/);
   assert.doesNotMatch(await read('groups.css'), /\.group-selected-button\{[^}]*margin-left:auto/);
 });

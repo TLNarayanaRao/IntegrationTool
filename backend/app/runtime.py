@@ -2150,6 +2150,23 @@ class WorkflowRuntime(DataFormats):
             if operation in {'watermark_read', 'watermark_save'}:
                 from .watermark_state import execute
                 return await asyncio.to_thread(execute, operation, cfg)
+            if operation in {'store_message', 'take_message', 'settle_message', 'find_changes', 'confirm_changes',
+                             'golden_match', 'golden_get'}:
+                from .integration_stores import execute, scope_of
+                # One application and environment, like the Control Plane's view of these stores.
+                cfg['_storeScope'] = scope_of(getattr(ctx.get('project'), 'id', None),
+                                              ctx.get('_variableEnvironment') or ctx.get('context', {}).get('environment'))
+                return await asyncio.to_thread(execute, operation, cfg, cfg.get('payload', ctx['last']))
+            if operation == 'mcp_server':
+                from .mcp_server import execute
+                project = ctx.get('project')
+                if not project: raise RuntimeError('MCP Server requires project execution context')
+
+                async def call(task, arguments):
+                    # Arguments are data: they are passed as the previous output, never as a mapping expression.
+                    step = Activity(id=activity.id, type='call_task', name=activity.name, config={'operation': 'call', 'taskId': task.id})
+                    return await self._execute_activity(step, {**ctx, 'last': arguments, '_resolvedActivityInputs': {}, '_debugInputOverrides': {}})
+                return await execute(cfg, ctx['last'], project, str(ctx.get('context', {}).get('taskId') or ''), call)
             if operation in {'cache_get', 'cache_put', 'cache_delete', 'rate_limit', 'claim_check_store',
                              'claim_check_retrieve', 'claim_check_delete', 'resequence'}:
                 from .integration_patterns import execute

@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import ModalLayer from "./ModalLayer";
 import ControlPlaneSignIn from "./ControlPlaneSignIn";
+import { newerRelease, nextVersion, sortReleases } from "./libraryVersions";
+import { projectReferences, type SearchLocation, type SearchProject } from "./projectSearch";
 import "./integration-libraries.css";
 
 export type LibraryOrigin = { alias: string; id: string; version: string; sha256: string; public: boolean };
@@ -11,6 +13,7 @@ type Category = "tasks" | "resources" | "schemas";
 type Asset = { id: string; name: string; kind?: string; library_origin?: LibraryOrigin | null };
 type Release = { id: string; name: string; version: string; description: string };
 type CatalogRelease = Release & {
+  removable?: boolean;
   sha256: string;
   exports: Record<Category, Asset[]>;
   settings: { key: string; required: boolean; data_type: string; hasDefault?: boolean }[];
@@ -37,17 +40,22 @@ function post<T>(path: string, body: unknown) {
   return request<T>(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 
-export default function IntegrationLibraries<P extends LibraryProject>({ project, initialMode, initialAlias, initialRelease, onChange, onClose }:
-  { project: P; initialMode: LibraryDialogMode; initialAlias?: string; initialRelease?: string; onChange: (project: P) => void; onClose: () => void }) {
-  const [catalog, setCatalog] = useState<CatalogRelease[]>([]);
+export default function IntegrationLibraries<P extends LibraryProject>({ project, initialMode, initialAlias, initialRelease, onOpenLocation, onChange, onClose }:
+  { project: P; initialMode: LibraryDialogMode; initialAlias?: string; initialRelease?: string; onOpenLocation?: (location: SearchLocation) => void; onChange: (project: P) => void; onClose: () => void }) {
+  const [unsorted, setCatalog] = useState<CatalogRelease[]>([]);
+  const catalog = useMemo(() => sortReleases(unsorted), [unsorted]);
+  const [usagesFor, setUsagesFor] = useState(initialAlias || "");
   const [selected, setSelected] = useState("");
   const [alias, setAlias] = useState(initialAlias || "");
   const [removing, setRemoving] = useState("");
   const [clearBindings, setClearBindings] = useState(false);
   const feedback = useRef<HTMLDivElement>(null);
+  const releaseEditor = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState(initialMode);
-  const [archiveSelection, setArchiveSelection] = useState("");
+  const [archiveSelection, setArchiveSelection] = useState(initialMode === "export" && initialAlias ? `pin:${initialAlias}` : "");
   const [name, setName] = useState("");
+  // The library a new version is being made for, or "" for a new library.
+  const [continuing, setContinuing] = useState("");
   const [identity, setIdentity] = useState("");
   const [version, setVersion] = useState("1.0.0");
   const [description, setDescription] = useState("");
@@ -77,6 +85,11 @@ export default function IntegrationLibraries<P extends LibraryProject>({ project
   const currentVersion = Boolean(installed && installed.sha256 === release?.sha256);
   const archivePin = pins.find(pin => `pin:${pin.alias}` === archiveSelection);
   const archiveRelease = catalog.find(entry => `catalog:${versionKey(entry)}` === archiveSelection);
+  const usages = useMemo(() => !usagesFor ? [] : categories.flatMap(([category]) => project[category]
+    .filter(item => item.library_origin?.alias === usagesFor)
+    .flatMap(item => projectReferences(project as unknown as SearchProject, { kind: category === "tasks" ? "task" : category === "resources" ? "resource" : "schema", id: item.id })
+      // References between the library's own objects leave with it.
+      .filter(row => row.location.kind !== "library").map(row => ({ ...row, key: `${item.id}:${row.key}`, asset: item.name })))), [project, usagesFor]);
   const hasSelection = Object.values(exports).some(ids => ids.length);
 
   useEffect(() => {
@@ -99,6 +112,28 @@ export default function IntegrationLibraries<P extends LibraryProject>({ project
     const matching = pins.filter(pin => pin.library.id === entry.id);
     setAlias(matching.find(pin => pin.alias === initialAlias)?.alias || matching[0]?.alias || entry.id);
     setReview(undefined);
+  }
+
+  /** Start a new version from a release that was published from this project. */
+  function continueRelease(id: string) {
+    const versions = catalog.filter(entry => entry.id === id), latest = versions[0];
+    if (!latest) return;
+    setContinuing(id); setIdentity(id); setName(latest.name); setDescription(latest.description); setPublished(undefined);
+    setVersion(nextVersion(versions.map(entry => entry.version)));
+    setExports(Object.fromEntries(categories.map(([category]) => [category, latest.exports[category].map(item => item.id)
+      .filter(assetId => project[category].some(item => item.id === assetId && !item.library_origin))])) as Record<Category, string[]>);
+    const local = new Set((project.properties.local || []).map(item => item.key));
+    setExtraSettings(latest.settings.map(setting => setting.key).filter(key => local.has(key)));
+  }
+
+  async function deleteRelease(entry: CatalogRelease) {
+    if (!window.confirm(`Delete ${entry.name} ${entry.version} from this Studio's catalog? This cannot be undone. Projects that already use it keep their copy.`)) return;
+    await perform(async () => {
+      await request(`/${versionKey(entry)}`, { method: "DELETE" });
+      setCatalog(items => items.filter(item => versionKey(item) !== versionKey(entry)));
+      setSelected(""); setReview(undefined); setArchiveSelection(current => current === `catalog:${versionKey(entry)}` ? "" : current);
+      setNotice(`${entry.name} ${entry.version} deleted from the catalog.`);
+    });
   }
 
   async function perform(action: () => Promise<void>) {
@@ -188,9 +223,10 @@ export default function IntegrationLibraries<P extends LibraryProject>({ project
         {pins.length === 0 && <p>Add a release from the catalog or import an .mlib file.</p>}
         {pins.length > 0 && <p>Use exported subtasks from Call Sub Task and map their public inputs and outputs.</p>}
         {pins.map(pin => <details key={pin.alias} open={pin.alias === initialAlias} onToggle={event => {
+          if (event.currentTarget.open) setUsagesFor(pin.alias);
           if (!event.currentTarget.open && removing === pin.alias) setRemoving("");
         }}>
-          <summary>{pin.library.name} {pin.library.version} · {pin.alias}</summary>
+          <summary>{pin.library.name} {pin.library.version} · {pin.alias}{newerRelease(catalog, pin.library.id, pin.library.version) ? ` · ${newerRelease(catalog, pin.library.id, pin.library.version)!.version} available` : ""}</summary>
           <p>Public connections are read-only under Resources → Connections. Edit <code>library.{pin.alias}.*</code> in the project’s environment properties.</p>
           {categories.map(([category, label]) => {
             const assets = project[category].filter(item => item.library_origin?.alias === pin.alias && item.library_origin.public);
@@ -198,13 +234,22 @@ export default function IntegrationLibraries<P extends LibraryProject>({ project
               {item.name}
             </li>)}</ul></section>;
           })}
+          {usagesFor === pin.alias && <section><h4>Used in this project</h4>{usages.length === 0 ? <p>Nothing in this project uses it yet.</p>
+            : <ul>{usages.slice(0, 20).map(row => <li key={row.key}>{onOpenLocation
+              ? <button type="button" onClick={() => onOpenLocation(row.location)}>{row.name}</button> : row.name} · {row.detail} · uses {row.asset}</li>)}
+              {usages.length > 20 && <li>and {usages.length - 20} more</li>}</ul>}</section>}
           {pin.requires_republish && <p role="status">This older release cannot be exported. Publish a new version from its authoring project and upgrade this alias.</p>}
-          <div className="library-actions"><button type="button" disabled={busy || pin.requires_republish} onClick={() => void exportPin(pin)}>Export .mlib</button>
+          <div className="library-actions">{newerRelease(catalog, pin.library.id, pin.library.version) && <button type="button" className="primary" disabled={busy} onClick={() => {
+            const newer = newerRelease(catalog, pin.library.id, pin.library.version)!;
+            selectRelease(newer); setAlias(pin.alias);
+            requestAnimationFrame(() => releaseEditor.current?.scrollIntoView({ block: "nearest" }));
+          }}>Update to {newerRelease(catalog, pin.library.id, pin.library.version)!.version}…</button>}<button type="button" disabled={busy || pin.requires_republish} onClick={() => void exportPin(pin)}>Export .mlib</button>
           <button type="button" disabled={busy} onClick={() => {
-            setRemoving(pin.alias); setClearBindings(false); setReview(undefined);
+            setRemoving(pin.alias); setUsagesFor(pin.alias); setClearBindings(false); setReview(undefined);
           }}>Remove from project</button></div>
           {removing === pin.alias && <fieldset>
             <legend>Remove {pin.alias} from this project?</legend>
+            {usagesFor === pin.alias && usages.length > 0 && <p role="alert">{usages.length} place{usages.length === 1 ? " uses" : "s use"} this library. Update {usages.length === 1 ? "it" : "them"} first; the list is above.</p>}
             <p>The catalog release stays available. Project properties are retained by default.</p>
             {!!pin.profile_defaults?.length && <label>
               <input type="checkbox" checked={clearBindings} disabled={busy}
@@ -236,7 +281,7 @@ export default function IntegrationLibraries<P extends LibraryProject>({ project
         }}><option value="">Select a library release</option>{catalog.map(entry =>
           <option key={versionKey(entry)} value={versionKey(entry)}>{entry.name} {entry.version}</option>
         )}</select></label>
-        {release && <>
+        {release && <div ref={releaseEditor}>
           {release.description && <p>{release.description}</p>}
           <label>Project alias <input value={alias} disabled={busy} onChange={event => { setAlias(event.target.value); setReview(undefined); }} /></label>
           {aliasError && <p role="alert">{aliasError}</p>}
@@ -256,8 +301,9 @@ export default function IntegrationLibraries<P extends LibraryProject>({ project
               {review ? "Apply version change" : installed ? "Review version change" : "Add to project"}
             </button>
             <a href={downloadUrl(release)} download>Export .mlib</a>
+            {release.removable && <button type="button" disabled={busy} onClick={() => void deleteRelease(release)}>Delete from catalog</button>}
           </div>
-        </>}
+        </div>}
         <details>
           <summary>Control Plane catalog</summary>
           <label>Control Plane URL <input type="url" value={controlPlaneUrl} disabled={busy} onChange={event => {
@@ -305,11 +351,16 @@ export default function IntegrationLibraries<P extends LibraryProject>({ project
         <button type="submit" className="primary" disabled={busy || archivePin?.requires_republish || (!archivePin && !archiveRelease)}>Export .mlib</button>
       </form> : <form onSubmit={event => { event.preventDefault(); void publish(); }}>
         <p><strong>Library environment · local</strong> — Referenced local settings and their non-secret defaults travel with this release. Mark sensitive properties as Password before publishing. Existing project overrides are preserved.</p>
+        {catalog.some(entry => entry.removable) && <label>Start from <select value={continuing} onChange={event => {
+          if (event.target.value) continueRelease(event.target.value);
+          else { setContinuing(""); setIdentity(""); setName(""); setDescription(""); setVersion("1.0.0"); setExports(emptyExports()); setExtraSettings([]); setPublished(undefined); }
+        }}><option value="">A new library</option>{catalog.filter((entry, index) => entry.removable && catalog.findIndex(item => item.id === entry.id) === index).map(entry =>
+          <option key={entry.id} value={entry.id}>New version of {entry.name} (latest {entry.version})</option>)}</select></label>}
         <label>Library name <input required value={name} onChange={event => {
           setName(event.target.value);
-          setIdentity(event.target.value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48));
+          if (!continuing) setIdentity(event.target.value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48));
         }} /></label>
-        <label>Library ID <input required pattern="[a-z][a-z0-9\-]{0,47}" value={identity} onChange={event => setIdentity(event.target.value)} /></label>
+        <label>Library ID <input required pattern="[a-z][a-z0-9\-]{0,47}" readOnly={!!continuing} value={identity} onChange={event => setIdentity(event.target.value)} /></label>
         <label>Version <input required value={version} onChange={event => setVersion(event.target.value)} /></label>
         <label>Description <textarea value={description} onChange={event => setDescription(event.target.value)} /></label>
         <details>

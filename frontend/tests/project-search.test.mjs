@@ -8,9 +8,15 @@ const scriptUrl = source => 'data:text/javascript;base64,' + Buffer.from(
 ).toString('base64');
 const names = scriptUrl(await readFile(new URL('../src/studioObjectName.ts', import.meta.url), 'utf8'));
 const mapperRules = scriptUrl(await readFile(new URL('../src/mapperLoopMappings.ts', import.meta.url), 'utf8'));
+const lookups = scriptUrl(await readFile(new URL('../src/lookupReferences.ts', import.meta.url), 'utf8'));
+const sharedVariables = scriptUrl(await readFile(new URL('../src/sharedVariableResources.ts', import.meta.url), 'utf8'));
+const refactor = scriptUrl(await readFile(new URL('../src/studioRefactor.ts', import.meta.url), 'utf8'));
 const source = await readFile(new URL('../src/projectSearch.ts', import.meta.url), 'utf8');
 const {projectSearchIndex, searchProject, projectReferences} = await import(scriptUrl(source
   .replace('"./studioObjectName"', JSON.stringify(names))
+  .replace('"./studioRefactor"', JSON.stringify(refactor))
+  .replace('"./lookupReferences"', JSON.stringify(lookups))
+  .replace('"./sharedVariableResources"', JSON.stringify(sharedVariables))
   .replace('"./mapperLoopMappings"', JSON.stringify(mapperRules))));
 
 const fixture = {
@@ -97,6 +103,7 @@ test('activity output references distinguish task-local IDs, similar names, and 
   }}});
   project.tasks[1].activities.push({id:'publish',name:'Publish Order',type:'kafka',config:{}},
     {id:'end',name:'End',type:'end',config:{inputMappings:{body:'${publish.id}'}}});
-  assert.deepEqual(projectReferences(project,{kind:'activity',taskId:'main',id:'publish'}),[]);
+  // Every path below activities.<name> belongs to the activity; the other two only look like it.
+  assert.deepEqual(projectReferences(project,{kind:'activity',taskId:'main',id:'publish'}).map(row=>row.location.field?.path),['metadata']);
   assert.deepEqual(projectReferences(project,{kind:'activity',taskId:'validate',id:'publish'}).map(row=>row.name),['End']);
 });

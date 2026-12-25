@@ -20,6 +20,12 @@ async function post(path: string, body: any) {
   return result;
 }
 
+// An imported or restored version replaces every mapping setting, also the ones it does not have.
+export const templateSettings = (result: any) => ({
+  ...Object.fromEntries((result.absent || []).map((key:string)=>[key,undefined])),
+  ...result.config, targetSchemaId:'', sourceSchemaId:'', templateName:studioObjectName(result.name), templateVersion:result.version,
+});
+
 const sampleText = (value: unknown) => typeof value === 'string' && value.trimStart().startsWith('<')
   ? value : JSON.stringify(value ?? null, null, 2);
 
@@ -99,7 +105,7 @@ export default function TransformationTools({config, sampleInputText, setConfig,
       const result = await post('template', {asset});
       const impact = await post('schema-impact', {previous:schemaOf(config), current:schemaOf(result.config), mappings:config.mappings});
       const importedName = studioObjectName(result.name);
-      setConfig({...result.config, targetSchemaId:'', sourceSchemaId:'', templateName:importedName, templateVersion:result.version});
+      setConfig(templateSettings(result));
       setTemplateName(importedName); setVersion(result.version); setReport({schemaImpact:impact});
       setMessage('Template imported. Review the schema impact and run its saved tests.');
     });
@@ -129,7 +135,7 @@ export default function TransformationTools({config, sampleInputText, setConfig,
       <button type="button" disabled={busy} onClick={exportTemplate}>Export template</button><label>Import template<input type="file" accept=".json" disabled={busy} onChange={event=>{void importTemplate(event.target.files?.[0]);event.target.value='';}}/></label>
       <button type="button" onClick={()=>{setConfig({contractBaseline:schemaOf(config)});setMessage('Contract baseline captured.');}}>Capture contract baseline</button>
       <button type="button" disabled={busy || !config.contractBaseline} onClick={()=>run(async()=>setReport({schemaImpact:await post('schema-impact',{previous:config.contractBaseline,current:schemaOf(config),mappings:config.mappings})}))}>Compare contract</button>
-      {(config.templateHistory || []).map((asset:any,index:number)=><div className="transformation-case" key={index}><b>{asset.name} · {asset.version}</b><button type="button" disabled={busy} onClick={()=>run(async()=>{const result=await post('template',{asset});setConfig({...result.config,targetSchemaId:'',sourceSchemaId:'',templateName:result.name,templateVersion:result.version});setTemplateName(result.name);setVersion(result.version);setMessage('Template version restored. Run saved tests before deployment.');})}>Restore</button></div>)}
+      {(config.templateHistory || []).map((asset:any,index:number)=><div className="transformation-case" key={index}><b>{asset.name} · {asset.version}</b><button type="button" disabled={busy} onClick={()=>run(async()=>{const result=await post('template',{asset});setConfig(templateSettings(result));setTemplateName(result.name);setVersion(result.version);setMessage('Template version restored. Run saved tests before deployment.');})}>Restore</button></div>)}
     </details>
     {message && <p role="status">{message}</p>}
     {report?.results && <div className="transformation-results" role="status"><b>{report.passed?'Selected tests passed':'Selected tests failed'} · {report.count} cases</b>{report.results.map((item:any,index:number)=><article className={item.passed?'valid':'invalid'} key={index}><b>{item.name} · {item.passed?'passed':'failed'}</b>{item.error && <p>{item.error}</p>}{item.validationErrors?.map((error:string)=><p key={error}>{error}</p>)}{item.differences?.map((difference:any,i:number)=><p key={i}><code>{difference.path}</code> · {difference.kind}: expected {JSON.stringify(difference.expected)}, received {JSON.stringify(difference.actual)}</p>)}{item.differencesTruncated && <small>Showing the first 100 differences.</small>}</article>)}</div>}

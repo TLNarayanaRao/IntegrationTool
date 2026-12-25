@@ -30,5 +30,5 @@ test('cut keeps names, selected text can be copied, and read-only tasks report i
   assert.match(main, /clipboard\.cut \? item\.name : `\$\{item\.name\}-Copy`/);
   assert.match(main, /key === "c" && text\?\.toString\(\)\.trim\(\) && !text\.anchorNode\?\.parentElement\?\.closest\("\.canvas"\)\) return;/);
   assert.match(main, /const insertActivities = [^\n]+\n    if \(taskReadOnly\(\)\) return;/);
-  assert.match(main, /const deleteSelectedActivity = \(\) => \{\n    if \(taskReadOnly\(\)\) return;/);
+  assert.match(main, /const deleteSelectedActivity = async \(cut = false\) => \{\n    if \(taskReadOnly\(\)\) return;/);
 });

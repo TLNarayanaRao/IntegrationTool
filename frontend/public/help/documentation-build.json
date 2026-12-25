@@ -1,11 +1,11 @@
 {
-  "fingerprint": "9dc4da0661e8466c0665370ed47c6fcef664553d1c319941af0507e62cd8fb5f",
+  "fingerprint": "0fc4aba1da10b499cc88e19f5afcc0bc6d06e7a9f3cd70dd15376fa60dd1ab4c",
   "files": {
-    "documentation-data.json": "559dd678b53a64c0a54d22528b8a033724ab80d9af65a6636b7dfaa996afa38b",
-    "documentation-data.js": "4a825dd1e17c1cb45721f43ee1d9b846d26fd09b73c578d4918393f6ad741f2a",
-    "MINA-Documentation.pdf": "16e8c36ad305ee2e8beb07cc145353b74567e5e592e3ddd670f4e72d3c0995c3",
-    "developer-data.json": "6eae51ce3c200546fef0ce8f42aefbc5d48f0de428d059ebfe1f15b79f5d0df3",
-    "MINA-Developer-Guide.pdf": "37156bd342b9db9fffe453a9c41b9f9853386aac9465bcfdb6431a4e43413ca0",
+    "documentation-data.json": "1568822922f3315e7da2ecb073ea015bfeafdc33b6d63c785b17796813a03113",
+    "documentation-data.js": "34c12452068691fa24e5b4e159e4789f7fdbd96229b5b3626eeb1216e8f6262d",
+    "MINA-Documentation.pdf": "debdcffddba281cdd8f8fa2513698c2782847adc8851730a0147b28ce1c70895",
+    "developer-data.json": "44b200ecff6da5a7686c982e6cf27bf43a877f6b93597b5e3007d0f544d30ea5",
+    "MINA-Developer-Guide.pdf": "0468219c6bafcbad3e6ec92a92ac47f81a7feb54ae07c54d0d025f105ae5d6fa",
     "activity-icons/f3a93a6e7102-start-play.png": "b5224c82d6600f4066260aaf7a163411a394b2445fc3ecadf3584c7be0299e6f",
     "activity-icons/8ef29f8110cc-scheduler.svg": "8ef29f8110cc4993a5c1a3a635444a6cb0c957fdf1b8725e50278d30c3edb8a9",
     "activity-icons/8ef29f8110cc-scheduler.svg.png": "7d42664f162d20872a44faa3b07a9ea2f33660a9f2ad3811f955a0f7e71c6df5",
@@ -45,6 +45,8 @@
     "activity-icons/97671765ecf5-graphql.svg.png": "b0ddb50df77530732dad513b1e8312889de041eaf63a1c370603efaad7290a02",
     "activity-icons/69bd3879c336-odata-query.svg": "69bd3879c3366932e24c6627451861e7f0da83e0b4b83ef831e7d3ba3e63b847",
     "activity-icons/69bd3879c336-odata-query.svg.png": "21932432cc477a0ce24fccf4f17f46725dbf1c29c01f9d9084568bc382dae815",
+    "activity-icons/a4e2000a9374-mcp-server.svg": "a4e2000a9374cec6c917ae41b351088429ddc51a97fe7aa1f704e9985013f5fb",
+    "activity-icons/a4e2000a9374-mcp-server.svg.png": "4ccdf8d059a94839b0ec15b6dac6bbfde8ada8c500f4754ae20747d4c575acad",
     "activity-icons/cb7c5de313b6-rest-receiver.svg": "cb7c5de313b6fec0e50209779a855d14a5c8f0c345a8e73612f7d90e1fdeeb08",
     "activity-icons/cb7c5de313b6-rest-receiver.svg.png": "02d6601fe52e2edf0fe0b7ed4882ddb1bbcf613fb9f5d28b96b54dc3e70da8db",
     "activity-icons/3c0a822abbff-rest-invoke.svg": "3c0a822abbfff61142687a0fbade3b0d24af32397a75027fb5fadeb86165fb6b",
@@ -188,6 +190,20 @@
     "activity-icons/b4aecaa40a57-pattern-resequence.svg.png": "da8f5984164cb1f56723f728de39a011aa9b1c6a0e7678fdebea18864d95b0b9",
     "activity-icons/7827919b48ad-pattern-schedule-window.svg": "7827919b48ad13086209595ce71604feffa43d81439cbe5d39a02ae402bf1d0c",
     "activity-icons/7827919b48ad-pattern-schedule-window.svg.png": "24fbb20c3be6a82fba6e2bca612a39af213bab5631715935f29e17a9b4cb3a18",
+    "activity-icons/8441fe8af380-pattern-store-message.svg": "8441fe8af38090f89cfe529ab0ab67ed5a4bf00c1a2019133547582a1a2f4eea",
+    "activity-icons/8441fe8af380-pattern-store-message.svg.png": "e490e6cf4c1dc1246ff4d99c2a648ff101e5c3060098460c7dbf7e6e38ee9592",
+    "activity-icons/c2d590373a30-pattern-take-message.svg": "c2d590373a30b7872a06e533b556816ea35891a24f65dac2c845e8ecb69358d3",
+    "activity-icons/c2d590373a30-pattern-take-message.svg.png": "5306cab937ba284fdb4712306a344e31d65a3485dc09df7896d0e2ed082d8698",
+    "activity-icons/c4911a879398-pattern-settle-message.svg": "c4911a8793989ea071a531c5ce0f1b054186cf6f9bbe6d7009050eed35cc0c97",
+    "activity-icons/c4911a879398-pattern-settle-message.svg.png": "c96430d32a272ca10163a7fcebdd082526dce850d4308cdeeae94ecbb753a502",
+    "activity-icons/e5e82b348fff-pattern-find-changes.svg": "e5e82b348fff7c69ea21de1146ca9f215b799fcebca7eb4b78311986bf6b13bf",
+    "activity-icons/e5e82b348fff-pattern-find-changes.svg.png": "c2d3be69ffac57440940c63ca4138f783967ea4d7f35566c01fff38a9df54674",
+    "activity-icons/2f2e9bd0b13d-pattern-confirm-changes.svg": "2f2e9bd0b13d4fc7f4336c8cae9ae328241e6f6625fba5bc50b6f36c6e4cba2d",
+    "activity-icons/2f2e9bd0b13d-pattern-confirm-changes.svg.png": "201f483a56d323a3fdf0fa5c312c7f031a4b2297720873bfed7a5ff6090e6f9d",
+    "activity-icons/49c8bd4bfe7c-pattern-golden-match.svg": "49c8bd4bfe7cee37d83bdd653ea0fb8a7a428f37a5d97f493814d2a578ab5647",
+    "activity-icons/49c8bd4bfe7c-pattern-golden-match.svg.png": "dd2080088b3171597bc9fd55b9dc2d030317a3d32e109d8c05146d8aea5c35e2",
+    "activity-icons/373f4228070f-pattern-golden-get.svg": "373f4228070f873a26f3f396d5bb91e23b378aa814c02231c892c2da23d5a023",
+    "activity-icons/373f4228070f-pattern-golden-get.svg.png": "676a492461f42461bfecb8a237f4bb060c7851d02dc153b5c27af188f2ae8443",
     "activity-icons/c74fb4f69aae-json.png": "4b0a138951e84c320752012c2b90074a53f52f8a880f7b7820d9b17eff2c6026",
     "activity-icons/a53c2f8449c0-security-jwt.svg": "a53c2f8449c0e530318f2068fad01b73ed91ba2204cda2396629cb5e28d94e2c",
     "activity-icons/a53c2f8449c0-security-jwt.svg.png": "0738602a28f04af473d2714d2cfcf541f2aeca34e6462e40daa60dbd3e49d772",
@@ -219,10 +235,10 @@
     "activity-icons/fbddb634785b-data-query-records.svg.png": "c8223b6356e0bb32cd32804f269519b6fa4627f4520d36375d9ef71515fb2e9d"
   },
   "counts": {
-    "activities": 204,
+    "activities": 212,
     "groups": 15,
     "functions": 162,
     "connections": 16,
-    "pages": 706
+    "pages": 722
   }
 }

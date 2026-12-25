@@ -103,6 +103,43 @@ Nested JDBC transactions need distinct shared connections. A second local transa
 
 For Docker or Kubernetes, follow the [Container deployment guide](CONTAINER_DEPLOYMENT.md). Start an extracted archive with `python -m application.main`.
 
+## Run it as a service
+
+The archive has what a production server needs, next to the Python code:
+
+| File | Use |
+|---|---|
+| `requirements.txt` | Packages the application needs, with the versions it accepts |
+| `constraints.txt` | The exact versions, including indirect packages, that Studio had installed when it built the archive |
+| `service.sh` | Runs the application in the background on Linux with your own account. No sudo and no systemd |
+| `Dockerfile` | Builds an image that runs as an ordinary user, with a health check |
+| `run_tests.py` | Runs the MYPYUnit tests that were exported with the project |
+
+```bash
+python3 -m zipfile -e orders.pympkg orders && cd orders
+sh service.sh setup
+sh service.sh check
+sh service.sh start
+sh service.sh status
+sh service.sh stop
+```
+
+Put settings in `app.env` beside `service.sh`, one `NAME=value` per line, for
+example `MINA_ENVIRONMENT=prod`. Values are used as written and never run as shell
+commands. Keep secrets in a file that only your account can read and name it in
+`MINA_SECRET_FILE`. `start` waits until the application is up and shows the log
+if it stops. `stop` lets running jobs finish. To start it after a reboot, add
+`@reboot sh /path/to/orders/service.sh start` to your own `crontab -e`.
+
+`--check` fails when Python is older than 3.11 or a package is older than the
+archive accepts, and lists newer, untested versions under `warnings`. It asks only for
+secrets the application reads. If a property name is calculated while a task
+runs, it asks for every secret property.
+
+A failed connection names the server, for example
+`Could not connect to mq.example.com:5672: Connection refused`. User names,
+passwords and URL paths are not part of the message.
+
 ## Verify an export on Linux
 
 Transfer the complete archive to a clean directory. Use a virtual environment

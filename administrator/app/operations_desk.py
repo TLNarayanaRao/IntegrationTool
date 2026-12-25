@@ -12,6 +12,7 @@ registers ``/api/operations/*``:
 * ```/announcements``` - messages on top of every page (announcements.py),
 * ```/access-reviews``` - who still needs access (access_reviews.py),
 * ``/versions``, ``/settings`` - versions per environment, and who uses a setting (fleet_lookup.py),
+* ``/upcoming`` - freezes, changes, expiry dates and handovers in one list (coming_up.py),
 
 and three hooks on the production runner's tick. It starts no thread of its own.
 """
@@ -21,7 +22,7 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request
 
-from . import (access_reviews, alert_rules, announcements, audit_forwarding, auto_recovery, change_requests, fleet_lookup, known_errors, logbook,
+from . import (access_reviews, alert_rules, announcements, audit_forwarding, auto_recovery, change_requests, coming_up, fleet_lookup, known_errors, logbook,
                production, runbooks, section_access, traffic_watch)
 from . import prod_common as pc
 
@@ -125,6 +126,6 @@ def install(app: FastAPI, core: Any) -> None:
         pc.require_technology(request)
         return {"recovery": len(auto_recovery.evaluate()), "unusual": traffic_watch.evaluate()}
 
-    for module in (auto_recovery, traffic_watch, logbook, audit_forwarding, known_errors, announcements, access_reviews, fleet_lookup):
+    for module in (auto_recovery, traffic_watch, logbook, audit_forwarding, known_errors, announcements, access_reviews, fleet_lookup, coming_up):
         module.register(router)
     app.include_router(router)

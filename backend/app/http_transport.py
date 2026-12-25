@@ -241,6 +241,18 @@ def _release_route(client, route, gate, acquired=True):
             del client._mina_routes[route]
 
 
+def _connection_detail(url, error):
+    """': host:port (reason)'. Never the path, the query or credentials in the URL."""
+    try:
+        target = urllib.parse.urlsplit(url)
+        port = target.port or (443 if target.scheme == 'https' else 80)
+        host = f'[{target.hostname}]' if ':' in (target.hostname or '') else target.hostname
+    except ValueError:
+        return ''
+    reason = ' '.join(str(error).split())[:200] or ('timed out' if isinstance(error, httpx.TimeoutException) else '')
+    return f': {host}:{port}' + (f' ({reason})' if reason else '')
+
+
 def _acquire_route(client, route, timeout):
     # Count both executing requests and waiters before releasing the map lock.
     # Idle destinations must not accumulate when URLs are supplied dynamically.
@@ -252,7 +264,7 @@ def _acquire_route(client, route, timeout):
             client._mina_routes[route]=gate
         client._mina_route_users[route]=client._mina_route_users.get(route,0)+1
     try:
-        if not gate.acquire(timeout=timeout):raise HTTPFault('HTTP pool timeout','HTTP_TIMEOUT',504)
+        if not gate.acquire(timeout=timeout):raise _local_limit(HTTPFault('HTTP pool timeout','HTTP_TIMEOUT',504))
     except BaseException:
         _release_route(client,route,gate,False)
         raise
@@ -499,6 +511,24 @@ def success_status_ranges(value):
 
 def request(cfg,connection=None):
     cfg=merged(connection,cfg)
+    if cfg.get('backupUrls') and cfg.get('operation') != 'write_precondition':
+        from .http_failover import balanced, endpoints
+        urls=endpoints(cfg)
+        if urls:return balanced(cfg,urls,_request)
+    return _request(cfg)
+
+def _not_sent(fault):
+    """The endpoint certainly did not receive the request, so another one may process it."""
+    fault.not_sent=True
+    return fault
+
+def _local_limit(fault):
+    """All connections of this runtime are busy: nothing was sent and the endpoint is not at fault."""
+    fault.local_limit=True
+    return _not_sent(fault)
+
+def _request(cfg):
+    cfg=dict(cfg)
     try:cfg=request_config(cfg)
     except (ValueError,TypeError,KeyError) as error:raise HTTPFault(str(error),'HTTP_CONFIGURATION',400) from None
     operation = cfg.get('operation')
@@ -644,6 +674,7 @@ def request(cfg,connection=None):
     timeout=httpx.Timeout(connect=_seconds(cfg,'connectionTimeoutMs','connectTimeoutSeconds',30),read=_seconds(cfg,'socketTimeoutMs','timeoutSeconds',60),write=_seconds(cfg,'writeTimeoutMs','writeTimeoutSeconds',60),pool=_seconds(cfg,'poolTimeoutMs','poolTimeoutSeconds',30))
     if cfg.get('timeout') not in (None,''):timeout=httpx.Timeout(number(cfg,'timeout',30) or None,connect=timeout.connect)
     activity_limit=number(cfg,'activityTimeoutSeconds',180,1)
+    if cfg.get('_remainingSeconds'):activity_limit=min(activity_limit,cfg['_remainingSeconds'])  # part of it was spent on another endpoint
     for phase in ('connect','read','write','pool'):
         value=getattr(timeout,phase)
         if value is None or value>activity_limit:setattr(timeout,phase,activity_limit)
@@ -663,6 +694,7 @@ def request(cfg,connection=None):
                 from .http_streams import ReplayStream
                 content=ReplayStream(content_factory) if content_factory else raw if body is not None or mime_envelope is not None else None
                 req=client.build_request(method,url,params=query,headers=pairs,content=content,timeout=timeout)
+                req.extensions['mina_remaining']=max(0.001,deadline-time.monotonic())
                 if not boolean(cfg.get('enableCookies')) and not any(key.lower()=='cookie' for key in headers):req.headers.pop('cookie',None)
                 if scheme=='hmac':
                     if boolean(cfg.get('followRedirects')):raise HTTPFault('Signed HMAC requests cannot follow redirects','HTTP_CONFIGURATION',400)
@@ -800,13 +832,20 @@ def request(cfg,connection=None):
                 finally:
                     response.close()
                     if temporary:temporary.unlink(missing_ok=True)
-            except (httpx.ConnectError,httpx.ConnectTimeout):
-                if attempt>=retries:raise HTTPFault('HTTP connection failed','HTTP_CONNECTIVITY',502) from None
+            except (httpx.ConnectError,httpx.ConnectTimeout) as error:
+                fault=HTTPFault('HTTP connection failed'+_connection_detail(url,error),'HTTP_CONNECTIVITY',502)
+                # After a redirect the first host did receive the request: only a repeatable one is sent again.
+                redirected=follow and (error._request is None or error._request.url!=req.url)
+                repeatable=method in ('GET','HEAD','OPTIONS','PUT','DELETE') or str(headers.get('idempotency-key') or '').strip() or boolean(cfg.get('retryNonIdempotent'))
+                if redirected and (attempt>=retries or not repeatable):raise fault from None
+                if attempt>=retries:raise _not_sent(fault) from None
                 delay=retry_delay(cfg,attempt)
                 attempt += 1
                 if time.monotonic()+delay>=deadline:raise HTTPFault('HTTP retry exceeds activity timeout','HTTP_TIMEOUT',504)
                 time.sleep(delay)
+            except httpx.PoolTimeout:raise _local_limit(HTTPFault('HTTP pool timeout','HTTP_TIMEOUT',504)) from None
             except httpx.TimeoutException:raise HTTPFault('HTTP request timed out','HTTP_TIMEOUT',504) from None
+            except httpx.LocalProtocolError:raise HTTPFault('The HTTP request cannot be sent; check its header names and values','HTTP_CONFIGURATION',400) from None
             except httpx.DecodingError:raise HTTPFault('HTTP response content encoding could not be decoded','HTTP_BAD_RESPONSE',502) from None
             except httpx.HTTPError:raise HTTPFault('HTTP transport failed','HTTP_CONNECTIVITY',502) from None
             finally:

@@ -2,12 +2,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { entrySource } from "./starter-source.mjs";
 import ts from "typescript";
 
 const read = name => readFileSync(new URL(`../src/${name}`, import.meta.url), "utf8");
 const encode = code => `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`;
 const compile = name => ts.transpileModule(read(name), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-const { callMap } = await import(encode(compile("callMap.ts").replace('"./debugTaskTree"', JSON.stringify(encode(compile("debugTaskTree.ts"))))));
+const { callMap } = await import(encode(compile("callMap.ts").replace('"./taskEntry"', JSON.stringify(encode(ts.transpileModule(entrySource, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText))).replace('"./debugTaskTree"', JSON.stringify(encode(compile("debugTaskTree.ts"))))));
 const { checkConnections, connectionTimeout, resolveConnection } = await import(encode(compile("connectionChecks.ts")));
 
 const call = (id, config) => ({ id, name: `Call-${id}`, type: "call_task", config });

@@ -5,12 +5,14 @@ import { hasXsdDependencies } from "./schemaAssets";
 import { selectedSchemaText } from "./xsdSelection";
 import TransformationTools, { mappingTestSettings } from "./TransformationTools";
 import { dataComposeRuleList } from "./mapperLoopMappings";
+import { mappingRuleSummary } from "./mappingRuleSummary";
+import { mappingSampleInput } from "./mappingSampleInput";
 import { useLookups } from "./LookupResources";
 import { mapperXmlSchemaDocuments } from "./ActivityEditor";
 
 type MappingTestDiagnostic = { target?: string; source?: string; message: string; functions?: string[] };
 
-export default function TransformMapTestEditor({ task, config, schemas = [], customFunctions = [], setConfig }: any) {
+export default function TransformMapTestEditor({ task, config, schemas = [], sources, customFunctions = [], setConfig }: any) {
   const selectedTarget = (schemas.find((schema: any) => schema.id === config.targetSchemaId) ?? schemas.find((schema: any) => schema.name === config.targetSchemaId));
   const selectedSource = (schemas.find((schema: any) => schema.id === config.sourceSchemaId) ?? schemas.find((schema: any) => schema.name === config.sourceSchemaId));
   const targetSchemaText = selectedTarget ? selectedSchemaText(selectedTarget.content, config.targetSchemaText)
@@ -47,6 +49,7 @@ export default function TransformMapTestEditor({ task, config, schemas = [], cus
     sampleSource: stageInput ? { ...config.sampleSource, stageInput: true } : config.sampleSource,
     xmlSourceSchemaPath: selectedSource?.source_path || selectedSource?.name || config.xmlSourceSchemaPath,
     targetSchema: targetSchemaText || config.targetSchema, targetSchemaText};
+  const sample = useMemo(() => mappingSampleInput(config, mappings, sourceSchemaText, sources), [config, mappings, sourceSchemaText, sources]);
   const changeInput = (text: string) => {
     preview.current?.abort();
     setBaseline(undefined);
@@ -109,8 +112,8 @@ export default function TransformMapTestEditor({ task, config, schemas = [], cus
   return <div className="activity-tab transform-map-test">
     <header><FlaskConical/><span><b>DataCompose · Map &amp; Test</b></span><i>{mappings.length} RULE{mappings.length === 1 ? "" : "S"}</i></header>
     <main>
-      <section className="map-test-input"><header><span><b>TEST INPUT</b></span><button type="button" onClick={() => changeInput(savedInputText)}>Reset</button></header><textarea aria-label="Transform test input" value={inputText} onChange={(event) => changeInput(event.target.value)} spellCheck={false}/></section>
-      <section className="map-test-rules"><header><span><b>APPLIED MAPPINGS &amp; FORMULAS</b></span></header><div>{mappings.map((rule: any, index: number) => <article key={`${rule.target}-${index}`} className={rule.enabled === false ? "disabled" : ""}><em>{index + 1}</em><span><code>{rule.source ?? ("constant" in rule ? JSON.stringify(rule.constant) : "No source")}</code><ArrowRight/><b>{rule.target || "result"}</b><small>{[rule.operator, ...(rule.functions || []).map((fn: any) => typeof fn === "string" ? fn : fn.name)].filter(Boolean).join(" → ") || "Direct mapping"}</small></span></article>)}{!mappings.length && <p>No mappings are saved. Configure target mappings in the Input tab first.</p>}</div></section>
+      <section className="map-test-input"><header><span><b>TEST INPUT</b></span>{sample !== undefined && <button type="button" title="Fill in an example with the fields this mapping reads. Reset brings the saved input back." onClick={() => changeInput(JSON.stringify(sample, null, 2))}>Create sample</button>}<button type="button" onClick={() => changeInput(savedInputText)}>Reset</button></header><textarea aria-label="Transform test input" value={inputText} onChange={(event) => changeInput(event.target.value)} spellCheck={false}/></section>
+      <section className="map-test-rules"><header><span><b>APPLIED MAPPINGS &amp; FORMULAS</b></span></header><div>{mappings.map((rule: any, index: number) => { const shown = mappingRuleSummary(rule); return <article key={`${rule.target}-${index}`} className={rule.enabled === false ? "disabled" : ""}><em>{index + 1}</em><span><code title={shown.source}>{shown.source}</code><ArrowRight/><b title={rule.target}>{rule.target || "result"}</b><small>{shown.detail}</small></span></article>; })}{!mappings.length && <p>No mappings are saved. Configure target mappings in the Input tab first.</p>}</div></section>
       <section className="map-test-output"><header><span><b>GENERATED OUTPUT</b></span></header><textarea aria-label="Generated mapping output" readOnly spellCheck={false} value={outputText} placeholder="Run the mapping test to generate output."/></section>
     </main>
     {(status === "error" || diagnostics.length > 0) && <section className="mapping-test-diagnostics" aria-label="Mapping test errors">

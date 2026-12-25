@@ -27,7 +27,7 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, Request
 from pydantic import BaseModel, Field
 
-from . import capacity, failed_jobs, intake_controls, runbooks, runtime_commands, schedules
+from . import capacity, failed_jobs, intake_controls, runbooks, runtime_commands, schedules, store_operations
 from . import ops_common as oc
 from . import prod_common as pc
 
@@ -63,7 +63,7 @@ def clean_status(value: dict[str, Any]) -> dict[str, Any] | None:
     revision = value.get("controlRevision")
     return {"instanceId": pc.text(value.get("instanceId"), 160), "pid": _number(value.get("pid")),
             "updatedAt": pc.text(value.get("updatedAt"), 64), "controlRevision": revision if isinstance(revision, int) and not isinstance(revision, bool) else None,
-            "starters": starters}
+            "starters": starters, **store_operations.clean_status(value)}
 
 
 # --------------------------------------------------------------- localhost
@@ -193,7 +193,7 @@ def install(app: FastAPI, core: Any) -> None:
 
     runtime_commands.register(router, agent_router)
     failed_jobs.register(router, agent_router)
-    for module in (intake_controls, schedules, runbooks, capacity):
+    for module in (intake_controls, schedules, runbooks, capacity, store_operations):
         module.register(router)
     app.include_router(router)
     app.include_router(agent_router)

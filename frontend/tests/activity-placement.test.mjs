@@ -42,9 +42,7 @@ test('references between activities follow a rename or copy in every form', () =
 
 test('renaming and pasting update activities, transitions, groups and tracked fields', async () => {
   const main = await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8');
-  assert.match(main, /config: rewriteReferences\(n\.config, ids\)/);
-  assert.match(main, /config: rewriteReferences\(group\.config, ids\), member_activity_ids/);
-  assert.match(main, /tracked_fields: rewriteReferences\(t\.tracked_fields, ids\)/);
+  assert.match(main, /planActivityRename\(current, task\.id, id, name\)/);  // see r16-explorer-remove-references
   assert.match(main, /config: rewriteReferences\(structuredClone\(item\.config\), idMap\)/);
   assert.match(main, /condition: rewriteReferences\(item\.condition, idMap\)/);
   assert.match(main, /name: uniqueActivityName\(group\.name, usedGroupNames, "Loop"\), config: rewriteReferences\(group\.config, idMap\)/);

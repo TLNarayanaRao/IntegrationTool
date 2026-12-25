@@ -46,7 +46,18 @@ def _rabbit_connection(config: dict):
         ssl_options = pika.SSLOptions(context, host)
     timeout = float(config.get("connectionTimeoutMsec") or 30000) / 1000
     parameters = pika.ConnectionParameters(host=host, port=port, virtual_host=config.get("virtualHost") or "/", credentials=credentials, socket_timeout=timeout, blocked_connection_timeout=timeout, heartbeat=int(config.get("heartbeatSeconds") or 60), connection_attempts=max(1, int(config.get("retryAttempts") or 1)), retry_delay=float(config.get("retryIntervalMsec") or 3000) / 1000, ssl_options=ssl_options)
-    return pika.BlockingConnection(parameters)
+    try:
+        return pika.BlockingConnection(parameters)
+    except pika.exceptions.AMQPConnectionError as exc:
+        # pika often raises this without any text. Keep the class: retry rules may name it.
+        reason, pending = str(exc), [exc.__cause__, exc.__context__, *exc.args]
+        while pending and not reason:
+            nested = pending.pop(0)
+            if isinstance(nested, BaseException):
+                reason = nested.strerror or str(nested) if isinstance(nested, OSError) else str(nested)
+                pending += [getattr(nested, 'exception', None), *getattr(nested, 'exceptions', ()), *nested.args]
+        exc.args = (f"Could not connect to {host}:{port}: {reason or 'connection refused or closed by the broker'}",)
+        raise
 
 
 _rabbit_lanes = []

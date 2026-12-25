@@ -88,6 +88,8 @@ def _finish_python_archive(files, project, kind, checks, external_files):
 # Webhook, hash, schedule-window, template, JSON Patch and record-query activities (integration_toolkit.py).
 TOOLKIT_OPERATIONS = ('webhook_verify', 'webhook_sign', 'hash_payload', 'schedule_window', 'render_template',
                       'json_patch', 'query_records')
+# Message store, change detection and golden record activities (integration_stores.py).
+STORE_OPERATIONS = ('store_message', 'take_message', 'settle_message', 'find_changes', 'confirm_changes', 'golden_match', 'golden_get')
 SUPPORTED = {
     ('start', ''), ('end', ''), ('log', ''), ('mapper', ''), ('confirm', ''), ('confirm', 'acknowledge'),
     # Older and AI-built projects save DataCompose as "transform"/"ai_transform"; the runtime maps them alike.
@@ -98,7 +100,8 @@ SUPPORTED = {
     *(('basic', operation) for operation in ('compress_payload', 'decompress_payload', 'transcode_payload_text',
                                              'pack_zip_payload', 'unpack_zip_payload')),
     ('basic', 'join_records'), ('basic', 'compare_records'),
-    ('basic', 'control_totals'), ('basic', 'watermark_read'), ('basic', 'watermark_save'),
+    ('basic', 'control_totals'), ('basic', 'watermark_read'), ('basic', 'watermark_save'), ('basic', 'mcp_server'),
+    *((('basic', operation) for operation in STORE_OPERATIONS)),
     *((('basic', operation) for operation in ('cache_get', 'cache_put', 'cache_delete', 'rate_limit', 'claim_check_store',
                                               'claim_check_retrieve', 'claim_check_delete', 'resequence'))),
     *((('basic', operation) for operation in ('s3_list', 's3_get', 's3_put', 's3_event', 'sqs_send', 'sqs_receive', 'sqs_ack', 'cdc_receive', 'cdc_ack'))),
@@ -556,6 +559,22 @@ def _profile_closure(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                 if alias not in required: required.add(alias); pending.append(alias)
         result[environment] = [item for item in values if str(item.get('key') or '') in required]
     return result
+
+
+def referenced_secret_keys(project: dict, keys: list[str]) -> list[str]:
+    """The secret properties this application can read.
+
+    A project often declares secrets that only its other tasks use. Asking for
+    them would keep a complete deployment from passing its preflight. A key is
+    dropped only when its name appears nowhere outside its own definition and
+    nothing reads properties by a calculated name.
+    """
+    text = repr({key: value for key, value in project.items() if key != 'properties'})
+    text += repr([item.get('value') for values in (project.get('properties') or {}).values() for item in values])
+    computed = re.search(r"\$\{\s*properties\s*\}|\bproperties\s*\[|\bproperties\.(?:get|items|keys|values)\b|getModuleProperty\s*\(\s*(?:[^\s'\"\\&]|\\\\)", text)
+    if computed:
+        return list(keys)
+    return [key for key in keys if key.startswith(('resources.', 'runtime.', 'advanced.')) or key in text]
 
 
 def _starter_event(task: dict) -> dict | None:
@@ -1032,7 +1051,11 @@ def _engine_module_files(project: dict, source_root: Path) -> dict[str, bytes]:
         pending.add('control_totals')
     if operations & {'watermark_read', 'watermark_save'}:
         pending.add('watermark_state')
-    optional.add('integration_patterns')
+    optional.update({'integration_patterns', 'integration_stores', 'mcp_server'})
+    if operations & set(STORE_OPERATIONS):
+        pending.add('integration_stores')
+    if 'mcp_server' in operations:
+        pending.add('mcp_server')
     if operations & {'cache_get', 'cache_put', 'cache_delete', 'rate_limit', 'claim_check_store',
                      'claim_check_retrieve', 'claim_check_delete', 'resequence'}:
         pending.add('integration_patterns')

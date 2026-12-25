@@ -1,5 +1,5 @@
 // Test every shared connection with the values of one environment.
-export type CheckedConnection = { id: string; name: string; type: string; package_path?: string; config: Record<string, any> };
+export type CheckedConnection = { id: string; name: string; type: string; package_path?: string; library_origin?: unknown; config: Record<string, any> };
 export type ConnectionCheck = { state: "waiting" | "testing" | "ok" | "failed" | "incomplete" | "stopped"; message: string };
 
 const binding = (value: unknown) => typeof value === "string" ? value.match(/^\$\{properties\.([^}]+)\}$/)?.[1] : undefined;
@@ -20,19 +20,25 @@ export function resolveConnection(resource: CheckedConnection, properties: { key
 }
 
 export function connectionTimeout(config: Record<string, any>) {
-  const configured = Number(config.connectionTimeoutMilliseconds || config.connectionTimeoutMsec || Number(config.connectionTimeoutSeconds || 30) * 1000);
+  const configured = Number(config.connectionTimeoutMilliseconds || config.connectionTimeoutMsec || Number(config.connectionTimeoutSeconds || config.timeoutSeconds || 30) * 1000);
   return Math.min(65000, Math.max(5000, (Number.isFinite(configured) ? configured : 30000) + 3000));
 }
 
-async function testOne(resource: CheckedConnection, signal: AbortSignal): Promise<ConnectionCheck> {
+/** What Studio answered, in words. A validation error arrives as a list. */
+export function connectionMessage(output: any, fallback: string): string {
+  const detail = Array.isArray(output?.detail) ? output.detail.map((item: any) => item?.msg).filter(Boolean).join(". ") : output?.detail;
+  return String(output?.message || (typeof detail === "string" ? detail : "") || fallback);
+}
+
+export async function testConnection(resource: CheckedConnection, signal: AbortSignal): Promise<ConnectionCheck> {
   const controller = new AbortController(), stop = () => controller.abort();
   signal.addEventListener("abort", stop);
   const timeout = setTimeout(stop, connectionTimeout(resource.config));
   try {
     const response = await fetch("/api/connections/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(resource), signal: controller.signal });
     const output = await response.json();
-    const message = output.message || (typeof output.detail === "string" ? output.detail : "") || (response.ok ? "Connected" : `Studio returned ${response.status}`);
-    return { state: response.ok && output.ok !== false ? "ok" : "failed", message: String(message) };
+    return { state: response.ok && output.ok !== false ? "ok" : "failed",
+      message: connectionMessage(output, response.ok ? "Connected" : `Studio returned ${response.status}`) };
   } catch (error: any) {
     if (signal.aborted) return { state: "stopped", message: "Stopped" };
     return { state: "failed", message: error?.name === "AbortError" ? "Timed out. Check the address, port and firewall." : error?.message || "The test failed" };
@@ -56,7 +62,7 @@ export async function checkConnections(resources: CheckedConnection[], propertie
         continue;
       }
       report(resource.id, { state: "testing", message: "Testing…" });
-      report(resource.id, await testOne(resolved.resource, signal));
+      report(resource.id, await testConnection(resolved.resource, signal));
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, resources.length) }, worker));

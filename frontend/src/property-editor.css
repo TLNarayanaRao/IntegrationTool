@@ -8,3 +8,10 @@
   margin: 6px 16px;
   white-space: pre-wrap;
 }
+.property-grid > .property-filter {
+  display: flex !important;
+  align-items: center;
+  gap: 10px;
+}
+.property-filter > input { flex: 1 1 auto; min-width: 0; }
+.property-filter > small { flex: 0 0 auto; }

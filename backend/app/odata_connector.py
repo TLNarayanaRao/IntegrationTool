@@ -243,6 +243,9 @@ def query(cfg, resource_type=None, connection=None):
         response = http_request({**settings, 'url': target, 'query': params}, connection)
         pages += 1
         status = response.get('statusCode')
+        if response.get('endpoint'):  # a backup endpoint answered: its paging links lead back to it
+            base = _base({**cfg, 'url': url, 'baseUrl': response['endpoint']}, connection)
+            origin = _origin(base)
         payload = response.get('body')
         if isinstance(payload, (bytes, bytearray)):
             payload = payload.decode('utf-8', 'replace')

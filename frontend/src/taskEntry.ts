@@ -41,3 +41,7 @@ export function taskEntryMode(task: {
   if (entries.some(activity => activity.type !== "start" || activity.config?.aiTransportPlaceholder?.role === "source")) return "starter";
   return entries.length ? "subtask" : "unconfigured";
 }
+
+/** The Subtasks an MCP Server activity offers as tools. */
+export const mcpToolTasks = (activity: {type?: string; config?: Record<string, any>}): string[] => activity.type === 'basic' && activity.config?.operation === 'mcp_server'
+  ? String(activity.config.mcpTools ?? '').split('\n').map(line => line.split('|')[0].trim()).filter(Boolean) : [];

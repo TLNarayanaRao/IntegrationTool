@@ -1,6 +1,7 @@
-"""README.md and pip requirements.txt for exported Python engine archives.
+"""Hand-off files of exported Python engine archives: README.md, requirements.txt,
+constraints.txt, service.sh and Dockerfile.
 
-Both are hand-off documents generated from the same data the engine uses
+They are generated from the same data the engine uses
 (dependency checks, packaged environments, required secret names and the task
 inventory), so they cannot drift from what ``run.py --check`` verifies. They
 never contain property values or secret values: only names.
@@ -9,6 +10,9 @@ from __future__ import annotations
 
 import re
 import shlex
+import sys
+from importlib import metadata
+from pathlib import Path
 
 PIP_PREFIX = 'python -m pip install '
 _NAME = re.compile(r'^\s*([A-Za-z0-9][A-Za-z0-9._-]*)')
@@ -72,6 +76,71 @@ def requirements_txt(checks: list[dict], application: str) -> bytes:
     return ('\n'.join(lines) + '\n').encode('utf-8')
 
 
+def constraints_txt(checks: list[dict]) -> bytes:
+    """The versions, dependencies of dependencies included, that Studio itself runs with.
+
+    pip applies a constraint only to a package it installs anyway, so entries
+    that another operating system does not need do no harm.
+    """
+    specs, alternatives, _manual = pip_requirements(checks)
+    pending = specs + [spec for group in alternatives for spec in group['specs']]
+    found: dict[str, str] = {}
+    seen: set[tuple[str, tuple[str, ...]]] = set()
+    while pending:
+        spec = pending.pop()
+        extras = re.match(r'^\s*[A-Za-z0-9._-]+\s*\[([^\]]*)\]', spec)
+        wanted = tuple(sorted(value.strip().lower() for value in extras[1].split(',') if value.strip())) if extras else ()
+        name = _canonical(spec)
+        if (name, wanted) in seen:
+            continue
+        seen.add((name, wanted))
+        try:
+            distribution = metadata.distribution(name)
+            version, requires = distribution.version, distribution.requires or []
+        except (metadata.PackageNotFoundError, OSError, ValueError):
+            continue  # not part of this Studio installation
+        if version and re.fullmatch(r'[A-Za-z0-9.!_-]+', version):  # a local build (+suffix) is not on PyPI
+            found[name] = version
+        for requirement in requires:
+            marker = re.search(r"""extra\s*==\s*['"]([^'"]+)['"]""", requirement)
+            if not marker or marker[1].lower() in wanted:
+                pending.append(requirement.split(';')[0])
+    lines = ['# Exact versions this application was built and tested with in MINA Studio.',
+             '# Install with:  python -m pip install -r requirements.txt -c constraints.txt',
+             '# Leave out "-c constraints.txt" to install the newest versions requirements.txt allows.', '',
+             *(f'{name}=={found[name]}' for name in sorted(found))]
+    return ('\n'.join(lines) + '\n').encode('utf-8')
+
+
+def service_script() -> bytes:
+    return Path(__file__).with_name('raw_python_support').joinpath('service.sh').read_bytes().replace(b'\r\n', b'\n')
+
+
+def dockerfile(checks: list[dict]) -> bytes:
+    _specs, _alternatives, manual = pip_requirements(checks)
+    lines = ['# Build:  docker build -t my-application .',
+             '# Run:    docker run --init -e MINA_ENVIRONMENT=<environment> -p 8080:8080 -e MINA_HTTP_PORT=8080 my-application',
+             '# Supply secrets with a mounted file and MINA_SECRET_FILE. Never add them to the image.']
+    if manual:
+        lines += ['#', '# This image does not contain:'] + [f'#   {item["name"]}: {item["install"]}' for item in manual]
+    if any(check.get('java') for check in checks):
+        lines += ['#', '# Add a Java runtime, the MINA Java bridge (MINA_JAVA_BRIDGE_HOME) and the vendor drivers.']
+    lines += [f'FROM python:{max(sys.version_info[:2], (3, 11))[0]}.{max(sys.version_info[:2], (3, 11))[1]}-slim', '',
+              'ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \\',
+              '    MINA_DATA_DIR=/var/lib/mina MINA_HTTP_HOST=0.0.0.0 MINA_HEALTH_PORT=8081 MINA_HEALTH_HOST=0.0.0.0', '',
+              'WORKDIR /app',
+              'COPY requirements.txt constraints.txt ./',
+              'RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt \\',
+              '    && useradd --uid 10001 --no-create-home mina \\',
+              '    && mkdir -p /var/lib/mina && chown 10001 /var/lib/mina',
+              'COPY --chown=10001 . .', '',
+              'USER 10001',
+              'EXPOSE 8081',
+              'HEALTHCHECK --start-period=30s CMD ["python", "-c", "import urllib.request; urllib.request.urlopen(\'http://127.0.0.1:8081/ready\', timeout=3)"]',
+              'ENTRYPOINT ["python", "run.py"]', '']
+    return '\n'.join(lines).encode('utf-8')
+
+
 def _cell(value: object) -> str:
     return str(value if value is not None else '').replace('|', '\\|').replace('\n', ' ').strip()
 
@@ -103,18 +172,32 @@ def readme_md(manifest: dict, checks: list[dict], external_files: list[str],
         out += [f'  - `{path}`' for path in external_files]
     out += ['', '## Quick start', '', 'Linux and macOS:', '', '```',
             'python3 -m venv .venv',
-            '.venv/bin/python -m pip install -r requirements.txt',
+            '.venv/bin/python -m pip install -r requirements.txt -c constraints.txt',
             '.venv/bin/python run.py --check      # verify packages, files and secrets',
             '.venv/bin/python run.py              # run the Starter Tasks until stopped',
             '```', '', 'Windows:', '', '```',
             'py -m venv .venv',
-            '.venv\\Scripts\\python -m pip install -r requirements.txt',
+            '.venv\\Scripts\\python -m pip install -r requirements.txt -c constraints.txt',
             '.venv\\Scripts\\python run.py --check',
             '.venv\\Scripts\\python run.py',
             '```', '',
             'The rest of this guide writes `python` for the environment\'s interpreter.', '',
+            '`constraints.txt` holds the exact versions the application was built with, so every server runs the',
+            'same ones. Leave out `-c constraints.txt` to install the newest versions `requirements.txt` allows.', '',
             '`run.py --check` exits 0 when the target is ready and 2 with a list of what is missing.',
             'You can also run the archive itself: `python <archive>.pympkg`.', '']
+
+    out += ['## Run as a service', '',
+            'On Linux and macOS, `service.sh` runs the application in the background. It needs no administrator',
+            'rights and writes only to this folder and `MINA_DATA_DIR`:', '', '```',
+            'sh service.sh setup      # create .venv and install the packages',
+            'sh service.sh check      # verify packages, files and secrets',
+            'sh service.sh start      # start in the background; stop, restart, status and logs work the same way',
+            '```', '',
+            'Put settings such as `MINA_ENVIRONMENT=production` and `MINA_SECRET_FILE=/secure/secrets.json` in a',
+            'file named `app.env` beside it, one `NAME=value` per line. To start after a reboot, add',
+            '`@reboot sh /path/to/service.sh start` to your crontab.', '',
+            '`Dockerfile` builds a container image that runs as an ordinary user and reports its health.', '']
 
     out += ['## Tasks', '']
     if tasks:
@@ -129,7 +212,8 @@ def readme_md(manifest: dict, checks: list[dict], external_files: list[str],
     out += ['Run one task directly:', '', '```',
             f'python run.py --task {_cell((tasks[0] if tasks else {}).get("id") or "<task-id>")} --input "{{}}"',
             'python run.py --task <task-id> --input-file input.json',
-            '```', '']
+            'python run.py --task <task-id> --batch-file inputs.jsonl --output-file results.jsonl',
+            '```', '', 'The last form runs the task once for each line of a JSON Lines file.', '']
 
     out += ['## Environments and properties', '',
             f'Packaged environments: {", ".join(f"`{item}`" for item in environments)} (default `{default_environment}`).',
@@ -163,6 +247,7 @@ def readme_md(manifest: dict, checks: list[dict], external_files: list[str],
             '| `MINA_LOG_LEVEL` | `DEBUG`, `INFO` (default), `WARNING`, `ERROR` |',
             '| `MINA_LOG_FORMAT` | `text` (default) or `json` |',
             '| `MINA_LOG_FILE`, `MINA_LOG_MAX_BYTES`, `MINA_LOG_BACKUP_COUNT` | Also log to a size-rotated file |',
+            '| `MINA_HEALTH_PORT`, `MINA_HEALTH_HOST` | Answer `GET /live` and `GET /ready` on this port (default off) |',
             '| `MINA_SHUTDOWN_GRACE_SECONDS` | Time jobs in flight get to finish on stop (default 30) |',
             '| `MINA_DATA_DIR` | Local state such as message receipts and watermarks (default `~/.mina`) |',
             '',

@@ -259,12 +259,21 @@ textarea.mapping-expression-multiline {
 .mapping-test-diagnostics ol { margin: 6px 0 0; padding-inline-start: 22px; }
 .mapping-test-diagnostics li + li { margin-top: 8px; }
 .mapping-test-diagnostics li > :is(strong, small) { display: block; }
+/* The designer's own main has three fixed rows. Here they left an empty band
+   under the columns, and squeezed the cards when stacked. */
+.transform-map-test > main,
+.script_transform-test > main {
+  grid-template-rows: none;
+  grid-auto-rows: auto;
+}
 .transform-map-test > main > section {
   min-height: 260px;
 }
 .transform-map-test > main > section > header {
   flex-shrink: 0;
 }
+/* One line per condition of a choose rule. */
+.transform-map-test .map-test-rules article code { white-space: pre; }
 .transform-map-test .map-test-rules > div {
   max-height: 360px;
   overflow-wrap: anywhere;

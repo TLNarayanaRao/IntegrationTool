@@ -419,7 +419,7 @@ class TaskRuntimeTests(unittest.TestCase):
             self.assertNotIn(b'Project(**', archive.read('application/project.py'))
             self.assertIn('legal/SBOM.cdx.json', names)
             self.assertIn('legal/THIRD_PARTY_NOTICES.txt', names)
-            self.assertTrue(all(name.endswith('.py') or name in ('manifest.json', 'README.md', 'requirements.txt') or name.startswith('legal/') for name in names))
+            self.assertTrue(all(name.endswith('.py') or name in ('manifest.json', 'README.md', 'requirements.txt', 'constraints.txt', 'Dockerfile', 'service.sh') or name.startswith('legal/') for name in names))
             manifest = json.loads(archive.read('manifest.json'))
             self.assertEqual(manifest['runtime'], 'python-async-standalone')
             self.assertEqual(manifest['pythonSource']['entrypoint'], 'application/main.py')
@@ -484,7 +484,7 @@ class TaskRuntimeTests(unittest.TestCase):
                 self.assertIn('application/engine/runtime.py', names)
                 self.assertIn('legal/SBOM.cdx.json', names)
                 self.assertIn('legal/THIRD_PARTY_NOTICES.txt', names)
-                self.assertTrue(all(name.endswith('.py') or name in ('manifest.json', 'README.md', 'requirements.txt') or name.startswith('legal/') for name in names))
+                self.assertTrue(all(name.endswith('.py') or name in ('manifest.json', 'README.md', 'requirements.txt', 'constraints.txt', 'Dockerfile', 'service.sh') or name.startswith('legal/') for name in names))
                 source = archive.read('application/tasks/task_0_main.py')
                 self.assertIn(b'success(step_call_child, step_publish', source)
                 self.assertNotIn(b'TRANSITIONS =', source)
@@ -544,7 +544,7 @@ class TaskRuntimeTests(unittest.TestCase):
                         self.assertEqual(manifest['environments'], ['qa', 'dev'])
                         self.assertEqual(source['scriptEntrypoint'], 'run.py')
                         self.assertEqual(source['zipEntrypoint'], '__main__.py')
-                        records = {'manifest.json', 'README.md', 'requirements.txt', 'legal/README.txt', 'legal/DEPENDENCIES.json',
+                        records = {'manifest.json', 'README.md', 'requirements.txt', 'constraints.txt', 'Dockerfile', 'service.sh', 'legal/README.txt', 'legal/DEPENDENCIES.json',
                                    'legal/SBOM.cdx.json', 'legal/THIRD_PARTY_NOTICES.txt'}
                         self.assertEqual({name for name in archive.namelist() if not name.endswith('.py')}, records)
                         archive.extractall(folder)

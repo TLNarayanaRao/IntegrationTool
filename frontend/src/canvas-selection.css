@@ -92,5 +92,12 @@
 .canvas-view-tools > button[title="Reset zoom to 100%"] { min-width: 46px; font-variant-numeric: tabular-nums; }
 .canvas-view-tools > button svg { width: 14px; height: 14px; }
 .canvas-view-tools > button:focus-visible { outline: 2px solid var(--accent, #54d7fa); outline-offset: -2px; }
-/* Keep the task buttons together at the right, beside the view tools. */
-.canvas-toolbar > span:first-child { margin-right: auto; }
+/* Keep the task buttons together at the right, beside the view tools. The title
+   shortens first; without a bounded column the toolbar would widen the whole
+   workspace and push its right edge out of a narrow window. */
+.canvas-toolbar > span:first-child { margin-right: auto; flex: 0 1 auto; min-width: 30px; padding-right: 12px; overflow: hidden; white-space: nowrap; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 12px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 12px), transparent); }
+.canvas-toolbar > span:first-child > svg { flex: 0 0 auto; }
+.app > main { grid-template-columns: minmax(0, 1fr); }
+.app > main > .canvas-toolbar { min-width: 0; overflow: auto hidden; }
+.canvas-toolbar::-webkit-scrollbar { height: 4px; }
+.canvas-toolbar::-webkit-scrollbar-thumb { background: var(--line); border-radius: 2px; }

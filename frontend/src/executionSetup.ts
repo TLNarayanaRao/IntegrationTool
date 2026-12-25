@@ -1,4 +1,4 @@
-import { starterMode, taskEntryActivities } from "./taskEntry";
+import { mcpToolTasks, starterMode, taskEntryActivities } from "./taskEntry";
 
 export type LaunchMode = "run" | "debug" | "subtask";
 export type SetupMode = LaunchMode | "debug-input";
@@ -129,14 +129,15 @@ export function executionReadiness(project: LaunchProject, selection: LaunchTask
       const location = `${current.name} / ${activity.name}`;
       addConnection(activity.config.resourceId, location);
       addConnection(activity.config.messagingResourceId, location);
-      if (activity.type !== "call_task") continue;
-      const requested = staticReference(activity.config.dynamicTaskId) || staticReference(activity.config.taskId);
-      if (!requested) continue;
-      const direct = tasks.get(requested);
-      const matches = direct ? [direct] : project.tasks.filter(item => item.kind === "subtask" &&
-        normalizedName(requested.includes("/") ? `${item.package_path || "Default"}/${item.name}` : item.name) === normalizedName(requested));
-      if (matches.length === 1 && matches[0].kind === "subtask") pending.push(matches[0]);
-      else runtimeDependencies = true;
+      const called = activity.type === "call_task" ? [staticReference(activity.config.dynamicTaskId) || staticReference(activity.config.taskId)] : mcpToolTasks(activity);
+      for (const requested of called) {
+        if (!requested) continue;
+        const direct = tasks.get(requested);
+        const matches = direct ? [direct] : project.tasks.filter(item => item.kind === "subtask" &&
+          normalizedName(requested.includes("/") ? `${item.package_path || "Default"}/${item.name}` : item.name) === normalizedName(requested));
+        if (matches.length === 1 && matches[0].kind === "subtask") pending.push(matches[0]);
+        else runtimeDependencies = true;
+      }
     }
   }
   const propertyFindings = [...usedProperties].sort().flatMap(key => {

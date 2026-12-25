@@ -151,7 +151,8 @@ class AgentRuntimeOps:
         await self.agent._request('POST', self.agent._endpoint(f'/agent/ops/commands/{command_id}/result'), json={
             'status': status, 'exitCode': result.get('exitCode'), 'message': str(result.get('message') or '')[:2000],
             'stderrTail': str(result.get('stderrTail') or '')[-8000:],
-            'report': {key: result.get(key) for key in ('jobStatus', 'correlationId', 'runId', 'durationMs', 'fault', 'outputPreview')}})
+            'report': {key: result.get(key) for key in ('jobStatus', 'correlationId', 'runId', 'durationMs', 'fault', 'outputPreview', 'output')
+                       if key != 'output' or result.get('output') is not None}})
 
     async def _handle(self, command: dict[str, Any], item: dict | None) -> None:
         command_id = str(command.get('id') or '')
@@ -220,7 +221,9 @@ class AgentRuntimeOps:
         except Exception as error:  # report, never leave the command running
             status, result = 'FAILED', {'message': f'The agent could not run the job: {error}'}
         journal = self.journal()
-        journal[command_id] = {'state': 'done', 'status': status, 'result': result, 'at': time.time()}
+        # Message content is sent to the operator who asked, not kept in the journal.
+        kept = {key: value for key, value in result.items() if key != 'output'}
+        journal[command_id] = {'state': 'done', 'status': status, 'result': kept, 'at': time.time()}
         self._save_journal(journal)
         try:
             await self._result(command_id, status, result)

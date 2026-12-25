@@ -1,0 +1,15 @@
+.resolved-property-value .connection-unbind {
+  width: auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.connection-dialog main input[readonly] { opacity: 0.75; cursor: default; }
+.config-body details.wide textarea { width: 100%; box-sizing: border-box; font-family: ui-monospace, Consolas, monospace; }
+.config-body details.wide [role="alert"] { color: var(--danger, #ff92a4); }
+.task-variable-config button svg { width: 15px; height: 15px; vertical-align: -2px; }

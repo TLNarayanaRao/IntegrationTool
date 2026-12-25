@@ -1,18 +1,25 @@
-import { activityReferenceName, resolveWorkspaceSubtask, type NamedPackageObject } from "./studioObjectName";
+import { lookupUsages, type LookupProject } from "./lookupReferences";
+import { sharedVariableKey, sharedVariableUsages } from "./sharedVariableResources";
+import type { SharedVariable } from "./TaskVariablesDialog";
+import { activityReferenceName, reservedReferenceNames, resolveWorkspaceSubtask, type NamedPackageObject } from "./studioObjectName";
+import { propertyReference } from "./studioRefactor";
 import { activityMappingRules, dataComposeRuleList } from "./mapperLoopMappings";
 import type { InputTarget } from "./inputTargetNavigation";
 import type { StudioLocation, NavigationPackage } from "./studioNavigation";
 
 export type AssetReferenceTarget = { kind: "task" | "resource" | "schema" | "property"; id: string };
 type ActivityReferenceTarget = { kind: "activity"; taskId: string; id: string };
-export type ReferenceTarget = AssetReferenceTarget | ActivityReferenceTarget;
-export type SearchLocation = StudioLocation | { kind: "property"; key: string; environment: string } | { kind: "library" }
+/** `id` is the table name, or the shared variable's resource ID. */
+type SharedDataTarget = { kind: "lookup" | "sharedVariable"; id: string };
+export type ReferenceTarget = AssetReferenceTarget | ActivityReferenceTarget | SharedDataTarget;
+export type SearchLocation = StudioLocation | { kind: "property"; key: string; environment: string } | { kind: "library"; alias?: string }
+  | { kind: "lookup"; name: string } | { kind: "sharedVariables"; id: string }
   | { kind: "inputMapping"; taskId: string; activityId: string; field?: InputTarget }
   | { kind: "transition"; taskId: string; id: string }
   | { kind: "group"; taskId: string; id: string };
-type SearchAsset = NamedPackageObject & { type?: string; config?: object; content?: string; library_origin?: {alias: string; public: boolean} | null };
+type SearchAsset = NamedPackageObject & { type?: string; config?: object; content?: string; source_path?: string; library_origin?: {alias: string; public: boolean} | null };
 type Activity = { id: string; name: string; type: string; config: Record<string, unknown> };
-type SearchTask = SearchAsset & { kind: string; activities: Activity[]; groups?: {id?: string; name: string; config: object}[];
+type SearchTask = SearchAsset & { kind: string; activities: Activity[]; task_variables?: {name: string; schema_id?: string}[]; groups?: {id?: string; name: string; config: object}[];
   transitions?: {id: string; source: string; target?: string; condition?: unknown}[] };
 export type SearchProject = {
   tasks: SearchTask[];
@@ -20,6 +27,10 @@ export type SearchProject = {
   schemas: SearchAsset[];
   properties: Record<string, {key: string; value: unknown}[]>;
   active_environment: string;
+  lookup_tables?: Record<string, Record<string, object>>;
+  shared_variables?: SharedVariable[];
+  custom_functions?: { name: string; expression?: string }[];
+  libraries?: { alias: string; library: { name: string; version: string } }[];
 };
 export type ProjectSearchRow = {
   key: string;
@@ -31,7 +42,7 @@ export type ProjectSearchRow = {
 };
 
 const assetKinds = { tasks: "task", resources: "resource", schemas: "schema" } as const;
-export const projectSearchKinds = ["Task", "Activity", "Folder", "Connection", "Schema", "Property"];
+export const projectSearchKinds = ["Task", "Activity", "Folder", "Connection", "Schema", "Property", "Lookup Table", "Shared Variable", "Library"];
 const visible = (item: SearchAsset) => !item.library_origin || item.library_origin.public;
 const assetLabel = (kind: AssetReferenceTarget["kind"]) => kind === "resource" ? "Connection" : kind === "schema" ? "Schema" : "Task";
 const assetPath = (asset: SearchAsset) => `${asset.package_path || "Default"}/${asset.name}`;
@@ -44,7 +55,7 @@ export function projectSearchIndex(project: SearchProject, packages: Partial<Rec
       results.push({
         key: JSON.stringify([kind, item.id]), name: item.name, kind: assetLabel(kind),
         detail: [item.package_path || "Default", item.type, item.library_origin?.alias].filter(Boolean).join(" · "),
-        location: item.library_origin ? {kind: "library"} : {kind, id: item.id}, target: {kind, id: item.id},
+        location: item.library_origin ? {kind: "library", alias: item.library_origin.alias} : {kind, id: item.id}, target: {kind, id: item.id},
       });
     }
     for (const path of packages[category] || []) results.push({
@@ -68,6 +79,21 @@ export function projectSearchIndex(project: SearchProject, packages: Partial<Rec
       target: {kind: "property", id: property.key},
     });
   }
+  for (const [name, layers] of Object.entries(project.lookup_tables || {})) results.push({
+    key: JSON.stringify(["lookup", name]), name, kind: "Lookup Table",
+    detail: Object.entries(layers).map(([layer, entries]) => `${layer === "*" ? "All environments" : layer}: ${Object.keys(entries).length}`).join(" · "),
+    location: {kind: "lookup", name}, target: {kind: "lookup", id: name},
+  });
+  for (const variable of project.shared_variables || []) {
+    const id = sharedVariableKey(variable);
+    results.push({key: JSON.stringify(["shared", id]), name: variable.name, kind: "Shared Variable",
+      detail: `${variable.scope === "job" ? "Job" : "Application"} · ${variable.data_type || "any"}`,
+      location: {kind: "sharedVariables", id}, target: {kind: "sharedVariable", id}});
+  }
+  for (const pin of project.libraries || []) results.push({
+    key: JSON.stringify(["library", pin.alias]), name: pin.library.name, kind: "Library",
+    detail: `${pin.alias} · ${pin.library.version}`, location: {kind: "library", alias: pin.alias},
+  });
   return results;
 }
 
@@ -85,19 +111,21 @@ function activityReferences(project: SearchProject, target: ActivityReferenceTar
   const activity = task?.activities.find(item => item.id === target.id);
   if (!task || !activity) return [];
   const ids = new Set([activity.id, activityReferenceName(activity.name)]);
-  const reserved = new Set(["activities", "input", "last", "vars", "properties", "tasks", "context", "attributes"]);
   const matches = (expression: string, condition: boolean) => {
     const references = condition
       ? /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\$\{([^{}]+)\}/g
       : /\$\{([^{}]+)\}/g;
     return [...expression.matchAll(references)].some(([, reference]) => {
-      const segments = reference?.trim().split(/[.\[]/) ?? [];
-      return segments[0] === "activities" ? ids.has(segments[1]) && segments[2] === "output"
-        : !reserved.has(segments[0]) && ids.has(segments[0]);
+      // activities["Name"] and activities.Name are the same reference.
+      const segments = reference?.trim().split(/[.\[]/).map(part => part.trim().replace(/^['"]|['"]?\s*\]$/g, "")) ?? [];
+      return segments[0] === "activities" ? ids.has(segments[1])
+        : segments[0] === "tasks" ? segments[1] === task.id && segments[2] === "activities" && ids.has(segments[3])
+        : !reservedReferenceNames.has(segments[0]) && ids.has(segments[0]);
     });
   };
   const paths = (value: unknown, path: string, condition = false): string[] => {
-    if (typeof value === "string") return matches(value, condition) ? [path] : [];
+    // A mapped constant is text, even when it looks like a reference.
+    if (typeof value === "string") return !value.startsWith("__mina_constant__:") && matches(value, condition) ? [path] : [];
     if (Array.isArray(value)) return value.flatMap((entry, index) => paths(entry, `${path}[${index + 1}]`, condition));
     if (!value || typeof value !== "object") return [];
     return Object.entries(value).flatMap(([key, entry]) => key === "constant" ? [] :
@@ -134,12 +162,16 @@ function activityReferences(project: SearchProject, target: ActivityReferenceTar
 
 export function projectReferences(project: SearchProject, target: ReferenceTarget): ProjectSearchRow[] {
   if (target.kind === "activity") return activityReferences(project, target);
+  if (target.kind === "lookup") return lookupUsages(project as unknown as LookupProject, target.id);
+  if (target.kind === "sharedVariable") return sharedVariableUsages(project.tasks, project.shared_variables || [], target.id);
   const profiles = Object.entries(project.properties).map(([environment, entries]) =>
     [environment, new Map(entries.map(item => [item.key, item.value]))] as const);
   const results: ProjectSearchRow[] = [];
   const assets = target.kind === "resource" ? project.resources : target.kind === "schema" ? project.schemas : [];
   const asset = assets.find(item => item.id === target.id);
-  const properties = /\$\{properties\.([^}]+)\}/g;
+  const propertyKeys = new Set(Object.values(project.properties).flatMap(entries => entries.map(item => item.key)));
+  const usesProperty = (text: string) => [...text.matchAll(/\$\{([^{}]+)\}/g)].some(match => propertyReference(match[1], propertyKeys)?.key === target.id) ||
+    [...text.matchAll(/getModuleProperty\(\s*(['"])(.*?)\1\s*\)/g)].some(match => match[2] === target.id);
 
   const matchesSelector = (value: string) => {
     if (target.kind === "task") return resolveWorkspaceSubtask(project.tasks, value.trim())?.id === target.id;
@@ -151,10 +183,14 @@ export function projectReferences(project: SearchProject, target: ReferenceTarge
   const scan = (config: unknown, path: string, matches: Set<string>) => {
     if (typeof config === "string") {
       if (target.kind === "property") {
-        if ([...config.matchAll(properties)].some(match => match[1] === target.id)) matches.add(path);
+        if (usesProperty(config)) matches.add(path);
         return;
       }
       const field = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+      if (target.kind === "task" && field === "mcptools") {
+        if (config.split("\n").some(line => matchesSelector(line.split("|")[0]))) matches.add(path);
+        return;
+      }
       const selector = target.kind === "task" ? /^(?:dynamic)?taskid$/ :
         target.kind === "resource" ? /(?:resourceid|connectionid|managerid)$/ :
         /(?:schemaid|formatassetid|dataformatid)$/;
@@ -198,6 +234,37 @@ export function projectReferences(project: SearchProject, target: ReferenceTarge
     key: JSON.stringify(["connection", resource.id]), name: resource.name, kind: "Connection",
     location: {kind:"resource", id:resource.id},
   }, resource.config, "", resource.package_path || "Default");
+  if (target.kind === "property") {
+    // Another property's value and a custom function can read it too.
+    for (const [environment, entries] of Object.entries(project.properties)) for (const item of entries) if (item.key !== target.id) add({
+      key: JSON.stringify(["property", environment, item.key]), name: item.key, kind: "Property",
+      location: {kind: "property", environment, key: item.key},
+    }, item.value, "value", `${environment}.properties`);
+    for (const item of project.custom_functions || []) add({
+      key: JSON.stringify(["function", item.name]), name: item.name, kind: "Custom function", location: {kind: "library"},
+    }, item.expression, "expression", "Custom functions");
+  }
+  if (target.kind === "schema") {
+    // Variable declarations name their schema directly.
+    for (const task of project.tasks.filter(item => !item.library_origin)) for (const variable of task.task_variables || []) {
+      if (variable.schema_id === target.id) results.push({key: JSON.stringify([task.id, "variable", variable.name]), name: variable.name,
+        kind: "Task Variable", detail: assetPath(task), location: {kind: "task", id: task.id}});
+    }
+    for (const variable of project.shared_variables || []) if (variable.schema_id === target.id) results.push({
+      key: JSON.stringify(["shared", sharedVariableKey(variable)]), name: variable.name, kind: "Shared Variable",
+      detail: "Shared Variables", location: {kind: "sharedVariables", id: sharedVariableKey(variable)}});
+  }
+  if (target.kind === "schema" && asset) {
+    // An imported or included document is named by its file, as in schemaLocation="types/Order.xsd".
+    const file = (path: string) => path.split(/[\\/]/).pop()!.toLowerCase();
+    const files = new Set([file(asset.name), file(asset.source_path || asset.name)]);
+    for (const schema of project.schemas) {
+      if (schema.library_origin || schema.id === asset.id || !schema.content) continue;
+      if ([...schema.content.matchAll(/(?:schemaLocation|["']\$ref["'])\s*[=:]\s*["']([^"'#]+)/g)].some(match => files.has(file(match[1].trim())))) results.push({
+        key: JSON.stringify(["schema-import", schema.id]), name: schema.name, kind: "Schema",
+        detail: `${schema.package_path || "Default"} · imports it`, location: {kind: "schema", id: schema.id}});
+    }
+  }
   if (target.kind === "schema" || target.kind === "property") {
     for (const schema of project.schemas.filter(item => !item.library_origin)) {
       const content = schema.content?.trimStart();
@@ -214,15 +281,4 @@ export function projectReferences(project: SearchProject, target: ReferenceTarge
     }
   }
   return results;
-}
-
-/** Warn before Project Explorer removes a task, connection or schema that is
- * still used. References inside the removed task itself are not counted. */
-export function removalWarning(project: SearchProject, target: AssetReferenceTarget): string {
-  const rows = projectReferences(project, target).filter(row =>
-    target.kind !== "task" || !("id" in row.location) || row.location.kind !== "task" || row.location.id !== target.id);
-  if (!rows.length) return "";
-  const names = [...new Set(rows.map(row => row.kind === "Connection" || row.kind === "Data Format" ? row.name : `${row.name} (${row.detail.split(" · ")[0]})`))];
-  const listed = names.slice(0, 5).join(", ") + (names.length > 5 ? ` and ${names.length - 5} more` : "");
-  return `It is used in ${rows.length} place${rows.length === 1 ? "" : "s"}: ${listed}. Removing it leaves ${rows.length === 1 ? "that reference" : "those references"} broken.`;
 }

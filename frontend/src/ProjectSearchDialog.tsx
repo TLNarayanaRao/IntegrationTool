@@ -32,10 +32,10 @@ function Highlight({ text, query, matchCase }: { text: string; query: string; ma
 
 export default function ProjectSearch({ project, initialTarget, initialMode, onOpen, onOpenTaskVariables, onRefactor, onClose }: {
   project: SearchProject & { object_packages?: PackageCatalog };
-  initialTarget?: ReferenceTarget;
+  initialTarget?: Target;
   initialMode?: "names" | "content" | "replace" | "unused";
   onOpen: (location: SearchLocation) => void;
-  onOpenTaskVariables?: (taskId: string) => void;
+  onOpenTaskVariables?: (taskId: string, name?: string) => void;
   onRefactor?: (apply: (project: any) => any, summary: string) => void;
   onClose: () => void;
 }) {
@@ -81,7 +81,7 @@ export default function ProjectSearch({ project, initialTarget, initialMode, onO
   const current = target && rows.find(row => sameTarget(row.target, target));
   const open = (location: RefactorLocation) => {
     if (location.kind === "taskVariables") {
-      if (onOpenTaskVariables) onOpenTaskVariables(location.taskId);
+      if (onOpenTaskVariables) onOpenTaskVariables(location.taskId, location.name);
       else onOpen({ kind: "task", id: location.taskId });
     } else onOpen(location);
   };
