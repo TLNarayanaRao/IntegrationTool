@@ -6,6 +6,7 @@ import { applyJmsProvider, DEFAULT_JBOSS_PROVIDER, preferredJmsConnection } from
 import TransportsDialog from "./TransportsDialog";
 import { securityActivityDefaults, securityActivityIssues } from "./securityActivities";
 import ExecutionDock from "./ExecutionDock";
+import ConfigDock from "./ConfigDock";
 import "./execution-history.css";
 import { debugShortcut, debugShortcuts } from "./debugShortcuts";
 import ExecutionLogView, { type ExecutionLogEntry } from "./ExecutionLogView";
@@ -24,7 +25,8 @@ import { PropertiesIcon, SharedVariableIcon, TaskVariableIcon } from "./Variable
 import { bindSharedVariableConfig, isSharedVariableActivity, literalVariableBinding, sharedVariableForConfig, sharedVariableKey } from "./sharedVariableResources";
 import StudioDiagnosticsDialog from "./StudioDiagnosticsDialog";
 import { recordStudioDiagnostic } from "./studioDiagnostics";
-import StudioMenu from "./StudioMenu";
+import StudioMenu, { MenuCommands, StudioSubMenu } from "./StudioMenu";
+import FileMenu from "./FileMenu";
 import ViewportMenu from "./ViewportMenu";
 import { aiApplyBlockers, jumpToAIStep } from "./aiApplyBlockers";
 import AIRuleFields, { type AIRuleField } from "./AIRuleFields";
@@ -33,19 +35,20 @@ import "./workspace-tabs.css";
 import type { ProjectSource } from "./ProjectSourceDialog";
 import { pickLocalFiles, projectFileExtensions, projectPickerTypes } from "./projectFiles";
 import IntegrationLibraries, { type LibraryDialogMode, type LibraryOrigin, type LibraryPin } from "./IntegrationLibraries";
-import { toggleBreakpointRules, type DebugBreakpointPhase, type DebugBreakpointRule } from "./debugBreakpoints";
+import { followRenamedActivities, toggleBreakpointRules, type DebugBreakpointPhase, type DebugBreakpointRule } from "./debugBreakpoints";
 import { liveRules, loadDebugProfile, saveDebugProfile } from "./debugProfileStore";
-import ProjectVersionsDialog from "./ProjectVersionsDialog";
-import SnippetsDialog from "./SnippetsDialog";
 import { rewriteReferences } from "./activitySnippets";
 import { freeActivityPosition, pasteOffset, separateStackedActivities } from "./activityPlacement";
 import "./debug-input-cases.css";
 import ExecutionSetupDialog from "./ExecutionSetupDialog";
+import type { SavedLaunchInputs } from "./launchInputs";
+import { insertNextStep } from "./stepInsertion";
+import { failedActivities } from "./runFailures";
 import { propertyReferences, type LaunchOptions, type SetupMode, type SubtaskInputFormat, type TaskLaunch } from "./executionSetup";
 import "./api-blueprint.css";
 import JiraStoryDialog, { jiraInsertionTransitions, type JiraProjectSeed, type JiraStoryChange } from "./JiraStoryDialog";
 import { validateAiDraftIds, appendAiDraftTasks, mergeAiSuites, reuseAiDraftSchemas, rebindAiAssets } from "./aiDraftTasks";
-import { closeTaskEditors, rememberClosedTaskEditors, type CloseEditorsMode } from "./taskEditors";
+import { closeTaskEditors, discardedActivityNames, discardTaskChanges, projectContent, rememberClosedTaskEditors, trackTaskChanges, unsavedTaskIds, type ActivityRename, type CloseEditorsMode } from "./taskEditors";
 import StudioCommands, { type StudioCommand } from "./StudioCommands";
 import { isEventActivity, starterMode, taskEntryActivities, taskEntryMode } from "./taskEntry";
 import { configureRouterSample, isRouterSample, routerTemplateFile } from "./routerSample";
@@ -54,6 +57,7 @@ import ActivityIcon from "./ActivityIcon";
 import { activityIconAsset, builtInActivityLabel, connectionIconUrl } from "./studioIcons";
 import { studioEnvironmentEnabled, newStudioId, resolveWorkspaceSubtask, schemaObjectName, studioNameKey, studioObjectName, workspaceNameConflict } from "./studioObjectName";
 import { isTaskSelectionChange, locationKey, navigationIndex, recentNavigationEntries, rememberLocation, type StudioLocation, type StudioNavigation } from "./studioNavigation";
+import { GitCompare, History as HistoryIcon, Pencil, Replace, TextSearch, Unlink } from "lucide-react";
 import { ArrowLeft, ArrowRight, Binary, CalendarClock, Clock, Fingerprint, Focus, Hash, Link2, Maximize, Ruler, Server, Wrench } from "lucide-react";
 import EditorNavigation, { RecentLocations } from "./EditorNavigation";
 import "./project-search.css";
@@ -61,14 +65,16 @@ import { describeGroupWiring, groupCatalog, groupCategories, groupTypes, type Gr
 import type { InputTargetRequest } from "./InputTargetSearch";
 import type { InputTarget } from "./inputTargetNavigation";
 import ValidationReview, { type ValidationIssue } from "./ValidationReview";
+import AttentionCenter, { type AttentionLaunch } from "./AttentionCenter";
 import type { AssetReferenceTarget, ReferenceTarget, SearchLocation } from "./projectSearch";
 import "./execution-analytics.css";
 import { transitionLanes } from "./transitionIndex";
 import LookupResources, {LookupContext, resolvedTables, type Resources as LookupTables} from "./LookupResources";
-import {Blocks, Table2, Tags} from "lucide-react";
+import {Blocks, Palette, Table2, Tags} from "lucide-react";
 import React, { Component, ErrorInfo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import AboutMina from "./AboutMina";
 import { FontControl, useFontPreferences } from "./FontControls";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -142,7 +148,8 @@ import { themeOptions } from "./themeOptions";
 import ThemeBackdrop, { isDynamicTheme, isStillTheme, themeScene } from "./ThemeBackdrop";
 import ActivityPicker from "./ActivityPicker";
 import CanvasMagnifier from "./CanvasMagnifier";
-import { centeredCanvasScroll, fitCanvasView, MAX_CANVAS_ZOOM, MIN_MANUAL_CANVAS_ZOOM, type CanvasPoint } from "./canvasViewport";
+import { centeredCanvasScroll, fitCanvasView, focusCanvasView, MAX_CANVAS_ZOOM, MIN_MANUAL_CANVAS_ZOOM, type CanvasPoint } from "./canvasViewport";
+import { activityWireGeometry } from "./canvasWires";
 import DataNodeIcon from "./DataNodeIcon";
 import DebugJobData from "./DebugJobData";
 import { copyTask } from "./copyTask";
@@ -180,11 +187,14 @@ import "./workspace-themes.css";
 import "./dynamic-themes.css";
 import "./studio-themes-2026.css";
 import "./configuration-layout.css";
+import "./primary-actions.css";
 import { deferredDialog } from "./deferredDialog";
 
 const PackageDialog = deferredDialog(() => import("./PackageDialog"));
 const DebugToolsDialog = deferredDialog(() => import("./DebugToolsDialog"));
 const ExecutionHistory = deferredDialog(() => import("./ExecutionHistory"));
+const ProjectVersionsDialog = deferredDialog(() => import("./ProjectVersionsDialog"));
+const SnippetsDialog = deferredDialog(() => import("./SnippetsDialog"));
 const TrackedFieldsDialog = deferredDialog(() => import("./TrackedFieldsDialog"));
 const MypyUnitDialog = deferredDialog(() => import("./MypyUnitDialog"));
 const EnvironmentCompareDialog = deferredDialog(() => import("./EnvironmentCompareDialog"));
@@ -349,47 +359,6 @@ function taskVariableReferenceOwners(task: Task, name: string): string[] {
   ])];
 }
 
-// Route transitions from the nearest facing sides of each activity. For a
-// diagonal connection, the final Bézier tangent follows the overall approach
-// vector so SVG's automatic marker orientation cannot leave a horizontal
-// arrowhead sitting on a visibly diagonal line.
-function activityWireGeometry(source: Node, target: Node, lane = 0) {
-  // The icon is narrower than the activity box, so lines run in to meet it.
-  const width = 104, height = 76, inset = 6;
-  const sourceCenter = { x: source.position.x + width / 2, y: source.position.y + height / 2 };
-  const targetCenter = { x: target.position.x + width / 2, y: target.position.y + height / 2 };
-  const dx = targetCenter.x - sourceCenter.x, dy = targetCenter.y - sourceCenter.y;
-  const horizontal = Math.abs(dx) >= Math.abs(dy);
-  const direction = horizontal ? (dx >= 0 ? 1 : -1) : (dy >= 0 ? 1 : -1);
-  const start = horizontal
-    ? { x: source.position.x + (direction > 0 ? width - inset : inset), y: sourceCenter.y }
-    : { x: sourceCenter.x, y: source.position.y + (direction > 0 ? height : 0) };
-  const end = horizontal
-    ? { x: target.position.x + (direction > 0 ? inset : width - inset), y: targetCenter.y }
-    : { x: targetCenter.x, y: target.position.y + (direction > 0 ? 0 : height) };
-  const pathDx = end.x - start.x, pathDy = end.y - start.y, distance = Math.max(1, Math.hypot(pathDx, pathDy));
-  const bend = Math.max(24, Math.min(96, distance * 0.34));
-  const sourceOut = horizontal ? { x: direction, y: 0 } : { x: 0, y: direction };
-  // Always enter the activity perpendicular to its facing side. This keeps
-  // the arrowhead aimed at the node rather than visually floating beside it.
-  // Parallel transitions get a small deterministic lane spread, so fan-out
-  // branches do not sit directly on top of each other.
-  const spread = lane * 22;
-  const c1 = horizontal
-    ? { x: start.x + sourceOut.x * bend, y: start.y + spread }
-    : { x: start.x + spread, y: start.y + sourceOut.y * bend };
-  const c2 = horizontal
-    ? { x: end.x - sourceOut.x * bend, y: end.y + spread }
-    : { x: end.x + spread, y: end.y - sourceOut.y * bend };
-  const at = (t: number) => {
-    const p = 1 - t;
-    return {
-      x: p ** 3 * start.x + 3 * p ** 2 * t * c1.x + 3 * p * t ** 2 * c2.x + t ** 3 * end.x,
-      y: p ** 3 * start.y + 3 * p ** 2 * t * c1.y + 3 * p * t ** 2 * c2.y + t ** 3 * end.y,
-    };
-  };
-  return { start, end, label: at(0.5), d: `M${start.x},${start.y} C${c1.x},${c1.y} ${c2.x},${c2.y} ${end.x},${end.y}` };
-}
 type Resource = SharedConnection;
 type Property = {
   key: string;
@@ -452,12 +421,7 @@ class StudioErrorBoundary extends Component<React.PropsWithChildren, { error: Er
 }
 /** variant: a provider preset of a shared activity type, e.g. "jboss" for JBoss MQ activities that run as JMS. */
 type Def = { type: Kind; operation?: string; label: string; asset: string; variant?: string };
-type ActivityPlacement = { x: number; y: number; connectFrom?: string };
-const taskEntryDescriptions = {
-  starter: "Starts when its configured event fires",
-  subtask: "Invoked by Call Sub Task",
-  unconfigured: "Add a Start or event activity as the task entry point",
-};
+type ActivityPlacement = { x: number; y: number; connectFrom?: string; insertNext?: boolean };
 const normalizeTaskKinds = (tasks: Task[]): Task[] => {
   if (!tasks.some(task => task.kind === "starter" && taskEntryMode(task) === "subtask")) return tasks;
   return tasks.map(task => task.kind === "starter" && taskEntryMode(task) === "subtask"
@@ -1682,21 +1646,21 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
   task.activities.filter((item) => !reachable.has(item.id)).forEach((item) => add("warning", "Flow", `${item.name} is not on an executable path.`, "Connect it to an upstream activity or remove it.", item.id));
   const groups = task.groups || [], groupIds = new Set(groups.map((group) => group.id)), memberships = new Map<string, string>();
   groups.forEach((group) => {
-    if (!group.member_activity_ids.length && !groups.some((child) => child.parent_group_id === group.id)) add("error", "Group", `${group.name} is empty.`, "Add one or more connected activities or child groups to the group.");
-    if (group.parent_group_id && !groupIds.has(group.parent_group_id)) add("error", "Group", `${group.name} has a missing parent group.`, "Choose an existing parent group or make it top-level.");
+    if (!group.member_activity_ids.length && !groups.some((child) => child.parent_group_id === group.id)) add("error", "Loop", `${group.name} is empty.`, "Add one or more connected activities or child loops to the loop.");
+    if (group.parent_group_id && !groupIds.has(group.parent_group_id)) add("error", "Loop", `${group.name} has a missing parent loop.`, "Choose an existing parent loop or make it top-level.");
     group.member_activity_ids.forEach((activityId) => {
-      if (!ids.has(activityId)) add("error", "Group", `${group.name} references a missing activity.`, "Remove the stale member reference.");
-      if (memberships.has(activityId)) add("error", "Group", `${task.activities.find((item) => item.id === activityId)?.name || activityId} belongs directly to multiple groups.`, "Keep one direct group owner; use parent groups for nesting.", activityId);
+      if (!ids.has(activityId)) add("error", "Loop", `${group.name} references a missing activity.`, "Remove the stale member reference.");
+      if (memberships.has(activityId)) add("error", "Loop", `${task.activities.find((item) => item.id === activityId)?.name || activityId} belongs directly to multiple loops.`, "Keep one direct loop owner; use parent loops for nesting.", activityId);
       memberships.set(activityId, group.id);
     });
-    if (["if", "while"].includes(group.type) && !String(group.config.condition || "").trim()) add("error", "Group", `${group.name} requires a condition.`, "Configure a boolean condition expression.");
-    if (["for_each", "iterate", "parallel_for_each"].includes(group.type) && !String(group.config.source ?? group.config.collection ?? "").trim() && !Array.isArray(group.config.source ?? group.config.collection) && !(group.type === "for_each" && group.config.start !== undefined && group.config.end !== undefined)) add("error", "Group", `${group.name} requires an iteration source.`, "Map a collection expression or configure a For Each counter range.");
-    if (["for_each", "iterate", "parallel_for_each"].includes(group.type) && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(group.config.currentElementName || group.config.itemVariable || "currentElement"))) add("error", "Group", `${group.name} has an invalid current element name.`, "Use a variable name beginning with a letter or underscore.");
-    if (group.type === "repeat" && !String(group.config.condition || "").trim() && group.config.count === undefined && group.config.iterations === undefined) add("error", "Group", `${group.name} requires a stop condition.`, "Configure the Repeat Until True condition.");
-    if (group.type === "repeat_on_error" && !group.config.resetOnRetry && !String(group.config.stopCondition || "").trim()) add("error", "Group", `${group.name} requires an error stop condition.`, "Map a boolean stop condition or enable isolated retries.");
+    if (["if", "while"].includes(group.type) && !String(group.config.condition || "").trim()) add("error", "Loop", `${group.name} requires a condition.`, "Configure a boolean condition expression.");
+    if (["for_each", "iterate", "parallel_for_each"].includes(group.type) && !String(group.config.source ?? group.config.collection ?? "").trim() && !Array.isArray(group.config.source ?? group.config.collection) && !(group.type === "for_each" && group.config.start !== undefined && group.config.end !== undefined)) add("error", "Loop", `${group.name} requires an iteration source.`, "Map a collection expression or configure a For Each counter range.");
+    if (["for_each", "iterate", "parallel_for_each"].includes(group.type) && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(group.config.currentElementName || group.config.itemVariable || "currentElement"))) add("error", "Loop", `${group.name} has an invalid current element name.`, "Use a variable name beginning with a letter or underscore.");
+    if (group.type === "repeat" && !String(group.config.condition || "").trim() && group.config.count === undefined && group.config.iterations === undefined) add("error", "Loop", `${group.name} requires a stop condition.`, "Configure the Repeat Until True condition.");
+    if (group.type === "repeat_on_error" && !group.config.resetOnRetry && !String(group.config.stopCondition || "").trim()) add("error", "Loop", `${group.name} requires an error stop condition.`, "Map a boolean stop condition or enable isolated retries.");
     if (group.type === "transaction_jdbc") {
       const resourceId = configuredConnectionId(group.config.resourceId);
-      if (!group.config.resourceId || resourceId && !project.resources.some((resource) => resource.id === resourceId && resource.type === "jdbc")) add("error", "Group", `${group.name} requires one JDBC connection.`, "Select the JDBC resource used by every JDBC activity in this transaction.");
+      if (!group.config.resourceId || resourceId && !project.resources.some((resource) => resource.id === resourceId && resource.type === "jdbc")) add("error", "Loop", `${group.name} requires one JDBC connection.`, "Select the JDBC resource used by every JDBC activity in this transaction.");
     }
     const descendantMembers = (groupId: string, seen = new Set<string>()): Set<string> => {
       if (seen.has(groupId)) return new Set(); seen.add(groupId);
@@ -1712,14 +1676,14 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
     const entryEdges = task.transitions.filter(edge => !members.has(edge.source) && members.has(edge.target));
     const multiRoute = group.type === "scatter_gather" || group.type === "first_successful";
     const isRouted = multiRoute || group.type === "parallel_for_each" || group.type === "async";
-    if (multiRoute && (entries.size < 2 || new Set(entryEdges.map(edge => edge.source)).size !== 1 || entryEdges.some(edge => edge.type && edge.type !== "success"))) add("error", "Group", `${group.name} needs at least two routes from one preceding activity.`, "Use unconditional transitions into separate routes.");
-    if (isRouted && (new Set(exits.map(edge => edge.target)).size !== 1 || exits.some(edge => edge.type && edge.type !== "success"))) add("error", "Group", `${group.name} needs one common continuation.`, "Connect each route to the same activity outside the group using unconditional transitions.");
-    if (group.type === "async" && group.parent_group_id) add("error", "Group", `${group.name} must be top level.`, "Move the background group outside its parent.");
-    if (members.size && !multiRoute && group.type !== "pick_first" && entries.size !== 1) add("error", "Group", `${group.name} has ${entries.size} graph entries.`, "Connect the group as one single-entry execution region.");
+    if (multiRoute && (entries.size < 2 || new Set(entryEdges.map(edge => edge.source)).size !== 1 || entryEdges.some(edge => edge.type && edge.type !== "success"))) add("error", "Loop", `${group.name} needs at least two routes from one preceding activity.`, "Use unconditional transitions into separate routes.");
+    if (isRouted && (new Set(exits.map(edge => edge.target)).size !== 1 || exits.some(edge => edge.type && edge.type !== "success"))) add("error", "Loop", `${group.name} needs one common continuation.`, "Connect each route to the same activity outside the loop using unconditional transitions.");
+    if (group.type === "async" && group.parent_group_id) add("error", "Loop", `${group.name} must be top level.`, "Move the background loop outside its parent.");
+    if (members.size && !multiRoute && group.type !== "pick_first" && entries.size !== 1) add("error", "Loop", `${group.name} has ${entries.size} graph entries.`, "Connect the loop as one single-entry execution region.");
     const exitSources = new Set(exits.map(edge => edge.source));
     if (!exitSources.size) for (const id of members) if (!task.transitions.some(edge => edge.source === id && members.has(edge.target))) exitSources.add(id);
-    if (members.size && !multiRoute && group.type !== "pick_first" && exitSources.size !== 1) add("error", "Group", `${group.name} has ${exitSources.size} graph exits.`, "Connect the group as one single-exit execution region.");
-    if (Array.isArray(group.config.faultHandlers) && group.config.faultHandlers.some(handler => handler.action === "continue") && (exits.length !== 1 || (exits[0].type && exits[0].type !== "success"))) add("error", "Group", `${group.name} needs one unconditional exit to continue after a fault.`, "Connect a single Success transition to the next activity.");
+    if (members.size && !multiRoute && group.type !== "pick_first" && exitSources.size !== 1) add("error", "Loop", `${group.name} has ${exitSources.size} graph exits.`, "Connect the loop as one single-exit execution region.");
+    if (Array.isArray(group.config.faultHandlers) && group.config.faultHandlers.some(handler => handler.action === "continue") && (exits.length !== 1 || (exits[0].type && exits[0].type !== "success"))) add("error", "Loop", `${group.name} needs one unconditional exit to continue after a fault.`, "Connect a single Success transition to the next activity.");
   });
   const connectionTypes = new Set(["jdbc", "snowflake", "amqp", "ftp", "sftp", "http", "ems", "jms", "kafka", "pubsub", "sap"]);
   task.activities.forEach((item) => {
@@ -1797,7 +1761,7 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
     if (item.type === "basic" && operation === "grpc_invoke" && (!String(item.config.grpcTarget || "").trim() || !String(item.config.grpcMethod || "").trim()))
       add("error", "gRPC", `${item.name} needs a target and a method.`, "Enter host:port and the method as package.Service/Method.", item.id);
     if (item.type === "basic" && operation === "graphql_invoke" && !String(item.config.query || "").trim()) add("error", "GraphQL", `${item.name} has no GraphQL query.`, "Enter the query or mutation document.", item.id);
-    if (item.type === "excel" && item.config.operation === "write" && item.config.outputMode === "file" && !String(item.config.filePath || "").trim()) add("error", "Excel", `${item.name} has no output workbook path.`, "Enter an .xlsx output path or choose Base64 output.", item.id);
+    if (item.type === "excel" && item.config.operation === "write" && item.config.outputMode === "file" && !String(item.config.filePath || item.config.inputMappings?.filePath || "").trim()) add("error", "Excel", `${item.name} has no output workbook path.`, "Enter an .xlsx output path or choose Base64 output.", item.id);
     if (item.type === "excel" && item.config.operation !== "write" && !String(item.config.filePath || item.config.inputMappings?.filePath || "").trim()) add("error", "Excel", `${item.name} has no workbook path.`, "Enter a workbook path or map filePath in Input.", item.id);
     if (item.type === "basic" && operation === "external_command" && !String(item.config.command || item.config.inputMappings?.command || "").trim()) add("error", "External Command", `${item.name} has no executable command.`, "Enter a command or map it in Input.", item.id);
     if (item.type === "basic") securityActivityIssues(operation, item.config).forEach(issue => add("error", "Security", `${item.name}: ${issue.message}`, issue.remedy, item.id));
@@ -1843,7 +1807,7 @@ type PackageValidationScope = {
 const validateProjectDefinition = (project: Project, scope?: PackageValidationScope) => {
   const includedIds = scope && new Set(scope.includedTaskIds);
   const tasks = includedIds ? project.tasks.filter(task => includedIds.has(task.id)) : project.tasks;
-  const taskIdsByEnvironment = new Map(scope?.environments.filter(studioEnvironmentEnabled).map(environment =>
+  const taskIdsByEnvironment = new Map(scope?.environments.map(environment =>
     [environment, new Set(scope.taskIdsByEnvironment?.[environment] ?? scope.includedTaskIds)]));
   const issues = scope ? tasks.flatMap(task => scope.environments.flatMap(environment =>
     taskIdsByEnvironment.get(environment)?.has(task.id) ? validateTaskDefinition(project, task, environment).map(issue => ({
@@ -1862,7 +1826,7 @@ const validateProjectDefinition = (project: Project, scope?: PackageValidationSc
     if (previous && activity.config.functionName) issues.push({ id: `sap-listener-${task.id}-${activity.id}`, severity: "error", category: "SAP RFC/BAPI", message: `${activity.name} duplicates ${previous.name} for the same SAP connection and RFC/BAPI.`, remedy: "Use one listener registration for each RFC/BAPI and SAP server connection.", taskId: task.id, activityId: activity.id });
     else sapRegistrations.set(key, { taskId: task.id, activityId: activity.id, name: activity.name });
   }));
-  const environments = Object.entries(project.properties).filter(([name]) => studioEnvironmentEnabled(name) && (!scope || scope.environments.includes(name)));
+  const environments = Object.entries(project.properties).filter(([name]) => !scope || scope.environments.includes(name));
   const canonical = new Set((project.properties.local || environments[0]?.[1] || []).map((item) => item.key));
   environments.forEach(([environment, properties]) => {
     const keys = new Set(properties.map((item) => item.key));
@@ -2071,6 +2035,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const [commandsOpen, setCommandsOpen] = useState(false);
   const [createName, setCreateName] = useState<"project" | "environment" | null>(null);
   const quickAddDragged = useRef(false);
+  // Every open project keeps its canvas in the page. A shared arrowhead id would resolve to
+  // the first project's hidden canvas, which leaves the visible connections without arrows.
+  const canvasId = useId().replace(/\W/g, "");
+  const launchInputs = useRef(new Map<string, SavedLaunchInputs>());
   const [closedTaskIds, setClosedTaskIds] = useState<string[]>([]);
   const propertySearchKey = useRef<string | undefined>(undefined);
   const [monitorMode, setMonitorMode] = useState<"normal" | "expanded" | "fullscreen">("normal");
@@ -2101,6 +2069,17 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     return write;
   };
   const savedProjectSnapshot = useRef(entry && !entry.saved ? "" : JSON.stringify(initialProject));
+  const savedContent = useRef({ snapshot: "", content: "" });
+  const differsFromSaved = (current: Project) => {
+    const snapshot = savedProjectSnapshot.current;
+    if (!snapshot) return true;
+    if (savedContent.current.snapshot !== snapshot) savedContent.current = { snapshot, content: projectContent(JSON.parse(snapshot)) };
+    return projectContent(current) !== savedContent.current.content;
+  };
+  // Before the first save, a task counts as changed once it differs from how the project was opened.
+  const openedTasks = useRef(initialProject.tasks);
+  const [changedTasksOf] = useState(() => trackTaskChanges<Task>());
+  const activityRenames = useRef<{ snapshot: string; log: ActivityRename[] }>({ snapshot: "", log: [] });
   const [studioChoice, setStudioChoice] = useState<StudioChoice | null>(null);
   const askChoice = (title: string, message: string, actions: StudioChoice["actions"]) =>
     new Promise<string>(resolve => setStudioChoice({ title, message, actions, resolve }));
@@ -2143,7 +2122,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     bwDataFormatPackage = useRef(DEFAULT_PACKAGE),
     schemaImportMode = useRef<"auto" | "sample" | "schema">("auto"),
     drag = useRef<any>(null),
-    activityClipboard = useRef<{ activities: Node[]; transitions: Edge[]; groups?: GroupDefinition[] } | null>(null),
+    activityClipboard = useRef<{ activities: Node[]; transitions: Edge[]; groups?: GroupDefinition[]; cut?: boolean } | null>(null),
     explorerClipboard = useRef<{ type: string; value: any } | null>(null),
     projectSaveLocation = useRef<ProjectSaveLocation | null>(entry?.location ?? null);
   const [dragPreview, setDragPreview] = useState<{ projectId: string; taskId: string; positions: Record<string, Node['position']> } | null>(null);
@@ -2183,9 +2162,16 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     return byActivity;
   }, [breakpointRules, task.id]);
   const pendingCanvasView = useRef<{ surface: HTMLDivElement; center: CanvasPoint } | null>(null);
+  // Studio frames the task until the user scrolls or zooms; after that only a
+  // resize that would leave no activity in sight moves the canvas.
+  const canvasAutoFocus = useRef(true), canvasScrolledTo = useRef({ left: 0, top: 0 }), preferredCanvasZoom = useRef(1);
+  const scrollCanvasTo = (surface: HTMLDivElement, center: CanvasPoint) => {
+    surface.scrollTo(centeredCanvasScroll(center, { width: surface.clientWidth, height: surface.clientHeight }, zoom));
+    canvasScrolledTo.current = { left: surface.scrollLeft, top: surface.scrollTop };
+  };
   const setCanvasView = (surface: HTMLDivElement, nextZoom: number, center: CanvasPoint) => {
     if (nextZoom === zoom) {
-      surface.scrollTo(centeredCanvasScroll(center, { width: surface.clientWidth, height: surface.clientHeight }, zoom));
+      scrollCanvasTo(surface, center);
     } else {
       pendingCanvasView.current = { surface, center };
       setZoom(nextZoom);
@@ -2195,35 +2181,77 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const view = pendingCanvasView.current;
     pendingCanvasView.current = null;
     if (!view || view.surface !== canvas.current) return;
-    const { surface, center } = view;
-    surface.scrollTo(centeredCanvasScroll(center, { width: surface.clientWidth, height: surface.clientHeight }, zoom));
+    scrollCanvasTo(view.surface, view.center);
   }, [zoom]);
   const zoomCanvas = (nextZoom: number) => {
     const surface = canvas.current;
     if (!surface) return;
+    canvasAutoFocus.current = false;
+    preferredCanvasZoom.current = nextZoom;
     setCanvasView(surface, nextZoom, {
       x: (surface.scrollLeft + surface.clientWidth / 2) / zoom,
       y: (surface.scrollTop + surface.clientHeight / 2) / zoom,
     });
   };
-  const fitCanvas = (selectionOnly: boolean) => {
-    const surface = canvas.current;
-    const content = surface?.querySelector(".canvas-content");
-    if (!surface || !content) return;
-    const selector = selectionOnly
-      ? ".node.selected, .node.selected strong, .transition-edge.selected .edge-line, .transition-edge.selected .edge-label"
-      : ".node, .node strong, .execution-group, .edge-line, .edge-label";
+  const canvasBounds = (surface: HTMLDivElement, selector: string) => {
+    const content = surface.querySelector(".canvas-content");
+    if (!content) return [];
     const origin = content.getBoundingClientRect();
-    const bounds = Array.from(content.querySelectorAll(selector), element => {
+    return Array.from(content.querySelectorAll(selector), element => {
       const rect = element.getBoundingClientRect();
       return {
         left: (rect.left - origin.left) / zoom, top: (rect.top - origin.top) / zoom,
         right: (rect.right - origin.left) / zoom, bottom: (rect.bottom - origin.top) / zoom,
       };
     });
+  };
+  const wholeTaskSelector = ".node, .node strong, .execution-group, .edge-line, .edge-label";
+  const fitCanvas = (selectionOnly: boolean) => {
+    const surface = canvas.current;
+    if (!surface) return;
+    const bounds = canvasBounds(surface, selectionOnly
+      ? ".node.selected, .node.selected strong, .transition-edge.selected .edge-line, .transition-edge.selected .edge-label"
+      : wholeTaskSelector);
     const view = fitCanvasView(bounds, { width: surface.clientWidth, height: surface.clientHeight }, 1);
+    if (!view) return;
+    canvasAutoFocus.current = false;
+    setCanvasView(surface, view.zoom, view.center);
+  };
+  const focusTask = () => {
+    const surface = canvas.current;
+    const view = surface && focusCanvasView(canvasBounds(surface, wholeTaskSelector),
+      { width: surface.clientWidth, height: surface.clientHeight }, preferredCanvasZoom.current);
     if (view) setCanvasView(surface, view.zoom, view.center);
   };
+  const activityInView = (surface: HTMLDivElement, icon: Element) => {
+    const area = surface.getBoundingClientRect(), box = icon.getBoundingClientRect();
+    return box.left >= area.left && box.top >= area.top
+      && box.right <= area.left + surface.clientWidth && box.bottom <= area.top + surface.clientHeight;
+  };
+  const canvasResized = useRef(() => {});
+  canvasResized.current = () => {
+    const surface = canvas.current;
+    if (!surface || drag.current) return;
+    if (!canvasAutoFocus.current && [...surface.querySelectorAll(".node-icon")].some(icon => activityInView(surface, icon))) return;
+    focusTask();
+  };
+  React.useLayoutEffect(() => {
+    const surface = canvas.current;
+    if (!surface) return;
+    canvasAutoFocus.current = true;
+    focusTask();
+    const observer = new ResizeObserver(() => flushSync(() => canvasResized.current()));
+    observer.observe(surface);
+    return () => observer.disconnect();
+  }, [project.id, task.id, editorOpen]);
+  // An activity opened from the explorer, search or a check can sit outside the visible area.
+  React.useEffect(() => {
+    const surface = canvas.current, node = surface?.querySelector(`.node[data-node-id="${CSS.escape(selected || "")}"]`);
+    const icon = node?.querySelector(".node-icon");
+    if (!surface || !icon || drag.current || !surface.clientHeight || activityInView(surface, icon)) return;
+    const [box] = canvasBounds(surface, `.node[data-node-id="${CSS.escape(selected)}"]`);
+    setCanvasView(surface, zoom, { x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2 });
+  }, [selected, task.id]);
   const arrangeCurrentTask = async () => {
     const taskId = task.id;
     const { arrangeTask } = await import("./taskLayout");
@@ -2249,6 +2277,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const [environmentCompareOpen, setEnvironmentCompareOpen] = useState(false);
   const [callMapOpen, setCallMapOpen] = useState(false);
   const [connectionTestOpen, setConnectionTestOpen] = useState(false);
+  const [attentionOpen, setAttentionOpen] = useState(false), [attentionLaunch, setAttentionLaunch] = useState<AttentionLaunch | null>(null);
   const canFitTask = !!(nodes.length || task.groups?.length);
   const canFitSelection = !!(selectedIds.length || edge);
   const entryMode = taskEntryMode(task);
@@ -2287,8 +2316,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       return seedAddedProtocols(previous, namesChanged ? normalizeObjectNames(updated, previous) : updated);
     });
   }, []);
-  const mutateTask = (fn: (t: Task) => Task, activityRename?: [string, string]) =>
-    editorOpen && !task.library_origin && setProject((p) => ({
+  const mutateTask = (fn: (t: Task) => Task, activityRename?: [string, string]) => {
+    if (!editorOpen || task.library_origin) return;
+    if (activityRename && activityRename[0] !== activityRename[1]) {
+      const snapshot = savedProjectSnapshot.current;
+      if (activityRenames.current.snapshot !== snapshot) activityRenames.current = { snapshot, log: [] };
+      activityRenames.current.log.push({ task: project.active_task_id, from: activityRename[0], to: activityRename[1] });
+    }
+    setProject((p) => ({
       ...p,
       tasks: p.tasks.map((t) => (t.id === p.active_task_id ? fn(t) : t)),
       ...(activityRename && p.test_suites
@@ -2296,6 +2331,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         : {}),
       process: undefined,
     }));
+  };
   const saveTaskVariables = (taskId: string, variables: TaskVariable[]) =>
     setProject(current => ({
       ...current, process: undefined,
@@ -2331,7 +2367,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const closed = !entry;
   const { theme, setTheme, animatedThemes, setAnimatedThemes, screenFont, setScreenFont, configFont, setConfigFont } = appearance;
   const projectSnapshot = useMemo(() => JSON.stringify(project), [project]);
-  const projectDirty = projectSnapshot !== savedProjectSnapshot.current;
+  const projectDirty = projectSnapshot !== savedProjectSnapshot.current && differsFromSaved(project);
+  const changedTaskIds = changedTasksOf(project.tasks, savedProjectSnapshot.current || openedTasks.current);
+  const taskChangeDot = (id: string) => changedTaskIds.has(id) && <span className="workspace-dirty" role="img" aria-label="Unsaved changes" title="Unsaved changes">●</span>;
   const wireLanes = useMemo(() => transitionLanes(edges), [edges]);
   const [activeTab, setActiveTab] = useState<
       "configuration" | "input" | "map_test" | "output" | "advanced" | "errors" | "documentation"
@@ -2471,6 +2509,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const state = history.current;
     const previous = observedProject.current;
     observedProject.current = project;
+    if (previous.id === project.id) setBreakpointProfile(profile => {
+      if (profile?.projectId !== project.id) return profile;
+      const rules = followRenamedActivities(profile.rules, previous.tasks, project.tasks);
+      return rules === profile.rules ? profile : { ...profile, rules };
+    });
     if (state.restoring) { state.restoring = false; state.current = structuredClone(project); return; }
     if (isTaskSelectionChange(previous, project)) {
       state.current = { ...state.current, active_task_id: project.active_task_id };
@@ -2741,7 +2784,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     let y = node.position.y;
     while (nodes.some(item => Math.abs(item.position.x - x) < 105 && Math.abs(item.position.y - y) < 95)) y += 105;
     setConnectionDraft(null);
-    setMenu({ type: "canvas", x: bounds.right + 8, y: bounds.top, cx: x, cy: y, connectFrom: node.id, quickAdd: true });
+    setMenu({ type: "canvas", x: bounds.right + 8, y: bounds.top, cx: x, cy: y, connectFrom: node.id, insertNext: true, quickAdd: true });
   };
   useEffect(() => {
     const move = (e: PointerEvent) => {
@@ -2938,8 +2981,27 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     breadcrumbAsset ? currentLocation?.kind === "resource" ? "resources" : "schemas" : editorOpen ? "tasks" : undefined;
   const breadcrumbPath = currentLocation?.kind === "package" ? currentLocation.path :
     breadcrumbAsset ? packagePath(breadcrumbAsset.package_path) : editorOpen ? packagePath(task.package_path) : "";
-  const closeTaskTabs = (taskId: string, mode: CloseEditorsMode) => {
+  const closeTaskTabs = async (taskId: string, mode: CloseEditorsMode) => {
     const {openIds, activeTaskId} = closeTaskEditors(openTaskIds, project.active_task_id, taskId, mode);
+    setTaskTabMenu(null);
+    const savedTasks = (): Task[] => savedProjectSnapshot.current ? JSON.parse(savedProjectSnapshot.current).tasks : openedTasks.current;
+    const { tasks } = latestProject.current;
+    const unsaved = unsavedTaskIds(openTaskIds.filter(id => !openIds.includes(id)), tasks, savedTasks());
+    if (unsaved.length) {
+      const names = (ids: string[]) => ids.map(id => tasks.find(item => item.id === id)?.name || id).join(", ");
+      const added = unsaved.filter(id => !savedTasks().some(item => item.id === id));
+      const choice = await askChoice(unsaved.length === 1 ? "Save changes before closing this task?" : "Save changes before closing these tasks?",
+        `Unsaved changes: ${names(unsaved)}\n\nSave and close saves the whole project. Discard changes puts back the last saved version of ${unsaved.length === 1 ? "this task" : "these tasks"}.` +
+        (added.length ? `\n\nNever saved, so discarding removes from the project: ${names(added)}` : ""),
+        [{ id: "discard", label: "Discard changes" }, { id: "save", label: "Save and close", primary: true }]);
+      // A cancelled or failed save keeps the tabs open; the log explains a failure.
+      if (choice === "save" ? !await saveLatest() : choice !== "discard") return;
+      if (choice === "discard") setProject(current => {
+        const renames = activityRenames.current.snapshot === savedProjectSnapshot.current ? activityRenames.current.log : [];
+        const suites = remapSuiteActivities(current.test_suites, discardedActivityNames(unsaved, renames));
+        return { ...discardTaskChanges(current, unsaved, savedTasks()), ...(suites && { test_suites: suites }) };
+      });
+    }
     setClosedTaskIds(current => rememberClosedTaskEditors(current, openTaskIds, openIds, project.active_task_id));
     setOpenTaskIds(openIds);
     if (activeTaskId && activeTaskId !== project.active_task_id) selectTask(activeTaskId);
@@ -2947,7 +3009,6 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setSelected(""); setSelectedIds([]); setSelectedEdge(null); setSelectedResource(null);
       setConnectionDraft(null); setSelectionBox(null); setQuickAddDrag(null); setEdgeRewire(null);
     }
-    setTaskTabMenu(null);
   };
   const lastClosedTaskId = closedTaskIds.find(id => !openTaskIds.includes(id) && project.tasks.some(item => item.id === id && !item.library_origin));
   const lastClosedTask = lastClosedTaskId && project.tasks.find(item => item.id === lastClosedTaskId);
@@ -3180,6 +3241,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       return;
     }
     mutateTask((t) => {
+      // Clicking + continues the flow; dragging it out draws a separate branch.
+      const continued = pos?.insertNext && pos.connectFrom && !isTaskTerminal(n) && n.type !== "catch" && !endpoint
+        ? insertNextStep<Node, Edge, Task>(t, pos.connectFrom, n, `transition-${Date.now()}`) : undefined;
+      if (continued) return continued;
       const updated: Task = {
         ...t,
         activities: [...t.activities, n],
@@ -3216,7 +3281,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const children = parents.size === 1 && (!members.length || parents.has(null)) ? roots.map(group => group.id) : [];
     const draft: GroupDefinition = {
       id: `group-${Date.now()}`, type: groupType,
-      name: uniqueActivityName(studioObjectName(`${groupCatalog[groupType].label} Group`), new Set(existing.map(group => studioNameKey(group.name)))),
+      name: uniqueActivityName(studioObjectName(`${groupCatalog[groupType].label} Loop`), new Set(existing.map(group => studioNameKey(group.name)))),
       member_activity_ids: members, config: groupConfigDefaults(groupType), position: pos || { x: 100, y: 100 },
       parent_group_id: children.length ? roots[0].parent_group_id : null,
     };
@@ -3251,7 +3316,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     [catchAIOpen, task, project.tasks, project.schemas]);
   const catchAIHandled = useMemo(() => catchAIOpen ? handledExceptionTypes({...task, activities: nodes, transitions: edges}) : new Set<string>(),
     [catchAIOpen, task, nodes, edges]);
+  // Nothing can be changed without an open task, or in a library task.
+  const taskReadOnly = () => {
+    if (editorOpen && !task.library_origin) return false;
+    setLogs([{ level: "WARN", message: editorOpen ? "Library tasks are read-only." : "Open a task in the designer first." }]);
+    return true;
+  };
   const deleteSelectedActivity = () => {
+    if (taskReadOnly()) return;
     const targets = selectedIds.length ? nodes.filter((item) => selectedIds.includes(item.id)) : node ? [node] : [];
     if (!targets.length) return;
     if (targets.some(isEventActivity) && nodes.filter(isEventActivity).every((item) => targets.some((target) => target.id === item.id))) {
@@ -3270,7 +3342,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     setSelected(remaining[0]?.id || ""); setSelectedIds(remaining[0] ? [remaining[0].id] : []); setSelectedEdge(null); setSelectedResource(null);
   };
   const deleteSelectedTransition = () => {
-    if (!edge) return;
+    if (!edge || taskReadOnly()) return;
     const sourceName = byId[edge.source]?.name || "source activity";
     const targetName = byId[edge.target]?.name || "target activity";
     if (!confirm(`Delete the transition from “${sourceName}” to “${targetName}”?`)) return;
@@ -3298,10 +3370,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const ids = new Set(activities.map((item) => item.id));
     const groups = groupsWithinSelection(task.groups || [], ids);
     activityClipboard.current = { activities: structuredClone(activities), transitions: structuredClone(edges.filter((item) => ids.has(item.source) && ids.has(item.target))), groups: structuredClone(groups) };
-    setLogs([{ level: "INFO", message: `Copied ${activities.length} activit${activities.length === 1 ? "y" : "ies"}${groups.length ? ` and ${groups.length} group${groups.length === 1 ? "" : "s"}` : ""}.` }]);
+    setLogs([{ level: "INFO", message: `Copied ${activities.length} activit${activities.length === 1 ? "y" : "ies"}${groups.length ? ` and ${groups.length} loop${groups.length === 1 ? "" : "s"}` : ""}.` }]);
   };
   const pasteSelection = () => insertActivities(activityClipboard.current);
-  const insertActivities = (clipboard: { activities: Node[]; transitions: Edge[]; groups?: GroupDefinition[] } | null, snippet = "") => {
+  const insertActivities = (clipboard: typeof activityClipboard.current, snippet = "") => {
+    if (taskReadOnly()) return;
     if (!clipboard?.activities.length) { setLogs([{ level: "WARN", message: "The Studio activity clipboard is empty." }]); return; }
     if (clipboard.activities.some(isEventActivity) && nodes.some(isEventActivity)) { setLogs([{ level: "WARN", message: `${snippet ? "Insert" : "Paste"} blocked: a Task can contain only one event activity. Copy downstream activities without the starter/event.` }]); return; }
     if (snippet) {
@@ -3325,20 +3398,26 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       return;
     }
     const now = Date.now(), idMap: Record<string, string> = {}, usedActivityNames = new Set(nodes.map((activity) => String(activity.name || "").trim().toLowerCase()).filter(Boolean));
-    clipboard.activities.forEach((item) => { idMap[item.id] = uniqueActivityName(activityReferenceName(`${item.name}-Copy`), usedActivityNames); });
+    clipboard.activities.forEach((item) => { idMap[item.id] = uniqueActivityName(activityReferenceName(clipboard.cut ? item.name : `${item.name}-Copy`), usedActivityNames); });
     // References between the copied activities follow the copies, and a repeated paste does not cover the previous one.
     const offset = pasteOffset(clipboard.activities, nodes);
     const usedGroupNames = new Set((task.groups || []).map(group => group.name.trim().toLowerCase()));
     const pasted = clipboard.activities.map((item) => ({ ...structuredClone(item), id: idMap[item.id], name: idMap[item.id], config: rewriteReferences(structuredClone(item.config), idMap), position: { x: item.position.x + offset, y: item.position.y + offset } }));
     const pastedEdges = clipboard.transitions.map((item, index) => ({ ...structuredClone(item), id: `edge-${now}-${index}`, condition: rewriteReferences(item.condition, idMap), bw_xpath: rewriteBwEdgeVariables(item, idMap), source: idMap[item.source], target: idMap[item.target] }));
     const pastedGroups = pasteGroups(clipboard.groups || [], idMap, (_group, index) => `group-${now}-${index}`, offset)
-      .map(group => ({ ...group, name: uniqueActivityName(group.name, usedGroupNames, "Group"), config: rewriteReferences(group.config, idMap) }));
+      .map(group => ({ ...group, name: uniqueActivityName(group.name, usedGroupNames, "Loop"), config: rewriteReferences(group.config, idMap) }));
     mutateTask((current) => ({ ...current, activities: [...current.activities, ...pasted], transitions: [...current.transitions, ...pastedEdges],
       ...(pastedGroups.length ? { groups: [...(current.groups || []), ...pastedGroups] } : {}) }));
     setSelected(pasted[0].id); setSelectedIds(pasted.map((item) => item.id)); setSelectedEdge(null); setSelectedResource(null);
-    setLogs([{ level: "INFO", message: `Pasted ${pasted.length} activit${pasted.length === 1 ? "y" : "ies"} with internal transitions${pastedGroups.length ? ` and ${pastedGroups.length} group${pastedGroups.length === 1 ? "" : "s"}` : ""}.` }]);
+    setLogs([{ level: "INFO", message: `Pasted ${pasted.length} activit${pasted.length === 1 ? "y" : "ies"} with internal transitions${pastedGroups.length ? ` and ${pastedGroups.length} loop${pastedGroups.length === 1 ? "" : "s"}` : ""}.` }]);
   };
-  const cutSelection = () => { copySelection(); deleteSelectedActivity(); };
+  const cutSelection = () => {
+    if (taskReadOnly()) return;
+    copySelection();
+    // Cut activities keep their names when pasted, so references to them still work.
+    if (selectedIds.length && activityClipboard.current) activityClipboard.current.cut = true;
+    deleteSelectedActivity();
+  };
   const showValidation = (issues: ValidationIssue[], target?: Task) => {
     const title = target ? `Validate Task · ${target.name}` : `Validate Project · ${project.name}`;
     setValidation({ projectId: project.id, taskId: target?.id, title, issues, open: true });
@@ -3438,9 +3517,12 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setProjectSearch({});
       return;
     }
-    if (eventBelongsToEditableControl(event) || visibleStudioElement(".viewport-modal-layer")) return;
+    if (closed || eventBelongsToEditableControl(event) || visibleStudioElement(".viewport-modal-layer")) return;
     if (event.ctrlKey || event.metaKey) {
       const key = event.key.toLowerCase();
+      // Text selected outside the canvas, such as a log message, is copied as text.
+      const text = window.getSelection();
+      if (key === "c" && text?.toString().trim() && !text.anchorNode?.parentElement?.closest(".canvas")) return;
       if (key === "a") { event.preventDefault(); setSelectedIds(nodes.map((item) => item.id)); if (nodes[0]) setSelected(nodes[0].id); }
       else if (key === "c") { event.preventDefault(); copySelection(); }
       else if (key === "x") { event.preventDefault(); cutSelection(); }
@@ -3858,7 +3940,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       if (!editorOpen && typeof requestedTaskId !== "string") { setLogs([{level: "INFO", message: "Open a task from Project Explorer before running it."}]); return; }
       const taskId = typeof requestedTaskId === "string" ? requestedTaskId : task.id;
       const environment = launch?.environment || project.active_environment;
-      if (!studioEnvironmentEnabled(environment)) { setLogs([{level:"ERROR", message:"Production is disabled in Studio."}]); return; }
+      if (!studioEnvironmentEnabled(environment)) { setLogs([{level:"ERROR", message:"Production cannot be used for Run or Debug. Select another environment."}]); return; }
       const target = project.tasks.find(item => item.id === taskId);
       if (target?.kind === "subtask" && !launch?.testSubtask) {
         openExecutionSetup("subtask", taskId);
@@ -3902,7 +3984,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       selectedBatchTask.current = ""; setExecutionBatch(null);
       const taskId = typeof requestedTaskId === "string" ? requestedTaskId : task.id;
       const environment = launch?.environment || project.active_environment;
-      if (!studioEnvironmentEnabled(environment)) { setLogs([{level:"ERROR", message:"Production is disabled in Studio."}]); return; }
+      if (!studioEnvironmentEnabled(environment)) { setLogs([{level:"ERROR", message:"Production cannot be used for Run or Debug. Select another environment."}]); return; }
       setExecutionEnvironment(environment);
       if (!editorOpen || project.active_task_id !== taskId) selectTask(taskId);
       setAutoExecutionPanel(true); setExecutionPanelOpen(true); setMonitorMode("normal");
@@ -4028,9 +4110,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const executionStatusLabel = executionStatus === "paused" ? "Paused" : executionStatus === "listening" ? "Listening"
     : busy || executionStatus === "starting" ? "Starting" : "Execution in progress";
   const traceSessionId = debugReview?.projectId === project.id ? debugReview.sessionId : null;
+  const debugPaused = useRef(false);
   useEffect(() => {
-    if (autoExecutionPanel && !busy && ["completed","failed","stopped"].includes(debugState?.status || runtimeState?.status)) {
-      if (!keepExecutionPanelOpen) { setExecutionPanelOpen(false); setMonitorMode("normal"); }
+    const status = debugState?.status || runtimeState?.status;
+    if (debugState?.status === "paused") debugPaused.current = true;
+    if (autoExecutionPanel && !busy && ["completed","failed","stopped"].includes(status)) {
+      // Keep an error, or a debug session that never paused, on screen: closing would hide the only result.
+      const unseen = status === "failed" || (status === "completed" && !!debugState && !debugPaused.current);
+      debugPaused.current = false;
+      if (!keepExecutionPanelOpen && !unseen) { setExecutionPanelOpen(false); setMonitorMode("normal"); }
       setAutoExecutionPanel(false);
     }
   }, [autoExecutionPanel,busy,keepExecutionPanelOpen,debugState?.status,runtimeState?.status]);
@@ -4058,6 +4146,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const taskId = entry.taskId;
     return activityId && taskId && logActivityIndex.get(taskId)?.has(activityId) ? { taskId, activityId } : undefined;
   };
+  const failedSteps = useMemo(() => failedActivities(executionLogEntries, task.id), [executionLogEntries, task.id]);
   const executedTransitionIds = new Set<string>(debugState
     ? (debugState.recentTransitions || []).filter(([taskId]: string[]) => taskId === task.id).map(([, id]: string[]) => id)
     : executionLogEntries.filter((entry: any) => entry?.transitionId).map((entry: any) => String(entry.transitionId)));
@@ -4312,7 +4401,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const discardLatest = useLatestCallback(discardProject);
   useEffect(() => {
     if (!closed) workspace.update(project.id, { name: project.name, dirty: projectDirty, active: executionActive,
-      isDirty: () => JSON.stringify(latestProject.current) !== savedProjectSnapshot.current, save: saveLatest, discard: discardLatest });
+      isDirty: () => differsFromSaved(latestProject.current), save: saveLatest, discard: discardLatest });
   }, [workspace, closed, project, projectDirty, executionActive, saveLatest, discardLatest]);
   const explorerCopy = (type: string, id?: string) => {
     const value = type === "task" ? project.tasks.find((item) => item.id === id)
@@ -4536,7 +4625,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           <button title={monitorMode === "expanded" ? "Restore execution panel" : "Expand execution panel"} onClick={() => setMonitorMode((mode) => mode === "expanded" ? "normal" : "expanded")}><Maximize2/></button>
           <button title={monitorMode === "fullscreen" ? "Exit full screen" : "Open execution panel full screen"} onClick={() => setMonitorMode((mode) => mode === "fullscreen" ? "normal" : "fullscreen")}>{monitorMode === "fullscreen" ? <Minimize2/> : <Square/>}</button>
         </span></div>
-        <div className="run-state">
+        <div className="run-state" data-status={debugState?.status || runtimeState?.status || (busy ? "starting" : "idle")}>
           <span />{" "}
           {debugState
             ? `${debugState.status} · ${logEnvironment} · stack ${debugState.callStack?.length || 0}`
@@ -4597,20 +4686,13 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
 
   const editCommands: StudioCommand[] = [
       { label: "Project Search", detail: "Find project objects and their references", icon: Search, shortcut: "Ctrl+Shift+F", action: () => setProjectSearch({}) },
-      { label: "Search in Contents", detail: "Find text in mappings, conditions, settings and property values", icon: Search, action: () => setProjectSearch({ mode: "content" }) },
-      { label: "Find and Replace", detail: "Preview and replace text across settings, mappings, conditions and property values · one Undo", icon: Search,
+      { label: "Search in Contents", detail: "Find text in mappings, conditions, settings and property values", icon: TextSearch, action: () => setProjectSearch({ mode: "content" }) },
+      { label: "Find and Replace", detail: "Preview and replace text across settings, mappings, conditions and property values · one Undo", icon: Replace,
         action: () => setProjectSearch({ mode: "replace" }), disabled: executionActive },
-      { label: "Unused Items", detail: "Connections, schemas, Subtasks and properties nothing refers to", icon: Search, action: () => setProjectSearch({ mode: "unused" }) },
-      { label: "Version History", detail: "Saved versions of this project: compare with the current project, restore, or name a checkpoint", icon: Undo2, action: () => setVersionsOpen(true) },
-      { label: "Activity Snippets", detail: "Save selected activities as a reusable snippet or insert a saved one", icon: ClipboardCopy, action: () => setSnippetsOpen(true) },
       { label: "Undo", detail: "Restore an earlier Studio change · up to 100 levels", icon: Undo2, shortcut: "Ctrl+Z", action: undoStudio, disabled: history.current.past.length === 0 && !history.current.pendingBase },
       { label: "Redo", detail: "Restore the most recently undone change", icon: Redo2, shortcut: "Ctrl+Y", action: redoStudio, disabled: history.current.future.length === 0 },
-      { label: "Arrange Task", detail: "Line up activities and groups from left to right in execution order · one Undo", icon: Workflow, action: () => void arrangeCurrentTask().catch(() => setLogs([{ level: "ERROR", message: "Studio could not load Arrange Task. Try again." }])),
-        disabled: !editorOpen || !nodes.length || !!task.library_origin || executionActive },
-      { label: "Compare Environments", detail: "See missing and different property values side by side", icon: PropertiesIcon, action: () => setEnvironmentCompareOpen(true) },
-      { label: "Rename Application", detail: project.name, icon: Settings2, action: () => setRenameOpen(true) },
+      { label: "Rename Application", detail: project.name, icon: Pencil, action: () => setRenameOpen(true) },
       { label: "Edit Environment Properties", detail: `${project.active_environment}.properties`, icon: PropertiesIcon, action: () => setPropertyEditor(project.active_environment) },
-      { label: "Save Changes", detail: "Persist the complete project", icon: Save, shortcut: "Ctrl+S", action: save },
   ];
   const viewCommands: StudioCommand[] = [
       { label: paletteOpen ? "Hide Activity Palette" : "Show Activity Palette", detail: "Toggle the draggable activity library", icon: Activity, action: () => setPaletteOpen((value) => !value) },
@@ -4619,39 +4701,51 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "Fit Task", detail: "Show the entire task in the designer", icon: Maximize, action: () => fitCanvas(false), disabled: !editorOpen || !canFitTask },
       { label: "Fit Selection", detail: "Frame the selected activities or transition", icon: Focus, action: () => fitCanvas(true), disabled: !editorOpen || !canFitSelection },
       { label: "Reset Canvas Zoom", detail: "Return designer to 100%", icon: Workflow, action: () => zoomCanvas(1), disabled: !editorOpen },
-      { label: "Call Map", detail: "See which task calls which Subtask, and Subtasks no Starter reaches", icon: Workflow, action: () => setCallMapOpen(true) },
+  ];
+  // The Insights menu: understand the open project and tidy it up.
+  const insightCommands: StudioCommand[] = [
+      { label: "Call Map", detail: "See which task calls which Subtask, and Subtasks no Starter reaches", icon: Network, action: () => setCallMapOpen(true) },
       { label: "Design Document", detail: "Download task diagrams, steps and connections as one HTML page", icon: BookOpen, action: () => void downloadDesignDocument() },
+      { label: "Compare Environments", detail: "See missing and different property values side by side", icon: GitCompare, action: () => setEnvironmentCompareOpen(true) },
+      { label: "Unused Items", detail: "Connections, schemas, Subtasks and properties nothing refers to", icon: Unlink, action: () => setProjectSearch({ mode: "unused" }) },
+      { label: "Arrange Task", detail: "Line up activities and loops from left to right in execution order · one Undo", icon: Workflow, action: () => void arrangeCurrentTask().catch(() => setLogs([{ level: "ERROR", message: "Studio could not load Arrange Task. Try again." }])),
+        disabled: !editorOpen || !nodes.length || !!task.library_origin || executionActive },
+      { label: "Version History", detail: "Saved versions of this project: compare with the current project, restore, or name a checkpoint", icon: HistoryIcon, action: () => setVersionsOpen(true) },
+      { label: "Activity Snippets", detail: "Save selected activities as a reusable snippet or insert a saved one", icon: ClipboardCopy, action: () => setSnippetsOpen(true) },
+  ];
+  // Reached from View → Themes, and searchable in Studio Commands.
+  const themeCommands: StudioCommand[] = [
       { label: animatedThemes ? "Disable animated themes" : "Enable animated themes", detail: "Show or hide dynamic themes for this user", icon: Sparkles, action: () => setAnimatedThemes(value => !value) },
       ...themeOptions.filter(option => animatedThemes || !isDynamicTheme(option.value))
         .map(option => ({ label: `Theme · ${option.label}`, detail: option.detail, icon: option.value === theme ? CheckCircle2 : Workflow, action: () => setTheme(option.value) })),
   ];
   const runCommands: StudioCommand[] = [
-      { label: "Run Task", detail: "Choose a task and environment to run", icon: Zap, shortcut: "F5", action: () => openExecutionSetup("run"), disabled: executionActive },
+      { section: "RUN AND DEBUG", label: "Run Task", detail: "Choose a task and environment to run", icon: Zap, shortcut: "F5", action: () => openExecutionSetup("run"), disabled: executionActive },
       { label: "Start Debugging", detail: "Choose a task to debug with configured breakpoints", icon: Bug, shortcut: "F6", action: () => openExecutionSetup("debug"), disabled: executionActive },
-      { label: "MYPYUnit", detail: "Run automated flow suites with mocks and invocation checks", icon: ShieldCheck, action: () => setMypyUnitOpen(true), disabled: executionActive },
-      { label: "Debug Breakpoints", detail: "Configure task breakpoints, hit counts, and logpoints", icon: Bug,
-        action: () => { setDebugToolsSection(0); setDebugToolsOpen(true); } },
-      { label: "Execution Analytics", detail: "Timings, bottlenecks and graph reports", icon: Activity, action: () => setAnalyticsOpen(true) },
-      { label: "Execution Setup", detail: "Choose a task and environment and review execution readiness", icon: Settings2, action: () => openExecutionSetup("run"), disabled: executionActive },
+      { label: "Continue", detail: "Resume the paused debug session", icon: CirclePlay, action: () => debugAction("continue"), disabled: debugState?.status !== "paused" },
+      { label: "Stop Execution", detail: "Stop the active run, listener deployment, or debug session", icon: Square, action: stopExecution, disabled: !executionActive },
       { label: "Test Subtask", detail: "Validate Start input and run a Subtask directly", icon: CirclePlay, action: () => openExecutionSetup("subtask"), disabled: executionActive || !project.tasks.some(item => item.kind === "subtask" && !item.library_origin) },
       { label: "Debug with Input", detail: "Start a task paused with a JSON payload", icon: Bug, action: () => openExecutionSetup("debug-input"), disabled: executionActive },
       { label: "Start Activity Testing", detail: "Start paused; provide test data without automatically starting listeners", icon: Bug, action: () => debug(undefined, true), disabled: executionActive || !editorOpen },
+      { label: "Execution Setup", detail: "Choose a task and environment and review execution readiness", icon: Settings2, action: () => openExecutionSetup("run"), disabled: executionActive },
+      { label: "Debug Breakpoints", detail: "Configure task breakpoints, hit counts, and logpoints", icon: Bug,
+        action: () => { setDebugToolsSection(0); setDebugToolsOpen(true); } },
+      { section: "RESULTS", label: "Execution & Debug", detail: "Open runtime output", icon: Bug, action: () => { setExecutionPanelOpen(true); window.setTimeout(() => focusStudioPanel(".monitor"), 0); } },
+      { label: "Execution History", detail: "Open previous Run and Debug executions", icon: BookOpen, action: () => setHistoryProject(project.id) },
+      { label: "Debug Trace & Metrics", detail: "Inspect the latest debug session's paths and timings", icon: Activity, action: () => setDebugTraceTab("threads"), disabled: !traceSessionId },
+      { label: "Execution Analytics", detail: "Timings, bottlenecks and graph reports", icon: Activity, action: () => setAnalyticsOpen(true) },
+      { section: "TEST AND VALIDATE", label: "Attention", detail: "See everything still to set up before this project can run", icon: AlertTriangle, action: () => setAttentionOpen(true), disabled: closed },
+      { label: "MYPYUnit", detail: "Run automated flow suites with mocks and invocation checks", icon: ShieldCheck, action: () => setMypyUnitOpen(true), disabled: executionActive },
       { label: "Test All Connections", detail: "Check every shared connection with one environment's values", icon: ShieldCheck, action: () => setConnectionTestOpen(true) },
       { label: "Validate Current Task", detail: "Check flow, mappings, connections, and configuration", icon: ShieldCheck, action: () => runValidation("task"), disabled: !editorOpen },
       { label: "Validate Project", detail: "Check every task, environment, mapping, and package", icon: ShieldCheck, action: () => runValidation("project") },
       { label: "Review Findings", detail: "Recheck the last validation scope and resume the review", icon: ShieldCheck, action: refreshValidation, disabled: !currentValidation },
-      { label: "Continue", detail: "Resume the paused debug session", icon: CirclePlay, action: () => debugAction("continue"), disabled: debugState?.status !== "paused" },
-      { label: "Stop Execution", detail: "Stop the active run, listener deployment, or debug session", icon: Square, action: stopExecution, disabled: !executionActive },
   ];
   const windowCommands: StudioCommand[] = [
       { label: "Project Explorer", detail: "Move focus to the project tree", icon: FolderOpen, action: () => focusStudioPanel(".explorer") },
       { label: "Task Designer", detail: "Move focus to the orchestration canvas", icon: Workflow, action: () => focusStudioPanel(".canvas"), disabled: !editorOpen },
       { label: "Configuration", detail: "Move focus to activity configuration", icon: Settings2, action: () => focusStudioPanel(".config"), disabled: !editorOpen || executionPanelOpen },
       { label: "Reopen Closed Task Tab", detail: lastClosedTask ? lastClosedTask.name : "No recently closed task tabs", icon: Undo2, action: reopenTaskTab, disabled: !lastClosedTask },
-      { label: "Execution & Debug", detail: "Open runtime output", icon: Bug, action: () => { setExecutionPanelOpen(true); window.setTimeout(() => focusStudioPanel(".monitor"), 0); } },
-      { label: "Execution History", detail: "Open previous Run and Debug executions", icon: BookOpen, action: () => setHistoryProject(project.id) },
-      { label: "Debug Trace & Metrics", detail: "Inspect the latest debug session's paths and timings", icon: Activity, action: () => setDebugTraceTab("threads"), disabled: !traceSessionId },
-      { label: "Execution Analytics", detail: "Timings, bottlenecks and graph reports", icon: Activity, action: () => setAnalyticsOpen(true) },
   ];
   const toolCommands: StudioCommand[] = [
       { label: "XML Editor", detail: "Open, edit, and format XML, XSD, and WSDL files", icon: CodeXml, action: () => setDeveloperTool("xml") },
@@ -4787,12 +4881,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "Jira Story", detail: "Draft an integration from a Jira issue or pasted story", icon: Ticket, action: () => setJiraStoryOpen(true), disabled: executionActive },
       { label: "Open Project", detail: "Browse a package or project folder", icon: FolderOpen, action: openGenericProject },
       { label: "Explore Samples", detail: "Browse installed examples", icon: Blocks, action: () => setSampleGalleryOpen(true) },
+      { label: "Save Project", detail: "Save to the project’s current location", icon: Save, shortcut: "Ctrl+S", action: save },
       { label: "Package Project", detail: "Configure a deployment archive", icon: Package, action: () => setPackageOpen(true) },
     ] },
     { label: "Edit", commands: editCommands },
-    { label: "View", commands: viewCommands },
+    { label: "View", commands: [...viewCommands, ...themeCommands] },
+    { label: "Insights", commands: insightCommands },
     { label: "Run", commands: runCommands },
-    { label: "Window", commands: windowCommands.filter(command => command.label !== "Execution Analytics") },
+    { label: "Window", commands: windowCommands },
     { label: "Help", commands: helpCommands },
   ] : [];
 
@@ -4831,14 +4927,19 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     <div className="app monitor-hidden" style={{ "--explorer-width": `${explorerWidth}px` } as React.CSSProperties} onClick={() => setMenu(null)}>
       <nav className="menu-bar">
         <StudioMenu label="File" file open={menu === "file"} toggle={() => setMenu(menu === "file" ? null : "file")} close={() => setMenu(null)}>
-          <FileMenu dismiss={() => setMenu(null)} newProject={newProject} exitStudio={exitStudio} save={save} saveJson={saveJsonFile} exportProject={exportGenericProject} importProject={openGenericProject} importProjectFolder={importProjectFolder} openLibraries={openLibraries} openProjects={workspace.savedProjects} deployments={workspace.deployments} sampleProjects={() => setSampleGalleryOpen(true)} catchAI={openCatchAI} closeProject={closeProject} deleteProject={deleteCurrent}/>
+          <FileMenu ApplicationIcon={IntegrationApplicationIcon} dismiss={() => setMenu(null)} newProject={newProject} exitStudio={exitStudio} save={save} saveJson={saveJsonFile} exportProject={exportGenericProject} importProject={openGenericProject} importProjectFolder={importProjectFolder} openLibraries={openLibraries} openProjects={workspace.savedProjects} deployments={workspace.deployments} sampleProjects={() => setSampleGalleryOpen(true)} catchAI={openCatchAI} closeProject={closeProject} deleteProject={deleteCurrent}/>
         </StudioMenu>
-        {([["Edit", "edit", editCommands], ["View", "view", viewCommands], ["Run", "run", runCommands],
+        {([["Edit", "edit", editCommands], ["View", "view", viewCommands], ["Insights", "insights", insightCommands], ["Run", "run", runCommands],
           ["Tools", "tools", menuToolCommands], ["Window", "window", windowCommands], ["Help", "help", helpCommands]] as const).map(([label, id, commands]) =>
           <StudioMenu key={id} label={label} open={menu === id} toggle={() => setMenu(menu === id ? null : id)} close={() => setMenu(null)}>
-            {commands.map(command => <button type="button" key={command.label} disabled={command.disabled} onClick={() => { setMenu(null); command.action(); }}>
-              <command.icon/><span><b>{command.label}</b><small>{command.detail}</small></span>{command.shortcut && <kbd>{command.shortcut}</kbd>}
-            </button>)}
+            <MenuCommands commands={commands} dismiss={() => setMenu(null)}/>
+            {id === "view" && <StudioSubMenu label="Themes" detail={`Current: ${themeOptions.find(option => option.value === theme)?.label ?? "Default"}`} icon={Palette}>
+              <button type="button" onClick={() => { setMenu(null); themeCommands[0].action(); }}>
+                <Sparkles/><span><b>{themeCommands[0].label}</b><small>{themeCommands[0].detail}</small></span></button>
+              {themeOptions.filter(option => animatedThemes || !isDynamicTheme(option.value)).map(option =>
+                <button type="button" key={option.value} aria-pressed={option.value === theme} onClick={() => { setMenu(null); setTheme(option.value); }}>
+                  {option.value === theme ? <CheckCircle2/> : <Palette/>}<span><b>{option.label}</b><small>{option.detail}</small></span></button>)}
+            </StudioSubMenu>}
           </StudioMenu>)}
         <button className="studio-commands-trigger" type="button" title="Studio Commands (Ctrl+Shift+P)" aria-label="Studio Commands"
           aria-haspopup="dialog" aria-keyshortcuts="Control+Shift+P Meta+Shift+P" onClick={() => setCommandsOpen(true)}><Search aria-hidden="true"/><span>Commands</span></button>
@@ -4982,7 +5083,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                   }}
                 >
                   <TaskEntryIcon mode={mode} />
-                  <span className="explorer-item-name" title={t.name}>{t.name}</span>
+                  <span className="explorer-item-name" title={t.name}>{t.name}</span>{taskChangeDot(t.id)}
                 </button>
               );
             }}/>}
@@ -5142,19 +5243,18 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           {open.Properties &&
             Object.keys(project.properties).map((name) => (
               <button
-                disabled={!studioEnvironmentEnabled(name)}
-                title={studioEnvironmentEnabled(name) ? name : "Production properties are disabled in Studio"}
+                title={studioEnvironmentEnabled(name) ? name : `${name} · edit only, not available for Run or Debug`}
                 className={`tree-row indent2 property-file ${project.active_environment === name ? "environment-active" : ""}`}
                 key={name}
                 onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "property", id: name, x: e.clientX, y: e.clientY }); }}
                 onClick={() => {
-                  setProject((p) => ({ ...p, active_environment: name }));
+                  if (studioEnvironmentEnabled(name)) setProject((p) => ({ ...p, active_environment: name }));
                   setPropertyEditor(name);
                 }}
               >
                 <PropertiesIcon aria-hidden="true"/>
                 {name}.properties
-                <small>{studioEnvironmentEnabled(name) ? project.properties[name].length : "Disabled"}</small>
+                <small>{studioEnvironmentEnabled(name) ? "" : "Edit only · "}{project.properties[name].length}</small>
               </button>
             ))}
         </div>
@@ -5224,29 +5324,26 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             return <div key={taskId} className={`task-editor-tab ${active ? "active" : ""}`} onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); setTaskTabMenu({ taskId, x: event.clientX, y: event.clientY }); }}>
               <button className="task-tab-title" title={openTask.name} onClick={() => selectTask(taskId)}>
                 <TaskEntryIcon mode={mode} />
-                <span>{openTask.name}</span>
+                <span>{openTask.name}</span>{taskChangeDot(taskId)}
               </button>
               <button className="task-tab-more" aria-label={`Task tab options for ${openTask.name}`} onClick={(event) => { event.stopPropagation(); const bounds = event.currentTarget.getBoundingClientRect(); setTaskTabMenu({ taskId, x: bounds.right - 8, y: bounds.bottom + 4 }); }}>•••</button>
-              <button className="task-tab-close" aria-label={`Close ${openTask.name} tab`} onClick={(event) => { event.stopPropagation(); closeTaskTabs(taskId, "one"); }}>×</button>
+              <button className="task-tab-close" aria-label={`Close ${openTask.name} tab`} onClick={(event) => { event.stopPropagation(); void closeTaskTabs(taskId, "one"); }}>×</button>
             </div>;
           })}
-          {!!openTaskIds.length && <button className="task-tabs-close-all" onClick={() => closeTaskTabs(project.active_task_id, "all")}>Close All</button>}
+          {!!openTaskIds.length && <button className="task-tabs-close-all" onClick={() => void closeTaskTabs(project.active_task_id, "all")}>Close All</button>}
         </nav>
         {taskTabMenu && <ViewportMenu className="task-tab-context" aria-label="Task tab commands" role="group"
           x={taskTabMenu.x} y={taskTabMenu.y} close={() => setTaskTabMenu(null)}>
-          <button onClick={() => closeTaskTabs(taskTabMenu.taskId, "one")}>Close Tab</button>
-          <button onClick={() => closeTaskTabs(taskTabMenu.taskId, "others")}>Close Other Tabs</button>
-          <button onClick={() => closeTaskTabs(taskTabMenu.taskId, "all")}>Close All Tabs</button>
-          <button disabled={openTaskIds.indexOf(taskTabMenu.taskId) === 0} onClick={() => closeTaskTabs(taskTabMenu.taskId, "left")}>Close Tabs to the Left</button>
-          <button disabled={openTaskIds.indexOf(taskTabMenu.taskId) === openTaskIds.length - 1} onClick={() => closeTaskTabs(taskTabMenu.taskId, "right")}>Close Tabs to the Right</button>
+          <button onClick={() => void closeTaskTabs(taskTabMenu.taskId, "one")}>Close Tab</button>
+          <button onClick={() => void closeTaskTabs(taskTabMenu.taskId, "others")}>Close Other Tabs</button>
+          <button onClick={() => void closeTaskTabs(taskTabMenu.taskId, "all")}>Close All Tabs</button>
+          <button disabled={openTaskIds.indexOf(taskTabMenu.taskId) === 0} onClick={() => void closeTaskTabs(taskTabMenu.taskId, "left")}>Close Tabs to the Left</button>
+          <button disabled={openTaskIds.indexOf(taskTabMenu.taskId) === openTaskIds.length - 1} onClick={() => void closeTaskTabs(taskTabMenu.taskId, "right")}>Close Tabs to the Right</button>
           {lastClosedTask && <button onClick={reopenTaskTab}>Reopen Closed Task Tab</button>}
         </ViewportMenu>}
         {editorOpen ? <><div className="canvas-toolbar">
           <span>
-            <Activity /> Task Designer{" "}
-            <small>
-              {taskEntryDescriptions[entryMode]}
-            </small>
+            <Activity /> Task Designer{entryMode === "unconfigured" && <small>Add a Start or event activity as the task entry point</small>}
           </span>
           {!task.library_origin && <button type="button" className="group-selected-button"
             onClick={() => openTaskVariables(task.id)} title="Open Task Variables in Resources"><TaskVariableIcon aria-hidden="true"/> Task Variables</button>}
@@ -5254,7 +5351,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             title={task.tracked_fields?.length ? `Business keys: ${task.tracked_fields.map(field => field.name).join(", ")}` : "Record business keys (order number, customer id…) for every job of this task"}
             aria-label={`Tracked fields${task.tracked_fields?.length ? ` (${task.tracked_fields.length})` : ""}`}>
             <Tags aria-hidden="true"/> Tracked fields{!!task.tracked_fields?.length && <span className="tracked-fields-count">{task.tracked_fields.length}</span>}</button>}
-          <button className="group-selected-button" disabled={!selectedIds.length} onClick={createGroup} title="Create an executable group from the selected activities"><Workflow/> Group selected</button>
+          <button className="group-selected-button" disabled={!selectedIds.length} onClick={createGroup} title="Create an executable loop from the selected activities"><Workflow/> Loops</button>
           <span className="zoom canvas-view-tools" role="group" aria-label="Canvas view">
             <CanvasMagnifier canvas={canvas} zoom={zoom} taskId={task.id} />
             <button type="button" title="Fit task" aria-label="Fit task" disabled={!canFitTask} onClick={() => fitCanvas(false)}><Maximize/></button>
@@ -5275,6 +5372,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         <div
           className="canvas"
           ref={canvas}
+          onScroll={event => {
+            if (event.target !== event.currentTarget || pendingCanvasView.current) return;
+            const { scrollLeft, scrollTop } = event.currentTarget, { left, top } = canvasScrolledTo.current;
+            if (Math.abs(scrollLeft - left) > 1 || Math.abs(scrollTop - top) > 1) canvasAutoFocus.current = false;
+          }}
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             const raw = e.dataTransfer.getData("activity");
@@ -5350,7 +5452,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               const bounds = groupBounds[group.id];
               const {depth, members:memberIds} = groupLayout.get(group.id)!;
               return <section key={group.id} className={`execution-group depth-${Math.min(depth, 3)} ${debugState?.currentGroupIds?.includes(group.id) ? "debug-active" : ""}`} style={{ left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height }} onPointerDown={(event) => event.stopPropagation()}>
-                <div className="execution-group-header" title="Drag to move the group" onPointerDown={(event) => { if (event.button !== 0 || drag.current || (event.target as Element).closest(".group-edit")) return; event.preventDefault(); event.stopPropagation(); const ids = [...memberIds], positions = Object.fromEntries(nodes.filter((item) => memberIds.has(item.id)).map((item) => [item.id, { ...item.position }])); drag.current = { ids, positions, startX: event.clientX, startY: event.clientY, pointerId: event.pointerId, captureTarget: event.currentTarget }; event.currentTarget.setPointerCapture(event.pointerId); setSelectedIds(ids); setSelected(ids[0] || ""); }}><Workflow/><b>{group.name}</b><small>{groupCatalog[group.type].label}</small>{debugState?.groupIterations?.[group.id] !== undefined && <em>iteration {Number(debugState.groupIterations[group.id]) + 1}</em>}<button className="group-edit" title="Edit group" onPointerDown={(event) => event.stopPropagation()} onClick={() => setGroupEditor(group.id)}><Settings2/></button></div>
+                <div className="execution-group-header" title="Drag to move the loop" onPointerDown={(event) => { if (event.button !== 0 || drag.current || (event.target as Element).closest(".group-edit")) return; event.preventDefault(); event.stopPropagation(); const ids = [...memberIds], positions = Object.fromEntries(nodes.filter((item) => memberIds.has(item.id)).map((item) => [item.id, { ...item.position }])); drag.current = { ids, positions, startX: event.clientX, startY: event.clientY, pointerId: event.pointerId, captureTarget: event.currentTarget }; event.currentTarget.setPointerCapture(event.pointerId); setSelectedIds(ids); setSelected(ids[0] || ""); }}><Workflow/><b>{group.name}</b><small>{groupCatalog[group.type].label}</small>{debugState?.groupIterations?.[group.id] !== undefined && <em>iteration {Number(debugState.groupIterations[group.id]) + 1}</em>}<button className="group-edit" title="Edit loop" onPointerDown={(event) => event.stopPropagation()} onClick={() => setGroupEditor(group.id)}><Settings2/></button></div>
               </section>;
             })}
             <svg className="wires" style={{ width: Math.max(1400, ...nodes.map((n) => n.position.x + 260)), height: Math.max(750, ...nodes.map((n) => n.position.y + 150)) }}>
@@ -5369,7 +5471,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                 const traversed = executedTransitionIds.has(String(e.id)), current = currentTransitionIds.has(String(e.id));
                 const customColor = /^#[0-9a-f]{6}$/i.test(e.color || "") ? e.color : undefined;
                 const wireColor = current ? "#ffe27a" : traversed ? "#35e6b0" : customColor || (selectedEdge === e.id ? "#e7f7ff" : e.type === "error" ? "#ef6070" : e.type === "success_condition" ? "#e5ac45" : e.type === "success_no_match" ? "#9a77d7" : "#5b7590");
-                const markerId = `transition-color-arrow-${edgeIndex}`;
+                const markerId = `transition-color-arrow-${canvasId}-${edgeIndex}`;
                 return (
                   <g
                     key={e.id}
@@ -5406,7 +5508,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                 <button
                   key={n.id}
                   data-node-id={n.id}
-                  className={`node ${selectedIds.includes(n.id) ? "selected" : ""} ${selectedIds.length > 1 && selectedIds.includes(n.id) ? "multi-selected" : ""} ${currentActivityIds.has(n.id) ? "debug-current" : ""} ${executionOutputs[n.id] ? "runtime-executed" : ""}`}
+                  className={`node ${selectedIds.includes(n.id) ? "selected" : ""} ${selectedIds.length > 1 && selectedIds.includes(n.id) ? "multi-selected" : ""} ${currentActivityIds.has(n.id) ? "debug-current" : ""} ${failedSteps.has(n.id) ? "runtime-failed" : executionOutputs[n.id] ? "runtime-executed" : ""}`}
                   style={{ left: n.position.x, top: n.position.y }}
                   onPointerDown={(e) => {
                     if (e.button !== 0 || drag.current) return;
@@ -5455,7 +5557,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                     const label = `${phase === "before" ? "Before" : "After"} ${mode === "pause" ? "breakpoint" : "logpoint"}`;
                     return <i key={phase} className="node-breakpoint" data-phase={phase} data-mode={mode} role="img" aria-label={label} title={label}/>;
                   })}
-                  {executionOutputs[n.id] && <i className="runtime-complete-dot" aria-label="Activity executed" />}
+                  {failedSteps.has(n.id) ? <i className="runtime-failed-dot" role="img" aria-label={`Activity failed: ${failedSteps.get(n.id)}`} title={failedSteps.get(n.id)}>!</i>
+                      : executionOutputs[n.id] && <i className="runtime-complete-dot" aria-label="Activity executed" />}
                   <strong>{n.name}</strong>
                   <span
                     className="connect-handle"
@@ -5517,11 +5620,12 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           onPointerDown={(event) => {
             event.preventDefault();
             // Start from the rendered height: short windows cap the panel below the saved height.
-            const rendered = event.currentTarget.nextElementSibling?.getBoundingClientRect().height;
+            const panel = event.currentTarget.nextElementSibling;
+            const rendered = (panel?.querySelector(":scope > .config-host > .config") || panel)?.getBoundingClientRect().height;
             configSplit.current = { y: event.clientY, height: rendered ? Math.round(rendered) : configHeight };
           }}
         ><span /></div>
-        {executionPanelOpen ? executionConsole : <section className="config" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
+        {executionPanelOpen ? executionConsole : <ConfigDock>{fullScreenButton => <section className="config" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
           <div className="tabs">
             <b>
               <Settings2 /> {edge ? "Transition" : resource ? "Connection" : node ? "Activity" : "Task"}
@@ -5540,7 +5644,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                 </button>
               ),
             ) : <span className="configuration-tab-label">Configuration</span>}
-            <FontControl scope="Configuration" value={configFont} onChange={setConfigFont} />
+            {fullScreenButton}<FontControl scope="Configuration" value={configFont} onChange={setConfigFont} />
             {node && !task.library_origin && <button className="delete-selected-activity" title="Delete selected activity (Delete or Backspace)" onClick={deleteSelectedActivity}><Trash2/> Delete Activity</button>}
           </div>
           {node ? (
@@ -5627,7 +5731,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               Select an activity, transition, or shared connection.
             </div>
           )}
-        </section>}</> : <><div className="orchestrator-empty"><Workflow/><b>No task editors open</b><span>Select a task in Project Explorer to open it.</span>
+        </section>}</ConfigDock>}</> : <><div className="orchestrator-empty"><Workflow/><b>No task editors open</b><span>Select a task in Project Explorer to open it.</span>
           {lastClosedTask && <button type="button" onClick={reopenTaskTab}>Reopen {lastClosedTask.name}</button>}</div>{executionConsole}</>}
       </main>
       {commandsOpen && <StudioCommands groups={commandGroups} onClose={() => setCommandsOpen(false)}/>}
@@ -5645,18 +5749,18 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setConnectionReviewProfile({ id, environment });
           setEditingConnection(project.resources.find(item => item.id === id) || null);
         }}/>}
-      {environmentCompareOpen && <EnvironmentCompareDialog properties={project.properties} environments={Object.keys(project.properties).filter(studioEnvironmentEnabled)}
+      {environmentCompareOpen && <EnvironmentCompareDialog properties={project.properties} environments={Object.keys(project.properties)} runnable={studioEnvironmentEnabled}
         active={project.active_environment} readOnly={executionActive} onClose={() => setEnvironmentCompareOpen(false)}
         onEdit={environment => { setEnvironmentCompareOpen(false); setPropertyEditor(environment); }}
         onApply={(properties, added) => { setProject(current => ({ ...current, properties })); setLogs([{ level: "INFO", message: `Added ${added} missing properties. Undo (Ctrl+Z) removes them.` }]); }}/>}
       {versionsOpen && <ProjectVersionsDialog key={project.id} projectId={project.id} current={project as any} readOnly={executionActive}
-        dirty={savedProjectSnapshot.current !== JSON.stringify(project)} normalize={normalizeProject as any}
+        dirty={projectDirty} normalize={normalizeProject as any} activityLabel={(activity: any) => builtInActivityLabel(activity, canvasDefinitions)}
         onClose={() => setVersionsOpen(false)}
-        onRestore={(restored, version) => {
-          const next = normalizeProject({ ...(restored as any), id: project.id });
+        onRestore={(restored: any, version: any, only?: string) => {
+          const next = normalizeProject({ ...restored, id: project.id });
           setProject({ ...next, active_task_id: next.tasks.some(item => item.id === project.active_task_id) ? project.active_task_id : next.tasks[0]?.id || next.active_task_id });
           setVersionsOpen(false);
-          setLogs([{ level: "INFO", message: `Restored the version saved ${new Date(version.savedAt).toLocaleString()}${version.label ? ` (${version.label})` : ""}. Undo (Ctrl+Z) returns to the previous project.` }]);
+          setLogs([{ level: "INFO", message: `Restored ${only ? `the task ${only} from ` : ""}the version saved ${new Date(version.savedAt).toLocaleString()}${version.label ? ` (${version.label})` : ""}. Undo (Ctrl+Z) returns to the previous project.` }]);
         }}/>}
       {snippetsOpen && <SnippetsDialog taskName={task.name}
         selection={editorOpen && selectedIds.length ? (() => {
@@ -5736,14 +5840,17 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setConnectionReviewProfile({id, environment});
         }}
         onProperties={environment => {setLaunchMode(null); setPropertyEditor(environment);}}
+        savedInputs={launchInputs.current.get(project.id)} onRemember={inputs => launchInputs.current.set(project.id, inputs)}
         onClose={() => setLaunchMode(null)}
         onStart={launches => {
           if (executionActive) return;
           setLaunchMode(null);
-          if (launches.length > 1) { void runBatch(launches); return; }
-          const {mode, taskId, options} = launches[0];
-          if (mode !== "debug") void run(taskId, options);
-          else void debug(taskId, false, options);
+          setAttentionLaunch({ launches, start: () => {
+            if (launches.length > 1) { void runBatch(launches); return; }
+            const {mode, taskId, options} = launches[0];
+            if (mode !== "debug") void run(taskId, options);
+            else void debug(taskId, false, options);
+          } });
         }}/>}
       {debugTraceTab && traceSessionId && <DebugTraceDialog key={traceSessionId} sessionId={traceSessionId}
         activeThreadId={debugState?.sessionId === traceSessionId ? debugState.activeThreadId : undefined}
@@ -5759,6 +5866,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           onClick={() => { void persistProject(false).catch((error: any) => { if (error?.name !== "AbortError") setAutosaveError(error?.message || "Project save failed"); }); }}>
           <AlertTriangle aria-hidden="true"/> Autosave failed · Retry</button>}
         {currentSampleWarnings && <button type="button" className="sample-mapping-warning-button" onClick={() => setSampleWarnings({ ...currentSampleWarnings, open: true })}><AlertTriangle aria-hidden="true"/> Sample mapping warnings</button>}
+        {!closed && <AttentionCenter key={project.id} project={project} rules={attentionRules} open={attentionOpen} setOpen={setAttentionOpen} launch={attentionLaunch} setLaunch={setAttentionLaunch}
+          locate={findingLocation} onFix={openFinding} onTestConnections={() => setConnectionTestOpen(true)}/>}
         <span className="status-environment">{project.active_environment.toUpperCase()}</span>
         <RuntimeStatus work={designerWork} projectId={project.id} watching={executionActive} debugStatus={debugState?.status} debugActivities={debugActivityNames}/>
       </footer>
@@ -6017,7 +6126,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           }}
         />
       )}
-      {propertyEditor && studioEnvironmentEnabled(propertyEditor) && (
+      {propertyEditor && (
         <PropertyEditor
           initialProperty={propertySearchKey.current}
           environment={propertyEditor}
@@ -6032,7 +6141,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           }}
         />
       )}
-      {packageOpen && <PackageDialog key={project.id} packaging={project.packaging} environments={Object.keys(project.properties).filter(studioEnvironmentEnabled)} properties={project.properties} tasks={project.tasks} onClose={() => setPackageOpen(false)} onPackage={buildDeploymentPackage} onDeploy={deployDeploymentPackage}/>}
+      {packageOpen && <PackageDialog key={project.id} defaultArtifactName={project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")} packaging={project.packaging} environments={Object.keys(project.properties)} properties={project.properties} tasks={project.tasks} onClose={() => setPackageOpen(false)} onPackage={buildDeploymentPackage} onDeploy={deployDeploymentPackage}/>}
       {groupEditor && (groupEditor === "new" ? newGroup : task.groups?.some(item => item.id === groupEditor)) && <GroupEditor key={groupEditor === "new" ? newGroup?.draft.id : groupEditor}
         isNew={groupEditor === "new"} group={groupEditor === "new" ? newGroup?.draft : (task.groups || []).find(item => item.id === groupEditor)}
         groups={(task.groups || []).map(item => groupEditor === "new" && newGroup?.children.includes(item.id)
@@ -6110,14 +6219,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         onClose={() => setCreateName(null)} onSave={(name: string) => { setCreateName(null); newProject(name); }}/>}
       {createName === "environment" && <RenameApplication creating entity="environment" name=""
         normalizeName={(value: string) => studioObjectName(value).toLowerCase()}
-        validateName={(name: string) => !studioEnvironmentEnabled(name) ? "Production is disabled in Studio." : Object.keys(project.properties).some(key => studioNameKey(key) === studioNameKey(name)) ? "An environment with this name already exists." : ""}
+        validateName={(name: string) => Object.keys(project.properties).some(key => studioNameKey(key) === studioNameKey(name)) ? "An environment with this name already exists." : ""}
         onClose={() => setCreateName(null)} onSave={(name: string) => {
           setProject(current => ({...current, properties: {...current.properties, [name]: [
             ...newEnvironmentProperties([
               ...current.resources.filter(resource => !resource.library_origin).map(resource => resource.type),
               ...current.tasks.flatMap(task => task.activities.map(activity => activity.type)),
             ]),
-            ...structuredClone((current.libraries || []).flatMap(pin => pin.profile_defaults || [])),
+            ...structuredClone((current.libraries || []).flatMap(pin => (pin.profile_defaults || []).map(({ key, value, data_type }) => ({ key, value, data_type })))),
           ]}}));
           setCreateName(null);
         }}/>}
@@ -6146,7 +6255,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           normalizeName={renamedCategory === "schemas" ? (value: string) => schemaObjectName(value, renamedObject?.name) : studioObjectName}
           validateName={(name: string) => renamedCategory && renamedObject
             ? workspaceNameConflict(project, name, packagePath(renamedObject.package_path), {category:renamedCategory,id:renamedObject.id})
-            : !studioEnvironmentEnabled(name) ? "Production is disabled in Studio."
+            : !studioEnvironmentEnabled(name) && !Object.keys(project.properties).some(key => key !== renameExplorerItem.id && studioEnvironmentEnabled(key))
+              ? "Keep at least one environment that is not production, so you can run and debug."
             : Object.keys(project.properties).some(key => key !== renameExplorerItem.id && studioNameKey(key) === studioNameKey(name)) ? "An environment with this name already exists." : ""}
           onClose={() => setRenameExplorerItem(null)}
           onSave={(name: string) => {
@@ -6162,7 +6272,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               const properties = {...current.properties};
               if (name === id || !properties[id]) return current;
               properties[name] = properties[id]; delete properties[id];
-              return {...current, properties, active_environment:current.active_environment === id ? name : current.active_environment};
+              return {...current, properties, active_environment: current.active_environment !== id ? current.active_environment
+                : studioEnvironmentEnabled(name) ? name : Object.keys(properties).find(studioEnvironmentEnabled) || "local"};
             });
             setRenameExplorerItem(null);
           }}
@@ -6245,12 +6356,12 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
   if (scopeGroup && faultHandlers.some(handler => handler.action === "continue")) {
     const exits = (task.transitions as Edge[]).filter(edge => memberIds.has(edge.source) && !memberIds.has(edge.target));
     if (exits.length !== 1 || (exits[0].type && exits[0].type !== "success")) {
-      wiring.issues.push("Connect one Success transition out of the group to continue after a fault.");
+      wiring.issues.push("Connect one Success transition out of the loop to continue after a fault.");
     }
   }
   const entry = activities.find((item: Node) => item.id === wiring.entryIds[0]);
   const upstream = showSources && entry ? upstreamActivitySources(entry, task, tasks, schemas, resources, false, sharedVariables) : [];
-  const memberSources = showSources && ["while", "repeat", "repeat_on_error", "iterate", "for_each"].includes(draft.type) ? activities.filter((item: Node) => memberIds.has(item.id)).map((activity: Node) => ({ activity, distance: 0, fields: activityContract(activity).output, scope: "Current group / prior iteration output" })) : [];
+  const memberSources = showSources && ["while", "repeat", "repeat_on_error", "iterate", "for_each"].includes(draft.type) ? activities.filter((item: Node) => memberIds.has(item.id)).map((activity: Node) => ({ activity, distance: 0, fields: activityContract(activity).output, scope: "Current loop / prior iteration output" })) : [];
   const sourceIds = new Set(upstream.map((source: any) => source.activity.id));
   const dataSources = [...upstream, ...memberSources.filter((source: any) => !sourceIds.has(source.activity.id))];
   const activityName = (id: string) => activities.find((item: Node) => item.id === id)?.name || id;
@@ -6293,17 +6404,17 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
           (event.shiftKey ? last : first)?.focus();
         }
       }}>
-    <header><span><Workflow aria-hidden="true"/><b id={headingId}>{isNew ? "Create group" : "Edit group"}</b></span>
-      <button type="button" aria-label="Close group editor" onClick={onClose}>×</button></header>
-    <nav className="group-editor-nav" aria-label="Group settings">
+    <header><span><Workflow aria-hidden="true"/><b id={headingId}>{isNew ? "Create loop" : "Edit loop"}</b></span>
+      <button type="button" aria-label="Close loop editor" onClick={onClose}>×</button></header>
+    <nav className="group-editor-nav" aria-label="Loop settings">
       {(["Setup", "Activities", "Advanced"] as const).map(label => <button type="button" key={label}
         aria-pressed={section === label} onClick={() => setSection(label)}>{label}{label === "Activities" && <span> · {memberIds.size}</span>}</button>)}
     </nav>
     <main>
     <section className="group-editor-panel" hidden={section !== "Setup"}>
-    <label>Group name<input autoFocus value={draft.name} aria-invalid={nameConflict} onChange={event => setDraft({ ...draft, name: event.target.value })}/>
-      {nameConflict && <small className="endpoint-setup-error" role="alert">A group with this name already exists in this task.</small>}</label>
-    <label>Group type<select value={draft.type} onChange={event => {
+    <label>Loop name<input autoFocus value={draft.name} aria-invalid={nameConflict} onChange={event => setDraft({ ...draft, name: event.target.value })}/>
+      {nameConflict && <small className="endpoint-setup-error" role="alert">A loop with this name already exists in this task.</small>}</label>
+    <label>Loop type<select value={draft.type} onChange={event => {
       const type = event.target.value as GroupType;
       configsByType.current[draft.type] = draft.config;
       setDraft({ ...draft, type, config: configsByType.current[type] ?? groupConfigDefaults(type) });
@@ -6333,16 +6444,16 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
         runtimeVariables={activityGroupVariables(undefined, {...task, groups: [...groups.filter((item: GroupDefinition) => item.id !== draft.id), draft]},
           tasks, schemas, resources, true, draft.id)}/>}
       <div className="group-condition-targets">
-      {["if", "while"].includes(draft.type) && <GroupExpressionTarget label={draft.type === "if" ? "If condition" : "While True condition"} kind="boolean" value={draft.config.condition} onChange={(value: any) => patchConfig("condition", value)} placeholder="${input.enabled} == true" help={draft.type === "if" ? "Evaluated before entering the group." : "Evaluated before every pass. The index and position() refer to the upcoming pass and start at 1."}/>}
-      {(collectionGroup && (draft.type !== "for_each" || draft.config.iterationMode !== "range")) && <GroupExpressionTarget label="Collection to iterate" kind="collection" value={collection} onChange={(value: any) => patchConfig("source", value)} placeholder={enclosingItem ? "current-element()/lines/line" : "${Read.records}"} help={enclosingItem ? "At group entry, current-element() is the enclosing item. Inside this group, it refers to the inner item or batch." : "Resolved once at group entry. The group visits every item in the collection."}/>}
+      {["if", "while"].includes(draft.type) && <GroupExpressionTarget label={draft.type === "if" ? "If condition" : "While True condition"} kind="boolean" value={draft.config.condition} onChange={(value: any) => patchConfig("condition", value)} placeholder="${input.enabled} == true" help={draft.type === "if" ? "Evaluated before entering the loop." : "Evaluated before every pass. The index and position() refer to the upcoming pass and start at 1."}/>}
+      {(collectionGroup && (draft.type !== "for_each" || draft.config.iterationMode !== "range")) && <GroupExpressionTarget label="Collection to iterate" kind="collection" value={collection} onChange={(value: any) => patchConfig("source", value)} placeholder={enclosingItem ? "current-element()/lines/line" : "${Read.records}"} help={enclosingItem ? "At loop entry, current-element() is the enclosing item. Inside this loop, it refers to the inner item or batch." : "Resolved once at loop entry. The loop visits every item in the collection."}/>}
       {draft.type === "for_each" && draft.config.iterationMode === "range" && <><GroupExpressionTarget label="Start counter" kind="number" value={draft.config.start} onChange={(value: any) => patchConfig("start", value)} placeholder="1" help="Inclusive first counter value."/><GroupExpressionTarget label="End counter" kind="number" value={draft.config.end} onChange={(value: any) => patchConfig("end", value)} placeholder="${properties.batch.end}" help="Inclusive final counter value."/><GroupExpressionTarget label="Increment" kind="number" value={draft.config.increment ?? 1} onChange={(value: any) => patchConfig("increment", value)} placeholder="1" help="Positive or negative counter step; zero is rejected."/></>}
       {collectionGroup && <GroupExpressionTarget label="Batch size" kind="number" value={draft.config.batchSize ?? 1} onChange={(value: any) => patchConfig("batchSize", value)} help="Use 1 for one item per iteration. A larger value passes an array each time, including the final partial batch."/>}
       {routedGroup && draft.type !== "first_successful" && <GroupExpressionTarget label="Maximum concurrency" kind="number" value={draft.config.maxConcurrency ?? 4} onChange={(value: any) => patchConfig("maxConcurrency", value)} help="Maximum simultaneous routes or background jobs, from 1 to 64."/>}
       {routedGroup && <GroupExpressionTarget label="Route timeout (seconds)" kind="number" value={draft.config.routeTimeoutSeconds ?? 0} onChange={(value: any) => patchConfig("routeTimeoutSeconds", value)} help="Zero waits for the route to finish using its activity timeouts."/>}
       {draft.type === "repeat" && (countMode
-        ? <GroupExpressionTarget label="Repeat count" kind="number" value={draft.config.count ?? draft.config.iterations} onChange={(value: any) => patchConfig("count", value)} help="Number of passes through the group."/>
-        : <GroupExpressionTarget label="Repeat Until True condition" kind="boolean" value={draft.config.condition} onChange={(value: any) => patchConfig("condition", value)} placeholder="${Check.complete} == true" help="The group executes once, then repeats until this condition becomes true."/>)}
-      {draft.type === "repeat_on_error" && <GroupExpressionTarget label="Repeat-on-error stop condition" kind="boolean" value={draft.config.stopCondition} onChange={(value: any) => patchConfig("stopCondition", value)} placeholder="${vars.index} >= 3 or ${context.error.code} == 'NON_RETRYABLE'" help="Evaluated only after an unhandled activity error. False retries the complete group; true stops retrying and propagates the error."/>}
+        ? <GroupExpressionTarget label="Repeat count" kind="number" value={draft.config.count ?? draft.config.iterations} onChange={(value: any) => patchConfig("count", value)} help="Number of passes through the loop."/>
+        : <GroupExpressionTarget label="Repeat Until True condition" kind="boolean" value={draft.config.condition} onChange={(value: any) => patchConfig("condition", value)} placeholder="${Check.complete} == true" help="The loop executes once, then repeats until this condition becomes true."/>)}
+      {draft.type === "repeat_on_error" && <GroupExpressionTarget label="Repeat-on-error stop condition" kind="boolean" value={draft.config.stopCondition} onChange={(value: any) => patchConfig("stopCondition", value)} placeholder="${vars.index} >= 3 or ${context.error.code} == 'NON_RETRYABLE'" help="Evaluated only after an unhandled activity error. False retries the complete loop; true stops retrying and propagates the error."/>}
       {draft.type === "repeat_on_error" && <><GroupExpressionTarget label="Maximum retry count" kind="number" value={draft.config.retryCount} onChange={(value: any) => patchConfig("retryCount", value)} placeholder="${properties.advanced.retryCount}" help="Additional attempts after the first failure; accepts an environment property or expression."/><GroupExpressionTarget label="Retry interval (seconds)" kind="number" value={draft.config.retryIntervalSeconds} onChange={(value: any) => patchConfig("retryIntervalSeconds", value)} placeholder="${properties.advanced.retryIntervalSeconds}" help="Delay between attempts, resolved from the active runtime environment."/></>}
       </div></div>}
     {draft.type === "critical_section" && <label className="wide">Shared lock name<input value={draft.config.lockName || ""} onChange={event => patchConfig("lockName", event.target.value)} placeholder="Optional"/></label>}
@@ -6352,7 +6463,7 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
     </select></label>}
     </section>
     <section className="group-editor-panel" hidden={section !== "Advanced"}>
-    <label>Parent group<select disabled={draft.type === "async"} value={draft.type === "async" ? "" : draft.parent_group_id || ""} onChange={event => setDraft({ ...draft, parent_group_id: event.target.value || null })}>
+    <label>Parent loop<select disabled={draft.type === "async"} value={draft.type === "async" ? "" : draft.parent_group_id || ""} onChange={event => setDraft({ ...draft, parent_group_id: event.target.value || null })}>
       <option value="">Top level</option>{groups.filter((item: GroupDefinition) => !nestedGroups.has(item.id))
         .map((item: GroupDefinition) => <option key={item.id} value={item.id}>{item.name}</option>)}
     </select></label>
@@ -6370,7 +6481,7 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
       <button type="button" onClick={() => patchConfig("localVariables", [...localVariables, { name: "", value: null }])}>Add local variable</button>
       <b>Fault handlers</b><small>The first handler matching the fault type or code runs. Leave the filter empty to match any fault.</small>
       {faultHandlers.map((handler, index) => <div className="group-rule-row" key={index}>
-        <label>Behavior<select value={handler.action} onChange={event => editHandler(index, { action: event.target.value })}><option value="continue">Continue after group</option><option value="propagate">Propagate fault</option></select></label>
+        <label>Behavior<select value={handler.action} onChange={event => editHandler(index, { action: event.target.value })}><option value="continue">Continue after loop</option><option value="propagate">Propagate fault</option></select></label>
         <label>Fault types or codes<input value={handler.types.join(",")} placeholder="Optional, comma separated" onChange={event => editHandler(index, { types: event.target.value.split(",") })}/></label>
         {handler.action === "continue" && <GroupExpressionTarget label="Continuation output" value={handler.value} onChange={(value: any) => editHandler(index, { value })} placeholder="Defaults to the fault document" help="Map an expression such as ${context.error}."/>}
         <button type="button" disabled={index === 0} onClick={() => moveHandler(index, -1)}>Move handler up</button>
@@ -6380,14 +6491,14 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
       <button type="button" onClick={() => patchConfig("faultHandlers", [...faultHandlers, { action: "continue", types: [] }])}>Add fault handler</button>
     </section>}
     {["iterate", "for_each", "parallel_for_each", "while", "repeat", "repeat_on_error"].includes(draft.type) && <label>Index variable<input value={draft.config.indexVariable || "index"} onChange={(event) => patchConfig("indexVariable", event.target.value)}/></label>}
-    {collectionGroup && <><label>Current element name<input value={draft.config.currentElementName || draft.config.itemVariable || "currentElement"} onChange={(event) => setDraft((current) => ({ ...current, config: { ...current.config, currentElementName: event.target.value, itemVariable: event.target.value } }))}/><small>Available to every enclosed activity as a group variable.</small></label>{!routedGroup && <><label className="group-check"><input type="checkbox" checked={draft.config.accumulateOutput === true} onChange={(event) => patchConfig("accumulateOutput", event.target.checked)}/><span><b>Accumulate iteration output</b><small>Collect the group exit output after every successful iteration.</small></span></label>{draft.config.accumulateOutput && <label>Accumulated output variable<input value={draft.config.accumulatorVariable || `${draft.id}Results`} onChange={(event) => patchConfig("accumulatorVariable", event.target.value)}/></label>}</>}</>}
+    {collectionGroup && <><label>Current element name<input value={draft.config.currentElementName || draft.config.itemVariable || "currentElement"} onChange={(event) => setDraft((current) => ({ ...current, config: { ...current.config, currentElementName: event.target.value, itemVariable: event.target.value } }))}/><small>Available to every enclosed activity as a loop variable.</small></label>{!routedGroup && <><label className="group-check"><input type="checkbox" checked={draft.config.accumulateOutput === true} onChange={(event) => patchConfig("accumulateOutput", event.target.checked)}/><span><b>Accumulate iteration output</b><small>Collect the loop exit output after every successful iteration.</small></span></label>{draft.config.accumulateOutput && <label>Accumulated output variable<input value={draft.config.accumulatorVariable || `${draft.id}Results`} onChange={(event) => patchConfig("accumulatorVariable", event.target.value)}/></label>}</>}</>}
     </section>
     <section className="group-editor-panel" hidden={section !== "Activities"}>
-      <section className="group-wiring" aria-label="Group wiring">
+      <section className="group-wiring" aria-label="Loop wiring">
         <dl><div><dt>Entry activities</dt><dd>{wiring.entryIds.map(activityName).join(" · ") || "None"}</dd></div>
         <div><dt>Next activities</dt><dd>{wiring.nextIds.map(activityName).join(" · ") || "None"}</dd></div></dl>
         {wiring.issues.length > 0 && <ul role="status">{wiring.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>}
-        {childGroups.length > 0 && <p>Included groups · {childGroups.map((item: GroupDefinition) => item.name).join(" · ")}</p>}
+        {childGroups.length > 0 && <p>Included loops · {childGroups.map((item: GroupDefinition) => item.name).join(" · ")}</p>}
       </section>
       <div className="group-member-tools">
         <label>Find activities<input type="search" value={memberQuery} onChange={event => setMemberQuery(event.target.value)} placeholder="Search by name or type"/></label>
@@ -6408,12 +6519,12 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
     </section>
   </main>
   <footer>
-    {!isNew && <button type="button" className="danger" onClick={() => onDelete(draft.id)}><Trash2/> Delete group</button>}
+    {!isNew && <button type="button" className="danger" onClick={() => onDelete(draft.id)}><Trash2/> Delete loop</button>}
     <span className="group-footer-status">{invalidLocals ? <button type="button" onClick={() => setSection("Advanced")}>Review local variable names</button>
       : setupError ? <button type="button" onClick={() => setSection("Setup")}>{setupError}</button>
       : wiring.issues.length ? <button type="button" onClick={() => setSection("Activities")}>Review wiring ({wiring.issues.length})</button> : null}</span>
     <button type="button" onClick={onClose}>Cancel</button>
-    <button type="button" className="primary" disabled={nameConflict || invalidLocals || !draft.name.trim() || !memberIds.size} onClick={save}><Save/> {isNew ? "Create group" : "Save group"}</button>
+    <button type="button" className="primary" disabled={nameConflict || invalidLocals || !draft.name.trim() || !memberIds.size} onClick={save}><Save/> {isNew ? "Create loop" : "Save loop"}</button>
   </footer></div></ModalLayer>;
 }
 
@@ -7715,105 +7826,6 @@ function focusStudioPanel(selector: string) {
 function HelpDialog({ mode, onClose }: any) {
   return <ModalLayer className="modal-backdrop" onEscape={onClose}><div className="runtime-modal help-dialog" role="dialog" aria-modal="true" aria-label={mode === "shortcuts" ? "Keyboard Shortcuts" : "About MINA"}><header><b>{mode === "shortcuts" ? "Keyboard Shortcuts" : "About MINA"}</b><button type="button" aria-label="Close" onClick={onClose}>×</button></header><main>{mode === "shortcuts" ? <div className="shortcut-grid"><kbd>Ctrl+Shift+P</kbd><span>Search Studio commands</span><kbd>Ctrl+Shift+F</kbd><span>Search project objects</span><kbd>Ctrl+Z</kbd><span>Undo Studio change (100 levels)</span><kbd>Ctrl+Y</kbd><span>Redo Studio change</span><kbd>Ctrl+Shift+Z</kbd><span>Redo Studio change</span><kbd>Delete</kbd><span>Delete selected activity or transition</span><kbd>Ctrl+S</kbd><span>Save project</span><kbd>F5</kbd><span>Run active starter task</span><kbd>F6</kbd><span>Start debugging</span>{Object.entries(debugShortcuts).map(([key, command]) => <React.Fragment key={key}><kbd>{key}</kbd><span>{command.label} while paused</span></React.Fragment>)}<kbd>Right-click</kbd><span>Open context commands or activity search</span><kbd>Drag</kbd><span>Move activities on the canvas</span></div> : <AboutMina/>}</main><footer><button className="primary" onClick={onClose}>Close</button></footer></div></ModalLayer>;
 }
-function FileMenu({
-  dismiss,
-  newProject,
-  exitStudio,
-  save,
-  saveJson,
-  exportProject,
-  importProject,
-  importProjectFolder,
-  openLibraries,
-  openProjects,
-  deployments,
-  sampleProjects,
-  catchAI,
-  closeProject,
-  deleteProject,
-}: any) {
-  const go = (action: () => void) => () => {
-    dismiss();
-    action();
-  };
-  return (
-    <>
-      <b>PROJECT</b>
-      <button onClick={go(newProject)}><IntegrationApplicationIcon /><span>New Project<small>Create a new integration project</small></span></button>
-      <button onClick={go(importProject)}><Download /><span>Open Project<small>Open a project file or package</small></span></button>
-      <button onClick={go(save)}>
-        <Save />
-        <span>
-          Save Project<small>Save to the project’s current location</small>
-        </span>
-        <kbd>Ctrl+S</kbd>
-      </button>
-      <button onClick={go(saveJson)}>
-        <Download />
-        <span>
-          Save Project to File System<small>Complete readable JSON file</small>
-        </span>
-      </button>
-      <button onClick={go(exportProject)}>
-        <Package />
-        <span>
-          Export Project Package<small>Portable .mpackage archive</small>
-        </span>
-      </button>
-      <button onClick={go(importProject)}>
-        <Download />
-        <span>
-          Import Project<small>Choose a package, ZIP, JSON, folder or library</small>
-        </span>
-      </button>
-      <button onClick={go(importProjectFolder)}>
-        <FolderOpen />
-        <span>
-          Open Project Folder<small>Open a saved structured project folder</small>
-        </span>
-      </button>
-      <button onClick={go(openProjects)}>
-        <FolderOpen />
-        <span>
-          Open Saved Project<small>Projects stored by the runtime</small>
-        </span>
-      </button>
-      <b>INTEGRATION LIBRARIES</b>
-      <button onClick={go(() => openLibraries("publish"))}><BookOpen /><span>Create Integration Library<small>Publish reusable subtasks, connections, and schemas</small></span></button>
-      <button onClick={go(() => openLibraries("install"))}><Download /><span>Import Integration Library<small>Open the library catalog or import an .mlib file</small></span></button>
-      <button onClick={go(() => openLibraries("export"))}><Upload /><span>Export Integration Library<small>Save a library release as an .mlib file</small></span></button>
-      <b>WORKSPACE</b>
-      <button onClick={go(deployments)}><Server/><span>Deployment Explorer<small>View applications deployed to a Control Plane</small></span></button>
-      <button onClick={go(sampleProjects)}>
-        <Blocks />
-        <span>
-          Sample Projects<small>Open installed editable integration examples</small>
-        </span>
-      </button>
-      <button onClick={go(catchAI)}>
-        <ShieldAlert />
-        <span>
-          Build Catch<small>Analyze task exceptions and generate mapped handlers</small>
-        </span>
-      </button>
-      <hr />
-      <button onClick={go(closeProject)}>
-        <Square />
-        <span>
-          Close Project<small>Return to project home</small>
-        </span>
-      </button>
-      <button className="danger" onClick={go(deleteProject)}>
-        <Trash2 />
-        <span>
-          Delete Project<small>Remove backend JSON files</small>
-        </span>
-      </button>
-      <hr />
-      <button onClick={go(exitStudio)}><Square /><span>Exit<small>Close MINA Studio</small></span></button>
-    </>
-  );
-}
 function ThemePicker({ appearance }: { appearance: WorkspaceAppearance }) {
   const { theme, setTheme, plainMode, setPlainMode, themeMotion, setThemeMotion, animatedThemes, setAnimatedThemes } = appearance;
   const id = React.useId();
@@ -7918,6 +7930,8 @@ function SampleGallery({ onClose, onImport, onTryTool }: {
       const project = starter ? seedAddedProtocols(undefined, normalizeProject(configureRouterSample(original, starter, connectionDefaults))) : original;
       // Opening a sample creates a new project; keep an earlier edited copy intact.
       project.id = `${sample.id}-${newStudioId()}`;
+      // "Sample · Orders" would otherwise become "Sample---Orders" as an object name.
+      project.name = String(project.name || sample.name).replace(/\s+[·–—-]\s+/g, " ");
       return { file: new File([JSON.stringify(project)], `${sample.id}.json`, { type: "application/json" }) };
     }, "Unable to create the sample project. Check the Studio log for details.");
   const openTest = (card: (typeof mypyUnitSampleCards)[number]) =>
@@ -8040,7 +8054,7 @@ function ProjectWelcome({ createProject, buildProject, importProject, importFrom
       onImport={importProject}
       onTryTool={onTryTool}
     />}
-    {createOpen && <ModalLayer className="modal-backdrop home-create-backdrop" onEscape={() => setCreateOpen(false)} onMouseDown={(event) => event.target === event.currentTarget && setCreateOpen(false)}><form className="home-create-dialog" onSubmit={submitCreate}><header><span><IntegrationApplicationIcon/><b>Create MINA project</b></span><button type="button" aria-label="Close create project" onClick={() => setCreateOpen(false)}>×</button></header><main><div className="create-project-mark"><IntegrationApplicationIcon/><span><b>New application</b><small>A clean integration workspace with enterprise defaults</small></span></div><label>Application name<input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="Customer Order Integration" required/></label><section><b>Project Explorer will include</b><div><span><Network aria-hidden="true"/>Tasks</span><span><Boxes/>Resources</span><span><Package/>Packaging</span><span><CodeXml/>Schemas</span><span><PropertiesIcon aria-hidden="true"/>Properties</span></div></section></main><footer><button type="button" onClick={() => setCreateOpen(false)}>Cancel</button><button className="primary" type="submit" disabled={!name.trim()}><IntegrationApplicationIcon/> Create project</button></footer></form></ModalLayer>}
+    {createOpen && <ModalLayer className="modal-backdrop home-create-backdrop" onEscape={() => setCreateOpen(false)} onMouseDown={(event) => event.target === event.currentTarget && setCreateOpen(false)}><form className="home-create-dialog" role="dialog" aria-modal="true" aria-label="Create MINA project" onSubmit={submitCreate}><header><span><IntegrationApplicationIcon/><b>Create MINA project</b></span><button type="button" aria-label="Close create project" onClick={() => setCreateOpen(false)}>×</button></header><main><div className="create-project-mark"><IntegrationApplicationIcon/><span><b>New application</b><small>A clean integration workspace with enterprise defaults</small></span></div><label>Application name<input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="Customer Order Integration" required/></label><section><b>Project Explorer will include</b><div><span><Network aria-hidden="true"/>Tasks</span><span><Boxes/>Resources</span><span><Package/>Packaging</span><span><CodeXml/>Schemas</span><span><PropertiesIcon aria-hidden="true"/>Properties</span></div></section></main><footer><button type="button" onClick={() => setCreateOpen(false)}>Cancel</button><button className="primary" type="submit" disabled={!name.trim()}><IntegrationApplicationIcon/> Create project</button></footer></form></ModalLayer>}
   </div>;
 }
 function Context({
@@ -8100,8 +8114,8 @@ function Context({
       {item("Before", "Toggle breakpoint before activity", Bug, () => actions.toggleBreakpoint(menu.id, 'before'), false, phases.has("before"))}
       {item("After", "Toggle breakpoint after activity", Bug, () => actions.toggleBreakpoint(menu.id, 'after'), false, phases.has("after"))}
       {item("Both", "Toggle before and after breakpoints", Bug, () => actions.toggleBreakpoint(menu.id, 'both'), false, phases.has("before") && phases.has("after"))}
-      <div className="context-submenu-heading">Groups</div>
-      {item("Add to Group…", "If, While, For Each, Repeat, Scope, Transaction, and more", Workflow, actions.groupActivity)}
+      <div className="context-submenu-heading">Loops</div>
+      {item("Add to Loop…", "If, While, For Each, Repeat, Scope, Transaction, and more", Workflow, actions.groupActivity)}
       {item("Delete", "Remove activity and its transitions", Trash2, actions.deleteActivity)}
     </ViewportMenu>;
   }
@@ -8647,8 +8661,8 @@ const connectionFieldSets: Record<string, any[]> = {
   ],
   pubsub: [
     { key: "authenticationType", label: "Authentication", required: true, options: ["Service Account JSON", "Application Default Credentials", "Emulator"] },
-    { key: "serviceAccountJson", label: "Service account JSON (inline)", required: (config: any) => config.authenticationType === "Service Account JSON" && !String(config.credentialsFile || "").trim(), multiline: true, jsonFile: true, when: (config: any) => config.authenticationType === "Service Account JSON" && !String(config.credentialsFile || "").trim() },
-    { key: "credentialsFile", label: "Service account JSON file", required: (config: any) => config.authenticationType === "Service Account JSON" && !String(config.serviceAccountJson || "").trim(), when: (config: any) => config.authenticationType === "Service Account JSON" && !String(config.serviceAccountJson || "").trim(), placeholder: "Environment property resolving to the complete .json file path" },
+    { key: "serviceAccountJson", label: "Service account JSON (inline)", missing: "a service account JSON or file", required: (config: any) => config.authenticationType === "Service Account JSON" && !String(config.credentialsFile || "").trim(), multiline: true, jsonFile: true, when: (config: any) => config.authenticationType === "Service Account JSON" && !String(config.credentialsFile || "").trim() },
+    { key: "credentialsFile", label: "Service account JSON file", missing: "", required: (config: any) => config.authenticationType === "Service Account JSON" && !String(config.serviceAccountJson || "").trim(), when: (config: any) => config.authenticationType === "Service Account JSON" && !String(config.serviceAccountJson || "").trim(), placeholder: "Environment property resolving to the complete .json file path" },
     { key: "projectId", label: "GCP project ID", required: (config: any) => config.authenticationType !== "Service Account JSON", when: (config: any) => config.authenticationType !== "Service Account JSON", placeholder: "Derived automatically from service-account JSON" },
     { key: "endpoint", label: "Service endpoint", when: (config: any) => config.authenticationType === "Application Default Credentials" },
     { key: "caCertificateFile", label: "Corporate CA certificate file (optional)", when: (config: any) => config.authenticationType !== "Emulator", placeholder: "Only required when TLS inspection uses an internal CA" },
@@ -8692,8 +8706,12 @@ const connectionFieldSets: Record<string, any[]> = {
 };
 function missingConnectionFields(resource: any): string[] {
   return (connectionFieldSets[resource.type] || []).filter((field: any) => (!field.when || field.when(resource.config)) &&
-    (typeof field.required === "function" ? field.required(resource.config) : field.required) && String(resource.config[field.key] ?? "").trim() === "").map((field: any) => field.label);
+    (typeof field.required === "function" ? field.required(resource.config) : field.required) && String(resource.config[field.key] ?? "").trim() === "").map((field: any) => field.missing ?? field.label).filter(Boolean);
 }
+const attentionRules = {
+  validate: (project: Project) => validateProjectDefinition(project), missingFields: missingConnectionFields,
+  activityFields: (activity: any) => activityContract(activity).configuration,
+};
 function connectionDefaults(type: string) {
   const prefix = type === "sap_tid" ? "connections.sapTid" : `connections.${type}`;
   const defaults = new Map(defaultProperties.map(item => [item.key, item.value]));
@@ -9085,7 +9103,7 @@ function StudioWorkspace() {
     document.body.dataset.theme = theme;
     const scene = themeScene(theme);
     document.body.toggleAttribute("data-ambient", !!scene);
-    document.body.toggleAttribute("data-seasonal-glass", scene === "autumn-leaves" || scene === "winter-snowfall" || scene === "gentle-rain" || scene === "morning-sun");
+    document.body.toggleAttribute("data-seasonal-glass", scene === "autumn-leaves" || scene === "winter-snowfall" || scene === "gentle-rain" || scene === "morning-sun" || theme === "arctic" || theme === "classic");
     localStorage.setItem("mina-theme", selectedTheme);
     localStorage.setItem("mina-animated-themes", animatedThemes ? "on" : "off");
     localStorage.setItem("mina-plain-theme-mode", plainMode);

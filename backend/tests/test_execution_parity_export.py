@@ -99,7 +99,7 @@ class ExportValidation(unittest.TestCase):
             engine_python_files(project, {'dev': []})
         message = str(raised.exception)
         self.assertIn('main / Beam: activity type "teleport" is not supported by the Python engine', message)
-        self.assertIn('main / group Warp: group type "wormhole" is not supported by the Python engine', message)
+        self.assertIn('main / loop Warp: loop type "wormhole" is not supported by the Python engine', message)
 
     def test_invalid_mapping_names_the_task_and_activity(self):
         project = properties_project().model_dump(mode='json')

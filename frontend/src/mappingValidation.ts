@@ -20,6 +20,25 @@ function pathIndex(paths: readonly string[]): PathIndex {
   return index;
 }
 
+const openPaths = new WeakMap<readonly string[], ReadonlySet<string>>();
+/** Fields such as parsed XML or JSON without a schema: what they contain is only known at run time. */
+export function markOpenPaths(paths: string[], open: ReadonlySet<string> | undefined): string[] {
+  if (open?.size) openPaths.set(paths, open);
+  return paths;
+}
+export const openPathsOf = (paths: readonly string[]) => openPaths.get(paths);
+
+function fieldMissing(paths: readonly string[], index: PathIndex, path: string): boolean {
+  if (index.prefixes.has(path)) return false;
+  const open = openPaths.get(paths);
+  if (!open) return true;
+  for (let end = path.lastIndexOf("."); end > 0; end = path.lastIndexOf(".", end - 1)) {
+    const parent = path.slice(0, end);
+    if (index.prefixes.has(parent)) return index.parents.has(parent) || !open.has(parent);
+  }
+  return true;
+}
+
 /** Design-time checks only; dynamic expression results are checked at runtime. */
 export function validateMapping(value: unknown, fieldType: string, paths: string[] = []): string {
   const text = String(value ?? "").trim();
@@ -51,13 +70,13 @@ export function validateMapping(value: unknown, fieldType: string, paths: string
     const index = pathIndex(paths);
     if (root === "activities") {
       const activityRoot = path.split('.').slice(0, 3).join('.');
-      if (index.parents.has(activityRoot) && !index.prefixes.has(path)) return `Source field not found: ${path}.`;
+      if (index.parents.has(activityRoot) && fieldMissing(paths, index, path.replace(/\[-?\d+\]/g, ""))) return `Source field not found: ${path}.`;
       continue;
     }
     const normalized = path.replace(/\[-?\d+\]/g, "").replace(/\.\d+(?=\.|$)/g, "");
     const candidates = index.roots.get(root) || 0;
     if (!candidates) return `Unknown mapping source: ${root}.`;
-    if (candidates > 1 && !index.prefixes.has(normalized)) return `Source field not found: ${path}.`;
+    if (candidates > 1 && fieldMissing(paths, index, normalized)) return `Source field not found: ${path}.`;
   }
   if (/^\.\.?(?:\/[\w@#%~.:-]+(?:\[\d+\])*)*$/.test(text)) return "";
   if (unquoted.includes("${") || /[\w:-]+\s*\(/.test(unquoted)) return "";

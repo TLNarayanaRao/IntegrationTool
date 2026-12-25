@@ -616,3 +616,6 @@
 
 .project-source-dialog{max-height:calc(100dvh - 32px);display:flex;flex-direction:column}.project-source-dialog>main{flex:1 1 auto;min-height:0;overflow:auto}.project-source-dialog>header,.project-source-dialog>footer{flex:none}
 .home-import-error{margin:12px 0 0;padding:10px 14px;max-height:120px;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap;border:1px solid var(--danger,#ff6b6b);border-radius:8px;background:color-mix(in srgb,var(--danger,#ff6b6b) 14%,var(--surface,#0a1420));color:var(--text,#eaf3ff);font-size:12px}
+
+/* The picker has its own clear button; the browser drew a second one inside the box. */
+.activity-picker input[type="search"]::-webkit-search-cancel-button { display: none; }

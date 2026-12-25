@@ -902,7 +902,7 @@ def execute(connection_config: dict, config: dict, connection=None, manage_trans
     if operation in ('metadata', 'health_check'):
         if connection is not None or not manage_transaction or _as_bool(config.get('overrideTransactionBehavior')):
             label = 'JDBC Metadata' if operation == 'metadata' else 'JDBC Health Check'
-            raise JdbcAdapterError(f'{label} requires its own connection outside a JDBC Transaction group', 'JDBCTransactionException')
+            raise JdbcAdapterError(f'{label} requires its own connection outside a JDBC Transaction loop', 'JDBCTransactionException')
         if operation == 'health_check':
             return test_connection(connection_config)
         schema = config.get('schema')
@@ -917,7 +917,7 @@ def execute(connection_config: dict, config: dict, connection=None, manage_trans
 def _execute(connection_config: dict, config: dict, connection=None, manage_transaction: bool = True) -> dict:
     _validate_operation(config)
     if connection is None and _as_bool(config.get('overrideTransactionBehavior')):
-        raise JdbcAdapterError('Override transaction behavior requires a JDBC Transaction group','JDBCTransactionException')
+        raise JdbcAdapterError('Override transaction behavior requires a JDBC Transaction loop','JDBCTransactionException')
     if _uses_java(connection_config):
         if isinstance(connection, JavaJdbcTransaction): return connection.execute(config)
         if connection is not None or not manage_transaction: raise JdbcAdapterError("Invalid Java JDBC transaction session", "JDBCTransactionException")

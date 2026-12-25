@@ -70,13 +70,13 @@ as nested paths such as `input.customer.id`. Replacing `input` does not also rep
 Real tests use the configured connections and can publish, acknowledge, write,
 or call external systems. Use test environments and credentials. They are not
 an external-side-effect sandbox or an automatic rollback mechanism. Independent
-tests do not inherit a paused group's database transaction or lock context; use
+tests do not inherit a paused loop's database transaction or lock context; use
 normal flow stepping to test those lifecycles.
 
 Single-activity tests default to a ten-second timeout. Set **Run-once timeout**
 between 0.1 and 60 seconds. A timeout cannot guarantee
 cancellation of work already submitted to a provider or blocking vendor driver.
-Mocks bypass the activity, not the surrounding group's execution semantics.
+Mocks bypass the activity, not the surrounding loop's execution semantics.
 Input overrides apply to configuration-driven activity fields; special task or
 interface mapping behavior still follows the activity's runtime implementation.
 

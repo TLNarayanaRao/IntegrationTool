@@ -85,7 +85,11 @@ def blocked_address(address: str) -> bool:
 
 def validate_url(url: str) -> str:
     url = str(url or "").strip()
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        parts.port  # raises for a port outside 0-65535
+    except ValueError:  # such as an unclosed IPv6 bracket
+        raise HTTPException(422, "Webhook URLs must be absolute http(s) URLs") from None
     if parts.scheme not in {"http", "https"} or not parts.hostname:
         raise HTTPException(422, "Webhook URLs must be absolute http(s) URLs")
     if len(url) > 2048:

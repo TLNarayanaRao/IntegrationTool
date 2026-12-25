@@ -178,7 +178,7 @@ test("variable rename refuses collisions, shadowing group variables, dynamic nam
   const target = { kind: "variable", taskId: "main", id: "total" };
   assert.match(r.planVariableRename(project, target, "totalTax").error, /already exists/);
   assert.match(r.planVariableRename(project, target, "copy").error, /already used/);
-  assert.match(r.planVariableRename(project, target, "acc").error, /group/);
+  assert.match(r.planVariableRename(project, target, "acc").error, /loop/);
   assert.match(r.planVariableRename(project, target, "2x").error, /letter/);
   assert.match(r.planVariableRename(project, { ...target, taskId: "lib" }, "x").error, /cannot be changed/);
   const dynamic = fixture();
@@ -189,7 +189,7 @@ test("variable rename refuses collisions, shadowing group variables, dynamic nam
   assert.match(r.planVariableRename(xpath, target, "grandTotal").error, /imported XPath/);
   const shadow = fixture();
   shadow.tasks[0].groups[0].config.indexVariable = "total";
-  assert.match(r.planVariableRename(shadow, target, "grandTotal").error, /group/);
+  assert.match(r.planVariableRename(shadow, target, "grandTotal").error, /loop/);
 });
 
 // ------------------------------------------------------------------ sample projects

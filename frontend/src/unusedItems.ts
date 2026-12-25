@@ -4,7 +4,6 @@
 // property key) is not mentioned anywhere else in the project, so dynamic or
 // expression-built references are not reported as unused.
 import { projectReferences, type ProjectSearchRow, type SearchProject } from "./projectSearch";
-import { studioEnvironmentEnabled } from "./studioObjectName";
 
 const RUNTIME_SETTINGS = /^(runtime|advanced)\./;
 
@@ -34,7 +33,7 @@ export function unusedItems(project: SearchProject): UnusedRow[] {
     const owner = `resource:${resource.id}`;
     if (projectReferences(project, { kind: "resource", id: resource.id }).length || mentioned(quoted(resource.id), owner)) continue;
     rows.push({ key: owner, name: resource.name, kind: "Connection", detail: resource.package_path || "Default",
-      location: { kind: "resource", id: resource.id }, target: { kind: "resource", id: resource.id }, reason: "No activity, group, connection or property refers to it." });
+      location: { kind: "resource", id: resource.id }, target: { kind: "resource", id: resource.id }, reason: "No activity, loop, connection or property refers to it." });
   }
   for (const schema of schemas.filter(item => !item.library_origin)) {
     const owner = `schema:${schema.id}`;
@@ -54,7 +53,6 @@ export function unusedItems(project: SearchProject): UnusedRow[] {
   }
   const keys = new Map<string, string[]>();
   for (const [environment, properties] of Object.entries(project.properties || {})) {
-    if (!studioEnvironmentEnabled(environment)) continue;
     for (const property of properties) keys.set(property.key, [...(keys.get(property.key) || []), environment]);
   }
   for (const [key, environments] of [...keys].sort(([a], [b]) => a.localeCompare(b))) {

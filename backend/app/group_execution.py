@@ -21,11 +21,11 @@ def partition_routes(entries, members, transitions):
             route.add(activity)
             pending.extend(outgoing[activity])
         if route & used:
-            raise ValueError('Group routes must be disjoint and join outside the group')
+            raise ValueError('Loop routes must be disjoint and join outside the loop')
         routes.append((entry, route))
         used.update(route)
     if used != members:
-        raise ValueError('Every group activity must belong to a reachable route')
+        raise ValueError('Every loop activity must belong to a reachable route')
     return routes
 
 
@@ -49,7 +49,7 @@ def iteration_items(source, batch_size=1, *, require_array=False):
         raise ValueError('Expected an array at the configured collection path')
     size = int(batch_size)
     if isinstance(batch_size, bool) or size < 1 or float(batch_size) != size:
-        raise ValueError('Group batch size must be a positive integer')
+        raise ValueError('Loop batch size must be a positive integer')
     if isinstance(source, dict):
         # One record is a collection of one, as count() and XPath sequences
         # treat it; iterating its field values silently split the record.
@@ -57,7 +57,7 @@ def iteration_items(source, batch_size=1, *, require_array=False):
     elif source is None:
         source = []
     elif not isinstance(source, (list, tuple, range)):
-        raise ValueError('Group iteration requires an array, an object, or a numeric range')
+        raise ValueError('Loop iteration requires an array, an object, or a numeric range')
     if size == 1:
         return source
     return _Batches(source, size)
@@ -66,12 +66,12 @@ def iteration_items(source, batch_size=1, *, require_array=False):
 def scope_variables(config):
     variables = config.get('localVariables', [])
     if not isinstance(variables, list):
-        raise ValueError('Group local variables must be a list')
+        raise ValueError('Loop local variables must be a list')
     names = set()
     for variable in variables:
         name = variable.get('name') if isinstance(variable, dict) else None
         if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name) or name in names:
-            raise ValueError('Group local variables require unique identifier names')
+            raise ValueError('Loop local variables require unique identifier names')
         names.add(name)
     return variables
 

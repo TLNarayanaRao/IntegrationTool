@@ -286,7 +286,7 @@ async def run_task(task_id: str, payload: Any = _MISSING, environment_name: str 
     return await _run_prepared(prepare(environment_name), task_id, {} if payload is _MISSING else payload, raw_output)
 
 
-async def _run_prepared(project, task_id, payload, raw_output=False):
+async def _run_prepared(project, task_id, payload, raw_output=False, capture_failed=False):
     environment_name = project.active_environment
     task = next((item for item in project.tasks if item.id == task_id), None)
     if task is None: raise ValueError(f'Unknown task: {task_id}')
@@ -295,6 +295,8 @@ async def _run_prepared(project, task_id, payload, raw_output=False):
                                _properties(project, environment_name), project=project, branch_output=capture)
     _record(result)
     if result.status != 'completed':
+        if capture_failed:
+            OPS.capture_failure(task, None, payload, result, 'task')
         fault = next((entry for entry in reversed(result.logs)
                       if entry.get('level') == 'ERROR' and entry.get('kind') != 'lifecycle'
                       and entry.get('message')), None)
@@ -397,6 +399,16 @@ async def _replay_job(path, environment):
     return report
 
 
+async def _run_startup_task(project, task, failures: list) -> None:
+    """Run a Starter Task that has no listener once. Its failure is reported when
+    the other Starter Tasks have finished; it never stops them."""
+    try:
+        await _job(_run_prepared(project, task.id, {}, capture_failed=True))
+    except Exception as error:
+        failures.append(error)
+        LOG.error('Starter Task %s failed; the other Starter Tasks are not affected: %s', task.name, error)
+
+
 async def _run_starter_jobs(jobs):
     workers = [asyncio.create_task(job) for job in jobs]
     try:
@@ -451,7 +463,7 @@ async def _receive_forever(project, task, event, environment: str) -> None:
     receive_lock = asyncio.Lock()
 
     async def worker(index: int):
-        retry_delay = 1.0
+        retry_delay = receive_delay = 1.0
         seen_files = None
         while not _stopping():
             context = _listener_context(project, task, resources, properties, environment)
@@ -467,6 +479,7 @@ async def _receive_forever(project, task, event, environment: str) -> None:
                 else:
                     output = await RUNTIME.execute_with_policy(event, context)
                 _RETRYING.discard(task.id)
+                receive_delay = 1.0
                 if event.type == 'file':
                     from .engine.file_operations import file_poll_events
                     output, seen_files = file_poll_events(output, cfg, seen_files)
@@ -528,9 +541,9 @@ async def _receive_forever(project, task, event, environment: str) -> None:
                     try: sap_adapter.acknowledge_idoc(listener_key, delivery_id, False)
                     except Exception: LOG.exception('SAP rollback failed')
                 _RETRYING.add(task.id)
-                LOG.exception('%s listener failed; retrying in %s seconds', event.name, retry_delay)
-                await asyncio.sleep(retry_delay)
-                retry_delay = min(30.0, retry_delay * 2)
+                LOG.exception('%s listener failed; retrying in %s seconds', event.name, receive_delay)
+                await asyncio.sleep(receive_delay)
+                receive_delay = min(30.0, receive_delay * 2)
             finally:
                 _release_intake(task.id, admitted, None)
                 if context['_deliveryScope']:
@@ -611,11 +624,12 @@ async def run_application(environment_name: str | None = None) -> None:
         _STARTED = True
         await asyncio.Event().wait()
     jobs = []
+    failures: list = []
     http_listeners = []
     for task in starters:
         event = _starter_event(task)
         if event is None:
-            jobs.append(_job(run_task(task.id, {}, environment_name)))
+            jobs.append(_run_startup_task(prepare(environment_name), task, failures))
         elif event.type in ('http_listener', 'rest', 'soap'):
             http_listeners.append((task, event))
         else:
@@ -630,6 +644,8 @@ async def run_application(environment_name: str | None = None) -> None:
         await _drain_background(cancel=True)
         raise
     await _drain_background()
+    if failures:
+        raise failures[0]
     if os.environ.get('MINA_DEPLOYMENT_ID'):
         await asyncio.Event().wait()
 

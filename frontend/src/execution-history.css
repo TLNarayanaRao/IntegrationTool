@@ -5,7 +5,7 @@
 .execution-history > main > aside { border-inline-end:1px solid var(--line); }
 .execution-history h3, .execution-history h4 { margin:0 0 8px; }
 .execution-history-controls, .execution-history > footer { display:flex; flex-wrap:wrap; gap:6px; }
-.execution-history-entry { display:flex; flex-direction:column; align-items:flex-start; width:100%; margin-top:6px; text-align:left; }
+.execution-history-entry { display:flex; flex-direction:column; align-items:flex-start; width:100%; margin-top:6px; text-align:left; color:var(--text); background:var(--surface); border:1px solid var(--line); border-radius:4px; }
 .execution-history-entry[aria-pressed="true"] { border-color:var(--accent); }
 .execution-history small { display:block; color:var(--muted); }
 .execution-history-failure, .execution-history-replay { padding:10px; margin:8px 0; border:1px solid var(--line); border-radius:6px; }

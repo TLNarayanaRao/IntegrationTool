@@ -19,13 +19,13 @@ also right-click a task, connection, or schema in Project Explorer. For
 property-driven targets, results show the matching environments.
 
 Choose **Contents** in Project Search, or **Search in Contents** in Commands,
-to find text inside mappings, transition and group conditions, activity and
+to find text inside mappings, transition and loop conditions, activity and
 connection settings, task variable values, property values, and schemas.
 Each match shows the text around it. Select a match to open the exact Input
-field, transition, group, property, or connection. Passwords, secret
+field, transition, loop, property, or connection. Passwords, secret
 settings, and production properties are never searched. Select **Variable**
 in the object type list to find task variables. **Find References** for a
-variable lists every activity, group, and transition in its task that reads
+variable lists every activity, loop, and transition in its task that reads
 or writes it.
 
 To rename a property or a task variable safely, choose **Rename…** on its
@@ -34,7 +34,7 @@ every change: the property in every environment, or the variable
 declaration, and each `${properties.…}`, `${connections.…}`,
 `getModuleProperty('…')`, `${vars.…}` reference and Assign or Get Variable
 setting. Studio refuses names that already exist or overlap another property,
-names a group variable shadows, and references it cannot rewrite with
+names a loop variable shadows, and references it cannot rewrite with
 certainty, such as script text, a variable name calculated at run time, or
 an installed library task. Constants and saved history are never changed.
 **Apply rename** makes one change, so **Undo** (**Ctrl+Z**) restores every
@@ -50,7 +50,7 @@ production properties, mapping constants, sample data and installed library
 objects are never changed. Replace is unavailable while Run or Debug is
 active.
 
-Choose **Unused** in Project Search, or **Unused Items** in Commands, to list
+Choose **Unused** in Project Search, or **Unused Items** in the **Insights** menu, to list
 connections, schemas, Subtasks and properties that nothing in the project
 refers to. The report is conservative: an object whose ID, path or key
 appears anywhere else in the project, including script text and expressions,
@@ -61,17 +61,27 @@ before you delete it.
 
 ### Version history
 
-Each time Studio saves a project it keeps a version of it. Saves within one
-minute are combined into one version, an unchanged save adds none, and the
-latest 50 versions per project are kept. Choose **Version History** in
-Commands to list them. Select a version to see what has changed since it was
-saved: tasks, activities, flows, connections, schemas, properties and project
-settings, each with a line-by-line JSON difference. Password property values
-are masked. **Restore this version** loads that version into the editor as a
+Each time you save a project, Studio keeps that version. Studio also saves
+automatically after an edit; automatic saves made within 30 seconds are combined
+into one version and never replace a version you saved. An unchanged save adds
+none. The latest 200 versions per project are kept, and the oldest automatic
+versions are removed first.
+
+Find a version by task name, checkpoint name or date, or tick **Only versions I
+saved**. **Restore task** beside a task brings back that task alone, with any
+deleted connection or schema it uses. The rest of the project stays as it is. Choose **Version History** in
+the **Insights** menu to list them. Each entry names the tasks and
+other objects that the save changed. Select a version to see its changes as a
+tree: the task, its activities, and what was done to each one, such as added,
+renamed, moved, a field mapped or a setting changed. Connections, schemas,
+properties and project settings are listed in the same way. **Changed in this
+version** compares it with the version before it; **Changed since, until now**
+compares it with the open project. **Details** shows the exact line-by-line
+difference. Password property values are masked. **Restore this version** loads that version into the editor as a
 normal change: **Undo** returns to the current project, and Studio saves the
 restored project like any edit. Enter a name and choose **Save checkpoint** to
 keep a named version of the last saved project. Checkpoints are listed by name
-and are kept until 50 newer versions exist. Versions are stored in the Studio
+and are removed only when no older automatic version is left to remove. Versions are stored in the Studio
 data folder (`project-versions.sqlite3`) and are removed with the project.
 Set `MINA_PROJECT_VERSION_LIMIT` or `MINA_PROJECT_VERSION_COALESCE_SECONDS` to
 change the limit or the combining window.
@@ -79,9 +89,9 @@ change the limit or the combining window.
 ### Activity snippets
 
 To reuse a group of activities, select them on the canvas (Ctrl- or
-Shift-click), choose **Activity Snippets** in Commands, name the snippet and
+Shift-click), choose **Activity Snippets** in the **Insights** menu, name the snippet and
 choose **Save snippet**. Transitions between the selected activities and
-groups wholly inside the selection are saved with them. Open **Activity
+loops wholly inside the selection are saved with them. Open **Activity
 Snippets** in another task or project and choose **Insert into** to add a
 copy to the open task, to the right of the existing activities. Inserted
 activities get new unique names, and references between them (`${Name…}` and
@@ -122,19 +132,19 @@ When you step into a synchronous Call Sub Task, the activity outputs and loop
 focus follow that invocation. Job Shared Variables still belong to the calling
 job. In a batch, use the **Execution task** selector to inspect each job.
 
-## Executable groups
+## Executable loops
 
-Select activities and choose **Group selected**, or pick a type from the
-activity picker's **Groups** list. **Setup** shows the options for the chosen
-group type. **Activities** lets you search the membership list and review the
+Select activities and choose **Loops**, or pick a type from the
+activity picker's **Loops** list. **Setup** shows the options for the chosen
+loop type. **Activities** lets you search the membership list and review the
 entry and next activities before saving. **Advanced** contains nesting, loop
 limits, local variables, and fault handlers where applicable. **Cancel** leaves
-an unsaved group off the canvas.
+an unsaved loop off the canvas.
 
 **Scope** and **JDBC transaction** accept local
-variables and ordered fault handlers. A handler can continue at the group's
+variables and ordered fault handlers. A handler can continue at the loop's
 unconditional exit with a mapped result, or propagate the fault. Existing
-activity error transitions take priority. Retry groups can restore their
+activity error transitions take priority. Retry loops can restore their
 entry payload and variables on each attempt. External writes can still repeat.
 
 **For Each** and **Iterate** support batches, output accumulation, and optional
@@ -143,18 +153,39 @@ number of isolated iterations and publishes the results in input order.
 
 For **Scatter-Gather** or **First Successful**, connect one preceding activity
 to two or more disjoint routes with unconditional transitions. Enclose those
-route activities in the group and connect their exits to the same activity
+route activities in the loop and connect their exits to the same activity
 outside it. Scatter-Gather waits for all routes. First Successful tries them
 in incoming transition order until one succeeds. Pick First selects the
 first eligible branch. Background Scope starts an independent job and passes
 the main payload through. At its concurrency limit it waits for a slot first.
 
-Debug steps over routed groups and shows their execution logs. Use the
-engine-backed Python archive for routed groups, Pick First, and configured
+Debug steps over routed loops and shows their execution logs. Use the
+engine-backed Python archive for routed loops, Pick First, and configured
 scope variables or fault handlers. Engine Python also supports plain scopes, sequential batching and isolated retries.
 Critical sections coordinate within one runtime. JDBC transactions use one
 connection. Scope-local event handlers and distributed transactions are
-outside this group model.
+outside this loop model.
+
+## See what still needs attention
+
+When you open a project, Studio checks its tasks, connections, environment values
+and Integration Libraries. If something would stop it from running, the
+**Attention** window opens and lists what to set up. Choose **Fix** beside an item
+to go straight to it. The list updates as you edit.
+
+- **Fix before running** lists missing settings and errors that would make a run fail.
+- **Worth checking** lists empty values, connections no task uses, and problems in
+  Integration Libraries. These never stop a run. Correct a library in its own
+  project, or fill in its `library.<alias>` values here.
+
+Open the window at any time from **Attention** in the status bar or **Run →
+Attention**. It shows only the project you are working in. Clear **Show when I open
+a project with something to fix** if you do not want it to open by itself.
+
+Run and Debug check the selected tasks, and the subtasks they call, in the
+environment you chose. If something is missing, Studio lists it and lets you cancel
+or choose **Run anyway**. Runs that use a mock suite are not checked. The scan reads
+your project only; use **Test connections** to contact the servers.
 
 ## Review validation findings
 
@@ -192,11 +223,11 @@ activity skipped by that invocation does not display its earlier value. **Stop**
 clears the live input and output views. Execution History retains past paths
 and timing information.
 
-The pane stays open while Debug is paused or a receiver is listening. It closes when execution completes, fails, or is stopped, restoring the selected activity tab. Its splitter resizes the lower pane; the expand and full-screen controls provide more space. To inspect retained logs after a session ends, choose **Window → Execution & Debug**.
+The pane stays open while Debug is paused or a receiver is listening. It closes when execution completes or is stopped, restoring the selected activity tab. It stays open after a failure, so the error remains in view, and after a Debug session that never paused. Its splitter resizes the lower pane; the expand and full-screen controls provide more space. To inspect retained logs after a session ends, choose **Window → Execution & Debug**.
 
 Click an activity on the canvas to replace the execution pane with that activity's **Configuration** tab. Its **Input** and **Output** tabs remain available for inspecting the mappings and schemas. Debugging continues in its current running or paused state; activity selection does not stop or restart the session. Use **Execution Logs** on the debug ribbon, or **Window → Execution & Debug**, to return to the live logs.
 
-When running Studio in a browser from a source checkout, the runtime serves `frontend/dist`. After updating the source, run `npm.cmd run build` from the `frontend` directory, then reload Studio in the browser (Ctrl+Shift+R in Firefox). A build written to a separate test output directory does not update the browser-served Studio. Short tasks can finish and close the pane immediately; use **Window → Execution & Debug** to review their retained logs, or set a breakpoint before debugging to keep the session paused.
+When running Studio in a browser from a source checkout, the runtime serves `frontend/dist`. After updating the source, run `npm.cmd run build` from the `frontend` directory, then reload Studio in the browser (Ctrl+Shift+R in Firefox). A build written to a separate test output directory does not update the browser-served Studio. Short Run tasks can finish and close the pane immediately; use **Window → Execution & Debug** to review their retained logs, or set a breakpoint before debugging to keep the session paused.
 
 ## Execution controls
 
@@ -207,7 +238,7 @@ When running Studio in a browser from a source checkout, the runtime serves `fro
 - **Step In** opens a Call Sub Task frame. **Step Over** executes through the call until the caller is ready to continue. **Step Out** resumes until the caller is reached. Breakpoints and pause-on-error can interrupt a call.
 - **Run to Selected** targets the selected activity in its task. **Go to Current Activity** opens the activity the debugger is about to execute or is executing.
 - **Break on Next Event** pauses after a live starter receives one event and before the downstream path executes. Continue to finish processing the delivery and re-arm the listener. For HTTP, a caller may time out while the debug session is paused.
-- **Stop** cancels the debug driver and listener, rolls back open transaction groups, and releases owned native processes.
+- **Stop** cancels the debug driver and listener, rolls back open transaction loops, and releases owned native processes.
 
 Click **Run** or **Debug** on the ribbon, or press **F5** or **F6**, to open
 **Execution Setup**. Select one or more Starter Tasks or Subtasks and choose an
@@ -262,7 +293,7 @@ collected in either setting.
 
 ## Thread paths and metrics
 
-Open **Thread Paths** or **Debug Metrics** from the ribbon. After completion or Stop, open **Window → Debug Trace & Metrics** to review the latest session in the current project.
+Open **Thread Paths** or **Debug Metrics** from the ribbon. After completion or Stop, open **Run → Debug Trace & Metrics** to review the latest session in the current project.
 
 - Each received event or one-shot flow has a job number. The trace shows its workflow threads for the entry flow, parallel branches, partial joins, and called subtasks. Select a thread to see its parent and its recorded path. Debug steps parallel branches in order and inspects Call Sub Task inline, including calls configured to spawn in Run. Worker TID identifies the thread that recorded the step. Connector internals and their worker threads have separate instrumentation.
 - The trace lists visits, elapsed offsets, taken transitions by ID, error paths, loop/retry redirects, forks through their child threads, joins, and subtask calls and returns. Older Events pages through retained entries. Click an activity to open its canvas and Configuration. The canvas highlights recent transitions taken in the current task.
@@ -280,7 +311,7 @@ Open **Debug Tools** from the debug bar to use the following features:
 - Open **Debug Breakpoints** before starting a session or **Breakpoints** in the Debug ribbon to configure the rules. Conditions use transition expressions such as `${last.amount} > 100`. **Every N matches** acts on each Nth condition match and shows the running count for the session. Changing a rule resets its count. **Log only** records a brief value from the optional log expression in the execution log while the flow continues. An After logpoint can read the activity output through `${last}`.
 - Enable or disable pause-on-error. In Studio it pauses on handled error and retry paths and also on an error nothing catches: the session stops on the failing activity with reason `unhandled-exception` so you can inspect its variables, and the next Continue or Step fails the job as Run would. API clients get the unhandled stop only when they send `pause_on_unhandled: true`.
 - Add watch expressions such as `${input.orderId}`, `${last.customer.id}`, or `${vars.retryCount}`.
-- Inspect the current input, previous output, task variables, process context, call stack, group iterations, and last exception.
+- Inspect the current input, previous output, task variables, process context, call stack, loop iterations, and last exception.
 - Evaluate an expression without modifying the running task. Write `${...}` templates, conditions, function calls, or a bare path such as `input.orderId` or `vars.total`. A path with an unknown root, or text that is not an expression, is reported as an error instead of being echoed back.
 - While paused, change a value under `input.*`, `last.*`, or `vars.*`. JSON values are typed; other input is stored as text. Each declared Task Variable has an **Edit** button. A declared variable keeps its type and schema: a value of the wrong type is refused, and it cannot be removed.
 - Set the Run-once timeout from 0.1 to 60 seconds in the Activity Test Bench. Preview and mock actions leave external connectors untouched.
@@ -292,7 +323,7 @@ Breakpoints, logpoints, watches, pause-on-error and the error type list are kept
 
 While paused before an activity, **Skip Activity** passes the current payload through as that activity's output without executing it, and the flow takes the activity's normal success transitions. The execution log and trace mark the activity as skipped.
 
-**Set Next Activity** makes the selected canvas activity the next one to execute in the paused task, without running anything in between. Select an activity in the same task and outside parallel branches, and in the same group as the paused activity. Activities that were not executed leave no output, so expressions that read them see empty values. Use it to retry an activity after editing a variable, or to jump past a section you have already verified.
+**Set Next Activity** makes the selected canvas activity the next one to execute in the paused task, without running anything in between. Select an activity in the same task and outside parallel branches, and in the same loop as the paused activity. Activities that were not executed leave no output, so expressions that read them see empty values. Use it to retry an activity after editing a variable, or to jump past a section you have already verified.
 
 ### Debug with mocks
 
@@ -331,7 +362,7 @@ An EMS/JMS, Kafka, Pub/Sub, SAP, timer, or file listener displays **ready · wai
 
 ### Warnings and limits
 
-- A breakpoint that cannot pause is reported once in the log when the session starts or the rules change: the activity no longer exists, or it sits inside a Parallel For Each, Scatter-Gather, First Successful or Async group, which run as one step.
+- A breakpoint that cannot pause is reported once in the log when the session starts or the rules change: the activity no longer exists, or it sits inside a Parallel For Each, Scatter-Gather, First Successful or Async loop, which run as one step.
 - A breakpoint in a sub task that the debugger cannot step into (a library task, a spawned call, or one the call policy runs as one step) is reported when the call runs.
 - **Run to Selected** logs a warning when the job ends without reaching the selected activity.
 - Run and Debug do not overlap: starting a Run stops the project's open debug session, and Debug refuses to start while a Run of the project is still executing.
@@ -340,7 +371,7 @@ An EMS/JMS, Kafka, Pub/Sub, SAP, timer, or file listener displays **ready · wai
 
 Select **Execution Monitor** in the Studio ribbon to reopen the monitor during or after a run. Turn on **Keep open after execution** to inspect logs after a Run or Debug session completes, fails, or stops. During Debug, use the current activity button in the monitor to open its configuration.
 
-Open **Runtime → Execution History** or use the history button in the Execution Monitor to reopen a past Run or Debug execution. History survives a runtime restart and is scoped to the project. It retains the latest 50 entries, each with up to 1,500 path events. A Debug session can contain several listener jobs. Select a job to see its path and thread IDs, or use **Open failed activity** to jump to the failure. Run paths show selected edges, group redirects, and branch joins. Enable Debug trace capture to retain its transitions and thread paths.
+Open **Runtime → Execution History** or use the history button in the Execution Monitor to reopen a past Run or Debug execution. History survives a runtime restart and is scoped to the project. It retains the latest 50 entries, each with up to 1,500 path events. A Debug session can contain several listener jobs. Select a job to see its path and thread IDs, or use **Open failed activity** to jump to the failure. Run paths show selected edges, loop redirects, and branch joins. Enable Debug trace capture to retain its transitions and thread paths.
 
 Turn on **Save input in execution history** in **Execution Setup** to retain the submission for a later rerun. Inputs up to 256 KiB are kept in the local runtime data directory. Empty input is eligible automatically. Live listener payloads and runtime variable edits are excluded from replay. Choose **Review saved input** and confirm the rerun to use the same submission with the current task and original environment. A rerun can repeat external writes and sends.
 

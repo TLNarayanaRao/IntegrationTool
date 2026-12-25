@@ -8,6 +8,7 @@ type RibbonSection = {
   caption?: string;
   icon: ComponentType;
   commands: ReactNode;
+  /** Always a drop-down, even when the ribbon has room to show its commands. */
   hoverDropdown?: boolean;
 };
 
@@ -113,10 +114,10 @@ export default function ResponsiveRibbon({ label, sections, status }: {
     const escapeHover = (event: KeyboardEvent) => {
       if (open.viaHover && event.key === "Escape") setOpen(null);
     };
-    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("pointerdown", dismiss, true);
     document.addEventListener("keydown", escapeHover);
     return () => {
-      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("pointerdown", dismiss, true);
       document.removeEventListener("keydown", escapeHover);
     };
   }, [open]);
@@ -128,12 +129,12 @@ export default function ResponsiveRibbon({ label, sections, status }: {
       <div className="ribbon-group" data-expanded={!hoverDropdown && !!expanded[index]} data-hover-dropdown={hoverDropdown || undefined} role="group" aria-label={label} key={label}>
         <button type="button" className="ribbon-trigger" aria-expanded={open?.index === index} aria-controls={open?.index === index ? menuId : undefined} title={label}
           onPointerEnter={event => {
-            if (!hoverDropdown || event.pointerType !== "mouse") return;
+            if (event.pointerType !== "mouse") return;
             cancelHoverClose();
             anchor.current = event.currentTarget;
             if (open?.index !== index) setOpen({ index, viaHover: true });
           }}
-          onPointerLeave={() => { if (hoverDropdown && open?.index === index && open.viaHover) scheduleHoverClose(); }}
+          onPointerLeave={() => { if (open?.index === index && open.viaHover) scheduleHoverClose(); }}
           onKeyDown={event => {
             if (event.key === "ArrowDown" && (open?.index !== index || open.viaHover)) {
               event.preventDefault();

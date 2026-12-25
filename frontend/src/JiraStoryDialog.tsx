@@ -181,7 +181,7 @@ export default function JiraStoryDialog({ project, preferredTransition, onClose,
             {transitions.map(item => <option key={item.id} value={item.id}>{activityName(item.source)} → {activityName(item.target)}</option>)}
           </select></label>}
         </div>
-        {scope === "task" && <p>Choose a success transition outside groups. Review the downstream mappings, especially expressions that use <code>{"${last}"}</code>.</p>}
+        {scope === "task" && <p>Choose a success transition outside loops. Review the downstream mappings, especially expressions that use <code>{"${last}"}</code>.</p>}
       </fieldset>}
       {!requirementsOnly && scope === "task" && <label>Change name<input value={name} maxLength={160} disabled={!!busy} onChange={event => { setName(event.target.value); invalidate(); }}/></label>}
       <label>{requirementsOnly ? "Requirements" : "Story and acceptance criteria"}<textarea value={story} maxLength={20000} disabled={!!busy}

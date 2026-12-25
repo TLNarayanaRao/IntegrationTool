@@ -175,7 +175,11 @@ async def run_deployment(application: Path, environment: str) -> None:
         except (TypeError, ValueError, json.JSONDecodeError):
             print(json.dumps(_worker_record("WARNING", "configuration", "Ignoring invalid MINA_ENABLED_STARTERS")), flush=True)
     if not tasks:
-        raise ValueError("The packaged application has no enabled Starter Tasks")
+        if not (enabled and os.environ.get("MINA_DEPLOYMENT_ID") and any(task.kind == "starter" for task in project.tasks)):
+            raise ValueError("The packaged application has no enabled Starter Tasks")
+        # Every Starter Task was stopped in the Control Plane: stay up, as Engine Python does.
+        print(json.dumps(_worker_record("INFO", "lifecycle", "All Starter Tasks are stopped; the application remains idle")), flush=True)
+        await asyncio.Event().wait()
 
     startup = {"time": runtime_api.log_timestamp(), "level": "INFO", "kind": "lifecycle", "message": f"Deployment worker started: {project.name}", "environment": environment}
     record_logs(project.id, project.name, [startup], str(_environment_values(project, environment).get("runtime.logDirectory") or ""))
@@ -193,6 +197,19 @@ async def run_deployment(application: Path, environment: str) -> None:
         record_logs(project.id, project.name, result.logs, str(_environment_values(project, environment).get("runtime.logDirectory") or ""))
         if result.status != "completed":
             raise RuntimeError(f"Starter Task {task.name} finished with status {result.status}")
+
+    startup_failures = []
+
+    async def run_starter(task, event):
+        """A failed one-time Starter Task does not stop the listeners and jobs beside it."""
+        try:
+            await run_one(task, event)
+        except Exception as error:
+            if event is not None:
+                raise
+            startup_failures.append(error)
+            print(json.dumps(_worker_record("ERROR", "lifecycle", f"{error}; the other Starter Tasks are not affected"),
+                             ensure_ascii=False), flush=True)
 
     properties = _environment_values(project, environment)
     context = {'input': {}, 'last': {}, 'vars': {}, 'properties': properties}
@@ -219,9 +236,11 @@ async def run_deployment(application: Path, environment: str) -> None:
 
     async with asyncio.TaskGroup() as jobs:
         for task, event in other_tasks:
-            jobs.create_task(run_one(task, event))
+            jobs.create_task(run_starter(task, event))
         if routes:
             jobs.create_task(serve(routes, handle_http))
+    if startup_failures:
+        raise startup_failures[0]
     # A one-shot application remains managed until Control Plane stops it.
     await asyncio.Event().wait()
 

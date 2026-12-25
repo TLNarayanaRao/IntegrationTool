@@ -6,7 +6,7 @@ import ts from 'typescript';
 const source=await readFile(new URL('../src/ActivityEditor.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('editor.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const validation=await readFile(new URL('../src/mappingValidation.ts',import.meta.url),'utf8');
-const {validateMapping}=await import(`data:text/javascript;base64,${Buffer.from(ts.transpileModule(validation,{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText).toString('base64')}`);
+const {validateMapping,markOpenPaths,openPathsOf}=await import(`data:text/javascript;base64,${Buffer.from(ts.transpileModule(validation,{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText).toString('base64')}`);
 const repeatBindings=await readFile(new URL('../src/mapperLoopMappings.ts',import.meta.url),'utf8');
 const {activeDataComposeRules,dataComposeRuleList,activityMappingRules}=await import(`data:text/javascript;base64,${Buffer.from(ts.transpileModule(repeatBindings,{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText).toString('base64')}`);
 const names=['activityMappingIssues','activityInputMappingTypes','mapperSchemaFields'];
@@ -46,7 +46,8 @@ test('Python package validation checks a subtask only in profiles that can call 
     ts.transpileModule(names,{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText).toString('base64'));
   assert.equal(studioEnvironmentEnabled('PROD'),false);
   assert.equal(studioEnvironmentEnabled('production'),false);
-  assert.equal(studioEnvironmentEnabled('pre'),true);
+  for(const name of ['PRD','prod-eu','Production EU','eu_prod2']) assert.equal(studioEnvironmentEnabled(name),false,name);
+  for(const name of ['pre','pre-prod','non_prod','product-test','local']) assert.equal(studioEnvironmentEnabled(name),true,name);
   const definition=vm.runInNewContext(validate+'\nvalidateProjectDefinition',{
     studioEnvironmentEnabled,
     validateTaskDefinition:(_project,task,environment)=>task.id==='database-task'&&!['qa',undefined].includes(environment)
@@ -74,7 +75,7 @@ test('schemaless Parse JSON returns the document itself to downstream mappings',
   const pathsFor = vm.runInNewContext(compiled + '\nmappingCompletionPaths', {
     completionPathCache: new WeakMap(),
     dataTreeRows: fields => fields.map(field => ({path: field.key})),
-    activityReferenceName: name => name,
+    activityReferenceName: name => name, markOpenPaths, openPathsOf,
   });
   const source = {activity: {type: 'json', id: 'parse', name: 'Parse-JSON', config: {operation: 'parse'}},
     distance: 1, fields: [{key: 'value', type: 'json'}]};

@@ -466,13 +466,13 @@ class WorkflowRuntime(DataFormats):
         for group in process.groups:
             config = group.config or {}
             if group.type in ('if', 'while') and not str(config.get('condition') or '').strip():
-                raise MinaFault(f'Group {group.name} requires a boolean condition', fault_type='GROUP_VALIDATION')
+                raise MinaFault(f'Loop {group.name} requires a boolean condition', fault_type='GROUP_VALIDATION')
             if group.type in ('iterate', 'for_each', 'parallel_for_each') and config.get('source') in (None, '') and config.get('collection') in (None, '') and not (group.type == 'for_each' and config.get('start') is not None and config.get('end') is not None):
-                raise MinaFault(f'Group {group.name} requires a collection expression', fault_type='GROUP_VALIDATION')
+                raise MinaFault(f'Loop {group.name} requires a collection expression', fault_type='GROUP_VALIDATION')
             if group.type == 'repeat' and not str(config.get('condition') or '').strip() and config.get('count') is None and config.get('iterations') is None:
-                raise MinaFault(f'Group {group.name} requires a Repeat Until True condition', fault_type='GROUP_VALIDATION')
+                raise MinaFault(f'Loop {group.name} requires a Repeat Until True condition', fault_type='GROUP_VALIDATION')
             if group.type == 'repeat_on_error' and not (str(config.get('stopCondition') or '').strip() or config.get('resetOnRetry') is True):
-                raise MinaFault(f'Group {group.name} requires a Repeat-on-Error stop condition', fault_type='GROUP_VALIDATION')
+                raise MinaFault(f'Loop {group.name} requires a Repeat-on-Error stop condition', fault_type='GROUP_VALIDATION')
             if group.type in ('scope', 'none', 'transaction_jdbc'):
                 try: scope_variables(config)
                 except ValueError as exc: raise MinaFault(f'{group.name}: {exc}', fault_type='GROUP_VALIDATION') from exc
@@ -482,7 +482,7 @@ class WorkflowRuntime(DataFormats):
                     for handler in handlers):
                     raise MinaFault(f'{group.name} has invalid scope fault handlers', fault_type='GROUP_VALIDATION')
             members = descendants(group.id)
-            if not members: raise MinaFault(f'Group {group.name} is empty', fault_type='GROUP_VALIDATION')
+            if not members: raise MinaFault(f'Loop {group.name} is empty', fault_type='GROUP_VALIDATION')
             internal_incoming = {edge.target for edge in process.transitions if edge.source in members and edge.target in members}
             entry_edges = [edge for edge in process.transitions if edge.source not in members and edge.target in members]
             external_entries = {edge.target for edge in entry_edges}
@@ -494,7 +494,7 @@ class WorkflowRuntime(DataFormats):
                     targets = {edge.target for edge in fanout}
                     if not any(candidate.type in MULTI_ROUTE_GROUPS | {'pick_first'} and candidate.id != group.id
                                and targets <= descendants(candidate.id) <= members for candidate in process.groups):
-                        raise MinaFault(f'Group {group.name} contains an unscoped parallel fan-out; use a routing group', fault_type='GROUP_UNSUPPORTED')
+                        raise MinaFault(f'Loop {group.name} contains an unscoped parallel fan-out; use a routing loop', fault_type='GROUP_UNSUPPORTED')
             # The group's exit is where its unconditional success path leaves.
             # A member's error transition out of the group is an exception exit
             # and a conditional transition out is a break: neither is a second exit.
@@ -514,24 +514,24 @@ class WorkflowRuntime(DataFormats):
                 if len(exit_edges) != 1 or exit_edges[0].type != 'success':
                     raise MinaFault(f'{group.name}: a continuing fault handler needs one unconditional exit transition', fault_type='GROUP_VALIDATION')
             if len(entries) != 1 and group.type not in MULTI_ROUTE_GROUPS | {'pick_first'}:
-                raise MinaFault(f'Group {group.name} must have exactly one entry activity; found {len(entries)}', fault_type='GROUP_VALIDATION')
+                raise MinaFault(f'Loop {group.name} must have exactly one entry activity; found {len(entries)}', fault_type='GROUP_VALIDATION')
             if len(exits) != 1 and group.type not in MULTI_ROUTE_GROUPS | {'pick_first'}:
-                raise MinaFault(f'Group {group.name} must have exactly one exit activity; found {len(exits)}', fault_type='GROUP_VALIDATION')
+                raise MinaFault(f'Loop {group.name} must have exactly one exit activity; found {len(exits)}', fault_type='GROUP_VALIDATION')
             plans[group.id] = {'group': group, 'members': members, 'entries': entries, 'entry': next(iter(entries)) if entries else None, 'exits': exits, 'exit': next(iter(exits)) if exits else None, 'exitEdges': exit_edges}
             if group.type in ROUTED_GROUPS:
                 if any(activity.type == 'http_response' and activity.id in members for activity in process.activities):
                     raise MinaFault(f'{group.name}: send the HTTP response after the routes join', fault_type='GROUP_VALIDATION')
                 if group.type == 'async' and group.parent_group_id:
-                    raise MinaFault(f'{group.name}: a background group must be top-level', fault_type='GROUP_VALIDATION')
+                    raise MinaFault(f'{group.name}: a background loop must be top-level', fault_type='GROUP_VALIDATION')
                 parent_id = group.parent_group_id
                 while parent_id:
                     parent = groups[parent_id]
                     if parent.type in ('transaction_jdbc', 'critical_section'):
-                        raise MinaFault(f'{group.name}: routed groups cannot run inside a transaction or critical section', fault_type='GROUP_VALIDATION')
+                        raise MinaFault(f'{group.name}: routed loops cannot run inside a transaction or critical section', fault_type='GROUP_VALIDATION')
                     parent_id = parent.parent_group_id
                 destinations = {edge.target for edge in exit_edges}
                 if len(destinations) != 1 or any(edge.type != 'success' for edge in exit_edges):
-                    raise MinaFault(f'{group.name}: routes need one common unconditional continuation outside the group', fault_type='GROUP_VALIDATION')
+                    raise MinaFault(f'{group.name}: routes need one common unconditional continuation outside the loop', fault_type='GROUP_VALIDATION')
                 route_entries = list(dict.fromkeys(edge.target for edge in entry_edges))
                 if group.type in MULTI_ROUTE_GROUPS and (len(route_entries) < 2 or len({edge.source for edge in entry_edges}) != 1 or any(edge.type != 'success' for edge in entry_edges)):
                     raise MinaFault(f'{group.name}: connect at least two routes from one preceding activity using unconditional transitions', fault_type='GROUP_VALIDATION')
@@ -539,7 +539,7 @@ class WorkflowRuntime(DataFormats):
                     routes = partition_routes(route_entries or list(entries), members, process.transitions)
                     for _, route in routes:
                         if any((nested := descendants(child)) & route and not nested <= route for child in children[group.id]):
-                            raise ValueError('Nested groups must stay within a single route')
+                            raise ValueError('Nested loops must stay within a single route')
                 except ValueError as exc:
                     raise MinaFault(f'{group.name}: {exc}', fault_type='GROUP_VALIDATION') from exc
                 if any(exit_sources.isdisjoint(route) for _, route in routes):
@@ -761,7 +761,7 @@ class WorkflowRuntime(DataFormats):
         for name, value in local_values:
             self._set_group_variable(state, ctx, name, value)
         self._publish_group_context(state, group, ctx, state.get('items', [None])[0] if state.get('items') else None)
-        self.log(ctx['logs'], 'DEBUG', f'Group entered: {group.name}', kind='group', groupId=group.id, groupType=group.type, iteration=0)
+        self.log(ctx['logs'], 'DEBUG', f'Loop entered: {group.name}', kind='group', groupId=group.id, groupType=group.type, iteration=0)
         return state, should_run
 
     async def _finish_group(self, state: dict, plan: dict, ctx: dict, success: bool) -> None:
@@ -835,7 +835,7 @@ class WorkflowRuntime(DataFormats):
                 ctx['context'].pop('group', None)
             else:
                 ctx['context']['group'] = state['previousGroup']
-        self.log(ctx['logs'], 'DEBUG', f'Group {"completed" if success else "failed"}: {plan["group"].name}', kind='group', groupId=plan['group'].id, groupType=plan['group'].type, iteration=state.get('iteration', 0))
+        self.log(ctx['logs'], 'DEBUG', f'Loop {"completed" if success else "failed"}: {plan["group"].name}', kind='group', groupId=plan['group'].id, groupType=plan['group'].type, iteration=state.get('iteration', 0))
 
     async def enter_group_boundaries(self, activity_id: str, ctx: dict, plans: dict[str, dict]) -> str | list[Transition] | None:
         active = {state['id'] for state in ctx.setdefault('groupStack', [])}
@@ -933,16 +933,16 @@ class WorkflowRuntime(DataFormats):
                     if result and project and self.on_detached_result and not getattr(process, 'library_origin', None):
                         await self.on_detached_result(project, process, snapshot['context'].get('environment'), result)
                     elif 'error' in route:
-                        logging.getLogger(__name__).warning('Background group %s failed: %s', group.id, route['error'])
+                        logging.getLogger(__name__).warning('Background loop %s failed: %s', group.id, route['error'])
                 except Exception:
-                    logging.getLogger(__name__).exception('Background group %s failed', group.id)
+                    logging.getLogger(__name__).exception('Background loop %s failed', group.id)
             detached = asyncio.create_task(background())
             self._detached_runs.add(detached)
             def finished(task):
                 limiter.release()
                 self._detached_runs.discard(task)
             detached.add_done_callback(finished)
-            self.log(ctx['logs'], 'INFO', f'Background group scheduled: {group.name}', kind='group', groupId=group.id)
+            self.log(ctx['logs'], 'INFO', f'Background loop scheduled: {group.name}', kind='group', groupId=group.id)
             return
 
         if kind == 'parallel_for_each':
@@ -1000,7 +1000,7 @@ class WorkflowRuntime(DataFormats):
                 members = plans[state['id']]['members']
                 if len({edge.target in members for edge in edges}) > 1:
                     group = plans[state['id']]['group']
-                    raise MinaFault(f'{group.name}: parallel transitions cannot both stay inside and exit the group',
+                    raise MinaFault(f'{group.name}: parallel transitions cannot both stay inside and exit the loop',
                                     fault_type='GROUP_UNSUPPORTED')
         return await self.leave_group_boundaries(source_id, edges[0].target if edges else None, ctx, plans, success)
 
@@ -1036,7 +1036,7 @@ class WorkflowRuntime(DataFormats):
                     for activity in plan['members']:
                         self.forget_activity_output(activity, ctx)
                     self._publish_group_context(state, group, ctx, state['items'][state['iteration']] if group.type in ('for_each', 'iterate') else None)
-                    self.log(ctx['logs'], 'DEBUG', f'Group iteration: {group.name} #{state["iteration"] + 1}', kind='group', groupId=group.id, groupType=group.type, iteration=state['iteration'])
+                    self.log(ctx['logs'], 'DEBUG', f'Loop iteration: {group.name} #{state["iteration"] + 1}', kind='group', groupId=group.id, groupType=group.type, iteration=state['iteration'])
                     return plan['entry']
             if success and 'entryPayload' in state: ctx['last'] = state['entryPayload']
             await self._finish_group(state, plan, ctx, success); ctx['groupStack'].pop()
@@ -1064,7 +1064,7 @@ class WorkflowRuntime(DataFormats):
             if handler and handler['action'] == 'continue':
                 ctx['last'] = self.resolve(handler['value'], ctx) if handler.get('value') not in (None, '') else fault
                 await self._finish_group(state, plan, ctx, True); stack.pop()
-                self.log(ctx['logs'], 'WARN', f'Group handled {fault["type"]}: {plan["group"].name}', kind='group', groupId=state['id'])
+                self.log(ctx['logs'], 'WARN', f'Loop handled {fault["type"]}: {plan["group"].name}', kind='group', groupId=state['id'])
                 return await self.leave_group_boundaries(plan['exit'], plan['exitEdges'][0].target, ctx, plans)
             stack.pop()
             await self._finish_group(state, plan, ctx, False)
@@ -1091,7 +1091,7 @@ class WorkflowRuntime(DataFormats):
                                    ctx, 0, integer=False)
         if delay < 0:
             raise MinaFault(f'{plan["group"].name}: retry interval cannot be negative', fault_type='GROUP_VALIDATION')
-        self.log(ctx['logs'], 'WARN', f'Group retry: {group.name}; {state["retriesRemaining"]} retries remain', kind='group', groupId=state['id'], iteration=state['iteration'])
+        self.log(ctx['logs'], 'WARN', f'Loop retry: {group.name}; {state["retriesRemaining"]} retries remain', kind='group', groupId=state['id'], iteration=state['iteration'])
         if delay: await asyncio.sleep(delay)
         return plan['entry']
 
@@ -1275,7 +1275,7 @@ class WorkflowRuntime(DataFormats):
             self.record_execution_fault(context, fault)
             retry_target = await self.recover_group_fault(context, group_plans, fault)
             if retry_target:
-                record_route(retry_target, 'group recovery')
+                record_route(retry_target, 'loop recovery')
                 return retry_target
             if defer_process_catch:
                 return None
@@ -1304,7 +1304,7 @@ class WorkflowRuntime(DataFormats):
             self.record_execution_fault(context, fault)
             retry_target = await self.recover_group_fault(context, group_plans, fault)
             if retry_target:
-                record_route(retry_target, 'group recovery')
+                record_route(retry_target, 'loop recovery')
                 return retry_target
             caught = None if defer_process_catch else self.route_catch(process.activities, context, fault)
             if not caught:
@@ -1320,7 +1320,7 @@ class WorkflowRuntime(DataFormats):
                 if current.id == stop_activity_id: break
                 step_count += 1
                 if step_count > max(100000, len(process.activities) * 10000):
-                    raise MinaFault('Execution step limit exceeded; check group loop conditions', fault_type='GROUP_ITERATION_LIMIT')
+                    raise MinaFault('Execution step limit exceeded; check loop conditions', fault_type='GROUP_ITERATION_LIMIT')
                 boundary_error = None
                 try: entered = await self.enter_group_boundaries(current.id, context, group_plans)
                 except Exception as exc: entered, boundary_error = current.id, exc
@@ -1337,7 +1337,7 @@ class WorkflowRuntime(DataFormats):
                     current = activity_by_id[join]
                     continue
                 if entered != current.id:
-                    record_route(entered, 'group boundary')
+                    record_route(entered, 'loop boundary')
                     current = activity_by_id[entered]; continue
                 activity_started = perf_counter()
                 operation = str(current.config.get('operation') or current.type)
@@ -1397,7 +1397,7 @@ class WorkflowRuntime(DataFormats):
                     if not chosen:
                         retry_target = await self.recover_group_fault(context, group_plans, fault)
                         if retry_target:
-                            record_route(retry_target, 'group recovery')
+                            record_route(retry_target, 'loop recovery')
                             current = activity_by_id[retry_target]
                             continue
                         # Parallel branches leave the process Catch to the parent
@@ -1425,7 +1425,7 @@ class WorkflowRuntime(DataFormats):
                     if context.get('groupStack'): raise RuntimeErrorWithLogs(f'{current.name} has no matching outgoing transition')
                     break
                 if not chosen_edges or target_id != chosen_edges[0].target:
-                    record_route(target_id, 'group redirect')
+                    record_route(target_id, 'loop redirect')
                     current = activity_by_id[target_id]
                     continue
                 if len(chosen_edges) == 1:

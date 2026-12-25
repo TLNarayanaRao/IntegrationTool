@@ -168,7 +168,7 @@ asyncio.run(check())
         project['tasks'].append(child)
         self.assertTrue({'jdbc', 'java_bridge', 'google_pubsub'} <= self.modules(project))
         child['groups'].pop(0)
-        with self.assertRaisesRegex(ValueError, 'invalid group parent'):
+        with self.assertRaisesRegex(ValueError, 'invalid loop parent'):
             self.modules(project)
 
     def test_reduced_package_imports_and_executes_without_optional_modules(self):

@@ -45,5 +45,7 @@ export function resolveWorkspaceSubtask<T extends NamedPackageObject & {kind:str
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-// Keep saved deployment profiles intact, but never activate them in Studio.
-export const studioEnvironmentEnabled = (name: string) => !/^(prod|production)$/i.test(name.trim());
+// Production properties can be edited in Studio, but never used for Run, Debug or tests.
+// The same names as production_profile in backend/app/main.py: PRD, prod-eu and eu_prod2, but not pre-prod.
+export const studioEnvironmentEnabled = (name: string) => !/(?<![a-z])(?:prod|production|prd)(?![a-z])/
+  .test(name.toLowerCase().replace(/(?<![a-z])(?:pre|non)[\s_.-]*(?:prod|production|prd)(?![a-z])/g, " "));

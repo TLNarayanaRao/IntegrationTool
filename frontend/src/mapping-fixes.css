@@ -91,3 +91,6 @@
 .field-mapping-lines.has-connected-mapping g:not(.connected-mapping-line) { opacity: .15; }
 .field-mapping-lines .connected-mapping-line path { stroke: #ffc857; stroke-width: 3; stroke-dasharray: none; opacity: 1; }
 .connected-mapping-note { position: absolute; z-index: 8; bottom: 10px; left: 50%; transform: translateX(-50%); max-width: 80%; margin: 0; padding: 7px 12px; border: 1px solid #ffc857; border-radius: 8px; background: var(--panel, #13212d); color: var(--text, #eaf6fc); font-size: 11px; }
+.target-tree-field small.mapping-steps { display: flex; align-items: center; gap: 4px; min-width: 0; color: var(--text); }
+.mapping-steps span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mapping-steps button { flex: none; width: 18px; height: 18px; padding: 0; border: 0; background: none; color: inherit; cursor: pointer; }

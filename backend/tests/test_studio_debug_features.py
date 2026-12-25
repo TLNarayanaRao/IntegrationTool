@@ -294,9 +294,9 @@ class ProjectVersions(unittest.TestCase):
 
     def test_saves_are_deduplicated_coalesced_and_pruned(self):
         with patch.dict(os.environ, {'MINA_PROJECT_VERSION_LIMIT': '3', 'MINA_PROJECT_VERSION_COALESCE_SECONDS': '60'}):
-            first = project_versions.record('p', self.document(), now=1000)
-            self.assertIsNone(project_versions.record('p', self.document(), now=1001))  # unchanged
-            coalesced = project_versions.record('p', self.document(activities=2), now=1010)
+            first = project_versions.record('p', self.document(), autosave=True, now=1000)
+            self.assertIsNone(project_versions.record('p', self.document(), autosave=True, now=1001))  # unchanged
+            coalesced = project_versions.record('p', self.document(activities=2), autosave=True, now=1010)
             self.assertEqual(coalesced['id'], first['id'])
             self.assertEqual(coalesced['summary']['activities'], 2)
             for index in range(4):
@@ -305,6 +305,50 @@ class ProjectVersions(unittest.TestCase):
             self.assertEqual([item['summary']['name'] for item in versions], ['P3', 'P2', 'P1'])
             self.assertEqual(project_versions.get_version('p', versions[0]['id'])['project']['name'], 'P3')
             self.assertIsNone(project_versions.get_version('p', first['id']))
+
+    def names(self):
+        return [item['summary']['name'] for item in project_versions.list_versions('p')]
+
+    def test_every_user_save_is_kept(self):
+        for index, name in enumerate(('A', 'B', 'C')):
+            project_versions.record('p', self.document(name=name), autosave=True, now=1000 + index * 20)
+            project_versions.record('p', self.document(name=name), now=1002 + index * 20)
+        project_versions.record('p', self.document(name='D'), autosave=True, now=1043)
+        self.assertEqual(self.names(), ['D', 'C', 'B', 'A'])
+        self.assertEqual([item['saved'] for item in project_versions.list_versions('p')], [False, True, True, True])
+
+    def test_opening_a_task_or_undoing_an_edit_adds_no_version(self):
+        project_versions.record('p', {**self.document(), 'active_task_id': 't'}, now=1000)
+        self.assertIsNone(project_versions.record('p', {**self.document(), 'active_task_id': 'u', 'process': {'id': 'u'}}, autosave=True, now=1100))
+        project_versions.record('p', self.document(name='Edit'), autosave=True, now=1200)
+        self.assertEqual(self.names(), ['Edit', 'P'])
+        self.assertIsNone(project_versions.record('p', self.document(), autosave=True, now=1205))
+        self.assertEqual(self.names(), ['P'])
+
+    def test_steady_editing_does_not_keep_replacing_one_version(self):
+        # An edit every 20 seconds: each automatic version covers 30 seconds from its first edit.
+        for index in range(6):
+            project_versions.record('p', self.document(name=f'E{index}'), autosave=True, now=1000 + index * 20)
+        self.assertEqual(self.names(), ['E5', 'E3', 'E1'])
+
+    def test_automatic_versions_are_pruned_before_saved_ones(self):
+        with patch.dict(os.environ, {'MINA_PROJECT_VERSION_LIMIT': '3'}):
+            project_versions.record('p', self.document(name='Saved'), now=1000)
+            for index in range(4):
+                project_versions.record('p', self.document(name=f'A{index}'), autosave=True, now=2000 + index * 100)
+            self.assertEqual(self.names(), ['A3', 'A2', 'Saved'])
+
+    def test_a_history_from_an_earlier_release_is_still_read_and_extended(self):
+        import sqlite3
+        project_versions.record('p', self.document(name='Old'), autosave=True, now=1000)
+        db = sqlite3.connect(store.DATA_DIR / 'project-versions.sqlite3')
+        try:
+            db.execute('ALTER TABLE versions DROP COLUMN started_at')
+            db.commit()
+        finally:
+            db.close()
+        project_versions.record('p', self.document(name='New'), autosave=True, now=1031)
+        self.assertEqual(self.names(), ['New', 'Old'])
 
     def test_checkpoints_are_named_and_never_coalesced(self):
         project_versions.record('p', self.document(), now=1000)

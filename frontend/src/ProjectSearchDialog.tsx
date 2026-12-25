@@ -174,7 +174,7 @@ export default function ProjectSearch({ project, initialTarget, initialMode, onO
       </div>}
     </>}
     <footer>{!rename && target && <small>{target.kind === "activity" ? "Shows explicit references within this task. Implicit inputs such as last depend on the execution path."
-      : target.kind === "variable" ? "Shows every activity, group and transition in this task that reads or writes the variable."
+      : target.kind === "variable" ? "Shows every activity, loop and transition in this task that reads or writes the variable."
       : "Shows configured references. Runtime-generated targets require runtime inspection."}</small>}
       {rename && <small>Nothing changes until you apply. Undo (Ctrl+Z) restores the previous names.</small>}
       {unused && !rename && <small>Conservative: anything whose id or key appears elsewhere in the project, including scripts and expressions, counts as used. Library objects are not listed.</small>}

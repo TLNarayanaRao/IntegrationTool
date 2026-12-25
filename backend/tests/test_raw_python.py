@@ -392,7 +392,7 @@ class RawPythonTests(unittest.TestCase):
     def test_unsupported_semantics_are_rejected(self):
         project = self.project()
         project['tasks'][0]['groups'] = [{'id': 'g', 'type': 'transaction_jdbc'}]
-        with self.assertRaisesRegex(ValueError, 'group is empty'):
+        with self.assertRaisesRegex(ValueError, 'loop is empty'):
             engine_python_files(project, {'dev': []})
 
     def test_engine_archive_runs_as_zip_and_as_script_without_source_edits(self):

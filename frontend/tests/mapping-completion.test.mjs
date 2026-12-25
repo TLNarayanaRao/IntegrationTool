@@ -4,7 +4,7 @@ import test from 'node:test';
 import ts from 'typescript';
 const source = await readFile(new URL('../src/mappingCompletion.ts', import.meta.url), 'utf8');
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText;
-const { completeMapping, loopFocusSuggestions, mappingPathSuggestions } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+const { completeMapping, completionExpected, loopFocusSuggestions, mappingPathSuggestions } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
 test('completes plain, wrapped and XML attribute paths', () => {
   assert.equal(completeMapping('Order.customer.na', '', '${Order.customer.name}'), '${Order.customer.name}');
   assert.equal(completeMapping('${Order.customer.na', '}', '${Order.customer.name}'), '${Order.customer.name}');
@@ -77,4 +77,19 @@ test('nested task groups infer relative collection fields and suggest the enclos
   const scopes = new Map([['mappingLoop', {}]]);
   assert.deepEqual(mappingIterationPaths([row, child], scopes, []), ['current-element()']);
   assert.deepEqual(mappingIterationPaths([row, child], scopes, outer), ['current-element()', 'parent-item()']);
+});
+
+test('Enter applies the highlighted suggestion only while the typed text is unfinished', () => {
+  const paths = ['input.order.id', 'input.order.identifier', '.', '..'];
+  for (const typed of ['fal', 'conc', 'input.ord', '${input.ord', 'concat(${input.order.id}, upp', 'xpath2("flo', '${input.order.id} and pos', 'total and cou', '..'])
+    assert.equal(completionExpected(typed, paths), true, typed);
+  for (const typed of ['', 'false', 'True', '10', '-2.5', '2026-12-24', 'input.order.id', '${input.order.id}', 'Order confirmed for', 'Hello, wor', 'concat('])
+    assert.equal(completionExpected(typed, paths), false, typed);
+});
+
+test('the highlighted row and the Enter key use the same rule', async () => {
+  const source = await readFile(new URL('../src/MappingExpressionInput.tsx', import.meta.url), 'utf8');
+  assert.match(source, /event\.key === "Enter" && \(!open \|\| activeOption < 0\)/);
+  assert.match(source, /background: i === activeOption/);
+  assert.match(source, /const highlighted = completionSelected \|\| \(typed && completionExpected\(prefix, paths\)\)/);
 });

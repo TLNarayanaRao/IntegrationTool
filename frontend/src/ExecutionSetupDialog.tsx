@@ -7,12 +7,16 @@ import SubtaskInputEditor from "./SubtaskInputEditor";
 import { decodeSubtaskXmlFile, guidedInputFields, newSubtaskInputDraft, readSubtaskInput, selectedSubtaskFile, subtaskInputFormat, type FileInputMethod, type SubtaskInputDraft } from "./subtaskInput";
 import { executionReadiness, launchEntry, launchTaskChoices, maxLaunchTasks, mockSuiteChoices, parseLaunchInput, selectedLaunchMode, type LaunchProject, type LaunchTask, type SetupMode, type SubtaskInputFormat, type SubtaskInputReport, type TaskLaunch } from "./executionSetup";
 import type { ValidationIssue } from "./ValidationReview";
+import { rememberLaunchInputs, type SavedLaunchInputs } from "./launchInputs";
 import "./execution-setup.css";
 
 type TaskInput = {payload?: string; report?: SubtaskInputReport; draft?: SubtaskInputDraft};
 const emptyDraft = newSubtaskInputDraft();
+// A remembered form is no use once the task has no fields to fill in.
+const reusableDraft = (draft: SubtaskInputDraft | undefined, report: SubtaskInputReport) =>
+  draft && (draft.method !== "form" || guidedInputFields(report).length) ? draft : newSubtaskInputDraft(report);
 
-export default function ExecutionSetupDialog({ project, initialTask, initialMode, activeEnvironment, busy, validate, checkSubtaskInput, onFinding, onConnection, onProperties, onStart, onClose }: {
+export default function ExecutionSetupDialog({ project, initialTask, initialMode, activeEnvironment, busy, validate, checkSubtaskInput, onFinding, onConnection, onProperties, savedInputs = {}, onRemember, onStart, onClose }: {
   project: LaunchProject;
   initialTask: string;
   initialMode: SetupMode;
@@ -23,6 +27,8 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
   onFinding: (issue: ValidationIssue) => void;
   onConnection: (id: string, environment: string) => void;
   onProperties: (environment: string) => void;
+  savedInputs?: SavedLaunchInputs;
+  onRemember?: (inputs: SavedLaunchInputs) => void;
   onStart: (launches: TaskLaunch[]) => void;
   onClose: () => void;
 }) {
@@ -31,7 +37,7 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
   const [selectedIds, setSelectedIds] = useState<string[]>(initialTask ? [initialTask] : []);
   const [taskId, setTaskId] = useState(initialTask);
   const [environment, setEnvironment] = useState(activeEnvironment);
-  const [inputs, setInputs] = useState<Record<string, TaskInput>>({});
+  const [inputs, setInputs] = useState<Record<string, TaskInput>>(savedInputs);
   const [capture, setCapture] = useState(true);
   const [retainHistoryInput, setRetainHistoryInput] = useState(false);
   const mockSuites = useMemo(() => mockSuiteChoices(project.test_suites), [project.test_suites]);
@@ -85,7 +91,7 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
     const controller = new AbortController();
     checkInput.current(selectedId, undefined, undefined, controller.signal).then(report => {
       if (!controller.signal.aborted) {
-        setInputs(current => ({...current, [selectedId]: {...current[selectedId], report, draft:current[selectedId]?.draft || newSubtaskInputDraft(report)}}));
+        setInputs(current => ({...current, [selectedId]: {...current[selectedId], report, draft:reusableDraft(current[selectedId]?.draft, report)}}));
       }
     }).catch(problem => {
       if (!controller.signal.aborted) setContractError(problem instanceof Error ? problem.message : String(problem));
@@ -175,7 +181,9 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
     }
     setChecking(false);
     validation.current = null;
-    if (!validateOnly) onStart(launches);
+    if (validateOnly) return;
+    onRemember?.(rememberLaunchInputs(savedInputs, inputs, launches));
+    onStart(launches);
   };
 
   return <ModalLayer><form className="execution-setup" role="dialog" aria-modal="true" aria-labelledby={title}

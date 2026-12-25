@@ -1,7 +1,7 @@
 {
   "id": "sample-group-operations",
-  "name": "Group Operations",
-  "description": "Fifteen runnable group examples using repeating orders and lines.",
+  "name": "Loop Operations",
+  "description": "Fifteen runnable loop examples using repeating orders and lines.",
   "active_environment": "local",
   "active_task_id": "For-Each",
   "packaging": {"artifact_name": "group-operations", "version": "1.0.0", "format": "mpkg"},
@@ -9,7 +9,7 @@
     {
       "id": "Orders-XSD",
       "name": "Orders.xsd",
-      "source_path": "Group-Examples/Orders.xsd",
+      "source_path": "Loop-Examples/Orders.xsd",
       "content": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">\n  <xs:element name=\"orders\">\n    <xs:complexType><xs:sequence>\n      <xs:element name=\"order\" maxOccurs=\"unbounded\">\n        <xs:complexType><xs:sequence>\n          <xs:element name=\"id\" type=\"xs:string\"/>\n          <xs:element name=\"line\" type=\"xs:string\" maxOccurs=\"unbounded\"/>\n        </xs:sequence></xs:complexType>\n      </xs:element>\n    </xs:sequence></xs:complexType>\n  </xs:element>\n</xs:schema>"
     }
   ],
@@ -29,7 +29,7 @@
       "id": "Scope",
       "name": "Scope",
       "kind": "subtask",
-      "package_path": "Group-Examples",
+      "package_path": "Loop-Examples",
       "activities": [
         {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
         {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
@@ -52,7 +52,7 @@
       "id": "None",
       "name": "None",
       "kind": "subtask",
-      "package_path": "Group-Examples",
+      "package_path": "Loop-Examples",
       "activities": [
         {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
         {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
@@ -75,7 +75,7 @@
       "id": "Critical-Section",
       "name": "Critical-Section",
       "kind": "subtask",
-      "package_path": "Group-Examples",
+      "package_path": "Loop-Examples",
       "activities": [
         {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
         {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
@@ -98,7 +98,7 @@
       "id": "JDBC-Transaction",
       "name": "JDBC-Transaction",
       "kind": "subtask",
-      "package_path": "Group-Examples",
+      "package_path": "Loop-Examples",
       "activities": [
         {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
         {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
@@ -125,7 +125,7 @@
       "id": "If",
       "name": "If",
       "kind": "subtask",
-      "package_path": "Group-Examples",
+      "package_path": "Loop-Examples",
       "activities": [
         {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
         {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
@@ -148,7 +148,7 @@
       "id": "While-True",
       "name": "While-True",
       "kind": "subtask",
-      "package_path": "Group-Examples",
+      "package_path": "Loop-Examples",
       "activities": [
         {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
         {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
@@ -171,7 +171,7 @@
       "id": "Repeat-Until-True",
       "name": "Repeat-Until-True",
       "kind": "subtask",
-      "package_path": "Group-Examples",
+      "package_path": "Loop-Examples",
       "activities": [
         {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
         {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
@@ -194,7 +194,7 @@
       "id": "Repeat-on-Error",
       "name": "Repeat-on-Error",
       "kind": "subtask",
-      "package_path": "Group-Examples",
+      "package_path": "Loop-Examples",
       "activities": [
         {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
         {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
@@ -222,7 +222,7 @@
       "id": "For-Each",
       "name": "For-Each",
       "kind": "subtask",
-      "package_path": "Group-Examples",
+      "package_path": "Loop-Examples",
       "activities": [
         {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
         {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
@@ -251,7 +251,7 @@
       "id": "Iterate",
       "name": "Iterate",
       "kind": "subtask",
-      "package_path": "Group-Examples",
+      "package_path": "Loop-Examples",
       "activities": [
         {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
         {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
@@ -274,7 +274,7 @@
       "id": "Parallel-For-Each",
       "name": "Parallel-For-Each",
       "kind": "subtask",
-      "package_path": "Group-Examples",
+      "package_path": "Loop-Examples",
       "activities": [
         {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
         {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
@@ -297,7 +297,7 @@
       "id": "Pick-First",
       "name": "Pick-First",
       "kind": "subtask",
-      "package_path": "Group-Examples",
+      "package_path": "Loop-Examples",
       "activities": [
         {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
         {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
@@ -323,7 +323,7 @@
       "id": "First-Successful",
       "name": "First-Successful",
       "kind": "subtask",
-      "package_path": "Group-Examples",
+      "package_path": "Loop-Examples",
       "activities": [
         {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
         {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
@@ -349,7 +349,7 @@
       "id": "Scatter-Gather",
       "name": "Scatter-Gather",
       "kind": "subtask",
-      "package_path": "Group-Examples",
+      "package_path": "Loop-Examples",
       "activities": [
         {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
         {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
@@ -375,7 +375,7 @@
       "id": "Background-Scope",
       "name": "Background-Scope",
       "kind": "subtask",
-      "package_path": "Group-Examples",
+      "package_path": "Loop-Examples",
       "activities": [
         {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
         {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},

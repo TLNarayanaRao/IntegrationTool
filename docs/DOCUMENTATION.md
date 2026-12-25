@@ -8,7 +8,7 @@ The documentation includes a searchable, expandable index and deep links to indi
 
 Open the [Studio samples and flow walkthroughs](STUDIO_SAMPLE_PROJECTS.md) for a route through design, testing, execution and deployment. The [installed project catalog](../frontend/public/help/index.html#project-sample-catalog), [tool examples](../frontend/public/help/index.html#tool-sample-catalog) and [MYPYUnit examples](../frontend/public/help/index.html#mypyunit-sample-catalog) are built from the catalogs used by Studio. In the PDF, look for the same titles in the Samples chapter.
 
-Activity Configuration, Input, Output, Advanced and Errors sections are generated from Studio's base contracts and documentation definitions. Tasks, groups, mapping, functions, shared connections, deployment, debugging, administration and security guides are included. Project-selected schemas, provider modes and JDBC parameters can change the fields shown in Studio: the reference does not substitute for those project-specific schemas. Provider prerequisites and production qualification still apply.
+Activity Configuration, Input, Output, Advanced and Errors sections are generated from Studio's base contracts and documentation definitions. Tasks, loops, mapping, functions, shared connections, deployment, debugging, administration and security guides are included. Project-selected schemas, provider modes and JDBC parameters can change the fields shown in Studio: the reference does not substitute for those project-specific schemas. Provider prerequisites and production qualification still apply.
 
 Select an activity on the orchestration canvas to open **Configuration**.
 The heading uses the activity's built-in palette name, such as **Parse JSON**
@@ -123,13 +123,13 @@ maps a declared field or adds a named field to an open object. These actions
 apply to visual mappings. A separate XSLT stylesheet can define its own sort
 and variables.
 
-Within a task's repeating group, `current-element()`, `current()`, and `.`
+Within a task's repeating loop, `current-element()`, `current()`, and `.`
 refer to the current item, and `position()` gives the one-based iteration.
 If the current item is a sequence, `.[1]` returns its first value.
 In nested task loops, `..` and `parent-item()` refer to the enclosing
-iteration's item. For example, give the outer group an orders collection and
-set the inner group's collection to `current-element()/lines/line` if that is
-the repeating path in your schema. Inside the inner group,
+iteration's item. For example, give the outer loop an orders collection and
+set the inner loop's collection to `current-element()/lines/line` if that is
+the repeating path in your schema. Inside the inner loop,
 `current-element()/sku` reads the line and `parent-item()/orderId` reads the
 order. In the Input tab, open **Data → Iteration Context** to drag the current
 or parent item into a mapping. The parent item is available in nested loops.
@@ -161,7 +161,7 @@ values. XML and XSD use XML text, and an XSD with multiple document roots
 lets you choose which root to validate. The selected schema validates the
 initial value and each Assign update. Click **Save variables** and save the project.
 For JSON-backed declarations, Studio exposes structure fields in Assign and
-Get Task Variable, and under **Data → Task and Group Variables**.
+Get Task Variable, and under **Data → Task and Loop Variables**.
 Use **Use sample value** to fill the initial value from a JSON or XML sample.
 Validate Task reports missing schema assets and variable activities that
 still need a variable selected.
@@ -184,7 +184,7 @@ fault. An activity's error output variable can store the fault separately.
 available, and variables declared as **Any JSON value** retain flexible typing.
 You can also read a variable
 with `${vars.name}`. Declarations and assignments appear under
-**Task and Group Variables** in Input tabs. In Debug, open **Variables**
+**Task and Loop Variables** in Input tabs. In Debug, open **Variables**
 to inspect the active task and thread under **Task Variables**. Use **Set Shared
 Variable** and **Get Shared Variable** with the same name and scope when
 another task needs the value. **Job** scope is shared with synchronous subtasks
@@ -228,7 +228,7 @@ activities follow later changes to the resource.
 Get Task Variable also accepts an
 optional default in its Input tab. Variable values and defaults can be
 strings, numbers, booleans, arrays, objects, or null.
-Use **Local variables** on a Scope group to initialize values when the group
+Use **Local variables** on a Scope loop to initialize values when the loop
 starts. A local variable with the same name as a task variable takes
 precedence inside that scope. Assign and Get Task Variable show the variable
 available at the activity. The prior value is restored on exit. Fault details
@@ -297,7 +297,7 @@ Package contents appear below their folder. If a name is shortened in a narrow P
 Before changing an activity's output, right-click it on the canvas and choose
 **Find Output References**. You can also use **Find References** on the activity
 in **Project Search**. Select a result to open the consuming Input field,
-activity configuration, group, or transition condition. The search covers
+activity configuration, loop, or transition condition. The search covers
 explicit references within the task. To follow implicit values such as
 `${last}`, inspect the execution path in Debug.
 
@@ -305,7 +305,7 @@ Open a JSON or XML file under **Schemas** to see a syntax-highlighted **Preview*
 
 When you first add a protocol activity or shared connection, Studio adds the relevant missing environment properties. Connection setup also offers those properties for binding. Review the generated defaults in the active environment before running the task.
 
-Use **Magnify orchestrator** on the canvas and hover to see a 2× preview. Press Escape to turn it off. Select a transition to set its **Line color** or choose **Reset color** to restore the default. Close task tabs individually or use **Close All** to clear the canvas.
+Use **Magnify orchestrator** on the canvas and hover to see a 2× preview. Press Escape to turn it off. Select a transition to set its **Line color** or choose **Reset color** to restore the default. Close task tabs individually or use **Close All** to clear the canvas. If a task has unsaved changes, including a moved icon, Studio asks first: **Save and close** saves the project, **Discard changes** restores that task's last saved version, and **Cancel** keeps the tab open.
 
 **Developer tools**
 
@@ -342,7 +342,7 @@ For branching, select a transition, choose **Success with condition**, then
 select **Edit condition**. Browse **Data**, **Functions**, and **Constants**
 as in an activity’s Input tab. Drag an operand into the expression, or
 select it and choose **Insert selected**. The source activity’s output is
-`${last}`. Earlier outputs, environment properties, and applicable group
+`${last}`. Earlier outputs, environment properties, and applicable loop
 variables are also available. Double-click a function for its help.
 
 Select **Evaluate condition** with a JSON sample context to check the rule.
@@ -365,7 +365,7 @@ Select **Morning Sun** under **Other themes** for pearl-grey glass with static s
 Select **Night Moon** in the same list for dark glossy panels and a still white moon glow. It is also available when animated themes are disabled.
 The activity **Documentation** tab uses the same glossy palette. Contract details wrap below the field name in narrow editor panels.
 Use **Theme motion** to pause an active theme. Use **Animated themes** beside the selector, or
-**View → Disable animated themes**, to hide the animated choices and switch an
+**View → Themes → Disable animated themes**, to hide the animated choices and switch an
 active animated theme to Midnight Studio. Re-enable the options from the same
 control. Studio saves these preferences for the user and respects the system's
 reduced-motion setting.
@@ -457,9 +457,9 @@ protects the saved position. Downstream operations still need idempotency if
 executions can overlap or stop after writing and before saving the watermark.
 [Watermark store configuration](ENVIRONMENT_VARIABLES.md)
 
-## Run the Group Operations sample
+## Run the Loop Operations sample
 
-Open **Samples → Group Operations**. Under **Tasks → Group-Examples**, select
+Open **Samples → Loop Operations**. Under **Tasks → Loop-Examples**, select
 any of the 15 subtasks and choose **Run** or **Debug**. Each task supplies its
 own XML and validates it against **Orders.xsd**, which repeats both orders and
 order lines. The JDBC Transaction task uses an in-memory SQLite connection
@@ -475,14 +475,14 @@ fails on the first attempt and succeeds on the second. In Debug, use
 **Background-Scope** passes the original orders to End while its enclosed
 activity runs independently.
 
-Select a group’s gear icon and choose **Show data and functions** to inspect
-task input, variables from enclosing groups, the current loop variables,
+Select a loop’s gear icon and choose **Show data and functions** to inspect
+task input, variables from enclosing loops, the current loop variables,
 and earlier activity outputs. Use one-based bracket indexes to select a
 specific item, for example `${Parse-Orders.orders.order[1].id}`.
 
 These examples are subtasks so each can be tested independently. To deploy
 one, call it from a Starter Task in your project. Use the engine-backed Python
-archive for routing examples and sequential groups.
+archive for routing examples and sequential loops.
 
 ## JDBC query and writes
 
@@ -927,7 +927,7 @@ In **AI Build**, expand **Send individual records or batches** and try this prom
 
 > Receive JSON from Kafka topic orders.in. Publish each item in orders in batches of 25 to GCP Pub/Sub topic orders.out.
 
-With 53 orders, Publication sends three arrays of 25, 25 and 3 records. Without “in batches of 25”, each send carries one record. DataCompose For Each builds a collection inside the document. A separate Iterate group in Publication controls the number of outgoing messages. A repeating field alone keeps the document together.
+With 53 orders, Publication sends three arrays of 25, 25 and 3 records. Without “in batches of 25”, each send carries one record. DataCompose For Each builds a collection inside the document. A separate Iterate loop in Publication controls the number of outgoing messages. A repeating field alone keeps the document together.
 
 When mapping with a workbook, specify the **target** collection. For example, map `lines.qty` to `shipment.items.net` with `ROUND(${lines.qty} * ${lines.price}, 2)`. Add a worksheet named **Delivery Plan** with one instruction.
 
@@ -937,7 +937,7 @@ When mapping with a workbook, specify the **target** collection. For example, ma
 
 Use a dotted path without indexes and a whole number from 1 through 9999. A blank size means 1. With the worksheet, simply say “Send to GCP Pub/Sub topic orders.out.” Alternatively, omit the sheet and say “Send each record in batches of 25 to GCP Pub/Sub topic orders.out.” AI Build can infer one unambiguous outer target array. Name it explicitly when several exist. Conflicting instructions stop generation.
 
-Use one Kafka, Pub/Sub, EMS, JMS or RabbitMQ destination and a structured array. Nested arrays inside each record travel with it. Flattening across multiple repeating parents, rendering before splitting and conditional multi-destination publication require a separate design. An empty array skips sends. A missing or non-array value fails the generated group.
+Use one Kafka, Pub/Sub, EMS, JMS or RabbitMQ destination and a structured array. Nested arrays inside each record travel with it. Flattening across multiple repeating parents, rendering before splitting and conditional multi-destination publication require a separate design. An empty array skips sends. A missing or non-array value fails the generated loop.
 
 For selective retries, add a separate sentence such as “Retry publication 3 times every 15 seconds only on timeouts, 429 and 503 with exponential backoff.” Use fixed or exponential backoff and up to ten fault conditions. Conditions match the fault type or code raised by the connector. Verify which faults the real destination raises. Open **MYPYUnit → AI Retry checks** on eligible single-send flows to see final-attempt recovery, excluded faults and simulated waits. See [Resilience Lab](MYPYUNIT.md#resilience-lab) to generate more outage tests.
 
@@ -1060,7 +1060,9 @@ For each mapping row, enter a literal source and target path, such as
 `Order.item` and `Delivery.product`. **Source XSD Element** and **Target XSD
 Element** also work, including namespace-prefixed slash paths. Existing
 **Source Field / Target Field** workbooks can leave their legacy
-**Transformation** column blank for copies.
+**Transformation** column blank for copies. A rule column titled **Rule**,
+**Mapping Rule**, **Logic** or **Transformation Logic** is read the same way
+when the worksheet has no **Transformation Rule** column.
 
 Leave the selector on inference to use the worksheet
 named in the requirement or the workbook’s first mapping worksheet. AI Build

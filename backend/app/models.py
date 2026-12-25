@@ -205,23 +205,23 @@ class ProcessDefinition(BaseModel):
                 raise ValueError(f'Transition {transition.id} references a missing activity')
         group_ids = {group.id for group in self.groups}
         if len(group_ids) != len(self.groups):
-            raise ValueError('Group identifiers must be unique within a Task')
+            raise ValueError('Loop identifiers must be unique within a Task')
         owners: dict[str, str] = {}
         for group in self.groups:
             missing = {key for key in group.member_activity_ids if key not in by_id}
             if missing:
-                raise ValueError(f'Group {group.name} references missing activities: {", ".join(sorted(missing))}')
+                raise ValueError(f'Loop {group.name} references missing activities: {", ".join(sorted(missing))}')
             if group.parent_group_id and group.parent_group_id not in group_ids:
-                raise ValueError(f'Group {group.name} references a missing parent group')
+                raise ValueError(f'Loop {group.name} references a missing parent loop')
             if group.parent_group_id == group.id:
-                raise ValueError(f'Group {group.name} cannot contain itself')
+                raise ValueError(f'Loop {group.name} cannot contain itself')
             for activity_id in group.member_activity_ids:
                 if activity_id in owners:
-                    raise ValueError(f'Activity {activity_id} belongs directly to more than one group')
+                    raise ValueError(f'Activity {activity_id} belongs directly to more than one loop')
                 owners[activity_id] = group.id
                 member = by_id[activity_id]
                 if member.type in ('start', 'end', 'catch') or is_event_activity(member):
-                    raise ValueError(f'Group {group.name} cannot directly contain starter, End, or Catch activity {member.name}')
+                    raise ValueError(f'Loop {group.name} cannot directly contain starter, End, or Catch activity {member.name}')
         parents = {group.id: group.parent_group_id for group in self.groups}
         # A verified ancestor chain is shared by all of its descendants.
         verified = set()
@@ -232,7 +232,7 @@ class ProcessDefinition(BaseModel):
             current: str | None = group_id
             while current and current not in verified:
                 if current in visited:
-                    raise ValueError('Nested groups contain a parent cycle')
+                    raise ValueError('Nested loops contain a parent cycle')
                 visited.add(current)
                 current = parents.get(current)
             verified.update(visited)

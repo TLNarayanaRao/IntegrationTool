@@ -153,7 +153,7 @@ async def record_case(project, task_id, payload, environment, properties, *, tim
                if (task.id, activity.id) not in counts]
     case['verify'] = verify[:1000]
     if any(group.type == 'transaction_jdbc' for group in getattr(task, 'groups', None) or []):
-        warnings.append('This task uses a JDBC transaction group, which MYPYUnit can only run in live mode.')
+        warnings.append('This task uses a JDBC transaction loop, which MYPYUnit can only run in live mode.')
     size = len(json.dumps(case).encode())
     if size > MAX_RECORDED_BYTES:
         raise ValueError(f'The recorded case is {size // 1024} KiB. Use a smaller input (limit 512 KiB).')

@@ -39,6 +39,8 @@ MAX_ASSET = 2 * 1024 * 1024
 MAPPING_TASK_ID = 'ai-contract-mapping'
 EXTENSIONS = {'.xsd', '.xml', '.json', '.schema', '.xlsx'}
 XML_ENCODING = re.compile(rb'''\s*<\?xml[^>]*?\bencoding\s*=\s*["']([^"']*)["']''')
+INFORMAL_RULE_HEADERS = ('rule', 'rules', 'mappingrule', 'mappingrules', 'transformationrules', 'transformationlogic',
+                         'transformrule', 'mappinglogic', 'logic', 'conversion', 'conversionrule')
 # Mapping worksheets allow 5,000 rules. Formatted blank rows below them are
 # skipped, up to this many physical rows per worksheet.
 MAX_SHEET_ROWS = 100_000
@@ -476,6 +478,10 @@ def _workbook_rows(content, sheet_name, stage_rules, source_shape=None, *, selec
             raise ValueError(f'Workbook row {header_row}: use one Source and one Target column.')
         source_column, target_column = (matches[0] for matches in columns)
         transforms = [idx for idx, label in enumerate(normals) if label in ('transformationrule', 'transformation', 'transform', 'function')]
+        # Other common titles count only when no standard rule column exists.
+        informal = not transforms
+        if informal:
+            transforms = [idx for idx, label in enumerate(normals) if label in INFORMAL_RULE_HEADERS]
         if len(transforms) > 1:
             raise ValueError(f'Workbook row {header_row}: use one Transformation Rule column.')
         legacy = (normals[source_column], normals[target_column]) == ('sourcefield', 'targetfield') and 'transformationrule' not in normals
@@ -494,6 +500,8 @@ def _workbook_rows(content, sheet_name, stage_rules, source_shape=None, *, selec
                 raise ValueError('A mapping worksheet supports up to 5,000 rows.')
             if any(not isinstance(cell.value, str) or cell.data_type == 'f' or not cell.value.strip() for cell in cells):
                 raise ValueError(f'Workbook row {index} needs literal source and target field paths.')
+            if informal and transform and isinstance(transform.value, (int, float)):
+                transform = None  # a rule number, not a rule
             if transform and (transform.data_type == 'f' or transform.value is not None and not isinstance(transform.value, str)):
                 raise ValueError(f'Workbook row {index} needs a literal transformation rule.')
             operation = str(transform.value or '').strip() if transform else ''

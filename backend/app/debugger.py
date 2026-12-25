@@ -74,7 +74,7 @@ class DebugManager:
         trace = state['trace']
         targets = [edge.target for edge in edges]
         if target is not None and target != targets[0]:
-            self._redirect(state, frame, target, 'group loop')
+            self._redirect(state, frame, target, 'loop pass')
         elif len(targets) > 1:
             stack = frame.setdefault('parallelStack', [])
             plan = parallel_plan([(edge.source, edge.target, edge.type) for edge in task.transitions], targets,
@@ -329,7 +329,7 @@ class DebugManager:
             return {group_id for group_id, plan in plans.items() if activity_id in plan['members']}
         current_groups = {item['id'] for item in frame['context'].get('groupStack', [])}
         if groups_of(target.id) != current_groups:
-            raise ValueError('Set Next Activity must stay in the same group (loop, transaction or scope) as the paused activity')
+            raise ValueError('Set Next Activity must stay in the same loop as the paused activity')
         frame.pop('pendingSuccess', None)
         frame.pop('pendingListenerEdges', None)
         previous = frame['activityId']
@@ -468,8 +468,8 @@ class DebugManager:
                                 members.update(child.member_activity_ids)
                                 children.append(child.id)
                     if activity_id in members:
-                        reason = (f'it is inside the {group.name or group.type} group, whose branches run as one '
-                                  'step in Debug; put the breakpoint on the activity after the group')
+                        reason = (f'it is inside the {group.name or group.type} loop, whose branches run as one '
+                                  'step in Debug; put the breakpoint on the activity after the loop')
                         break
             key = (task_id, activity_id, phase, reason)
             if reason and key not in warned:
@@ -1099,7 +1099,7 @@ class DebugManager:
             self._schedule_branches(state, frame, task, entered)
             return True
         if entered != activity_id:
-            self._redirect(state, frame, entered, 'group boundary')
+            self._redirect(state, frame, entered, 'loop boundary')
             return True
         return False
 
@@ -1110,14 +1110,14 @@ class DebugManager:
         if not state['frames']: state['status'] = 'completed'; return
         if await self._enter_current_groups(state, routed=True):
             if '_mockOutput' in state:
-                raise ValueError('Group scheduling changed the current activity; supply mock output at its next pause')
+                raise ValueError('Loop scheduling changed the current activity; supply mock output at its next pause')
             return
         frame = state['frames'][-1]; project = state['project']
         task, activities, _ = self._task_index(state, frame['taskId'])
         ctx = frame['context']
         activity = activities[frame['activityId']]
         if '_mockOutput' in state and state.get('_mockActivityId') != activity.id:
-            raise ValueError('Group scheduling changed the current activity; supply mock output at its next pause')
+            raise ValueError('Loop scheduling changed the current activity; supply mock output at its next pause')
         location = self._log_location(state, frame, activity)
         state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'activity', 'message': f'Activity started: {task.name} / {activity.name}', **location, 'activityType': activity.type, 'operation': activity.config.get('operation') or activity.type})
         activity_started = perf_counter()
@@ -1346,7 +1346,7 @@ class DebugManager:
             block = frame['parallelStack'][-1]
             target = await self._recover_branch_fault(ctx, plans, fault, block['groupDepth'])
             if target:
-                self._redirect(state, frame, target, 'group fault handler')
+                self._redirect(state, frame, target, 'loop fault handler')
             else:
                 # The branch failed. Like Run, its siblings still run to
                 # completion; the first failure is then routed at the fork.
@@ -1360,7 +1360,7 @@ class DebugManager:
         else:
             target = await self.runtime.recover_group_fault(ctx, plans, fault)
             if target:
-                self._redirect(state, frame, target, 'group fault handler')
+                self._redirect(state, frame, target, 'loop fault handler')
         if not target:
             caught = self.runtime.route_catch(task.activities, ctx, fault)
             if caught:
@@ -1410,7 +1410,7 @@ class DebugManager:
         if edges:
             self._schedule_branches(state, frame, task, edges, target)
         else:
-            self._redirect(state, frame, target, 'group loop')
+            self._redirect(state, frame, target, 'loop pass')
 
     async def _complete_frame(self, state, frame, task):
         if self._advance_parallel(state, frame, terminal=True):

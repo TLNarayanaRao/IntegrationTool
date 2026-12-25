@@ -626,7 +626,7 @@ def production_profile(environment: str) -> bool:
 
 def require_studio_environment(environment: str):
     if production_profile(environment):
-        raise HTTPException(403, 'Production properties are disabled in Studio. Select a non-production environment.')
+        raise HTTPException(403, 'Production cannot be used to run, debug or test in Studio. Select a non-production environment.')
 
 
 def _environment_values(item: Project, environment: str) -> dict:
@@ -1697,7 +1697,7 @@ def update_project(project_id: str, item: dict, request: Request, response: Resp
             saved = save_project(libraries.studio_project_input(item), enforce_names=True, expected_revision=expected)
             _set_project_revision(response, project_revision(project_id))
         document = libraries.studio_project(saved)
-        _record_project_version(project_id, document)
+        _record_project_version(project_id, document, autosave=request.headers.get('x-mina-autosave') == 'true')
         return _plain_json_response(document, response)
     except ProjectRevisionConflict:
         raise
@@ -2414,8 +2414,8 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
         listener_ports = _cloud_listener_ports(item, environment)
     if target == 'cloud' and not listener_ports:
         selected_artifacts.discard('service')
-    artifact = item.packaging.get('artifact_name') or item.id
-    version = item.packaging.get('version') or '1.0.0'
+    artifact = str(item.packaging.get('artifact_name') or item.id)
+    version = str(item.packaging.get('version') or '1.0.0')
     properties = deployment_property_profile(item, environment)
     # Only configured secret values are deployment requirements. Environment
     # profiles contain many connector-specific password placeholders; marking
@@ -2853,7 +2853,7 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
                 if group.type != 'transaction_jdbc' or group.config.get('resourceId'):
                     continue
                 if group.id not in jdbc_groups:
-                    raise HTTPException(400, f'{task.name}: JDBC transaction group needs JDBC activities or a configured connection')
+                    raise HTTPException(400, f'{task.name}: JDBC transaction loop needs JDBC activities or a configured connection')
     if python_export and target in DEPLOYMENT_ARTIFACTS and artifacts:
         unknown = artifacts - DEPLOYMENT_ARTIFACTS[target]
         if unknown:
@@ -2925,8 +2925,8 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
         files['README.md'] = readme_md(manifest, dependency_checks, external_files, profile_values, required_secrets)
         files['requirements.txt'] = requirements_txt(dependency_checks, str(manifest.get('applicationName') or manifest.get('artifact') or 'MINA application'))
     files['manifest.json'] = json.dumps(manifest, indent=2).encode()
-    artifact = re.sub(r'[^A-Za-z0-9_.-]+', '-', selected.packaging.get('artifact_name') or selected.id).strip('-')
-    version = re.sub(r'[^A-Za-z0-9_.-]+', '-', selected.packaging.get('version') or '1.0.0').strip('-')
+    artifact = re.sub(r'[^A-Za-z0-9_.-]+', '-', str(selected.packaging.get('artifact_name') or selected.id)).strip('-')
+    version = re.sub(r'[^A-Za-z0-9_.-]+', '-', str(selected.packaging.get('version') or '1.0.0')).strip('-')
     stream = io.BytesIO()
     _check_archive_paths(files)
     # Reproducible archives: identical input gives identical bytes (fixed
@@ -3755,7 +3755,9 @@ def mapper_test(payload: dict):
 @app.post('/api/mapper/suite')
 def mapper_suite(payload: dict):
     from .transformation import run_cases
-    try: return run_cases(payload.get('config') or {}, payload.get('cases'))
+    config = payload.get('config') or {}
+    if not isinstance(config, dict): raise HTTPException(400, 'config must be an object')
+    try: return run_cases(config, payload.get('cases'))
     except (ValueError, TypeError, KeyError) as error: raise HTTPException(400, str(error))
 
 

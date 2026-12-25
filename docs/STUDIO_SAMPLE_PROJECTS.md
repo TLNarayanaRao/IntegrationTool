@@ -18,7 +18,7 @@ Open [Tools](../frontend/public/help/index.html#tool-sample-catalog) and choose 
 | --- | --- |
 | Build a new integration around Router and Main | See **Router–Main Integration Template** below. Use [AI Build](DOCUMENTATION.md) or the [Jira story guide](JIRA_STORY.md) to generate a flow from requirements. |
 | Try transformation variants and error handling | Run **DataCompose Map & Test**, then explore [transformation contracts and streaming](TRANSFORM_RUNTIME_FEATURES.md), [Parse and Render](PARSE_RENDER_ACTIVITIES.md) and [nested Data records](DATA_NESTED_STREAMING.md). |
-| Explore loops, retries and joins | Use **Group Operations** and the [Group Operations walkthrough](DOCUMENTATION.md). The [groups reference](GROUPS.md) explains each group type. |
+| Explore loops, retries and joins | Use **Loop Operations** and the [Loop Operations walkthrough](DOCUMENTATION.md). The [loops reference](GROUPS.md) explains each loop type. |
 | Read a large CSV, flat, XML or JSON file | Run **File Batch Readers**. The [batch reader setup and EOF behavior](FILE_TRANSFER_DATABASE_READINESS.md) explains how to use your own file and size the batch. |
 | Process files across restarts | Run **Incremental Import with Watermarks** and follow the [restart and conflict walkthrough](DOCUMENTATION.md). The saved offset advances after the sample writes its page. |
 | Stream and replay a transformation | Run **Transform-Orders** in **Streaming Order Transformation**. The first DataCompose writes JSON Lines from two XML records, and the second reads that spool and returns a count. See [streaming transformations](TRANSFORM_RUNTIME_FEATURES.md). |

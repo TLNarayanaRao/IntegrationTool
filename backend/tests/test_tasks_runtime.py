@@ -619,7 +619,7 @@ class TaskRuntimeTests(unittest.TestCase):
         try:
             response = self.client.get('/api/projects/task-runtime-test/package?target=on-prem&environments=dev&starters=main&archive=python-direct')
             self.assertEqual(response.status_code, 400)
-            self.assertIn('JDBC transaction group needs JDBC activities', response.json()['detail'])
+            self.assertIn('JDBC transaction loop needs JDBC activities', response.json()['detail'])
         finally:
             self.client.delete('/api/projects/task-runtime-test')
 

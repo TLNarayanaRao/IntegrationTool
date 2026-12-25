@@ -568,6 +568,9 @@ body[data-seasonal-glass] .canvas {
   background-color: var(--seasonal-canvas);
   background-image: radial-gradient(color-mix(in srgb, var(--accent) 48%, transparent) .75px, transparent .75px);
 }
+body[data-seasonal-glass]:not([data-ambient]) :is(.canvas-toolbar, .studio-status-bar) { background: var(--panel); border-color: var(--line); box-shadow: none; }
+:where(body[data-seasonal-glass]) .runtime-modal :is(label, p) { color: var(--muted); }
+body[data-seasonal-glass] .shortcut-grid span { color: var(--text); }
 body[data-seasonal-glass] .canvas .node strong { filter: none; }
 body[data-seasonal-glass] .wires .edge-label rect { fill: var(--surface); }
 body[data-seasonal-glass] .wires .edge-label text { fill: var(--text); stroke: none; }

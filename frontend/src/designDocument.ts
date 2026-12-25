@@ -69,7 +69,7 @@ export function designDocument(project: DocumentProject, created = new Date()) {
       + `<div class="scroll">${taskDiagram(task)}</div><h3>Activities</h3>`
       + table(["Name", "Type", "Operation", "Connection"], task.activities.map(item => [item.name, words(item.type), words(item.config?.operation), resources.get(item.config?.resourceId) || ""]))
       + "<h3>Transitions</h3>" + table(["From", "To", "When", "Condition"], task.transitions.map(edge => [names.get(edge.source) || edge.source, names.get(edge.target) || edge.target, kinds[edge.type || "success"] || edge.type, edge.condition || ""]))
-      + (task.groups?.length ? "<h3>Groups</h3>" + table(["Name", "Type", "Activities"], task.groups.map(group => [group.name, words(group.type), group.member_activity_ids.map(id => names.get(id) || id).join(", ")])) : "")
+      + (task.groups?.length ? "<h3>Loops</h3>" + table(["Name", "Type", "Activities"], task.groups.map(group => [group.name, words(group.type), group.member_activity_ids.map(id => names.get(id) || id).join(", ")])) : "")
       + "</section>";
   }).join("");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(project.name)} design</title><style>

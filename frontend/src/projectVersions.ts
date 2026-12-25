@@ -13,8 +13,9 @@ export type VersionChange = {
 };
 export type DiffLine = { type: "same" | "add" | "remove"; text: string };
 
-// Saved by Studio as a view preference, or recomputed on load: never a meaningful change.
-const IGNORED_PROJECT_KEYS = new Set(["tasks", "resources", "schemas", "properties", "active_task_id", "updated_at", "revision"]);
+// Saved by Studio as a view preference, or recomputed on load or save (`process` is
+// the runtime's copy of a task): never a meaningful change.
+const IGNORED_PROJECT_KEYS = new Set(["tasks", "resources", "schemas", "properties", "active_task_id", "process", "updated_at", "revision"]);
 const canonical = (value: unknown): string => JSON.stringify(value ?? null, (_key, item) =>
   item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : item);
 const own = <T extends Item>(items: T[] | undefined) => (items || []).filter(item => !item.library_origin);
@@ -41,7 +42,7 @@ export function diffProjects(version: VersionProject, current: VersionProject): 
     compareById(old!.activities || [], next!.activities || [], (activityId, activityChange, a, b) => add({
       key: `activity:${id}:${activityId}`, kind: "Activity", name: label(b || a), where, change: activityChange, before: a, after: b }));
     const flow = (task?: VersionTask) => ({ transitions: task?.transitions || [], groups: task?.groups || [] });
-    if (canonical(flow(old)) !== canonical(flow(next))) add({ key: `flow:${id}`, kind: "Flow", name: "Transitions and groups", where, change: "changed", before: flow(old), after: flow(next) });
+    if (canonical(flow(old)) !== canonical(flow(next))) add({ key: `flow:${id}`, kind: "Flow", name: "Transitions and loops", where, change: "changed", before: flow(old), after: flow(next) });
     const settings = (item?: VersionTask) => Object.fromEntries(Object.entries(item || {}).filter(([key]) => !["activities", "transitions", "groups"].includes(key)));
     if (canonical(settings(old)) !== canonical(settings(next))) add({ key: `task:${id}`, kind: "Task", name: where, where: "Task settings", change: "changed", before: settings(old), after: settings(next) });
   });
@@ -62,6 +63,22 @@ export function diffProjects(version: VersionProject, current: VersionProject): 
       change: !(key in version) ? "added" : !(key in current) ? "removed" : "changed", before: version[key], after: current[key] });
   }
   return changes;
+}
+
+/**
+ * The open project with one task taken from a saved version. Connections and schemas that
+ * the task uses and the project no longer has come back with it; nothing else changes.
+ */
+export function restoreTask(current: VersionProject, version: VersionProject, taskId: string): VersionProject {
+  const task = own(version.tasks).find(item => item.id === taskId);
+  if (!task) return current;
+  const text = JSON.stringify(task), tasks = current.tasks || [];
+  const missing = (saved: Item[] | undefined, open: Item[] | undefined) => {
+    const kept = new Set((open || []).map(item => item.id));
+    return [...(open || []), ...own(saved).filter(item => !kept.has(item.id) && text.includes(JSON.stringify(item.id)))];
+  };
+  return { ...current, resources: missing(version.resources, current.resources), schemas: missing(version.schemas, current.schemas),
+    tasks: tasks.some(item => item.id === taskId) ? tasks.map(item => item.id === taskId ? task : item) : [...tasks, task] };
 }
 
 /** Line diff of two texts (longest common subsequence). Large inputs fall back to a block replace. */

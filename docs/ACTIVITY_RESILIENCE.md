@@ -28,7 +28,7 @@ explicit activity-level expression can continue to use the environment value.
 | Otherwise | When conditional paths exist and none match. Plain Success paths can run alongside it. A sole Otherwise path can also handle success. |
 | Error | When a failure remains after the activity's retry and error policy. The handler can map the fault from `last`, `vars.error`, or `context.error`. |
 
-An explicit activity Error transition takes precedence over group retry and
+An explicit activity Error transition takes precedence over loop retry and
 task-level Catch. Coordinate activity retries with connector-level retries and
 use idempotency when a repeat can cause external side effects.
 

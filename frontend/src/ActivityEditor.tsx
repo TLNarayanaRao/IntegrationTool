@@ -48,9 +48,10 @@ import { activityGuidance } from "./activityGuidance";
 import { integrationToolkitContracts } from "./activities/integrationToolkit";
 import { activityCircuitDefaults, activityCircuitErrors, supportsActivityCircuit, supportsOutboundRetry } from "./activityResilience";
 import { mappingTreeRows, MappingTreeRow } from "./mappingTree";
-import { inheritedMapping, mappingOrigin, mappingReferences, sourceCertainty, taskInputCallers } from "./mappingSourceTrace";
+import { inheritedMapping, mappingOrigin, mappingReferences, mappingSteps, sourceCertainty, taskInputCallers } from "./mappingSourceTrace";
 import { ConnectedMappingItem, ExactSourceButton, MappingConnections, usePreciseDrops } from "./MappingConnections";
-import { validateMapping } from "./mappingValidation";
+import { markOpenPaths, openPathsOf, validateMapping } from "./mappingValidation";
+import { booleanFieldValue } from "./fieldDefaults";
 import DataNodeIcon from "./DataNodeIcon";
 import ActivityIcon from "./ActivityIcon";
 import { activityReferenceName, newStudioId, resolveWorkspaceSubtask } from "./studioObjectName";
@@ -983,7 +984,7 @@ export function activityContract(n: any): Contract {
     errors: [
       {type:"JDBCConnectionNotFoundException", description:"The JDBC connection is unavailable or the login failed."},
       {type:"JDBCSQLException", description:"The database rejected the connection probe."},
-      {type:"JDBCTransactionException", description:"JDBC Health Check requires its own connection outside a JDBC Transaction group."},
+      {type:"JDBCTransactionException", description:"JDBC Health Check requires its own connection outside a JDBC Transaction loop."},
     ],
   };
   if (n.type === "jdbc" && op === "metadata") return {
@@ -995,7 +996,7 @@ export function activityContract(n: any): Contract {
     errors: [
       {type:"JDBCConnectionNotFoundException", description:"The selected JDBC shared connection is unavailable."},
       {type:"JDBCSQLException", description:"The database connection or catalog query failed."},
-      {type:"JDBCTransactionException", description:"JDBC Metadata requires its own connection outside a JDBC Transaction group."},
+      {type:"JDBCTransactionException", description:"JDBC Metadata requires its own connection outside a JDBC Transaction loop."},
     ],
   };
   if (n.type === "jdbc")
@@ -2138,7 +2139,7 @@ const yamlErrors = [{type:"YAML_PARSE", description:"The text is not valid YAML 
       as2_lookup:{configuration:[tradingPartner,{...f("direction","Exchange direction","select","Look up a sent or received AS2 message."),options:["inbound","outbound"]}],
         input:[d("messageId","AS2 Message-ID")],output:[d("found","Matching exchange found","boolean"),d("status","Exchange status"),
           d("controlNumber","Interchange control reference"),d("updatedAt","Last exchange update (epoch seconds)","number"),d("mic","AS2 content MIC"),receiptMode,callbackStatus,receiptMicVerified,as2ErrorCode],errors:partnerErrors},
-      asyncapi_validate: {configuration:[f("asyncApiDocument", "AsyncAPI JSON or YAML", "textarea"), f("operationId", "Operation ID"), f("messageName", "Message name")], input:[d("payload", "Event payload", "any")], output:[d("payload", "Validated event payload", "any")], errors:commonErrors.slice(2)},
+      asyncapi_validate: {configuration:[f("asyncApiDocument", "AsyncAPI JSON or YAML", "textarea"), f("operationId", "Operation ID"), f("messageName", "Message name")], input:[d("payload", "Event payload", "any")], output:[], errors:commonErrors.slice(2)},
       cloudevent_encode: {configuration:[], input:[d("eventAttributes", "CloudEvents context attributes", "object"), d("payload", "Event data", "any"), d("contentBase64", "Binary data (Base64)")], output:[d("id", "Event ID"), d("type", "Event type"), d("source", "Event source"), d("data", "Event data", "any"), d("data_base64", "Binary data (Base64)")], errors:commonErrors.slice(2)},
       cloudevent_decode: {configuration:[], input:[d("payload", "Structured CloudEvent JSON", "any")], output:[d("id", "Event ID"), d("type", "Event type"), d("source", "Event source"), d("data", "Event data", "any"), d("data_base64", "Binary data (Base64)")], errors:commonErrors.slice(2)},
       // Security and data-quality activities (backend/app/security_activities.py, data_quality.py).
@@ -2345,7 +2346,7 @@ const yamlErrors = [{type:"YAML_PARSE", description:"The text is not valid YAML 
       // typeof keeps tests that extract activityContract on its own working without the pack module.
       ...(typeof integrationToolkitContracts === "function" ? integrationToolkitContracts(f, d) : {}),
       empty: { configuration: [], input: [], output: [d("payload", "Unchanged payload", "object")], errors: [] },
-      assign: { configuration: [f("variable", "Variable", "taskVariable", "Select a Task Variable or a local variable in an enclosing group.")], input: [d("value", "Assigned value", "any", true)], output: [d("name", "Variable name"), d("value", "Assigned value", "any")], errors: commonErrors.slice(2) },
+      assign: { configuration: [f("variable", "Variable", "taskVariable", "Select a Task Variable or a local variable in an enclosing loop.")], input: [d("value", "Assigned value", "any", true)], output: [d("name", "Variable name"), d("value", "Assigned value", "any")], errors: commonErrors.slice(2) },
       get_process_variable: { configuration: [f("variable", "Variable", "taskVariable", "Select a variable in the activity’s current scope.")], input: [d("default", "Default value", "any")], output: [d("name", "Variable name"), d("value", "Variable value", "any")], errors: commonErrors.slice(2) },
       join_records: {
         configuration: [f("recordKey", "Record key", "text", "Dotted path such as customer.id. Defaults to id."),
@@ -2667,7 +2668,11 @@ function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: a
     const dynamic = String(node.config?.dynamicTaskId || "").trim();
     const designTimeId = dynamic && !dynamic.startsWith("${") ? dynamic : node.config?.taskId;
     const called = resolveWorkspaceSubtask(tasks, designTimeId || "") ?? resolveWorkspaceSubtask(tasks, node.config?.taskId || "");
-    const input = boundaryFields(called, "start", schemas), output = boundaryFields(called, "end", schemas);
+    const input = boundaryFields(called, "start", schemas), declared = boundaryFields(called, "end", schemas);
+    // Without an End schema, the Subtask returns the fields its End maps.
+    const returned = Object.keys(called?.activities?.find((activity: any) => activity.type === "end")?.config?.inputMappings || {});
+    const output = declared.length || returned.includes("result") ? declared
+      : [...new Set(returned.map(path => path.split(".")[0]))].map(key => d(key, key, "any"));
     const mapped = Object.keys(node.config?.inputMappings || {});
     const inputs = new Set(input.map(field => field.key));
     const legacyPayloadFields = mapped.includes("payload") && !inputs.has("payload") ||
@@ -2971,11 +2976,19 @@ export function activityMappingIssues(node:any, task:any, tasks:any[], schemas:a
   }
   if (requiredOnly || !rules.length) return issues;
   const initialPaths = node.type === "start" ? boundaryFields(task, "start", schemas).map(field => `input.${field.key}`) : [];
-  const paths = mappingCompletionPaths(upstreamActivitySources(node, task, tasks, schemas, resources, false, sharedVariables), initialPaths);
+  const sources = upstreamActivitySources(node, task, tasks, schemas, resources, false, sharedVariables);
+  const paths = mappingCompletionPaths(sources, initialPaths);
+  // After a Catch, activities that ran before the fault can still be read.
+  const earlier = new Set(sources.some(source => source.activity.type === "catch")
+    ? (task.activities || []).flatMap((item: any) => [item.id, activityReferenceName(item.name)]) : []);
+  const validateSource = (expression: any, type: string) => {
+    const error = validateMapping(expression, type, paths);
+    return earlier.has(error.match(/^Unknown mapping source: (.+)\.$/)?.[1]) ? "" : error;
+  };
   const check = (target: InputTarget, value:any, constant = false) => {
     const expression = constant || value && typeof value === 'object' ? JSON.stringify(value)
       : typeof value === 'string' ? value.replace(/^__mina_constant__:/, '') : value;
-    const error = validateMapping(expression, types[target.path] || 'any', paths);
+    const error = validateSource(expression, types[target.path] || 'any');
     if (error) issues.push({path:target.path,error,target});
   };
   for (const rule of rules) {
@@ -2985,7 +2998,7 @@ export function activityMappingIssues(node:any, task:any, tasks:any[], schemas:a
     if (['for-each','for-each-group'].includes(operator)) {
       for (const [label, expression] of [["Loop source", rule.select || rule.source], ["Grouping key", rule.groupBy], ["Item value", rule.itemExpression], ["Sort key", rule.sortBy],
           ...(rule.loopVariables || []).map((binding:any) => [`Variable ${binding.name}`, binding.expression])]) {
-        const error = validateMapping(expression, "expression", paths);
+        const error = validateSource(expression, "expression");
         if (error) issues.push({path:target.path, error:`${label}: ${error}`, target});
       }
       if (rule.itemExpression && rules.some(other => other.enabled !== false && !other.pending &&
@@ -3639,10 +3652,10 @@ function FieldEditor({ field, value, set, resources, tasks, properties = [], sel
         <span className="switch-row">
           <input
             type="checkbox"
-            checked={!!value}
+            checked={booleanFieldValue(field.key, value)}
             onChange={(e) => change(e.target.checked)}
           />
-          {value ? "Enabled" : "Disabled"}
+          {booleanFieldValue(field.key, value) ? "Enabled" : "Disabled"}
         </span>
       ) : field.type === "methods" ? (
         <span className="http-method-picker" role="group" aria-label={field.label}>
@@ -4031,7 +4044,7 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
     })}
     {visibleSources.length > 0 && <><h4>TASK INPUT</h4>{taskInputTree()}</>}
     {!visibleSources.length && <p className="source-empty">No connected upstream activity matches this search.</p>}
-    {runtimeVariables.length > 0 && <><h4 className="resource-icon-label"><TaskVariableIcon aria-hidden="true"/>TASK AND GROUP VARIABLES</h4>{runtimeVariables.filter((variable: any) => !query || `${variable.name} ${variable.label}`.toLowerCase().includes(query)).map((variable: any) => variable.fields?.length ? <details className="activity-source group-variable-source" key={variable.name} open><summary><span className="tree-disclosure"/>{taskVariableNames.has(variable.name) ? <TaskVariableIcon aria-hidden="true"/> : <Braces aria-hidden="true"/>}<span><b>{variable.label || variable.name}</b><small>{variable.scope || "Current group"} · ${variable.name}</small></span><code>{variable.fields.length}</code></summary>{item("Current element", `\${vars.${variable.name}}`, variable.type || "object", false)}{dataTreeRows(variable.fields).map((field) => item(field.label, `\${vars.${variable.name}.${field.path}}`, field.type, false, field.depth + 1, field.group, true, `${variable.name}.${field.path}`, field.repeating))}</details> : item(variable.label || variable.name, `\${vars.${variable.name}}`, variable.type || "any", true))}</>}
+    {runtimeVariables.length > 0 && <><h4 className="resource-icon-label"><TaskVariableIcon aria-hidden="true"/>TASK AND LOOP VARIABLES</h4>{runtimeVariables.filter((variable: any) => !query || `${variable.name} ${variable.label}`.toLowerCase().includes(query)).map((variable: any) => variable.fields?.length ? <details className="activity-source group-variable-source" key={variable.name} open><summary><span className="tree-disclosure"/>{taskVariableNames.has(variable.name) ? <TaskVariableIcon aria-hidden="true"/> : <Braces aria-hidden="true"/>}<span><b>{variable.label || variable.name}</b><small>{variable.scope || "Current loop"} · ${variable.name}</small></span><code>{variable.fields.length}</code></summary>{item("Current element", `\${vars.${variable.name}}`, variable.type || "object", false)}{dataTreeRows(variable.fields).map((field) => item(field.label, `\${vars.${variable.name}.${field.path}}`, field.type, false, field.depth + 1, field.group, true, `${variable.name}.${field.path}`, field.repeating))}</details> : item(variable.label || variable.name, `\${vars.${variable.name}}`, variable.type || "any", true))}</>}
     <h4>PROCESS CONTEXT</h4>{item("Task ID", "${context.taskId}", "string", false)}{item("Environment", "${context.environment}", "string", false)}{item("Current activity ID", "${context.activityId}", "string", false)}{item("Application name", "${context.applicationName}", "string", false)}{item("Application version", "${context.applicationVersion}", "string", false)}{item("Host name", "${context.hostName}", "string", false)}
     {!dataOnly && <h4 className="resource-icon-label"><PropertiesIcon aria-hidden="true"/>ENVIRONMENT PROPERTIES</h4>}{!dataOnly && dataTreeRows(propertyFields).map((property) => { const path = `properties.${property.path}`; return !query && !tree.visible(path) ? null : item(property.label, `\${properties.${property.path}}`, property.type, false, property.depth, property.group, property.explicit, path); })}
   </div>;
@@ -4054,7 +4067,8 @@ function isComplexSchemaType(fieldType: any): boolean {
 const completionPathCache = new WeakMap<any[], string[]>();
 export function mappingCompletionPaths(sources: any[] = [], extraPaths: string[] = []): string[] {
   const cached = completionPathCache.get(sources);
-  if (cached) return extraPaths.length ? [...cached,...extraPaths] : cached;
+  if (cached) return extraPaths.length ? markOpenPaths([...cached,...extraPaths], openPathsOf(cached)) : cached;
+  const open = new Set<string>();
   const paths = ["input", "last", ...(sources || []).flatMap((source: ActivitySource) => {
     const root = source.reference || activityReferenceName(source.activity.name);
     // Native Parse JSON returns the document itself. Its single placeholder
@@ -4064,12 +4078,18 @@ export function mappingCompletionPaths(sources: any[] = [], extraPaths: string[]
         !config.schemaId && !config.schemaText && source.fields.length === 1 &&
         source.fields[0].key === "value" && source.fields[0].type === "json") return [root];
     const fields = dataTreeRows(source.fields);
+    for (const field of source.fields) {
+      if (!["xml", "json", "object", "any"].includes(String(field.type || "").toLowerCase()) || source.fields.some(other => other.key.startsWith(field.key + "."))) continue;
+      open.add(`${root}.${field.key}`); open.add(`activities.${source.activity.id}.output.${field.key}`);
+      if (source.distance === 1) open.add(`last.${field.key}`);
+    }
     return [root, ...fields.map(field => `${root}.${field.path}`), ...fields.map(field => `activities.${source.activity.id}.output.${field.path}`),
       ...(source.activity.type === "start" ? dataTreeRows(source.inputFields ?? source.fields).map(field => `input.${field.path}`) : []),
       ...(source.distance === 1 ? fields.map(field => `last.${field.path}`) : [])];
   })];
+  markOpenPaths(paths, open);
   completionPathCache.set(sources, paths);
-  return extraPaths.length ? [...paths,...extraPaths] : paths;
+  return extraPaths.length ? markOpenPaths([...paths,...extraPaths], open) : paths;
 }
 const MemoizedDataSourcePane = React.memo(DataSourcePane);
 
@@ -4088,7 +4108,7 @@ function MappingBindingContent({ expression, sources, extraPaths, onChange, onCo
   const completionPaths = useMemo(()=>mappingCompletionPaths(sources,extraPaths),[sources,extraPaths]);
   const hasValue = expression !== undefined && expression !== null && expression !== "";
   const sourceValue = mappingSource(expression);
-  const editableExpression = sourceValue && typeof sourceValue === "object" ? JSON.stringify(sourceValue) : relativeLoopExpression(sourceValue, sourceScope);
+  const editableExpression = sourceValue && typeof sourceValue === "object" ? JSON.stringify(sourceValue) : relativeLoopExpression(sourceValue, sourceScope, completionPaths);
   const [conditionsCollapsed, setConditionsCollapsed] = useState(false);
   const mappingError = validateMapping(expandLoopExpression(editableExpression, sourceScope, completionPaths), validationType, completionPaths);
   const commitMapping = (raw: string) => {
@@ -4291,8 +4311,6 @@ function InputEditor({ node, fields, mappings, set: commitSet, properties, sourc
   const iterationPaths = useMemo(() => mappingIterationPaths(displayRows, focusScopes, runtimeVariables), [displayRows, focusScopes, runtimeVariables]);
   const selectInputRow = React.useCallback((row: MappingTreeRow) => setSelected(row.field.path), []);
   const targetSearch = useInputTargetSearch(displayRows, root, inputTargetRequest, tree.reveal, selectInputRow);
-  const connectionMappings = useMemo(() => Object.fromEntries(displayRows.filter(row => row.rule && (row.kind === "loop" || row.kind === "field" && !row.loopKey))
-    .map(row => [row.kind === "loop" ? row.key + ":source" : row.occurrenceId ? row.key : row.field.path, mappingReferences(row.rule.operator ? row.rule : row.rule.source)])), [displayRows]);
   const mappingSources = useMemo(() => [{prefix:"input", fields:initialInputFields ?? sources.find((entry: ActivitySource) => entry.activity.type === "start")?.inputFields ?? []},
     ...runtimeVariables.filter((variable:any) => variable.fields?.length)
     .map((variable:any) => ({prefix:"vars." + variable.name, fields:variable.fields})),
@@ -4360,6 +4378,8 @@ function InputEditor({ node, fields, mappings, set: commitSet, properties, sourc
       if (["for-each","for-each-group"].includes(rule?.operator)) return mappingSource(rule);
     }
   };
+  const connectionMappings = useMemo(() => Object.fromEntries(displayRows.filter(row => row.rule && (row.kind === "loop" || row.kind === "field" && !row.loopKey))
+    .map(row => [row.kind === "loop" ? row.key + ":source" : row.occurrenceId ? row.key : row.field.path, mappingReferences(row.rule.operator ? row.rule : row.rule.source, sourceScope(row))])), [displayRows, ruleIndex]); // eslint-disable-line react-hooks/exhaustive-deps
   const contentTypePicker = (path: string, label: string) => {
     const expression = mappings[path];
     let literal: string | undefined;
@@ -4430,7 +4450,7 @@ function InputEditor({ node, fields, mappings, set: commitSet, properties, sourc
 
   return <><div ref={root} className={`activity-tab mapping-editor resizable-mapper visual-field-mapper ${expanded ? "expanded-input-workspace" : ""}`} onDropCapture={onDropCapture} style={{ "--source-width": `${resize.width}px` } as React.CSSProperties}>
     <MemoizedDataSourcePane taskInput={taskInput} properties={properties} sources={sources} initialInputFields={initialInputFields} runtimeVariables={runtimeVariables} mappingIterationPaths={iterationPaths} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions}/><div className="source-splitter" title="Drag left or right to resize data sources" onPointerDown={resize.begin}/>
-    <section><div className="contract-heading mapping-editor-heading"><SettingsTitle title="Activity input" icon={resourceIcon}/><MappingHistoryButtons history={history}/><ExactSourceButton mappings={mappings} sources={sources} apply={setPrecise}/>{!expanded && <button type="button" className="edit-input-mapping" onClick={openDialog}><Pencil/> Edit mappings</button>}</div>{before}
+    <section><div className="contract-heading mapping-editor-heading"><SettingsTitle title="Activity input" icon={resourceIcon}/><MappingHistoryButtons history={history}/><ExactSourceButton mappings={mappings} sources={sources} apply={setPrecise}/>{!expanded && <button type="button" className="edit-input-mapping open-mapping-draft" onClick={openDialog}><Pencil/> Edit mappings</button>}</div>{before}
       {node.type === "xml" && node.config?.operation === "render" && <FormatCdataPicker fields={fields} expression={mappings["formatOptions.cdataElements"]} set={value => setValue("formatOptions.cdataElements", value)}/>}
       {displayRows.length > 0 && <InputTargetSearch query={targetSearch.query} search={targetSearch.search} count={targetSearch.count}
         collapseAll={() => tree.collapseAll(displayRows.filter(row => row.hasChildren).map(row => row.key))} expandAll={tree.expandAll}/>}
@@ -4459,7 +4479,7 @@ function InputEditor({ node, fields, mappings, set: commitSet, properties, sourc
         const rowValue = row.occurrenceId ? row.rule : mappings[field.path];
         const inherited = row.occurrenceId ? undefined : copied.get(field.path), parent = inherited?.parent;
         const wholeCopy = !copy && row.hasChildren && !row.loopKey && !row.duplicateRoot && !!wholeMapping(row.rule) && !requestTree;
-        const origin = row.kind === "field" && row.rule ? mappingOrigin(row.rule.operator ? row.rule : row.rule.source, sources, taskInput) : "";
+        const origin = row.kind === "field" && row.rule ? mappingOrigin(row.rule.operator ? row.rule : row.rule.source, sources, taskInput, sourceScope(row)) : "";
         const change = (value:any) => {
           if (row.duplicateRoot && !value) {
             patchLoop(row,{source:"",select:undefined});
@@ -5208,11 +5228,11 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
   };
   const connectionMappings = useMemo(() => {
     const loopKeys = new Map(displayRows.filter(row => row.kind === 'loop').map(row => [`${row.occurrenceId || 'primary'}:${row.field.path}`, `${row.key}:source`]));
-    return Object.fromEntries(mappings.filter((rule:any) => rule.enabled !== false && mappingReferences(rule).length).map((rule:any) => {
+    return Object.fromEntries(mappings.filter((rule:any) => rule.enabled !== false).map((rule:any) => {
       const key = `${rule.occurrenceId || 'primary'}:${rule.target}`;
-      return [loopKeys.get(key) || key, mappingReferences(rule)];
-    }));
-  }, [mappings, displayRows]);
+      return [loopKeys.get(key) || key, mappingReferences(rule, sourceScopeFor({occurrenceId:rule.occurrenceId, field:{path:rule.target}} as MappingTreeRow))];
+    }).filter(([, references]) => references.length));
+  }, [mappings, displayRows]); // eslint-disable-line react-hooks/exhaustive-deps
   const visibleConnections = useMemo(() => {
     if (!selectedConnectionsOnly) return connectionMappings;
     const keys = new Set(displayRows.filter(row => row.field.path === selected && row.occurrenceId === selectedOccurrence)
@@ -5260,7 +5280,7 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
     }
     setRepeatingDrop(null);
   };
-  return <><div ref={root} className={`activity-tab mapping-editor transform-input-editor resizable-mapper visual-field-mapper ${expanded ? "expanded-input-workspace" : ""}`} onDropCapture={onDropCapture} style={{ "--source-width": `${resize.width}px` } as React.CSSProperties}><MemoizedDataSourcePane taskInput={taskInput} properties={properties} sources={sources} runtimeVariables={runtimeVariables} mappingIterationPaths={iterationPaths} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions} coercions={config.sourceCoercions} xpathFunctions/><div className="source-splitter" title="Drag left or right to resize data sources" onPointerDown={resize.begin}><span/></div><section><div className="contract-heading mapping-editor-heading"><SettingsTitle title="Target schema mapping" /><MappingHistoryButtons history={history}/><ExactSourceButton mappings={mappings} sources={sources} apply={setPrecise}/>{!expanded && <button type="button" className="edit-input-mapping" onClick={openDialog}><Pencil/> Edit mappings </button>}{actions}</div>{before}<InputTargetSearch query={targetSearch.query} search={targetSearch.search} count={targetSearch.count}
+  return <><div ref={root} className={`activity-tab mapping-editor transform-input-editor resizable-mapper visual-field-mapper ${expanded ? "expanded-input-workspace" : ""}`} onDropCapture={onDropCapture} style={{ "--source-width": `${resize.width}px` } as React.CSSProperties}><MemoizedDataSourcePane taskInput={taskInput} properties={properties} sources={sources} runtimeVariables={runtimeVariables} mappingIterationPaths={iterationPaths} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions} coercions={config.sourceCoercions} xpathFunctions/><div className="source-splitter" title="Drag left or right to resize data sources" onPointerDown={resize.begin}><span/></div><section><div className="contract-heading mapping-editor-heading"><SettingsTitle title="Target schema mapping" /><MappingHistoryButtons history={history}/><ExactSourceButton mappings={mappings} sources={sources} apply={setPrecise}/>{!expanded && <button type="button" className="edit-input-mapping open-mapping-draft" onClick={openDialog}><Pencil/> Edit mappings </button>}{actions}</div>{before}<InputTargetSearch query={targetSearch.query} search={targetSearch.search} count={targetSearch.count}
     collapseAll={() => tree.collapseAll(displayRows.filter(row => row.hasChildren).map(row => row.key))} expandAll={tree.expandAll}><label><input type="checkbox" checked={selectedConnectionsOnly} onChange={event => setSelectedConnectionsOnly(event.target.checked)}/> Selected connections only</label></InputTargetSearch>
     {visualMapping && setSourceCoercions && <MapperCoercionEditor values={config.sourceCoercions || {}} schemas={schemas} sources={sources} sourcePaths={sourcePaths} mappings={mappings} update={setSourceCoercions}/>}
     {visualMapping && <MapperXPathBuilder config={config} savedSource={selectedRule?.select || selectedRule?.source} target={selected} targetType={selectedField?.type}
@@ -5269,7 +5289,8 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
     <ComplexMappingNotice report={complexDrop} rules={mappings} onField={targetSearch.search} onClose={() => setComplexDrop(null)}/>
     <div className="target-schema-tree">{targetSearch.rows.map(row => {
     if (!targetSearch.active && row.ancestors.some(key => tree.collapsed.has(key))) return null;
-    const origin = row.kind === "field" && row.rule ? mappingOrigin(row.rule, sources, taskInput) : "";
+    const origin = row.kind === "field" && row.rule ? mappingOrigin(row.rule, sources, taskInput, sourceScopeFor(row)) : "";
+    const steps = row.kind === "field" ? mappingSteps(row.rule) : "";
     const field = row.field, rule = row.rule, structural = structuralPaths.has(field.path) || isComplexSchemaType(field.type), canMapStructure = structural && (field.repeating || isIterationSource(rule?.source));
     const showMenu = (event: React.MouseEvent) => {
       event.preventDefault();
@@ -5322,7 +5343,7 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
       }
       if(row.loopKey)updateRule(field.path,row.occurrenceId,{source:value,select:value});else if(row.occurrenceId)change(value);else mapTo(field.path,value,repeating);}}>
       {row.hasChildren ? <TreeToggle path={row.key} label={field.name} collapsed={tree.collapsed.has(row.key)} toggle={tree.toggle}/> : <span className="tree-node-dot"/>}
-      <span className="tree-field"><b>{field.name}{rule?.operator === "copy-of" && rule.enabled !== false ? " - [Copy-Of]" : <sup className="cardinality-symbol">{cardinalitySymbol(field)}</sup>}{row.duplicateRoot && <button type="button" className="remove-duplicate-mapping" aria-label={`Delete duplicate ${field.name}`} title="Delete duplicate occurrence" onClick={event => {event.stopPropagation(); removeOccurrence(row.occurrenceId!);}}>×</button>}</b><small>{field.type} · {field.minOccurs || "1"}..{field.maxOccurs || "1"}</small>{origin && <small className="mapping-origin" title={origin}>From {origin}</small>}{visualMapping && <MappingAssistTrigger label={field.name} open={assistKey === row.key} onToggle={() => { selectRow(row); setAssistKey(assistKey === row.key ? null : row.key); }}/>}</span>
+      <span className="tree-field"><b>{field.name}{rule?.operator === "copy-of" && rule.enabled !== false ? " - [Copy-Of]" : <sup className="cardinality-symbol">{cardinalitySymbol(field)}</sup>}{row.duplicateRoot && <button type="button" className="remove-duplicate-mapping" aria-label={`Delete duplicate ${field.name}`} title="Delete duplicate occurrence" onClick={event => {event.stopPropagation(); removeOccurrence(row.occurrenceId!);}}>×</button>}</b><small>{field.type} · {field.minOccurs || "1"}..{field.maxOccurs || "1"}</small>{origin && <small className="mapping-origin" title={origin}>From {origin}</small>}{steps && <small className="mapping-steps" title={`This mapping applies ${steps}`}><span>Applies {steps}</span><button type="button" aria-label={`Remove functions from ${field.name}`} title="Remove these functions" onClick={() => updateRule(field.path, row.occurrenceId, {functions: []})}>×</button></small>}{visualMapping && <MappingAssistTrigger label={field.name} open={assistKey === row.key} onToggle={() => { selectRow(row); setAssistKey(assistKey === row.key ? null : row.key); }}/>}</span>
       <span className={`mapping-connection ${rule ? "connected" : ""}`}><i/><ArrowRight/></span>
       {row.loopKey || (structural&&!canMapStructure) ? <span/> : <MappingBinding onAssist={visualMapping ? openAssist : undefined} assistId={row.key} extraPaths={fieldCompletionPaths(row)} sourceScope={sourceScopeFor(row)} structural={structural} expression={rule?.operator && rule.operator !== "copy-of" ? {...rule,$rule:rule.operator} : rule && rule.constant !== undefined ? (typeof rule.constant === "string" ? JSON.stringify(rule.constant) : rule.constant) : rule?.source ?? ""} fieldType={field.type} fieldLabel={`${field.name}${cardinalitySymbol(field)}`} sources={sources} onChange={(value: any) => value?.$rule ? updateRule(field.path,row.occurrenceId,{...value,operator:value.$rule}) : change(value)} onConstantChange={(value: any) => row.occurrenceId ? updateRule(field.path,row.occurrenceId,{constant:value,source:undefined}) : mapConstant(field.path,value)}/>}
     </div>{assistKey === row.key && <MappingAssistPanel label={field.name} type={field.type} repeating={!!field.repeating} structural={structural}

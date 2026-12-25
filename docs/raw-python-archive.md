@@ -32,7 +32,7 @@ Engine Python also retains the shared broker connections and receive code for
 property-driven SAP IDoc listeners, and the trading-partner profiles that an
 AS2 activity can select through a property.
 
-The archive assembles typed tasks, groups, connections, schemas and profiles through `application/project.py` and runs them with the Studio engine. Schema content
+The archive assembles typed tasks, loops, connections, schemas and profiles through `application/project.py` and runs them with the Studio engine. Schema content
 and expressions are Python values. The only non-Python members are the Control
 Plane `manifest.json` and compliance records and notices under `legal/`.
 Activity configuration can still contain SQL, XPath, schemas, or inline
@@ -57,7 +57,7 @@ result = await run_task("my-task", {"value": 42}, "dev")
 ## Connector dependencies
 
 The bundled Python engine includes the code paths for SAP JCo, EMS/JMS,
-Kafka, Pub/Sub, confirm, mapping, groups, and JDBC transactions. External
+Kafka, Pub/Sub, confirm, mapping, loops, and JDBC transactions. External
 connectors still require actual services, Python client packages, and vendor
 drivers. SAP/JCo, EMS/JMS, and Java JDBC modes require a Java runtime, bridge
 classes, and licensed vendor JARs; SAP also needs its matching native library.

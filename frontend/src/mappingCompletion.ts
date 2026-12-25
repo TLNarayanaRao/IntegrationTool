@@ -36,6 +36,22 @@ export function mappingPathSuggestions(paths: string[], prefix: string): string[
   return result;
 }
 
+const EXPRESSION_WORDS = /(?:^|\s)(?:and|or|div|mod|eq|ne|lt|le|gt|ge|is|if|then|else|return|in|to|union|except|intersect|satisfies)\s+$/i;
+
+/**
+ * Whether the text typed so far still needs completing, so the first suggestion is
+ * highlighted and Enter applies it. A finished value (true, 10, a known path) and
+ * plain sentences are left as typed.
+ */
+export function completionExpected(prefix: string, paths: readonly string[]): boolean {
+  const token = prefix.match(/[\p{L}\p{N}_:.@#%~\[\]-]+$/u)?.[0];
+  if (!token) return false;
+  const before = prefix.slice(0, -token.length);
+  if (!before.trim() && /^(?:true|false|null|(?=.*\d)[-+]?[\d.,:-]+)$/i.test(token)) return false;
+  if (!/\$\{?$/.test(before) && paths.includes(token) && !/^\.+$/.test(token)) return false;
+  return !(/^[^$("'=<>+*/|\[]*[^\s$("'=<>+*/|\[]\s+$/.test(before) && !EXPRESSION_WORDS.test(before));
+}
+
 export function completeMapping(prefix: string, suffix: string, insertion: string): string {
   // Field names may contain any letter (Straße, 注文), #text and Q~namespace~ keys.
   const token = /\$\{?[\p{L}\p{N}_.@#%~\[\]-]+$|[\p{L}\p{N}_:.@#%~\[\]-]+$/u;

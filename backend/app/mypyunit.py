@@ -412,7 +412,7 @@ class Probes:
             self.checked[index] = assert_value(value, rule)
 
     def block_transaction(self, *_args, **_kwargs):
-        self.failures.add('A JDBC transaction group requires live mode')
+        self.failures.add('A JDBC transaction loop requires live mode')
         raise ValueError('MYPYUnit isolated mode cannot open a JDBC transaction')
 
     async def invoke(self, key, kind, config, invoke, fault_class, payload=None):

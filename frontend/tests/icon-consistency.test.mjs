@@ -90,3 +90,11 @@ test('connection menu and explorer share existing icons, including bundled JMS a
   for(const type of ['jms','snowflake','trading_partner']) assert(icons.connectionIconUrl(type).startsWith('/bundled/'));
   assert.match(read('src/main.tsx'),/connection-dialog-title"><ResourceVendorIcon type=\{type\} role=\{draft.config\?\.connectorMode\}/);
 });
+
+test('both copies of the EMS icons show the same boxed artwork', () => {
+  for (const name of ['queue-receiver', 'topic-subscriber', 'queue-sender', 'topic-publisher', 'request-reply', 'reply']) {
+    const [bundled, served] = ['src/assets', 'public'].map(folder => read(`${folder}/activity-icons/ems-${name}.svg`));
+    assert.equal(bundled, served, name);
+    assert.match(bundled, /<rect x="1\.5" y="13" width="43" height="38" rx="6" fill="none"/, name);
+  }
+});

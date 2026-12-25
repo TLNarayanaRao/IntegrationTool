@@ -18,6 +18,11 @@ test("reserves a dropdown for each section and expands the sections that fit", (
   assert.deepEqual(expandedRibbonSections(1700, expanded, dropdowns), [true, true, true, true, true]);
 });
 
+test("every ribbon drop-down opens on hover, not only the always-collapsed one", () => {
+  assert.match(source, /onPointerEnter=\{event => \{\s*if \(event\.pointerType !== "mouse"\) return;/);
+  assert.match(source, /onPointerLeave=\{\(\) => \{ if \(open\?\.index === index && open\.viaHover\) scheduleHoverClose/);
+});
+
 test("keeps a designated hover dropdown collapsed even on a wide ribbon", () => {
   assert.deepEqual(expandedRibbonSections(1300, [250, 450, 230], [76, 76, 76], [false, true, false]), [true, false, true]);
   assert.deepEqual(expandedRibbonSections(440, [250, 450, 230], [76, 76, 76], [false, true, false]), [true, false, false]);

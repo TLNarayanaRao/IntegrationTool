@@ -1,6 +1,6 @@
 # Execution analytics
 
-Select **Execution Analytics** in the Studio ribbon under **Runtime**. You can also open it from the **Run** or **Window** menu, or the analytics icon in the Execution / Debug panel.
+Select **Execution Analytics** in the Studio ribbon under **Runtime**. You can also open it from the **Run** menu, or the analytics icon in the Execution / Debug panel.
 
 Use **Expand execution analytics** in the dialog header to fill the Studio window. Use **Restore execution analytics** to return to the previous size. The report scrolls independently of the header and export buttons.
 
@@ -24,4 +24,4 @@ In Run, a synchronous Call Sub Task includes its child execution time, so summed
 
 Execution history is held in memory by the running Studio backend and retains up to 100 runs. A backend restart clears this history; export reports to retain them. Older runs captured before this feature do not contain detailed timing records. These reports describe the Studio runtime and debugger; they do not aggregate remote Control Plane agents.
 
-For a live or recently finished debug session, **Window → Debug Trace & Metrics** shows exact transition paths by workflow thread and reports both active-time and elapsed-time throughput. Use its JSON download to retain the trace and aggregate metrics together. See [Studio debugging](DEBUGGING.md#thread-paths-and-metrics).
+For a live or recently finished debug session, **Run → Debug Trace & Metrics** shows exact transition paths by workflow thread and reports both active-time and elapsed-time throughput. Use its JSON download to retain the trace and aggregate metrics together. See [Studio debugging](DEBUGGING.md#thread-paths-and-metrics).

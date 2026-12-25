@@ -1,0 +1,28 @@
+/* Main dialog buttons in the accent-coloured themes. White text needs a deep fill:
+ * at most 35% accent over near-black keeps 4.5:1 contrast even for a white accent.
+ * The plain, 2026 and Morning Sun themes define their own readable buttons. */
+body:not([data-theme^="plain-"], [data-theme="obsidian"], [data-theme="legible-dusk"], [data-theme="signal-traces"],
+  [data-theme="zen-ripples"], [data-theme="desert-wind"], [data-theme="morning-sun"]) :is(
+  .viewport-modal-layer footer button.primary, .runtime-modal footer button.primary, .ai-insights-dialog button.primary,
+  .ai-developer-actions > button.primary, .home-create-dialog > footer button.primary, button.generate-ai-design):not(:disabled) {
+  color: #fff !important;
+  background: color-mix(in srgb, var(--accent2, var(--accent)) 35%, #04121f) !important;
+  border: 1px solid var(--accent2, var(--accent)) !important;
+}
+body:not([data-theme^="plain-"], [data-theme="obsidian"], [data-theme="legible-dusk"], [data-theme="signal-traces"],
+  [data-theme="zen-ripples"], [data-theme="desert-wind"], [data-theme="morning-sun"]) :is(
+  .viewport-modal-layer footer button.primary, .runtime-modal footer button.primary, .ai-insights-dialog button.primary,
+  .ai-developer-actions > button.primary, .home-create-dialog > footer button.primary, button.generate-ai-design):is(:hover, :focus-visible):not(:disabled) {
+  background: color-mix(in srgb, var(--accent2, var(--accent)) 22%, #04121f) !important;
+}
+body:is([data-theme="obsidian"], [data-theme="legible-dusk"], [data-theme="signal-traces"], [data-theme="zen-ripples"], [data-theme="desert-wind"]) button.generate-ai-design:not(:disabled) {
+  color: #fff;
+  background: color-mix(in srgb, var(--accent2, var(--accent)) 35%, #04121f);
+  border: 1px solid var(--accent2, var(--accent));
+}
+
+/* The page-level `main` and `aside` are dark in every theme. A dialog body shows its dialog's own background instead. */
+:where(.viewport-modal-layer) :is(main, aside) { background: transparent; }
+
+/* A button that cannot be used must not look clickable; dialogs with their own disabled style keep it. */
+:where(.viewport-modal-layer) button:disabled { opacity: .5; }

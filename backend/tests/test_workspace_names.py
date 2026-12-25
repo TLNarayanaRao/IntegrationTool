@@ -189,7 +189,7 @@ class WorkspaceNamesTests(unittest.TestCase):
             Project(id='p', name='P', tasks=[task])
         task['groups'][1000]['parent_group_id'] = 'g999'
         task['groups'][-1]['member_activity_ids'].append('a0')
-        with self.assertRaisesRegex(ValueError, 'more than one group'):
+        with self.assertRaisesRegex(ValueError, 'more than one loop'):
             Project(id='p', name='P', tasks=[task])
 
     def test_subtasks_can_be_selected_by_id_or_qualified_name(self):

@@ -20,6 +20,15 @@ except ImportError:  # compiled without a deployment manifest
 PATH_REFERENCE = re.compile(r'\$\{([^}]+)\}')
 
 
+def _environment_lookup(env: dict[str, Any], key: str) -> Any:
+    """The value of ``key``, or None. Windows upper-cases environment variable
+    names, so they are matched there as the engine does, case-insensitively."""
+    if key in env or os.name != 'nt':
+        return env.get(key)
+    folded = key.casefold()
+    return next((value for name, value in env.items() if name.casefold() == folded), None)
+
+
 def missing_secrets(environment: str, overrides: dict[str, Any] | None = None) -> list[str]:
     """Names of the secrets removed from the archive that this deployment has
     not supplied through MINA_SECRET_VALUES, MINA_SECRET_FILE or MINA_PROP_<key>.
@@ -30,15 +39,11 @@ def missing_secrets(environment: str, overrides: dict[str, Any] | None = None) -
     if overrides is None:
         overrides = deployment_overrides(os.environ.get('MINA_SECRET_FILE'), os.environ.get('MINA_SECRET_VALUES'))
     env = environment_overrides()
-    # Windows upper-cases environment variable names; the engine matches them case-insensitively.
-    folded = {name.casefold(): value for name, value in env.items()} if os.name == 'nt' else {}
 
     def supplied(key: str) -> bool:
         if key in overrides:
             return overrides[key] not in (None, '')
-        if key in env:
-            return env[key] != ''
-        return folded.get(key.casefold()) not in (None, '')
+        return _environment_lookup(env, key) not in (None, '')
     return [key for key in required if not supplied(key)]
 
 
@@ -64,8 +69,9 @@ def _path_values(environment: str, overrides: dict[str, Any]) -> dict[str, Any]:
     values = {**PATH_PROPERTIES[environment]}
     env = environment_overrides()
     for key in PATH_PROPERTY_KEYS[environment]:
-        if key in overrides or key in env:
-            values[key] = overrides.get(key, env.get(key))
+        supplied = overrides[key] if key in overrides else _environment_lookup(env, key)
+        if key in overrides or supplied is not None:
+            values[key] = supplied
     return values
 
 
@@ -113,10 +119,11 @@ def check_runtime(environment: str | None = None) -> dict[str, Any]:
         # Preflight runs without importing the engine or optional packages.
         env = environment_overrides()
         for key, kind in TYPED_OVERRIDES[environment].items():
-            if key not in overrides and key not in env:
+            supplied = overrides[key] if key in overrides else _environment_lookup(env, key)
+            if key not in overrides and supplied is None:
                 continue
             try:
-                typed_override(kind, overrides.get(key, env.get(key)))
+                typed_override(kind, supplied)
             except (TypeError, ValueError, RecursionError):
                 checks.append({'name': key, 'kind': 'environment', 'ok': False,
                                'required': [kind], 'found': None,

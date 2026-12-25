@@ -91,6 +91,21 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual([d['system'] for d in u['destinations']], ['excel'])
 
 
+class RuleColumnTests(unittest.TestCase):
+    def rows(self, header, rows):
+        from app.ai_build_assets import _workbook
+        return [row[1:] for row in _workbook(workbook(rows, header), '', {'filters': [], 'validations': []})]
+
+    def test_rule_column_titles_are_not_ignored(self):
+        for title in ('Rule', 'Mapping Rule', 'Transformation Logic', 'Logic', 'Rules'):
+            for names in (('Source Field', 'Target Field'), ('Source', 'Target')):
+                self.assertEqual(self.rows((*names, title), [('a', 'b', 'Uppercase')]), [('a', 'b', 'Uppercase')], (names, title))
+
+    def test_a_standard_rule_column_wins_and_rule_numbers_are_not_rules(self):
+        self.assertEqual(self.rows(('Source Field', 'Rule', 'Target Field', 'Transformation'), [('a', 'BR-1', 'b', 'Trim')]), [('a', 'b', 'Trim')])
+        self.assertEqual(self.rows(('Source Field', 'Target Field', 'Rule'), [('a', 'b', 1)]), [('a', 'b', '')])
+
+
 class BuildTests(unittest.TestCase):
     def setUp(self):
         env = patch.dict(os.environ, {'OPENAI_API_KEY': ''})

@@ -15,6 +15,11 @@
 .execution-log-view { display:flex; flex-direction:column; min-height:0; min-width:0; }
 .execution-log-controls { display:flex; flex-wrap:wrap; align-items:center; gap:5px; padding:5px 10px; border-bottom:1px solid var(--line); max-height:50%; overflow:auto; flex-shrink:0; }
 .execution-log-controls input { min-width:7em; flex:1; }
+/* These controls had no style of their own, so dark themes showed bright browser defaults.
+   :where() keeps the weight at zero, so any theme rule still wins. */
+:where(.execution-log-view, .mapper-target-search, .package-starters > header, .package-environments > header) :where(button, select, input:not([type="checkbox"])) {
+  background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 3px 8px; font: inherit;
+}
 .execution-log-controls button[aria-pressed="true"], .execution-log-links button[aria-pressed="true"] { border-color:var(--accent); color:var(--accent); }
 .execution-log-controls small { color:var(--muted); }
 .execution-log-links { display:flex; flex-wrap:wrap; gap:5px; }
@@ -45,3 +50,9 @@
 .execution-dock-layer > .execution-console-fullscreen { width:calc(100vw - 24px); height:calc(100dvh - 24px); }
 .execution-dock-layer > .execution-console { display:flex; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
 @media(max-width:800px) { .execution-console-content { grid-template-columns:minmax(140px,35%) minmax(0,1fr); } }
+/* The dot was always green, even beside "failed". */
+.run-state[data-status="failed"] > span, .run-state[data-status="error"] > span { background:#ef6070; }
+.run-state:is([data-status="starting"], [data-status="stopping"], [data-status="paused"]) > span { background:#e5ac45; }
+.run-state:is([data-status="idle"], [data-status="stopped"]) > span { background:var(--muted); }
+.node.runtime-failed:not(.debug-current) { outline:2px solid #ef6070; }
+.runtime-failed-dot { position:absolute !important; z-index:4; right:14px; top:4px; width:15px; height:15px; border-radius:50%; background:#c93647; color:#fff; font:700 11px/15px Arial, sans-serif; text-align:center; }

@@ -103,7 +103,7 @@ class MypyUnitAndStreamingTests(unittest.TestCase):
                 observation = asyncio.run(run_case(project, case, 'local', {}, mode, 5))
                 result = check_case(case, observation)
                 self.assertFalse(result['passed'])
-                self.assertIn('A JDBC transaction group requires live mode', result['errors'])
+                self.assertIn('A JDBC transaction loop requires live mode', result['errors'])
             connect.assert_not_called()
 
     def test_xml_input_uses_subtask_start_contract(self):

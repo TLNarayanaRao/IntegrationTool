@@ -227,7 +227,7 @@ def validate_export_support(project: dict) -> None:
                                 f'"{kind}" is not supported by the Python engine')
         for group in task.get('groups') or []:
             if group.get('type') not in SUPPORTED_GROUP_TYPES:
-                problems.append(f'{task_name} / group {group.get("name") or group.get("id")}: group type '
+                problems.append(f'{task_name} / loop {group.get("name") or group.get("id")}: loop type '
                                 f'"{group.get("type")}" is not supported by the Python engine')
     if problems:
         raise ValueError('The Python engine cannot export this project:\n' + '\n'.join(problems))
@@ -1297,15 +1297,15 @@ def _engine_task_source(task, modules):
             children = {g['id'] for g in task['groups'] if g.get('parent_group_id') == group['id']}
             keys = [key for key in group.get('member_activity_ids', []) if key not in children]
             if not keys and not children:
-                raise ValueError(f"{task['name']}: group is empty ({group['id']})")
+                raise ValueError(f"{task['name']}: loop is empty ({group['id']})")
             if any(key not in steps for key in keys):
-                raise ValueError(f"{task['name']}: unknown activity in group {group['id']}")
+                raise ValueError(f"{task['name']}: unknown activity in loop {group['id']}")
             members = ', '.join(steps[key] + '.id' for key in keys)
             parent = group.get('parent_group_id')
             ancestor, seen = parent, {group['id']}
             while ancestor:
                 if ancestor not in by_id or ancestor in seen:
-                    raise ValueError(f"{task['name']}: invalid group parent {ancestor}")
+                    raise ValueError(f"{task['name']}: invalid loop parent {ancestor}")
                 seen.add(ancestor)
                 outer = by_id[ancestor]
                 resource = (group.get('config') or {}).get('resourceId')

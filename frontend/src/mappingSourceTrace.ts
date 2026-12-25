@@ -10,6 +10,8 @@ export type TraceSource = {
   certain?: boolean;
   /** Start only: the input fields it passes on unchanged; null means all of them. */
   passes?: string[] | null;
+  /** Start only: the fields listed under Task input; empty when the task declares no input structure. */
+  inputFields?: { key: string }[];
 };
 
 const REFERENCE = /\$\{([^{}]+)\}/g;
@@ -22,11 +24,25 @@ const split = (path: string): [string, string] => {
 const fieldPath = (rest: string) => rest.replace(/\[\d+\]/g, "").split(".").filter(part => part && !/^\d+$/.test(part)).join(".");
 const holds = (source: TraceSource, field: string) => !field || source.fields.some(item => item.key === field || item.key.startsWith(field + "."));
 
-/** Every `${...}` value a mapping reads, without the ones used only in conditions. */
-export function mappingReferences(value: any): string[] {
+/** Start hands this input field on unchanged. */
+const passesOn = (start: TraceSource, rest: string) => {
+  const field = rest.startsWith(".") ? rest.slice(1).split(/[.[]/, 1)[0] : "";
+  return !!field && (start.passes === null || !!start.passes?.includes(field));
+};
+
+/** Paths written from the loop's current item: ./sku, current()/customer/name, current-group()/total. */
+const RELATIVE = /(?:current\(\)|current-element\(\)|current-group\(\)|(?<![\w.)\]/@*])\.)\/([\p{L}_@#][\p{L}\p{N}_:-]*(?:\/[\p{L}_@#][\p{L}\p{N}_:-]*)*)(?![\p{L}\p{N}_:-]*\()/gu;
+
+/** Every `${...}` value a mapping reads, without the ones used only in conditions.
+ * With the loop's own source, fields written relative to its current item are included. */
+export function mappingReferences(value: any, scope?: any): string[] {
   const found = new Set<string>();
+  const base = typeof scope === "string" ? scope.match(/^\$\{([^{}]+)\}$/)?.[1] : undefined;
   const visit = (item: any) => {
-    if (typeof item === "string") for (const match of item.matchAll(REFERENCE)) found.add(match[0]);
+    if (typeof item === "string") {
+      for (const match of item.matchAll(REFERENCE)) found.add(match[0]);
+      if (base) for (const match of item.replace(/"[^"]*"|'[^']*'/g, '""').matchAll(RELATIVE)) found.add(`\${${base}.${match[1].replace(/\//g, ".")}}`);
+    }
     else if (Array.isArray(item)) item.forEach(visit);
     else if (item && typeof item === "object") {
       if (item.$rule || item.operator || "target" in item) {
@@ -54,6 +70,12 @@ export function traceExpression(expression: string, sources: TraceSource[]): str
     const source = sources.find(item => item.activity.id === legacy[1] || referenceOf(item) === legacy[1]);
     return source ? [`\${${referenceOf(source)}${legacy[2]}}`] : [];
   }
+  if (root === "input" && rest.startsWith(".")) {
+    // Without a declared input, the Data panel lists the same field only under Start.
+    const field = fieldPath(rest), starts = sources.filter(source => source.activity.type === "start");
+    if (starts.length === 1 && passesOn(starts[0], rest) && starts[0].inputFields && !holds({ ...starts[0], fields: starts[0].inputFields }, field) && holds(starts[0], field))
+      return [`\${${referenceOf(starts[0])}${rest}}`];
+  }
   return [expression];
 }
 
@@ -74,12 +96,12 @@ export function connectedMappings(at: { target?: string; expression?: string }, 
 }
 
 /** Say in words where an indirect reference comes from. Exact activity names need no caption. */
-export function mappingOrigin(value: any, sources: TraceSource[], taskInput = "task input"): string {
-  const references = mappingReferences(value);
+export function mappingOrigin(value: any, sources: TraceSource[], taskInput = "task input", scope?: any): string {
+  const references = mappingReferences(value, scope);
   if (references.length !== 1) return "";
   const [root, rest] = split(references[0].slice(2, -1));
   if (root === "input") return [taskInput, fieldPath(rest)].filter(Boolean).join(" › ");
-  if (root !== "last" && root !== "activities") return "";
+  if (root !== "last" && root !== "activities" && mappingReferences(value).length) return "";
   return traceExpression(references[0], sources).map(item => {
     const [name, field] = split(item.slice(2, -1));
     return [name, fieldPath(field)].filter(Boolean).join(" › ");
@@ -115,8 +137,7 @@ export function preciseMappings<T>(value: T, sources: TraceSource[]): T {
       return item.replace(REFERENCE, (whole, path) => {
         const [root, rest] = split(path);
         if (root === "last" && last) return `\${${last}${rest}}`;
-        const field = root === "input" && rest.startsWith(".") ? rest.slice(1).split(/[.[]/, 1)[0] : "";
-        return start && field && (start.passes === null || start.passes!.includes(field)) ? `\${${referenceOf(start)}${rest}}` : whole;
+        return start && root === "input" && passesOn(start, rest) ? `\${${referenceOf(start)}${rest}}` : whole;
       });
     }
     if (Array.isArray(item)) {
@@ -130,6 +151,15 @@ export function preciseMappings<T>(value: T, sources: TraceSource[]): T {
     return item;
   };
   return visit(value);
+}
+
+/** The functions a mapping applies to its value, in order, such as "trim, then upperCase". */
+export function mappingSteps(rule: any): string {
+  return (Array.isArray(rule?.functions) ? rule.functions : []).map((step: any) => {
+    const name = typeof step === "string" ? step : step?.name;
+    const args = (step?.args || []).map((arg: any) => arg && typeof arg === "object" ? "…" : JSON.stringify(arg));
+    return name && args.length ? `${name}(${args.join(", ")})` : name;
+  }).filter(Boolean).join(", then ");
 }
 
 /** How many mappings `preciseMappings` would change. */
@@ -146,6 +176,8 @@ export function sourceCertainty(node: any, source: any, task: any): Pick<TraceSo
     incoming[0].type !== "error" && groups(source.id) === groups(node.id);
   if (source.type !== "start") return { certain };
   const mappings = Object.entries(source.config?.inputMappings || {});
+  // A lone payload mapping supplies the whole output, so ${input} there passes everything on.
+  if (mappings.length === 1 && mappings[0][0] === "payload" && mappings[0][1] === "${input}") return { certain, passes: null };
   return { certain, passes: mappings.length ? mappings.filter(([key, value]) => value === `\${input.${key}}`).map(([key]) => key) : null };
 }
 

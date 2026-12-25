@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Cloud, FolderOpen, HardDrive, Package, ShieldCheck } from "lucide-react";
 import { archiveFormats, savedArchiveFormat, archiveName, changeArchivePath, destinationError } from "./archiveFormats";
 import { artifactNamePattern } from "./ProjectPackages";
-import { studioObjectName } from "./studioObjectName";
+import { studioEnvironmentEnabled, studioObjectName } from "./studioObjectName";
 import { taskEntryLabels, taskEntryMode } from "./taskEntry";
 import ModalLayer from "./ModalLayer";
 import ControlPlaneSignIn from "./ControlPlaneSignIn";
@@ -27,17 +27,18 @@ const deploymentArtifactChoices: Record<string, { key: string; label: string; de
     { key: "readme", label: "Deployment guide", detail: "Generated on-premises deployment steps" },
   ],
 };
-export default function PackageDialog({ packaging, environments, properties, tasks, onClose, onPackage, onDeploy }: any) {
+export default function PackageDialog({ packaging, environments, properties, tasks, defaultArtifactName, onClose, onPackage, onDeploy }: any) {
   const initialTarget = packaging?.target || "on-prem";
   const starterTasks = (tasks || []).filter((task: Task) => task.kind === "starter");
   const initialChoices = deploymentArtifactChoices[initialTarget] || deploymentArtifactChoices["on-prem"];
   const savedArtifacts = Array.isArray(packaging?.artifacts) ? packaging.artifacts.filter((key: string) => initialChoices.some((choice) => choice.key === key)) : [];
   const secretValuesFor = (environment: string) => Object.fromEntries((properties?.[environment] || []).filter((property: any) => /password|passwd|secret|token|private.?key|credential|service.?account/i.test(String(property.key)) && property.value !== undefined && property.value !== null && String(property.value) !== "").map((property: any) => [property.key, String(property.value)]));
   const savedProfiles = environments.filter((name: string) => packaging?.environments?.includes(name));
-  const profiles = savedProfiles.length ? savedProfiles : [packaging?.environment, "local", environments[0]].filter(name => environments.includes(name)).slice(0, 1);
+  // New projects carry environment "production" as a default, so production is only ticked when a saved package chose it.
+  const profiles = savedProfiles.length ? savedProfiles : [packaging?.environment, "local", ...environments].filter(name => environments.includes(name) && studioEnvironmentEnabled(name)).slice(0, 1);
   const initialDeploymentEnvironment = [packaging?.deploymentEnvironment, packaging?.environment].find(name => profiles.includes(name)) || profiles[0] || "";
   const [draft, setDraft] = useState<any>({
-    artifact_name: packaging?.artifact_name || "integration-application",
+    artifact_name: packaging?.artifact_name || defaultArtifactName || "integration-application",
     version: packaging?.version || "1.0.0",
     target: initialTarget,
     starterTaskIds: Array.isArray(packaging?.starterTaskIds) && packaging.starterTaskIds.length ? packaging.starterTaskIds.filter((id: string) => starterTasks.some((task: Task) => task.id === id)) : starterTasks.map((task: Task) => task.id),

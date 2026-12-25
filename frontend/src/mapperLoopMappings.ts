@@ -419,10 +419,13 @@ export function mapActivityRepeatingDrop(fields:Field[], mappings:Record<string,
   }));
 }
 
-export function relativeLoopExpression(value:any, scope?:string):any {
+/** With `paths`, a field is shortened only when the short form can be read back as the same field. */
+export function relativeLoopExpression(value:any, scope?:string, paths?:string[]):any {
   if (!scope || typeof value!=='string') return value;
   const root=scope.match(/^\$\{([^}]+)\}$/)?.[1], path=value.match(/^\$\{([^}]+)\}$/)?.[1];
-  return root && path?.startsWith(`${root}.`) ? path.slice(root.length+1) : value;
+  if (!root || !path?.startsWith(`${root}.`)) return value;
+  const short = path.slice(root.length+1);
+  return !paths || expandLoopExpression(short,scope,paths) === value ? short : value;
 }
 
 export function expandLoopExpression(value:any, scope?:string, paths?:string[]):any {

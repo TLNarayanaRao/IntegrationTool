@@ -12,7 +12,7 @@ The archive contains readable Python task modules, a Control Plane manifest and 
 
 | Part of the project | In the archive |
 |---|---|
-| Tasks, activities, transitions and groups | Python code in `application/tasks/` |
+| Tasks, activities, transitions and loops | Python code in `application/tasks/` |
 | Connections, schemas, functions and environment profiles | Python objects in `application/project.py`. Schema text and mapping expressions stay as text that the engine evaluates |
 | The engine and the connectors the project uses | Python modules in `application/engine/` |
 | Python Invoke with inline source, or one selected `.py` file | Included |
@@ -72,7 +72,7 @@ This starts a local test broker and checks unique payloads after send and receiv
 
 ## Reading an Engine Python flow
 
-Extract the archive and open `application/project.py`. Each named task builder links to a module in `application/tasks/`. In that module, read `build_task()` first. It creates named steps, connects them in the original transition order and assigns steps to groups. For example, a task might define these routes.
+Extract the archive and open `application/project.py`. Each named task builder links to a module in `application/tasks/`. In that module, read `build_task()` first. It creates named steps, connects them in the original transition order and assigns steps to loops. For example, a task might define these routes.
 
 ```python
 routes = [
@@ -85,7 +85,7 @@ routes = [
 
 Follow `make_step_publish()` to inspect the activity type, input mappings and connector settings. Static calls identify the child module beside the step. A suffix such as `_2` distinguishes steps whose names produce the same Python identifier. Original activity IDs and display names are preserved.
 
-These functions construct the live workflow. The engine evaluates conditions and executes groups, retries and handlers when the task runs. For a breakpoint on a mapping at execution time, use Studio Debug. A breakpoint inside a step factory fires during task construction. Re-export an existing project to get this layout.
+These functions construct the live workflow. The engine evaluates conditions and executes loops, retries and handlers when the task runs. For a breakpoint on a mapping at execution time, use Studio Debug. A breakpoint inside a step factory fires during task construction. Re-export an existing project to get this layout.
 
 Excel Read returns the same workbook and worksheet fields in Run, Debug, and Engine Python. Use `openpyxl` for `.xlsx` files and `xlrd` for `.xls` files. If the mapping selects the workbook path at runtime, install the reader for each format the flow can receive.
 
@@ -93,9 +93,9 @@ Excel Read returns the same workbook and worksheet fields in Run, Debug, and Eng
 
 Pub/Sub uses the same authentication, custom CA, and endpoint settings in Engine Python and Studio. Set the connection to Emulator mode for local testing. A configured hosted connection keeps its authenticated transport even if `PUBSUB_EMULATOR_HOST` is present in the runtime environment. For client acknowledgement, map the receive activity's `ackId` to Confirm Message, or map individual `messages[].ackId` values when processing a batch. When the execution exits, unconfirmed deliveries are released for redelivery.
 
-Connect multiple unconditional Success transitions from the same group exit activity to branch after the group. Each path runs once when the loop finishes, including when the collection is empty. Run, Debug, and Engine Python support this layout. The loop body stays skipped for an empty collection, and downstream mappings can use the outputs from each branch after they rejoin.
+Connect multiple unconditional Success transitions from the same loop exit activity to branch after the loop. Each path runs once when the loop finishes, including when the collection is empty. Run, Debug, and Engine Python support this layout. The loop body stays skipped for an empty collection, and downstream mappings can use the outputs from each branch after they rejoin.
 
-Use **Success with Condition**, **Otherwise** and **Error** transitions in groups as in Studio. The engine applies group scope, retries and fault handlers.
+Use **Success with Condition**, **Otherwise** and **Error** transitions in loops as in Studio. The engine applies loop scope, retries and fault handlers.
 
 Nested JDBC transactions need distinct shared connections. A second local transaction on the same connection fails at runtime.
 
@@ -166,6 +166,11 @@ the text `false` is a one-shot schedule in Engine Python. A cron schedule
 continues to calculate its next trigger. In a managed deployment, the application
 can remain idle after its one-shot starter completes.
 
+A failed one-shot Starter Task does not stop the Starter Tasks beside it. Its
+error is logged, a Data Plane lists it under Failed Jobs, and listeners stay
+open. When every Starter Task has finished and one of them failed, the
+application exits with code 1.
+
 ## Parallel branches and joins
 
 Multiple eligible success transitions start parallel branches. When all branches
@@ -195,9 +200,9 @@ Set the key or value deserializer to JSON to map the decoded object, or Byte
 Array to map its Base64 representation. A client-acknowledged receive exposes
 the delivery handles for Confirm Message.
 
-Engine-backed Python archives select connector modules from the packaged activities and groups instead of copying every engine file. All included Sub Tasks participate in selection, and JDBC transaction groups include the JDBC adapter. The exporter follows adapter imports transitively (including Java bridge dependencies and the JDBC adapter's Snowflake support). Shared scheduling, model, mapping/expression, and timestamp modules remain in every engine-backed archive. Optional connectors load only when executed; unused shared connection definitions do not cause their connector modules to be bundled. Standard JSON-based EAR archives do not contain this Python engine.
+Engine-backed Python archives select connector modules from the packaged activities and loops instead of copying every engine file. All included Sub Tasks participate in selection, and JDBC transaction loops include the JDBC adapter. The exporter follows adapter imports transitively (including Java bridge dependencies and the JDBC adapter's Snowflake support). Shared scheduling, model, mapping/expression, and timestamp modules remain in every engine-backed archive. Optional connectors load only when executed; unused shared connection definitions do not cause their connector modules to be bundled. Standard JSON-based EAR archives do not contain this Python engine.
 
-Inspect `application/capabilities.py` for the activity and group inventory, `application/config.py` for profile and resource access, and `application/registry.py` for task IDs and starters. In a notebook, `await TASKS[task_id](payload)` returns the raw task output. Use this entry point instead of importing internal helpers from a previous package.
+Inspect `application/capabilities.py` for the activity and loop inventory, `application/config.py` for profile and resource access, and `application/registry.py` for task IDs and starters. In a notebook, `await TASKS[task_id](payload)` returns the raw task output. Use this entry point instead of importing internal helpers from a previous package.
 
 For an Engine Python archive, run `python exported.pympkg --task TASK_ID --input '{"key":"value"}'` on a standard Python host. No extraction or source edit is needed. Alternatively, extract the archive and use `python run.py` as a Python-script job entry point (including a Databricks Python script task); pass `--environment PROFILE` when multiple profiles are packaged, and `--task TASK_ID` for a single task. Without `--task`, the generated application runs the selected starters; receiver starters keep polling until stopped. If no environment is specified, the first packaged profile is used.
 

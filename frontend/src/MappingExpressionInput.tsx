@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { mapperFunctionCatalog } from "./mapper-functions";
-import { completeMapping, loopFocusSuggestions, mappingPathSuggestions } from "./mappingCompletion";
+import { completeMapping, completionExpected, loopFocusSuggestions, mappingPathSuggestions } from "./mappingCompletion";
 import { focusNextMapping } from "./mappingFocus";
 import { xpathSuggestions } from "./xpathPalette";
 
@@ -12,6 +12,7 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
   const [rect, setRect] = useState<DOMRect | null>(null);
   const [open, setOpen] = useState(false), [index, setIndex] = useState(0);
   const [completionSelected, setCompletionSelected] = useState(false);
+  const [typed, setTyped] = useState(false);
   useEffect(() => {
     if (!open) return;
     const reposition = (event: Event) => {
@@ -63,7 +64,9 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
     .concat(xpathSuggestions(prefix).filter(option => !focusOptions.some(focus => focus.label === option.insert)),
       mapperFunctionCatalog.filter(fn => fn.name.toLowerCase().startsWith(token.toLowerCase())).map(fn => ({ label: fn.signature, insert: fn.template }))) : [];
   const options = [...focusOptions, ...pathOptions].slice(0, 30);
-  const activeOption = options.length ? Math.min(index, options.length - 1) : -1;
+  // A highlighted suggestion is the one Enter applies. Nothing is highlighted while Enter would keep the text as it is.
+  const highlighted = completionSelected || (typed && completionExpected(prefix, paths));
+  const activeOption = options.length && highlighted ? Math.min(index, options.length - 1) : -1;
   useEffect(() => {
     const list = listbox.current;
     const option = list?.children[activeOption];
@@ -109,17 +112,17 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
       aria-activedescendant={activeOption >= 0 ? `${id}-${activeOption}` : undefined}
       aria-controls={id} value={text} placeholder={placeholder} style={{ width: "100%", boxSizing: "border-box" }}
       aria-invalid={!!error} aria-describedby={error ? `${id}-error` : undefined} title={error || text || undefined}
-      onFocus={event => { setCompletionSelected(false); setCaret(event.currentTarget.selectionStart); setRect(input.current?.getBoundingClientRect() || null); setOpen(true); }} onBlur={() => setOpen(false)}
+      onFocus={event => { setCompletionSelected(false); setTyped(false); setCaret(event.currentTarget.selectionStart); setRect(input.current?.getBoundingClientRect() || null); setOpen(true); }} onBlur={() => setOpen(false)}
       onSelect={event => setCaret(event.currentTarget.selectionStart)}
-      onChange={event => { setCompletionSelected(false); setRect(input.current?.getBoundingClientRect() || null); setCaret(event.target.selectionStart); onChange(event.target.value); setIndex(0); setOpen(true); }}
+      onChange={event => { setCompletionSelected(false); setTyped(true); setRect(input.current?.getBoundingClientRect() || null); setCaret(event.target.selectionStart); onChange(event.target.value); setIndex(0); setOpen(true); }}
       onKeyDown={event => {
         if (multiline && event.key === "Enter" && event.shiftKey) { event.stopPropagation(); return; }
         if (event.ctrlKey && event.code === "Space") { event.preventDefault(); event.stopPropagation(); setCompletionSelected(true); setRect(input.current?.getBoundingClientRect() || null); setCaret(event.currentTarget.selectionStart); setOpen(true); setIndex(0); return; }
         if (event.key === "Escape" && open && options.length) { setOpen(false); event.preventDefault(); event.stopPropagation(); }
-        if (event.key === "Enter" && (!open || !options.length || !completionSelected)) { event.preventDefault(); event.stopPropagation(); commitAndAdvance(event.currentTarget.value); return; }
+        if (event.key === "Enter" && (!open || activeOption < 0)) { event.preventDefault(); event.stopPropagation(); commitAndAdvance(event.currentTarget.value); return; }
         if (!open || !options.length) return;
-        if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); event.stopPropagation(); setCompletionSelected(true); setIndex((index + (event.key === "ArrowDown" ? 1 : options.length - 1)) % options.length); }
-        if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); event.stopPropagation(); const option = options[activeOption]; const completed = choose(option); if (event.key === "Enter" && !("needsArguments" in option && option.needsArguments)) commitAndAdvance(completed); }
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); event.stopPropagation(); setCompletionSelected(true); setIndex(event.key === "ArrowDown" ? (activeOption + 1) % options.length : (activeOption > 0 ? activeOption : options.length) - 1); return; }
+        if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); event.stopPropagation(); const option = options[Math.max(0, activeOption)]; const completed = choose(option); if (event.key === "Enter" && !("needsArguments" in option && option.needsArguments)) commitAndAdvance(completed); }
       }}/>
     {error && <small id={`${id}-error`} className="mapping-validation-error" role="alert">{error}</small>}
     {dropdown && createPortal(<div ref={listbox} id={id} role="listbox" style={{ position: "fixed", ...dropdown, boxSizing: "border-box", zIndex: 100000, overflow: "auto", background: "var(--panel, #102c3b)", color: "var(--text, #e0edf5)", border: "1px solid #528ba3" }}>

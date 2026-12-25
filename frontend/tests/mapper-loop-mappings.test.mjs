@@ -311,3 +311,12 @@ test('subtree deletion preserves separate sibling occurrences, and deleting a du
  assert.deepEqual(removeMappingSubtree(rules,'Record.NoMapping'),rules);
  assert.deepEqual(removeMappingSubtree([{target:'value',constant:0},{target:'other',constant:false}],'value'),[{target:'other',constant:false}]);
 });
+
+test('a loop field is shortened only when the short form reads back as the same field', () => {
+  const scope = '${input.orders}', field = '${input.orders.orderId}';
+  assert.equal(relativeLoopExpression(field, scope, ['input', 'input.orders', 'input.orders.orderId']), 'orderId');
+  // A task without a declared input lists only "input"; the full reference stays.
+  assert.equal(relativeLoopExpression(field, scope, ['input', 'last']), field);
+  for (const paths of [['input'], ['input', 'input.orders.orderId']])
+    assert.equal(expandLoopExpression(relativeLoopExpression(field, scope, paths), scope, paths), field);
+});

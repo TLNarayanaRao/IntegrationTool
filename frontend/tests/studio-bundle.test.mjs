@@ -29,7 +29,7 @@ test("Studio production chunks stay below 450 kB and optional dialogs load on de
   visit(entry.fileName);
   const initial = new Set(checked);
   for (const dialog of ["PackageDialog", "DebugToolsDialog", "DeveloperToolDialogs", "ApiBlueprint", "MypyUnitDialog", "ProjectSearchDialog",
-    "ExecutionAnalytics", "ExecutionHistory", "DeploymentExplorer", "DebugTraceDialog", "EventContracts"]) {
+    "ExecutionAnalytics", "ExecutionHistory", "ProjectVersionsDialog", "DeploymentExplorer", "DebugTraceDialog", "EventContracts"]) {
     const file = entry.dynamicImports.find(name => chunks.get(name)?.name === dialog);
     assert.ok(file && !initial.has(file), `${dialog} must load only when requested`);
   }

@@ -322,7 +322,7 @@ def _review_subtask_calls(tasks):
             config.pop('dynamicTaskId', None)
             calls[task.id].append(target.id)
     if _has_cycle(calls):
-        raise ValueError('The proposed design has cyclic subtask calls. Use a bounded iteration group for repetition.')
+        raise ValueError('The proposed design has cyclic subtask calls. Use a bounded iteration loop for repetition.')
 
 
 def _review_proposal(proposal, *, model_generated=False, planned=False):
@@ -370,7 +370,7 @@ def _review_proposal(proposal, *, model_generated=False, planned=False):
             for target in targets:
                 incoming[target].append(source)
         if _has_cycle(next_steps):
-            raise ValueError(f'{task.name} has cyclic transitions. Use an explicit bounded iteration group.')
+            raise ValueError(f'{task.name} has cyclic transitions. Use an explicit bounded iteration loop.')
         main_path = walk([events[0].id], next_steps)
         if len(main_path | walk(catches, next_steps)) != len(task.activities) or len(walk(terminals, incoming)) != len(task.activities):
             raise ValueError(f'{task.name} has disconnected activities or a path without a terminal')

@@ -71,3 +71,4 @@
 .mapping-test-cases form { display:grid; gap:10px; margin-block:12px; }
 .mapping-case-payloads textarea { width:100%; min-height:100px; resize:vertical; }
 .mapping-test-cases pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:180px; overflow:auto; }
+:is(.task-tab-title,.explorer-task-row) > .workspace-dirty { flex:none; overflow:visible; font-size:10px; line-height:1; }

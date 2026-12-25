@@ -76,3 +76,41 @@ test("the mapping right-click menu starts with Connected Mapping", () => {
   const menu = editor.slice(editor.indexOf("function MappingContextMenu"));
   assert.ok(menu.indexOf("<ConnectedMappingItem") > 0 && menu.indexOf("<ConnectedMappingItem") < menu.indexOf("Mapping assistant (guided)"));
 });
+
+test('a Start that passes its whole payload on supplies the task input fields', () => {
+  const edge = { source: 's', target: 'n' }, node = { id: 'n' };
+  const certainty = inputMappings => trace.sourceCertainty(node, { id: 's', type: 'start', config: { inputMappings } }, { transitions: [edge] });
+  assert.equal(certainty({ payload: '${input}' }).passes, null);
+  assert.deepEqual(certainty({ payload: '${input.body}' }).passes, []);
+  assert.deepEqual(certainty({ payload: '${input}', id: '1' }).passes, []);
+
+  const begin = { activity: { id: 's', name: 'Start', type: 'start' }, distance: 1, passes: null, inputFields: [], fields: [{ key: 'orders' }, { key: 'orders.orderId' }] };
+  assert.deepEqual(trace.traceExpression('${input.orders.orderId}', [begin]), ['${Start.orders.orderId}']);
+  assert.deepEqual(trace.traceExpression('${input.other}', [begin]), ['${input.other}'], 'unknown field');
+  assert.deepEqual(trace.traceExpression('${input}', [begin]), ['${input}']);
+  assert.deepEqual(trace.traceExpression('${input.orders}', [{ ...begin, inputFields: begin.fields }]), ['${input.orders}'], 'declared input keeps its own place');
+  assert.deepEqual(trace.traceExpression('${input.orders}', [{ ...begin, passes: [] }]), ['${input.orders}'], 'Start changes the value');
+  assert.deepEqual(trace.connectedMappings({ expression: '${Start.orders.orderId}' }, { id: ['${input.orders.orderId}'] }, {}, [begin]),
+    [{ target: 'id', source: '${Start.orders.orderId}' }]);
+});
+
+test('fields written from the loop item are traced to the loop source', () => {
+  const scope = '${input.orders}', refs = value => trace.mappingReferences(value, scope);
+  assert.deepEqual(refs('titleCase(current()/customer/name)'), ['${input.orders.customer.name}']);
+  assert.deepEqual(refs('concat(./id, "-", ./@type)'), ['${input.orders.id}', '${input.orders.@type}']);
+  assert.deepEqual(refs('sum(current-group()/total)'), ['${input.orders.total}']);
+  assert.deepEqual(refs('concat("./quoted", \'current()/x\')'), []);
+  assert.deepEqual(refs('../id'), [], 'the parent item belongs to another loop');
+  assert.deepEqual(refs('1.5 div 2'), []);
+  assert.deepEqual(refs({ operator: 'if', condition: './total > 5', source: './note' }), ['${input.orders.note}'], 'conditions are not sources');
+  assert.deepEqual(trace.mappingReferences('current()/id'), [], 'outside a loop');
+  assert.deepEqual(trace.mappingReferences('./id', './lines'), [], 'unknown loop source');
+  assert.equal(trace.mappingOrigin('lowerCase(current()/email)', [], 'Main › Call', scope), 'Main › Call › orders.email');
+});
+
+test('functions applied by a mapping are named in order', () => {
+  assert.equal(trace.mappingSteps({ functions: ['trim', { name: 'formatDate', args: ['yyyy-MM-dd'] }] }), 'trim, then formatDate("yyyy-MM-dd")');
+  assert.equal(trace.mappingSteps({ functions: [{ name: 'requireLookup', args: [{ A: 'B' }] }] }), 'requireLookup(…)');
+  assert.equal(trace.mappingSteps({ functions: [] }), '');
+  assert.equal(trace.mappingSteps(undefined), '');
+});

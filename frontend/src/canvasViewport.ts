@@ -28,3 +28,22 @@ export function centeredCanvasScroll(center: CanvasPoint, viewport: CanvasSize, 
     top: Math.max(0, center.y * zoom - viewport.height / 2),
   };
 }
+
+/** Below this the activity names are hard to read, so show the start of the task instead of shrinking further. */
+export const MIN_FOCUS_CANVAS_ZOOM = 0.8;
+
+/** The opening view: the whole task when it fits at a readable size, otherwise its first activities. */
+export function focusCanvasView(bounds: Bounds[], viewport: CanvasSize, preferredZoom: number) {
+  const fitted = fitCanvasView(bounds, viewport, preferredZoom);
+  if (!fitted) return;
+  const zoom = Math.max(fitted.zoom, Math.min(MIN_FOCUS_CANVAS_ZOOM, preferredZoom));
+  const left = Math.min(...bounds.map(item => item.left)), top = Math.min(...bounds.map(item => item.top));
+  const margin = Math.min(24, viewport.width / 8, viewport.height / 8);
+  return {
+    zoom,
+    center: {
+      x: Math.min(fitted.center.x, left + (viewport.width / 2 - margin) / zoom),
+      y: Math.min(fitted.center.y, top + (viewport.height / 2 - margin) / zoom),
+    },
+  };
+}

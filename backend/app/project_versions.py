@@ -1,11 +1,12 @@
 """Local version history of saved Studio projects.
 
 Every successful Studio save records the saved project (the same document the
-save returned to Studio, so password properties stay encrypted). Saves that
-arrive within ``MINA_PROJECT_VERSION_COALESCE_SECONDS`` of the latest automatic
-version replace it, so autosave does not push meaningful versions out of the
-retained window. Named checkpoints are never replaced or coalesced. At most
-``MINA_PROJECT_VERSION_LIMIT`` versions are kept per project (oldest pruned).
+save returned to Studio, so password properties stay encrypted). Studio also saves automatically shortly
+after each edit. Automatic saves are combined into one version for
+``MINA_PROJECT_VERSION_COALESCE_SECONDS`` from the first of them; the period is
+not extended by later edits. A version the user saved, and a named checkpoint,
+is never replaced. At most ``MINA_PROJECT_VERSION_LIMIT`` versions are kept per
+project; the oldest automatic versions are pruned first.
 
 Restoring is done by Studio: it loads a version into the editor (undoable) and
 saves it through the normal, revision-checked save path.
@@ -27,6 +28,10 @@ from . import store
 
 _lock = RLock()
 LABEL_LIMIT = 120
+# Values of the "pinned" column.
+AUTOMATIC, CHECKPOINT, SAVED = 0, 1, 2
+# Which task is open, and the runtime's copy of it: not a change to the project.
+VIEW_KEYS = ('active_task_id', 'process', 'updated_at', 'revision')
 
 
 def _setting(name, default):
@@ -37,11 +42,11 @@ def _setting(name, default):
 
 
 def version_limit() -> int:
-    return max(1, _setting('MINA_PROJECT_VERSION_LIMIT', 50))
+    return max(1, _setting('MINA_PROJECT_VERSION_LIMIT', 200))
 
 
 def coalesce_seconds() -> int:
-    return _setting('MINA_PROJECT_VERSION_COALESCE_SECONDS', 60)
+    return _setting('MINA_PROJECT_VERSION_COALESCE_SECONDS', 30)
 
 
 def close():
@@ -61,6 +66,13 @@ def database():
                 seq INTEGER PRIMARY KEY, project TEXT NOT NULL, id TEXT NOT NULL, saved_at REAL NOT NULL,
                 label TEXT NOT NULL, pinned INTEGER NOT NULL, digest TEXT NOT NULL, summary TEXT NOT NULL,
                 body BLOB NOT NULL, UNIQUE(project, id))''')
+            if 'started_at' not in {row[1] for row in db.execute('PRAGMA table_info(versions)')}:
+                try:
+                    db.execute('ALTER TABLE versions ADD COLUMN started_at REAL')
+                except sqlite3.OperationalError as error:
+                    # Another Studio process sharing the data folder added it first.
+                    if 'duplicate column' not in str(error).lower():
+                        raise
             db.execute('CREATE INDEX IF NOT EXISTS versions_project_seq ON versions(project, seq DESC)')
             with db:
                 yield db
@@ -69,9 +81,10 @@ def database():
 
 
 def _encode(document) -> tuple[bytes, str]:
-    text = json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(',', ':'), default=str)
-    raw = text.encode('utf-8')
-    return zlib.compress(raw, 6), hashlib.sha256(raw).hexdigest()
+    def encode(value):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), default=str).encode('utf-8')
+    content = {key: value for key, value in document.items() if key not in VIEW_KEYS}
+    return zlib.compress(encode(document), 6), hashlib.sha256(encode(content)).hexdigest()
 
 
 def summarize(document) -> dict:
@@ -88,10 +101,11 @@ def summarize(document) -> dict:
 def _row(row) -> dict:
     seq, identity, saved_at, label, pinned, summary = row
     return {'id': identity, 'sequence': seq, 'savedAt': datetime.fromtimestamp(saved_at, timezone.utc).isoformat(),
-            'label': label, 'checkpoint': bool(pinned), 'summary': json.loads(summary)}
+            'label': label, 'checkpoint': pinned == CHECKPOINT, 'saved': pinned == SAVED, 'summary': json.loads(summary)}
 
 
-def record(project_id: str, document: dict, *, label: str = '', checkpoint: bool = False, now: float | None = None) -> dict | None:
+def record(project_id: str, document: dict, *, label: str = '', checkpoint: bool = False, autosave: bool = False,
+           now: float | None = None) -> dict | None:
     """Store a version. Returns the stored version, or None when it matches the latest one."""
     store.safe_component(project_id)
     label = str(label or '').strip()[:LABEL_LIMIT]
@@ -100,25 +114,35 @@ def record(project_id: str, document: dict, *, label: str = '', checkpoint: bool
     body, digest = _encode(document)
     now = time.time() if now is None else now
     summary = json.dumps(summarize(document))
+    kind = CHECKPOINT if checkpoint else AUTOMATIC if autosave else SAVED
     with database() as db:
-        latest = db.execute('SELECT seq, saved_at, pinned, digest FROM versions WHERE project=? ORDER BY seq DESC LIMIT 1',
+        latest = db.execute('SELECT seq, COALESCE(started_at, saved_at), pinned, digest FROM versions WHERE project=? ORDER BY seq DESC LIMIT 1',
                             (project_id,)).fetchone()
-        if latest and latest[3] == digest and not checkpoint:
+        unchanged = bool(latest) and latest[3] == digest
+        if unchanged and not checkpoint and (autosave or latest[2] != AUTOMATIC):
             return None
-        if latest and latest[3] == digest and checkpoint and not latest[2]:
-            db.execute('UPDATE versions SET label=?, pinned=1 WHERE seq=?', (label, latest[0]))
+        if unchanged and latest[2] != CHECKPOINT:
+            # The content is already stored: naming or saving it makes that version permanent.
+            db.execute('UPDATE versions SET label=?, pinned=? WHERE seq=?', (label, kind, latest[0]))
             seq = latest[0]
-        elif latest and not checkpoint and not latest[2] and now - latest[1] < coalesce_seconds():
-            db.execute('UPDATE versions SET saved_at=?, digest=?, summary=?, body=? WHERE seq=?',
-                       (now, digest, summary, body, latest[0]))
+        elif latest and not checkpoint and latest[2] == AUTOMATIC and now - latest[1] < coalesce_seconds():
+            earlier = db.execute('SELECT seq, digest FROM versions WHERE project=? AND seq<? ORDER BY seq DESC LIMIT 1',
+                                 (project_id, latest[0])).fetchone()
+            if autosave and earlier and earlier[1] == digest:
+                # The edit was undone: the project matches the version before it again.
+                db.execute('DELETE FROM versions WHERE seq=?', (latest[0],))
+                return None
+            db.execute('UPDATE versions SET saved_at=?, pinned=?, digest=?, summary=?, body=? WHERE seq=?',
+                       (now, kind, digest, summary, body, latest[0]))
             seq = latest[0]
         else:
-            cursor = db.execute('INSERT INTO versions(project,id,saved_at,label,pinned,digest,summary,body) VALUES (?,?,?,?,?,?,?,?)',
-                                (project_id, uuid4().hex, now, label, 1 if checkpoint else 0, digest, summary, body))
+            cursor = db.execute('INSERT INTO versions(project,id,saved_at,started_at,label,pinned,digest,summary,body) VALUES (?,?,?,?,?,?,?,?,?)',
+                                (project_id, uuid4().hex, now, now, label, kind, digest, summary, body))
             seq = cursor.lastrowid
-        db.execute('''DELETE FROM versions WHERE project=? AND seq < COALESCE(
-            (SELECT seq FROM versions WHERE project=? ORDER BY seq DESC LIMIT 1 OFFSET ?), 0)''',
-                   (project_id, project_id, version_limit() - 1))
+        excess = db.execute('SELECT COUNT(*) FROM versions WHERE project=?', (project_id,)).fetchone()[0] - version_limit()
+        if excess > 0:
+            db.execute('''DELETE FROM versions WHERE seq IN (SELECT seq FROM versions WHERE project=? AND seq<>?
+                ORDER BY pinned<>0, seq LIMIT ?)''', (project_id, seq, excess))
         row = db.execute('SELECT seq,id,saved_at,label,pinned,summary FROM versions WHERE seq=?', (seq,)).fetchone()
     return _row(row) if row else None
 

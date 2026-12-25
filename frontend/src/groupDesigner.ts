@@ -1,14 +1,14 @@
 export const groupCatalog = {
   scope: { label: "Scope", category: "Scopes", help: "Run a set of activities once. Add local variables or fault handlers in Advanced." },
   none: { label: "None", category: "Scopes", help: "Run the enclosed activities once." },
-  critical_section: { label: "Critical Section", category: "Scopes", help: "Let one job at a time enter this group. Leave the lock name blank for a lock dedicated to this group." },
+  critical_section: { label: "Critical Section", category: "Scopes", help: "Let one job at a time enter this loop. Leave the lock name blank for a lock dedicated to this loop." },
   transaction_jdbc: { label: "JDBC Transaction", category: "Scopes", help: "Commit or roll back JDBC work together. Select the connection used by the enclosed JDBC activities." },
-  if: { label: "If", category: "Conditions and loops", help: "Run the group once when its condition is true. Otherwise, skip to the next activity." },
-  while: { label: "While True", category: "Conditions and loops", help: "Check the condition before each pass. The group can run zero times." },
-  repeat: { label: "Repeat Until True", category: "Conditions and loops", help: "Run the group at least once. Stop when the condition becomes true." },
-  repeat_on_error: { label: "Repeat on Error", category: "Conditions and loops", help: "Retry the whole group after an unhandled fault, up to the retry limit." },
-  for_each: { label: "For Each", category: "Conditions and loops", help: "Run the group for each collection item or number in a counter range." },
-  iterate: { label: "Iterate", category: "Conditions and loops", help: "Run the group once per collection item or batch." },
+  if: { label: "If", category: "Conditions and loops", help: "Run the loop once when its condition is true. Otherwise, skip to the next activity." },
+  while: { label: "While True", category: "Conditions and loops", help: "Check the condition before each pass. The loop can run zero times." },
+  repeat: { label: "Repeat Until True", category: "Conditions and loops", help: "Run the loop at least once. Stop when the condition becomes true." },
+  repeat_on_error: { label: "Repeat on Error", category: "Conditions and loops", help: "Retry the whole loop after an unhandled fault, up to the retry limit." },
+  for_each: { label: "For Each", category: "Conditions and loops", help: "Run the loop for each collection item or number in a counter range." },
+  iterate: { label: "Iterate", category: "Conditions and loops", help: "Run the loop once per collection item or batch." },
   parallel_for_each: { label: "Parallel For Each", category: "Routing", help: "Process collection items concurrently and return their results in input order." },
   pick_first: { label: "Pick First", category: "Routing", help: "Choose the first eligible branch based on its transitions." },
   first_successful: { label: "First Successful", category: "Routing", help: "Try branches in incoming transition order until one completes successfully." },
@@ -55,19 +55,19 @@ export function describeGroupWiring(type: GroupType, members: ReadonlySet<string
   const routed = multi || type === "parallel_for_each" || type === "async";
   const success = (edge: Edge) => !edge.type || edge.type === "success";
   const issues: string[] = [];
-  if (!members.size) issues.push("Select at least one activity or include a child group.");
+  if (!members.size) issues.push("Select at least one activity or include a child loop.");
   else if (multi && (entryIds.length < 2 || new Set(entering.map(edge => edge.source)).size !== 1 || entering.some(edge => !success(edge)))) {
     issues.push("Connect one preceding activity to two or more route starts using Success transitions.");
   } else if (!multi && type !== "pick_first" && entryIds.length !== 1) {
-    issues.push("Give the group a single entry activity.");
+    issues.push("Give the loop a single entry activity.");
   }
   if (members.size && routed && (nextIds.length !== 1 || leaving.some(edge => !success(edge)))) {
-    issues.push("Connect each route exit to the same activity outside the group using Success transitions.");
+    issues.push("Connect each route exit to the same activity outside the loop using Success transitions.");
   }
   if (members.size && !multi && type !== "pick_first") {
-    // As the runtime: an Error transition out of the group is an exception exit
+    // As the runtime: an Error transition out of the loop is an exception exit
     // and a conditional transition out is a break; only the unconditional
-    // success path out defines the group's exit activity.
+    // success path out defines the loop's exit activity.
     const internalSources = new Set(internal.map(edge => edge.source));
     const branching = new Set(internal.filter(edge => edge.type !== "error").map(edge => edge.source));
     const conditional = (edge: Edge) => edge.type === "success_condition" || edge.type === "success_no_match";
@@ -78,7 +78,7 @@ export function describeGroupWiring(type: GroupType, members: ReadonlySet<string
       const narrowed = [...exits].filter(id => continuing.has(id));
       if (narrowed.length === 1) exits = new Set(narrowed);
     }
-    if (exits.size !== 1) issues.push("Give the group a single exit activity.");
+    if (exits.size !== 1) issues.push("Give the loop a single exit activity.");
   }
   if (multi && entryIds.length > 1) {
     const next = new Map<string, string[]>();
@@ -100,8 +100,8 @@ export function describeGroupWiring(type: GroupType, members: ReadonlySet<string
       }
       if (![...route].some(id => exitSources.has(id))) missingExit = true;
     }
-    if (overlap) issues.push("Keep routes separate inside the group. Join them at the activity outside it.");
-    if (reached.size < members.size) issues.push("Connect every group activity to a route start.");
+    if (overlap) issues.push("Keep routes separate inside the loop. Join them at the activity outside it.");
+    if (reached.size < members.size) issues.push("Connect every loop activity to a route start.");
     if (missingExit) issues.push("Connect each route to the continuation.");
   }
   return { entryIds, nextIds, issues };

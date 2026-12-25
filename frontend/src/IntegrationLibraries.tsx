@@ -5,7 +5,7 @@ import "./integration-libraries.css";
 
 export type LibraryOrigin = { alias: string; id: string; version: string; sha256: string; public: boolean };
 export type LibraryPin = { alias: string; sha256: string; library: Release; requires_republish?: boolean;
-  profile_defaults?: {key: string; value: unknown; data_type: "string" | "integer" | "long" | "number" | "boolean" | "dateTime" | "password" | "json"}[] };
+  profile_defaults?: {key: string; value: unknown; required?: boolean; data_type: "string" | "integer" | "long" | "number" | "boolean" | "dateTime" | "password" | "json"}[] };
 export type LibraryDialogMode = "install" | "publish" | "export";
 type Category = "tasks" | "resources" | "schemas";
 type Asset = { id: string; name: string; kind?: string; library_origin?: LibraryOrigin | null };

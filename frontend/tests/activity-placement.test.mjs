@@ -47,5 +47,5 @@ test('renaming and pasting update activities, transitions, groups and tracked fi
   assert.match(main, /tracked_fields: rewriteReferences\(t\.tracked_fields, ids\)/);
   assert.match(main, /config: rewriteReferences\(structuredClone\(item\.config\), idMap\)/);
   assert.match(main, /condition: rewriteReferences\(item\.condition, idMap\)/);
-  assert.match(main, /name: uniqueActivityName\(group\.name, usedGroupNames, "Group"\), config: rewriteReferences\(group\.config, idMap\)/);
+  assert.match(main, /name: uniqueActivityName\(group\.name, usedGroupNames, "Loop"\), config: rewriteReferences\(group\.config, idMap\)/);
 });

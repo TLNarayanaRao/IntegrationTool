@@ -95,7 +95,7 @@ function taskOwners(task: RefactorTask): OwnedValue[] {
       value: activity.config as unknown, root: [] as string[],
     })),
     ...(task.groups || []).map(group => ({
-      owner: { name: group.name, kind: "Group", where: `${context} / ${group.name}`, context,
+      owner: { name: group.name, kind: "Loop", where: `${context} / ${group.name}`, context,
         location: (): RefactorLocation => group.id ? { kind: "group", taskId: task.id, id: group.id } : { kind: "task", id: task.id } },
       value: group.config as unknown, root: [] as string[],
     })),
@@ -548,7 +548,7 @@ export function validateVariableRename(project: RefactorProject, target: Variabl
   if ((task.task_variables || []).some(variable => variable.name === to)) return `A task variable named "${to}" already exists.`;
   const scoped = groupScopedNames(task);
   for (const name of [target.id, to]) if (scoped.has(name)) {
-    return `A group in this task sets its own "${name}" variable for its members. Change the group variable first so the two cannot be confused.`;
+    return `A loop in this task sets its own "${name}" variable for its members. Change the loop variable first so the two cannot be confused.`;
   }
   const token = variableToken(to);
   if (taskOwners(task).some(({ value, root }) => leaves(value, root).some(leaf => token.test(leaf.text))) ||

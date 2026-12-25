@@ -731,7 +731,7 @@ def studio_project(project: Project, *, workspace=False) -> dict:
             defaults = pin.library.get('properties', {}).get('local', {})
             ref['profile_defaults'] = [
                 {'key': setting_key(pin.alias, item['key']), 'data_type': item.get('data_type', 'string'),
-                 'value': deepcopy(defaults.get(item['key'], ''))}
+                 'required': item.get('required', True), 'value': deepcopy(defaults.get(item['key'], ''))}
                 for item in pin.library.get('settings', [])
             ]
     view['tasks'] = [task.model_dump() for task in project.tasks if not task.library_origin]

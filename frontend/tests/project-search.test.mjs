@@ -51,7 +51,7 @@ test('find references resolves calls by qualified name and indicates property-dr
 
 test('find references includes configured groups, Data Formats and property expressions', () => {
   const db = projectReferences(fixture,{kind:'resource',id:'database'});
-  assert.equal(db[0].kind,'Group');
+  assert.equal(db[0].kind,'Loop');
   assert.deepEqual(projectReferences(fixture,{kind:'resource',id:'bus'}).map(row=>row.name),['Publish Order']);
   assert.deepEqual(projectReferences(fixture,{kind:'schema',id:'format'}).map(row=>row.name),['Parse CSV']);
   assert.deepEqual(projectReferences(fixture,{kind:'schema',id:'document'}).map(row=>row.name),['Records.json']);

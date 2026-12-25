@@ -155,6 +155,11 @@ activity's output. For several distinct activity outputs, provide an
 `output`. Both Input tools are available in visual mapping mode, including in
 **Edit mappings**. Apply the expanded editor's changes together or cancel them.
 
+To map with the whole window, choose **Full screen** at the top of the activity
+panel. It works on every tab, and changes go straight into the project as they
+do in the docked panel. Choose **Exit full screen** or press Escape to go back;
+the open branches and scroll position stay as they were.
+
 In the XPath builder, use **Check XPath 1.0 quick fix** or **Check XPath 2.0
 quick fix** to compare the two evaluations. Apply a passing fix to the selected
 visual mapping. Other mappings keep their existing XPath version. A matching

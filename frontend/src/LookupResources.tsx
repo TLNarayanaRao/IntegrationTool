@@ -1,4 +1,3 @@
-import { studioEnvironmentEnabled } from "./studioObjectName";
 import {createContext, useContext, useEffect, useMemo, useState} from "react";
 import ModalLayer from "./ModalLayer";
 import {Entries} from "./LookupTableEditor";
@@ -65,7 +64,7 @@ export default function LookupResources({project,save,close}:any) {
           <label>Lookup table<select value={active} onChange={e=>{setSelected(e.target.value);notify("")}}>{names.map(n=><option key={n}>{n}</option>)}</select></label>
           <label>Environment<select value={layer} onChange={e=>{setLayer(e.target.value);notify("")}}>
             <option value="*">All environments</option>
-            {Object.keys(project.properties).filter(studioEnvironmentEnabled).map(n=><option key={n} value={n}>{n} overrides</option>)}
+            {Object.keys(project.properties).map(n=><option key={n} value={n}>{n} overrides</option>)}
           </select></label>
           <button onClick={()=>{
             if(!window.confirm("Delete "+active+" and all overrides? Existing references will need updating."))return;

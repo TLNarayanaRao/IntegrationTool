@@ -27,7 +27,7 @@ function.
 4. Use **Call Sub Task** to map input to an exported task, choose an exported connection from the connector dropdown, or choose an exported schema in a compatible schema picker.
 5. Map the task's public input and output schemas in **Call Sub Task**. Installed library tasks appear by name and version. Debug measures the call as one activity and shows the caller's input, result, and any failure at that boundary. Explicit messages published by the library's Log activities appear in the application log with their level, payload and business fields.
 
-Studio disables **production** and **prod** profiles, including case variants. A project saved with one active opens on local. The saved deployment data is retained. Production profiles cannot be used for Studio Run, Debug, MYPYUnit or local listeners. Use the deployment pipeline for production.
+Studio lets you edit **production** properties and package or deploy an application with them, but never runs with them itself. This covers names such as prod, PRD and prod-eu, but not pre-prod. A project saved with one active opens on local. Production profiles cannot be used for Studio Run, Debug, MYPYUnit or local listeners. Use the deployment pipeline for production.
 
 ## Concurrent projects
 

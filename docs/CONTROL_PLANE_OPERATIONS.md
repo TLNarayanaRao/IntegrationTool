@@ -104,6 +104,12 @@ items you already decided on are not listed. Each item carries the existing
 `approvePath` and `rejectPath`; the console's Approve, Reject, Promote and Abort
 buttons call those endpoints, which check the rules again.
 
+## Links to a page
+
+The browser address names the open page and tab, for example `#/reliability/oncall`. A refresh
+stays on that page, **Back** and **Forward** work, and the address can be bookmarked or sent to a
+colleague. A page that the account may not open is skipped. The address holds no key and no search text.
+
 ## Operations desk
 
 The **Operations desk** page (and `/api/operations/*`) brings together what an

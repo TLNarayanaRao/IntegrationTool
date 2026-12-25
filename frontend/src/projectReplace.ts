@@ -102,7 +102,7 @@ export function planReplace<P extends ReplaceProject>(project: P, query: string,
       return config === activity.config ? activity : { ...activity, config };
     });
     const groups = task.groups?.map((group, index) => {
-      const config = walk(group.config, scan({ name: group.name, kind: "Group", where, scope: `g:${task.id}:${group.id ?? index}`,
+      const config = walk(group.config, scan({ name: group.name, kind: "Loop", where, scope: `g:${task.id}:${group.id ?? index}`,
         location: group.id ? { kind: "group", taskId: task.id, id: group.id } : { kind: "task", id: task.id } })) as Config;
       return config === group.config ? group : { ...group, config };
     });

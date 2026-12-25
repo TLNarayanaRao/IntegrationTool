@@ -4,6 +4,8 @@ import ModalLayer from "./ModalLayer";
 import "./studio-commands.css";
 
 export type StudioCommand = {
+  /** Heading shown above this command in its menu. */
+  section?: string;
   label: string;
   detail: string;
   icon: ComponentType<{className?: string; "aria-hidden"?: boolean}>;

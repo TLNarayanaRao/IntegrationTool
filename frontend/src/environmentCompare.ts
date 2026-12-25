@@ -24,15 +24,17 @@ export function compareEnvironments(properties: Record<string, EnvironmentProper
 }
 
 /** Adds each missing property to every compared environment. Values are copied
- * from the first environment that has it; secrets are added empty. */
-export function addMissingProperties<T extends EnvironmentProperty>(properties: Record<string, T[]>, environments: string[], keys: string[]) {
+ * from the first environment that has it. Secrets, and values only production has,
+ * are added empty so a test environment never points at production. */
+export function addMissingProperties<T extends EnvironmentProperty>(properties: Record<string, T[]>, environments: string[], keys: string[], production: (name: string) => boolean = () => false) {
   const next = { ...properties };
   let added = 0;
   for (const name of environments) {
     const own = new Set((next[name] || []).map(item => item.key));
     const extra = keys.filter(key => !own.has(key)).flatMap(key => {
-      const source = environments.map(other => (properties[other] || []).find(item => item.key === key)).find(Boolean);
-      return source ? [{ ...source, value: secretProperty(source) ? "" : structuredClone(source.value) }] : [];
+      const has = (other: string) => (properties[other] || []).find(item => item.key === key);
+      const shared = environments.filter(other => !production(other)).map(has).find(Boolean), source = shared ?? environments.map(has).find(Boolean);
+      return source ? [{ ...source, value: !shared || secretProperty(source) ? "" : structuredClone(source.value) }] : [];
     });
     if (extra.length) { next[name] = [...(next[name] || []), ...extra]; added += extra.length; }
   }

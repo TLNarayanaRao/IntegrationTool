@@ -46,3 +46,11 @@ test('canvas icons are 75% of their original size at 100% zoom', async () => {
   assert.match(css, /\.node \.node-icon\{[^}]*flex:0 0 49\.5px;\s*width:49\.5px!important;\s*height:49\.5px!important;/);
   assert.match(await read('main.tsx'), /\[zoom, setZoom\] = useState\(1\)/);
 });
+
+test('the Task Designer bar keeps its task buttons together at the right', async () => {
+  const main = await read('main.tsx');
+  assert.doesNotMatch(main, /Starts when its configured event fires|Group selected/);
+  assert.match(main, /onClick=\{createGroup\}[^>]*><Workflow\/> Loops<\/button>/);
+  assert.match(await read('canvas-selection.css'), /\.canvas-toolbar > span:first-child \{ margin-right: auto; \}/);
+  assert.doesNotMatch(await read('groups.css'), /\.group-selected-button\{[^}]*margin-left:auto/);
+});

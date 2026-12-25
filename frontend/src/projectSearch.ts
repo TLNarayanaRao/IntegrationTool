@@ -1,4 +1,4 @@
-import { studioEnvironmentEnabled, activityReferenceName, resolveWorkspaceSubtask, type NamedPackageObject } from "./studioObjectName";
+import { activityReferenceName, resolveWorkspaceSubtask, type NamedPackageObject } from "./studioObjectName";
 import { activityMappingRules, dataComposeRuleList } from "./mapperLoopMappings";
 import type { InputTarget } from "./inputTargetNavigation";
 import type { StudioLocation, NavigationPackage } from "./studioNavigation";
@@ -62,7 +62,6 @@ export function projectSearchIndex(project: SearchProject, packages: Partial<Rec
     });
   }
   for (const [environment, properties] of Object.entries(project.properties)) {
-    if (!studioEnvironmentEnabled(environment)) continue;
     for (const property of properties) results.push({
       key: JSON.stringify(["property", environment, property.key]), name: property.key, kind: "Property",
       detail: `${environment}.properties`, location: {kind: "property", environment, key: property.key},
@@ -122,7 +121,7 @@ function activityReferences(project: SearchProject, target: ActivityReferenceTar
     }
     add(consumer.name, "Activity configuration", {kind: "task", id: task.id, activityId: consumer.id}, paths(config, ""));
   }
-  for (const group of task.groups || []) add(group.name, "Group", group.id ? {kind: "group", taskId: task.id, id: group.id} :
+  for (const group of task.groups || []) add(group.name, "Loop", group.id ? {kind: "group", taskId: task.id, id: group.id} :
     {kind: "task", id: task.id}, paths(group.config, ""));
   for (const edge of task.transitions || []) {
     const source = activityNames.get(edge.source) || edge.source;
@@ -135,7 +134,7 @@ function activityReferences(project: SearchProject, target: ActivityReferenceTar
 
 export function projectReferences(project: SearchProject, target: ReferenceTarget): ProjectSearchRow[] {
   if (target.kind === "activity") return activityReferences(project, target);
-  const profiles = Object.entries(project.properties).filter(([name]) => studioEnvironmentEnabled(name)).map(([environment, entries]) =>
+  const profiles = Object.entries(project.properties).map(([environment, entries]) =>
     [environment, new Map(entries.map(item => [item.key, item.value]))] as const);
   const results: ProjectSearchRow[] = [];
   const assets = target.kind === "resource" ? project.resources : target.kind === "schema" ? project.schemas : [];
@@ -187,7 +186,7 @@ export function projectReferences(project: SearchProject, target: ReferenceTarge
       location: {kind: "task", id: task.id, activityId: activity.id},
     }, activity.config, "", assetPath(task));
     for (const [index, group] of (task.groups || []).entries()) add({
-      key: JSON.stringify([task.id, "group", index]), name: group.name, kind: "Group",
+      key: JSON.stringify([task.id, "group", index]), name: group.name, kind: "Loop",
       location: {kind: "task", id: task.id},
     }, group.config, "", assetPath(task));
     for (const edge of task.transitions || []) add({

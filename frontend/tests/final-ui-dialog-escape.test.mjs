@@ -61,6 +61,7 @@ const handledElsewhere = [
   ['ActivityEditor.tsx', 'input-mapper-dialog'], // window keydown listener (closeOnEscape)
   ['JiraStoryDialog.tsx', '{content}'], // content element handles Escape
   ['StudioCommands.tsx', 'onKeyDown={onKeyDown}'], // command palette key handler
+  ['ConfigDock.tsx', 'config-dock-full'], // window keydown listener (leavesFullScreen)
   ['main.tsx', '{content}'], // AI Build editor: draft editor, closed with its buttons
 ];
 const owned = new Set(['MapperStudio.tsx', 'TransformMapTestEditor.tsx', 'AIDeveloperPanel.tsx', 'AIDeveloperAutonomy.tsx', 'AIUnderstandingPanel.tsx']);

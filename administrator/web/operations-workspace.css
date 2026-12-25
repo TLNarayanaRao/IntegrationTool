@@ -49,3 +49,54 @@ html[data-cp-theme] .ops-card-open{display:flex;flex-direction:column;gap:7px;wi
 .ops-pagination { justify-content:flex-end;border-bottom:0;border-top:1px solid var(--desk-edge); }
 .ops-pagination span { font-variant-numeric:tabular-nums; }
 html[data-cp-theme] .desk-live.is-stale { color:var(--ops-text);background:#b8822535;border-radius:4px;padding:4px 7px;white-space:normal; }
+
+/* The side menu has 22 entries: rows shrink with the window so a laptop screen shows them all. */
+@media (min-width:701px) {
+  .shell > aside { padding-block:6px; }
+  aside nav { gap:2px; }
+  aside nav button { flex:none;height:clamp(24px,calc((100vh - 178px) / 22 - 2px),38px);padding:0 10px;font-size:13px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
+  aside .nav-label,aside nav .nav-label { margin:4px 10px 2px; }
+  aside footer { padding:5px 10px 0;flex-direction:row;gap:8px;align-items:baseline; }
+  aside footer small { margin-top:0; }
+}
+
+/* The page header also shows the version, so a short window gives the menu this line. */
+@media (min-width:701px) and (max-height:740px) { aside footer { display:none; } }
+
+/* A heading's buttons keep their size and wrap under long text; filters stay clear of the heading line. */
+.panel-title { flex-wrap:wrap;gap:8px 12px; }
+.panel-title > div:first-child { flex:1 1 260px;min-width:0; }
+.panel-title > button { flex:0 0 auto;white-space:nowrap; }
+.panel-title + :is(.dlv-filters,.apim-filters) { margin-top:12px; }
+.panel > .stats { margin:16px; }
+.topology-capability > b,.topology-capability > small { display:block; }
+/* As a flex box the cell was shorter than its row, which broke the row line. */
+.prod-table td.prod-row-actions { display:table-cell; }
+.prod-table td.prod-row-actions > * { margin:0 6px 6px 0; }
+
+/* These boxes and badges had fixed colours for dark backgrounds, unreadable in the light theme. */
+html[data-cp-theme] :is(.notice,.desk-host-metrics > div,.gov-level) { background:var(--ops-raised);color:var(--ops-text);border-color:var(--ops-border); }
+html[data-cp-theme] :is(.notice.failure,.gov-level.critical) { color:var(--ops-danger);border-color:var(--ops-danger); }
+html[data-cp-theme] :is(.notice.success,.gov-level.ok) { color:var(--ops-good);border-color:var(--ops-good); }
+html[data-cp-theme] :is(.ih-log-list,.rops-pre,.desk-log pre) { background:var(--ops-bg);color:var(--ops-text); }
+html[data-cp-theme] :is(.desk-log b,.desk-alert,.machine-facts span,.network-node) { background:var(--ops-raised);color:var(--ops-text); }
+html[data-cp-theme] :is(.ih-details,.dlv-filters label,.apim-filters label,.gov-fieldset legend,.desk-telemetry-head > span,.desk-filters > span,.desk-no-history) { color:var(--ops-muted); }
+html[data-cp-theme] dialog.prod-dialog .prod-actions { background:var(--ops-surface); }
+html[data-cp-theme] :is(.gov-meter,.progress,.desk-mini-bar) { background:var(--ops-raised); }
+html[data-cp-theme] .interactive-row:hover { background:var(--ops-raised); }
+html[data-cp-theme] :is(.task-inventory article,.starter-list article,.revision-list article,.scope-grid label) { background:var(--ops-raised);color:var(--ops-text); }
+html[data-cp-theme] .scope-grid label:has(input:checked) { background:var(--ops-surface);border-color:var(--ops-accent); }
+html[data-cp-theme="light"] :is(.dlv-severity,.dlv-band) { color:#33475a; }
+html[data-cp-theme="light"] :is(.dlv-severity.critical,.dlv-band.low) { color:#a11d25; }
+html[data-cp-theme="light"] :is(.dlv-severity.warning,.dlv-band.medium,.gov-level.warning) { color:#7a5600; }
+html[data-cp-theme="light"] .dlv-band.high { color:#1f4f8c; }
+html[data-cp-theme="light"] .dlv-band.elite { color:#176238; }
+
+/* The save button of a long profile stays in view. */
+.sticky-actions { position:sticky;bottom:-20px;z-index:2;margin:0 0 -20px;padding:10px 0;background:var(--ops-surface); }
+
+@media (max-width:700px) {
+  body > header .mark { flex:none; }
+  body > header .brand small { display:none; }
+  body > header .pill { white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0; }
+}

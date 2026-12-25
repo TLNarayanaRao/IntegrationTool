@@ -119,7 +119,7 @@ test("version diff lists task, activity, connection and property changes and a l
   current.properties.local[1].value = "enc2";
   current.description = "added";
   const changes = versions.diffProjects(base, current).map(change => `${change.kind}:${change.name}:${change.change}`);
-  assert.deepEqual(changes, ["Activity:A:changed", "Activity:B:removed", "Flow:Transitions and groups:changed", "Task:New:added",
+  assert.deepEqual(changes, ["Activity:A:changed", "Activity:B:removed", "Flow:Transitions and loops:changed", "Task:New:added",
     "Connection:HTTP:removed", "Property:k:changed", "Project setting:description:added"]);
   const lines = versions.lineDiff("a\nb\nc\nd", "a\nB\nc\nd\ne");
   assert.deepEqual(lines.filter(line => line.type !== "same").map(line => `${line.type}:${line.text}`), ["remove:b", "add:B", "add:e"]);
@@ -179,7 +179,7 @@ test("unused items report only objects nothing references or mentions", () => {
       production: [{ key: "prodOnly", value: "4" }] },
   };
   const rows = unused.unusedItems(project).map(row => `${row.kind}:${row.name}`);
-  assert.deepEqual(rows, ["Connection:DB", "Schema:Invoice", "Task:Lonely", "Property:staleKey"]);
+  assert.deepEqual(rows, ["Connection:DB", "Schema:Invoice", "Task:Lonely", "Property:prodOnly", "Property:staleKey"]);
 });
 
 test("Debug with mocks lists only suites that have mocks", async () => {
