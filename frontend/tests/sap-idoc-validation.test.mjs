@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
+import { createServer } from 'vite';
+import { propertyNamesSource } from "./property-names-source.mjs";
 import { entrySource } from './starter-source.mjs';
+
+const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+const helpers = Object.assign({}, ...await Promise.all(['canvasWires.ts', 'taskCalls.ts', 'httpRoutes.ts'].map(name => vite.ssrLoadModule(`/src/${name}`))));
+test.after(() => vite.close());
+Object.assign(globalThis, helpers); // the validators below import these
 
 // Exercise the actual Task and Project validators without mounting the Studio.
 const source = await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8');
@@ -20,7 +27,7 @@ const names = new Set(['isTaskTerminal', 'propertyBindingKey', 'validateTaskDefi
 const declarations = ast.statements.filter(statement => ts.isVariableStatement(statement)
   && statement.declarationList.declarations.some(declaration => names.has(declaration.name.getText(ast))));
 assert.equal(declarations.length, names.size);
-const compiled = ts.transpileModule([entrySource, setupSource.replace(/^import[^\n]+\n/, ''), namingSource, sharedVariableSource, securitySource,
+const compiled = ts.transpileModule([entrySource, propertyNamesSource, setupSource.replace(/^import[^\n]+\n/gm, ''), namingSource, sharedVariableSource, securitySource,
   ...packageHelpers.map(statement => statement.getText(packageAst)),
   'const activityMappingIssues = () => [];', 'const activityInstallIssue = () => null;', ...declarations.map(statement => statement.getText(ast))].join('\n')
   + '\nexport { validateTaskDefinition, validateProjectDefinition };',

@@ -2,7 +2,7 @@ import { lookupUsages, type LookupProject } from "./lookupReferences";
 import { sharedVariableKey, sharedVariableUsages } from "./sharedVariableResources";
 import type { SharedVariable } from "./TaskVariablesDialog";
 import { activityReferenceName, reservedReferenceNames, resolveWorkspaceSubtask, type NamedPackageObject } from "./studioObjectName";
-import { propertyReference } from "./studioRefactor";
+import { fillProperties, propertyCalls, propertyReference } from "./propertyNames";
 import { activityMappingRules, dataComposeRuleList } from "./mapperLoopMappings";
 import type { InputTarget } from "./inputTargetNavigation";
 import type { StudioLocation, NavigationPackage } from "./studioNavigation";
@@ -17,6 +17,8 @@ export type SearchLocation = StudioLocation | { kind: "property"; key: string; e
   | { kind: "inputMapping"; taskId: string; activityId: string; field?: InputTarget }
   | { kind: "transition"; taskId: string; id: string }
   | { kind: "group"; taskId: string; id: string };
+/** The task that holds a place, or undefined when it is not in a task. */
+export const locationTask = (location: { kind: string; id?: string; taskId?: string }) => location.kind === "task" ? location.id : location.taskId;
 type SearchAsset = NamedPackageObject & { type?: string; config?: object; content?: string; source_path?: string; library_origin?: {alias: string; public: boolean} | null };
 type Activity = { id: string; name: string; type: string; config: Record<string, unknown> };
 type SearchTask = SearchAsset & { kind: string; activities: Activity[]; task_variables?: {name: string; schema_id?: string}[]; groups?: {id?: string; name: string; config: object}[];
@@ -171,7 +173,7 @@ export function projectReferences(project: SearchProject, target: ReferenceTarge
   const asset = assets.find(item => item.id === target.id);
   const propertyKeys = new Set(Object.values(project.properties).flatMap(entries => entries.map(item => item.key)));
   const usesProperty = (text: string) => [...text.matchAll(/\$\{([^{}]+)\}/g)].some(match => propertyReference(match[1], propertyKeys)?.key === target.id) ||
-    [...text.matchAll(/getModuleProperty\(\s*(['"])(.*?)\1\s*\)/g)].some(match => match[2] === target.id);
+    propertyCalls(text).includes(target.id);
 
   const matchesSelector = (value: string) => {
     if (target.kind === "task") return resolveWorkspaceSubtask(project.tasks, value.trim())?.id === target.id;
@@ -196,10 +198,9 @@ export function projectReferences(project: SearchProject, target: ReferenceTarge
         /(?:schemaid|formatassetid|dataformatid)$/;
       if (!selector.test(field)) return;
       if (matchesSelector(config)) matches.add(path);
-      const key = /^\$\{properties\.([^}]+)\}$/.exec(config)?.[1];
-      if (key) {
+      if (/^\$\{[^{}]+\}$/.test(config)) {
         const environments = profiles.filter(([, values]) => {
-          const value = values.get(key);
+          const value = fillProperties(config, values);
           return typeof value === "string" && matchesSelector(value);
         }).map(([environment]) => environment);
         if (environments.length) matches.add(`${path} (${environments.join(", ")})`);
@@ -223,11 +224,11 @@ export function projectReferences(project: SearchProject, target: ReferenceTarge
     }, activity.config, "", assetPath(task));
     for (const [index, group] of (task.groups || []).entries()) add({
       key: JSON.stringify([task.id, "group", index]), name: group.name, kind: "Loop",
-      location: {kind: "task", id: task.id},
+      location: group.id ? {kind: "group", taskId: task.id, id: group.id} : {kind: "task", id: task.id},
     }, group.config, "", assetPath(task));
     for (const edge of task.transitions || []) add({
       key: JSON.stringify([task.id, "transition", edge.id]), name: "Transition condition", kind: "Transition",
-      location: {kind: "task", id: task.id, activityId: edge.source},
+      location: {kind: "transition", taskId: task.id, id: edge.id},
     }, edge.condition, "condition", assetPath(task));
   }
   for (const resource of project.resources.filter(item => !item.library_origin)) add({

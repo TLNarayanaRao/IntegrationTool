@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, History, X } from "lucide-react";
 import ModalLayer from "./ModalLayer";
-import { collapseDiff, diffProjects, lineDiff, prettyJson, restoreTask, type VersionChange, type VersionProject } from "./projectVersions";
+import { changeTexts, collapseDiff, diffProjects, lineDiff, restoreTask, type VersionChange, type VersionProject } from "./projectVersions";
 import { buildVersionTree, countChanges, versionHeadline, type TreeChange, type VersionNode } from "./versionTree";
 import "./project-versions.css";
 
@@ -21,7 +21,7 @@ async function readJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 function DiffView({ change }: { change: VersionChange }) {
-  const lines = useMemo(() => collapseDiff(lineDiff(prettyJson(change.before), prettyJson(change.after))), [change]);
+  const lines = useMemo(() => collapseDiff(lineDiff(...changeTexts(change))), [change]);
   return <pre className="project-versions-diff" aria-label={`Differences in ${change.name}`}>{lines.map((line, index) => line.type === "skip"
     ? <span key={index} className="skip">… {line.count} unchanged line{line.count === 1 ? "" : "s"}</span>
     : <span key={index} className={line.type}>{line.type === "add" ? "+ " : line.type === "remove" ? "- " : "  "}{line.text}</span>)}</pre>;

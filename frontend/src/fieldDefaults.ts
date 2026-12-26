@@ -3,6 +3,7 @@
 const onByDefault = new Set([
   "maskSensitive", "requireExpiration", "includeIssuedAt", "generateJwtId", "failOnInvalid",
   "header", "trimValues", "skipBlankLines", "validateIdocType",
+  "redeliverFailedFiles", "failOnTimeout",
 ]);
 
 export function booleanFieldValue(key: string, value: unknown): boolean {

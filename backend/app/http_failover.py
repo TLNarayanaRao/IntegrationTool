@@ -129,7 +129,7 @@ def balanced(cfg, urls, send):
     repeatable = (method in ('GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE') or boolean(cfg.get('retryNonIdempotent'))
                   or any(str(name).lower() == 'idempotency-key' and str(value or '').strip()
                          for name, value in (effective.get('headers') or {}).items()))
-    deadline = time.monotonic() + number(cfg, 'activityTimeoutSeconds', 180, 1)
+    deadline = time.monotonic() + min(number(cfg, 'activityTimeoutSeconds', 180, 1), cfg.get('_remainingSeconds') or float('inf'))
     attempts = order(group, urls, mode)
     for index, url in enumerate(attempts):
         remaining = deadline - time.monotonic()

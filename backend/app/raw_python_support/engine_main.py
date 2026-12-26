@@ -530,6 +530,10 @@ async def _receive_forever(project, task, event, environment: str) -> None:
                     # Report the files of a failed job again on the next poll.
                     from .engine.file_operations import file_poll_redeliver
                     seen_files = file_poll_redeliver(output, cfg, seen_files)
+                if event.type == 'file' and event.config.get('operation') == 'poll':
+                    from .engine.file_operations import file_poll_finish
+                    for problem in await asyncio.to_thread(file_poll_finish, output, cfg, result.status == 'completed'):
+                        LOG.warning('%s: %s', event.name, problem)
                 if result.status != 'completed' and event.type not in ('timer', 'file'):
                     # A poisoned message can be redelivered immediately after recovery.
                     await asyncio.sleep(retry_delay)

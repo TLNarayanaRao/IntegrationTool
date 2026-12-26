@@ -1,5 +1,6 @@
 {
   "id":"sample-jdbc-prepared-query","name":"Sample - JDBC Prepared Query","description":"Configure the database properties, then run a typed prepared query.","active_environment":"local","active_task_id":"main",
+  "properties":{"local":[{"key":"connections.jdbc.url","value":"postgresql://localhost:5432/postgres","data_type":"string"},{"key":"connections.jdbc.username","value":"postgres","data_type":"string"},{"key":"connections.jdbc.password","value":"","data_type":"password"}]},
   "resources":[{"id":"orders-db","type":"jdbc","name":"Orders Database","config":{"driver":"postgresql","connectionMode":"python","url":"${properties.connections.jdbc.url}","username":"${properties.connections.jdbc.username}","password":"${properties.connections.jdbc.password}","minimumPoolSize":1,"maximumPoolSize":5}}],
   "tasks":[{"id":"main","name":"Find Orders","kind":"starter","activities":[
     {"id":"start","type":"start","name":"Start","position":{"x":55,"y":160},"config":{}},

@@ -162,7 +162,7 @@ test("deleting a loop ignores variables another loop sets and finds its current 
 });
 
 test("deleting a property finds connection, nested, function and property references", () => {
-  const before = small([make("main", "starter", [step("X", "log", { inputMappings: { m: "${properties.limits.max}" } }), step("Y", "log", { code: "getModuleProperty('limits')" })])], {
+  const before = small([make("main", "starter", [step("X", "log", { inputMappings: { m: "${properties.limits.max}" } }), step("Y", "log", { code: "getMinaProperty('limits')" })])], {
     resources: [{ id: "r", name: "MQ", type: "amqp", config: { host: "${connections.amqp.host}" } }], custom_functions: [{ name: "f", expression: "${properties.limits}" }],
     properties: { local: [{ key: "connections.amqp.host", value: "h" }, { key: "limits", value: "1" }, { key: "copy", value: "${properties.limits}" }] } });
   assert.deepEqual(names(objectDeleteReferences(before, { kind: "property", id: "connections.amqp.host" })), ["MQ"]);

@@ -184,8 +184,9 @@ The XPath builder provides extension functions such as `ext:trim`,
 `upper-case`, `lower-case`, `left`, `right`, `concat-sequence`, `xor`,
 `substring-before-last`, `substring-after-last`, `timestamp`,
 `base64-to-hex`, and `hex-to-base64`.
-`project:getModuleProperty` reads scalar MINA project
-properties supplied to the execution. Java system properties, proprietary
+`project:getMinaProperty('name')` reads scalar MINA project
+properties supplied to the execution. Importing a TIBCO process renames its
+property function to this one. Java system properties, proprietary
 extensions, and custom Java XPath functions require a separate migration.
 
 ### Legacy process import

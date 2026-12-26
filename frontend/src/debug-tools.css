@@ -101,7 +101,15 @@
 .debug-breakpoint-rule label { display: grid; gap: 3px; min-inline-size: 0; }
 .debug-breakpoint-rule select { width: 100%; min-inline-size: 0; }
 .debug-breakpoint-expression { grid-column: 1 / -1; }
-.debug-breakpoint-rule > button { justify-self: end; }
+.debug-breakpoint-rule > button {
+  justify-self: end;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+}
+.debug-breakpoint-rule > button:hover { border-color: var(--accent); }
 @media (max-width:800px) {
   .debug-tools-dialog > main { grid-template-columns: 1fr; }
   .debug-variable-grid { grid-template-columns: 1fr; }

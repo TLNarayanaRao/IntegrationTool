@@ -81,6 +81,22 @@ Set a breakpoint there if you want to step through a call. In Debug, choose
 **Variables** to inspect the active call's Task Variables and its Job and
 Application Shared Variables.
 
+## Reading Properties
+
+Open [Reading Properties](../frontend/public/samples/property-reading.json) to compare every way to read an environment property. It runs offline, and each environment has its own values.
+
+| Way to read it | Example |
+| --- | --- |
+| By name | `${properties.shop.name}` |
+| Short form, when the name starts with `connections.` | `${connections.shop.host}` |
+| Inside text, in a Log message or a setting | `Shop ${properties.shop.name}` |
+| In a function | `upperCase(${properties.shop.name})` |
+| Inside a JSON property; the first list item is `[1]` | `${properties.shop.limits.maxLines}`, `${properties.shop.limits.currencies[1]}` |
+| Through a property whose value is another property | `${properties.shop.displayName}` |
+| In XPath | `project:getMinaProperty('shop.region')` |
+
+Run **Read-in-Mappings** and look at the output of **End**: `byName` is `Local Shop`, `pathInsideJson` is `200`. Choose **qa** and run it again: `Test Shop` and `300`. Numbers and booleans keep their type. **Use-in-Task-Flow** uses properties to choose a branch, set how often a loop repeats, and name the Subtask to call. **Insights → MINA Review** shows what happens when you delete one of the properties.
+
 ## DataCompose Iterations and Groups
 
 Import [DataCompose Iterations and Groups](../frontend/public/samples/datacompose-iterations.json) and run **Run-Sample**. Open **Group-Order-Lines → DataCompose → Input** to inspect the mapping.

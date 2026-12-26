@@ -1,4 +1,5 @@
 import { useState } from "react";
+import PropertyField from "./PropertyField";
 import "./http-endpoint-setup.css";
 
 const mediaTypes = [
@@ -84,11 +85,11 @@ export default function HttpContentTypePicker({ label, value, onChange, mapped =
           <option value="">Automatic</option>
           {mapped && <option value={mappedOption} disabled>Mapped value</option>}
           {mediaTypes.map(type => <option key={type} value={type}>{type}</option>)}
-          <option value={customOption}>Custom…</option>
+          <option value={customOption}>Custom or property…</option>
         </select>
       </label>
       {isCustom && <label>Custom {label.toLowerCase()}
-        <input value={value} onChange={event => onChange(event.target.value)}
+        <PropertyField label={label} value={value} onChange={onChange}
           placeholder="application/vnd.example+json" spellCheck={false}/>
       </label>}
     </div>

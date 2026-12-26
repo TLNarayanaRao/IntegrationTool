@@ -1,4 +1,5 @@
 """Task-local streaming cursors with bounded records and no handles between batches."""
+import codecs
 from collections import deque
 import csv
 import io
@@ -71,7 +72,20 @@ class Source:
         return chunk
 
 
-def _lines(source, maximum):
+def _encoding(value):
+    """UTF-8, or an encoding in which every line ends with the byte LF."""
+    name = str(value or 'utf-8').strip() or 'utf-8'
+    try: codec = codecs.lookup(name)
+    except LookupError: raise ValueError(f'Unsupported text encoding: {name}') from None
+    if codec.name in ('utf-8', 'utf-8-sig'): return 'utf-8'
+    try: compatible = bytes(range(128)).decode(codec.name) == ''.join(map(chr, range(128))) and len(bytes(range(160, 256)).decode(codec.name, 'replace')) == 96
+    except (LookupError, UnicodeError): compatible = False
+    if not compatible:
+        raise ValueError(f'File batch readers support UTF-8 and single-byte encodings such as windows-1252, not {name}')
+    return codec.name
+
+
+def _lines(source, maximum, encoding='utf-8'):
     while True:
         start = source.position
         raw = source.read(maximum + 1, line=True)
@@ -80,20 +94,22 @@ def _lines(source, maximum):
         if len(raw) > maximum:
             raise ValueError('File record exceeds the configured maximum bytes')
         try:
-            text = raw.decode('utf-8-sig' if start == 0 else 'utf-8')
+            text = raw.decode(encoding if encoding != 'utf-8' else 'utf-8-sig' if start == 0 else 'utf-8')
         except UnicodeDecodeError as error:
+            if encoding != 'utf-8':
+                raise ValueError(f'Invalid {encoding} text at byte offset {start + error.start}') from None
             raise ValueError(f'Invalid UTF-8 at byte offset {start + error.start}; '
                              'file batch readers require UTF-8 text (convert the file or use Transcode Text)') from None
         yield text, len(raw)
 
 
-def _tabular(source, maximum, delimiter, has_header):
+def _tabular(source, maximum, delimiter, has_header, encoding='utf-8'):
     # csv.reader pulls additional physical lines only when parsing a multiline record.
     size = 0
 
     def input_lines():
         nonlocal size
-        for line, length in _lines(source, maximum):
+        for line, length in _lines(source, maximum, encoding):
             size += length
             if size > maximum:
                 raise ValueError('Delimited record exceeds the configured maximum bytes')
@@ -317,7 +333,7 @@ class Cursor:
         elif operation == 'read_batch_json' and settings[0] == 'Array':
             self.rows = _json_array(self.source, maximum)
         else:
-            lines = _lines(self.source, maximum)
+            lines = _lines(self.source, maximum, *(settings if operation == 'read_batch_text' else ()))
             self.rows = ((_json_value(text), length) for text, length in lines if text.strip()) if operation == 'read_batch_json' else (
                 (text.removesuffix('\n').removesuffix('\r'), length) for text, length in lines)
 
@@ -372,7 +388,9 @@ def read_file_batch(operation, config, cursors, activity_id, *, cancel=None):
         delimiter = {r'\t': '\t', 'Tab': '\t'}.get(config.get('delimiter'), config.get('delimiter') or ',')
         if not isinstance(delimiter, str) or len(delimiter) != 1 or delimiter in ('\r', '\n', '"', '\x00'):
             raise ValueError('Delimiter must be one character, such as a comma or tab')
-        settings = delimiter, _flag(config.get('hasHeader'))
+        settings = delimiter, _flag(config.get('hasHeader')), _encoding(config.get('encoding'))
+    elif operation == 'read_batch_text':
+        settings = (_encoding(config.get('encoding')),)
     elif operation == 'read_batch_xml':
         settings = (str(config.get('recordElement') or '').strip(),)
     elif operation == 'read_batch_json':

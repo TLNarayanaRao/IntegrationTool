@@ -32,7 +32,7 @@ To rename a property or a task variable safely, choose **Rename…** on its
 search result or in its Find References view. Type the new name to preview
 every change: the property in every environment, or the variable
 declaration, and each `${properties.…}`, `${connections.…}`,
-`getModuleProperty('…')`, `${vars.…}` reference and Assign or Get Variable
+`getMinaProperty('…')`, `${vars.…}` reference and Assign or Get Variable
 setting. Studio refuses names that already exist or overlap another property,
 names a loop variable shadows, and references it cannot rewrite with
 certainty, such as script text, a variable name calculated at run time, or
@@ -60,6 +60,18 @@ the `runtime.*` and `advanced.*` settings the runtime reads itself are not
 listed. Select an item to open it, or **Find References** to check it
 before you delete it.
 
+Choose **Property Usage** in the **Insights** menu to see every property with its
+type, its value in the environment you choose, and each activity, loop, transition,
+connection or property that reads it. Select a name to open that place. Use
+**Show** to list properties without a direct use, properties an environment does
+not have, or names that are used but not defined. Password values are never
+shown. A script can still read a property by name, so check scripts before you
+delete one. **Download CSV** exports the rows you see.
+
+Choose **Task Picture** in the **Insights** menu to download the open task as a PNG
+picture for a document or ticket: its activities, loops, transitions and labels
+on a white background. It holds the design only, not values or test data.
+
 Choose **External Systems** in the **Insights** menu to list every host and port
 the project connects to, with one column per environment. Use it for a firewall
 request or before go-live. Addresses come from connections and from activities
@@ -79,6 +91,57 @@ fault types are, **Hidden** when the activity ignores errors and the task goes o
 or **Not handled**, so the job ends. A Subtask is followed to the tasks that call
 it. Select an activity to open it. **Not handled** is not always wrong: a message
 starter may rely on redelivery.
+
+### MINA Review
+
+Choose **MINA Review** in the **Insights** menu to review a whole application. It
+combines Validate Project, Attention, Failure Handling, External Systems, Unused
+Items and Call Map, and adds rules of its own. It reads the design only: nothing
+runs, nothing is changed, and nothing is sent anywhere.
+
+**Application** chooses what to review: the open project, a saved project, or a
+project file you pick with **Choose a file…**. A file is read, not imported.
+
+| Level | Meaning |
+| --- | --- |
+| **Must fix** | The application fails, cannot be packaged, or exposes a secret |
+| **Should check** | It runs, but probably not as you intend |
+| **Suggestion** | An improvement |
+
+| Area | Examples |
+| --- | --- |
+| Mappings | Input mapping problems; a mapping that reads an activity a branch can skip |
+| Properties | See below |
+| Task flow | Conditions without an Otherwise path; Subtasks that call themselves |
+| Activities | UPDATE or DELETE without WHERE; incomplete activities |
+| Failure handling | Calls with no path for a failure; errors that disappear; requests that can arrive twice |
+| Connections | Incomplete in an environment; addresses that cannot be read |
+| Security | Fixed passwords, passwords in a log, SQL built from message values, servers that are not verified |
+| Environments | Different properties or types; production sharing an address |
+| Performance | SELECT *; one call for each loop item |
+| Maintenance, Tests, Project | Unused items, duplicate connections, tasks without a test, packaging details |
+
+Filter by area, level or text. In the open project, **Open** goes to the place to
+correct. **Download CSV** and **Download report** save the findings you see.
+Password values are never shown. A suggestion is advice, not always right: a
+service without authentication is fine behind an API gateway that checks callers.
+
+**Properties** checks that a property you mapped is really used, in every
+environment. The rules are the same for Run and Debug, a MINA package and the
+Python engine:
+
+- A mapped property that an environment does not have, or that is empty there.
+- A name no environment has, with the likely name when only the case differs.
+- A property written without `properties.`, or inside a constant: it is not read.
+- A property that refers to a missing property, or back to itself.
+- A value typed in although a property holds it, and properties nothing reads.
+
+A property can be read as `${properties.name}`, as `${connections.name}` when its
+name starts with `connections.`, or in XPath as `project:getMinaProperty('name')`.
+A path such as `${properties.limits.max}` reads inside a JSON property. A mapped
+property is always part of the package, also when it is empty, so you can give it a
+value at deployment or in its Control Plane profile. A deployment does not stop
+for an empty password: this review is where you see it.
 
 ### Version history
 

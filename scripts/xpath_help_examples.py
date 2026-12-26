@@ -79,7 +79,7 @@ ARGUMENTS = {
     'number': ("'12.5'",),
     'one-or-more': ('(10, 20)',),
     'prefix-from-QName': (QNAME,),
-    'project:getModuleProperty': ("'region'",),
+    'project:getMinaProperty': ("'region'",),
     'QName': ("'urn:mina:example'", "'p:item'"),
     'remove': ("('A', 'B', 'C')", '2'),
     'replace': ("'inv-23'", "'^INV-'", "'ORDER-'", "'i'"),
@@ -163,6 +163,6 @@ DESCRIPTIONS = {
     'ext:upper-case': 'Convert the input text to uppercase.',
     'ext:xor': 'Return true when exactly one of the two boolean arguments is true.',
     'idref': 'Find nodes with a typed XML ID reference. Ordinary strings and XML IDs alone are not references.',
-    'project:getModuleProperty': 'Read a project property using its configured name. A missing property returns empty text.',
+    'project:getMinaProperty': 'Read a project property using its configured name. A missing property returns empty text.',
     'string': 'Convert a value to text. With no argument, return the string value of the context node.',
 }

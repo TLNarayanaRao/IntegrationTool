@@ -30,3 +30,14 @@
 .environment-compare :is(td[data-check="failed"], td[data-check="incomplete"], tr[data-note="missing"] > td, tr[data-note="recursion"] > td:last-child) { color: var(--danger, #ff8c8c); font-weight: 600; }
 .environment-compare button.call-map-link { padding: 0; border: 0; background: none; color: var(--accent, #54d7fa); text-align: left; overflow-wrap: anywhere; }
 .environment-compare button.call-map-link:hover { text-decoration: underline; }
+.environment-compare .property-usage-list {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.environment-compare .property-usage-list li {
+  overflow-wrap: anywhere;
+}

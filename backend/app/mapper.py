@@ -344,6 +344,41 @@ def get_path(value: Any, path: str, missing=None, *, single=False, flatten=False
         return walk(current, index + 1)
     return walk(value, 0)
 
+def property_value(properties, path, missing='', _depth=0, *, flatten=False):
+    """The value of ``${properties.<path>}``.
+
+    A path below a JSON property (limits.max) reads inside it, and a
+    property whose value refers to another property gives that one's value."""
+    properties = properties or {}
+    value = missing
+    if path in properties:
+        value = properties[path]
+    else:
+        cut = max(path.rfind('.'), path.rfind('['))
+        while cut > 0:
+            if isinstance(properties.get(path[:cut]), (dict, list)):
+                value = get_path({'value': properties[path[:cut]]}, 'value' + path[cut:], missing, flatten=flatten)
+                break
+            cut = max(path.rfind('.', 0, cut), path.rfind('[', 0, cut))
+    if isinstance(value, str) and '${' in value and _depth < 5:
+        return fill_properties(value, properties, _depth + 1)
+    return value
+
+def fill_properties(text, properties, _depth=0):
+    """Text with its ``${properties.x}`` and ``${connections.x}`` references filled in.
+
+    One reference on its own keeps the type of the property. Other
+    references, and a connection name no property has, stay as they are."""
+    def known(body):
+        return body.startswith('properties.') or body.startswith('connections.') and body in (properties or {})
+    def read(body):
+        return property_value(properties, body.removeprefix('properties.'), '', _depth)
+    whole = re.fullmatch(r'\$\{([^{}]+)\}', text)
+    if whole:
+        return read(whole[1]) if known(whole[1]) else text
+    return re.sub(r'\$\{([^{}]+)\}', lambda match: _text(read(match[1])) if known(match[1]) else match[0], text)
+
+
 # A focus is (item, group, grouping key, one-based position, source parent). An ordinary
 # nested loop inherits its enclosing group but establishes its own item focus.
 _FOCUS_PATH = re.compile(
@@ -2454,7 +2489,12 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
     # arrays then yields one flat sequence, as XPath does.
     sequence_paths = False
 
+    properties = document.get('properties') if isinstance(document, dict) else None
+    properties = properties if isinstance(properties, dict) else {}
+
     def lookup(value, path, missing=None):
+        if value is document and (path.startswith('properties.') or path in properties and path.startswith('connections.')):
+            return property_value(properties, path.removeprefix('properties.'), missing, flatten=sequence_paths)
         return get_path(value, path, missing, flatten=sequence_paths)
 
     def xml_path(path, missing=None):

@@ -111,6 +111,14 @@ def listener_config(connection,activity):
         cfg['responseContentTypes'] = response_types
         cfg['responseType'] = response_types[0]
     validate_authentication(cfg,server=True)
+    if original_operation=='service':
+        from .http_security import ws_security_mode
+        ws_security_mode(cfg)
+        if boolean(cfg.get('validateSoap')):
+            from .soap_contract import contract
+            try:service=contract(cfg);service and service.validator()
+            except ValueError as error:raise HTTPFault(str(error),'HTTP_CONFIGURATION',400) from None
+            if service is None:raise HTTPFault('Select a WSDL to validate SOAP messages','HTTP_CONFIGURATION',400)
     from .http_policy import validate_listener_policy
     validate_listener_policy(cfg)
     if cfg.get('connectorMode')=='client':raise HTTPFault('Listener requires a server shared connection','HTTP_CONFIGURATION',400)

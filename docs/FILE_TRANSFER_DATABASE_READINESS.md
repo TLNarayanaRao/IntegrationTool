@@ -43,7 +43,7 @@ evaluators; exports include XML requirements when any activity uses XPath.
 
 ## Local File activities
 
-Read, Write, List, Poll, Copy, Rename, Delete, Create Directory and File Checksum share an implementation in Studio
+Read, Write, List, Poll, Copy, Rename, Delete, Create Directory, Wait for File and File Checksum share an implementation in Studio
 and both Python formats. File I/O runs off the Studio runtime event loop.
 Paths must be nonempty; an empty path never selects the working directory.
 Copy and Rename require a destination, reject the same file (including hard
@@ -71,6 +71,39 @@ Read supports GZIP with the same Compression selection used for Write. Its
 preventing an oversized compressed payload from being expanded entirely first.
 Zero is unlimited. Select the correct encoding or Binary mode. Deleting a symbolic
 link removes the link itself; filesystem-root deletion is rejected.
+
+Copy, Rename and Delete accept a wildcard in the filename, such as
+`D:/in/*.csv`. The outputs `files` and `count` report what was selected.
+Copy and Rename place a file inside an existing destination directory; a wildcard
+needs a directory as its destination. Name conflicts are found before the first
+file is moved. Rename also works between drives and mounted volumes: it
+publishes a complete copy first and then removes the original.
+
+Write offers **Line endings**: those of the runtime computer, LF, CRLF, or exactly
+as mapped. Appended UTF-16, UTF-32 and UTF-8 with signature text does not
+repeat the byte-order mark. A character that the encoding cannot write raises
+`ValueError` before the file is changed. List accepts **Modified at or after** and
+**Modified before** on Input.
+
+**Wait for File** waits until a file arrives, changes or is removed. A wildcard
+selects the first match. **Wait until unchanged** continues only when the file has
+been quiet for that time. After the timeout it raises `FileWaitTimeoutError`, or
+returns `completed` = false when **Raise an error on timeout** is off.
+
+### Process files with the File Poller
+
+- **Wait until unchanged (seconds)** leaves a file alone while another program is
+  still writing it. New pollers use 2 seconds; projects without this setting keep
+  reporting files immediately.
+- **After successful processing** leaves, deletes or moves the files once the task
+  has completed. A moved file never replaces another one: the date and time are
+  added when the name is taken.
+- **Move files of a failed task to** puts them aside. When it is empty the files
+  stay in place and are reported again on the next poll, unless **Try files of a
+  failed task again** is off.
+
+These settings apply to files, not directories, in Run, Debug and exported
+applications. A file that cannot be moved or deleted is reported as a warning in the log.
 
 **File Checksum** streams the stored bytes of a regular file with SHA-256,
 SHA-384 or SHA-512. Map the file path and an optional maximum byte limit on
@@ -223,6 +256,9 @@ For unnumbered `?` placeholders and object-shaped inputs, JDBC follows the
 order of the prepared parameter declarations. Provide every declared parameter
 or use an array if the input is already in statement order. Named placeholders
 continue to bind by SQL name.
+Objects and lists are written as JSON text. A mapped value that does not match its
+declared type raises `InvalidSQLTypeException`. Percent signs in SQL text, as in
+`LIKE '%x%'` or `DATE_FORMAT(d,'%Y')`, can be written normally for every driver.
 Declared decimal values retain decimal precision in native Oracle, SQL Server,
 MySQL/MariaDB and Java JDBC bindings rather than passing through a binary float.
 
@@ -273,6 +309,39 @@ is reached and removes the deadline handler before reusing the connection.
 MySQL/MariaDB metadata uses the selected database. Configure supported driver
 versions, timeouts, verified TLS, least-privilege credentials and server-side
 access rules. External driver JARs and certificates remain deployment inputs.
+
+### Connection pool, isolation and overrides
+
+A shared connection with **Maximum pool size** above zero keeps its signed-in
+sessions and reuses them, also for Java drivers. An activity waits up to the
+connection timeout for a free session. A session is reused only after an ordinary
+committed query or write; after an error, a session setting, a temporary table or a
+procedure it is closed. Unused sessions close after about a minute. Zero signs in
+for every statement. SQLite is not pooled.
+
+**Transaction isolation** sets the level of every session for PostgreSQL, MySQL,
+MariaDB, SQL Server and Oracle. Oracle accepts READ COMMITTED and SERIALIZABLE.
+
+**Database server time zone** takes a name such as `Europe/Paris` or an offset such
+as `+02:00`. Date and time columns without a zone are written and read in that
+zone. An unknown name raises `InvalidTimeZoneException`. Exported applications on
+Windows or slim Linux images need the `tzdata` package for names.
+
+**Override JDBC connection** adds URL, host, port, database, schema, username and
+password to Input. Mapped values replace those of the shared connection for one
+activity. It is refused inside a JDBC Transaction loop.
+
+**Leave out columns that are NULL** and **Remove characters that XML does not
+allow** change the returned rows. Writes with RETURNING or OUTPUT return `rows` in
+addition to `noOfUpdates`. JDBC Metadata marks primary-key columns. Stored
+Procedure applies its schema and catalog fields, and PostgreSQL functions can be
+called with it as well.
+
+In the JDBC designer, testing an Insert, Update or Delete undoes the change.
+Truncate, procedures and dynamic SQL are kept, so the designer asks first.
+
+The changes for PostgreSQL, SQL Server, Oracle, DB2, Snowflake and Databricks are
+covered by driver doubles. Test them against your server before production use.
 
 ## Verification scope
 

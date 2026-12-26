@@ -1,11 +1,12 @@
 """Shared Python HTTP transport and authentication for Studio and both exports."""
 from __future__ import annotations
 from .json_exact import dumps_exact
-import atexit, base64, hashlib, heapq, hmac, json, math, os, re, ssl, tempfile, threading, time, urllib.parse, uuid
+import atexit, base64, gzip, hashlib, heapq, hmac, json, math, os, re, ssl, tempfile, threading, time, urllib.parse, uuid
 from pathlib import Path
 import httpx
 from .rest_contract import encode_reserved_query, multipart_contract, multipart_form_bytes, operation_config, reserved_query_keys, validate_parameters, wire_parameters
-from .http_messages import request_config, mime_body, response_tree, multi_values, object_value as message_object_value
+from .http_messages import request_config, mime_body, response_encoding, response_tree, soap_multipart, wire_text, multi_values, object_value as message_object_value
+from .http_security import api_key, apply_api_key, sign_aws, supplied_api_keys, validate_aws
 from .http_contracts import schema_errors, response_schema,request_schema,media_schema,response_content,parse_json
 from .http_policy import (cache_only_request, cached_http_response, circuit_enter, circuit_result, invalidate_shared_cache, outbound_trace,
                           retry_delay, retryable, shared_cache_request, store_http_response)
@@ -111,6 +112,19 @@ def load_certificate_folder(ctx,folder):
     if hasattr(ssl,'VERIFY_X509_PARTIAL_CHAIN'):ctx.verify_flags &= ~ssl.VERIFY_X509_PARTIAL_CHAIN
 
 def tls_context(cfg,server=False):
+    """TLS settings as an SSLContext; every unusable file, password or option is a configuration fault."""
+    try:return _tls_context(cfg,server)
+    except HTTPFault:raise
+    except ssl.SSLError as error:
+        reason=str(getattr(error,'reason','') or '').replace('_',' ').lower() or ' '.join(str(error).split())[:160]
+        raise HTTPFault(f'TLS certificate, private key, password or cipher setting cannot be used: {reason}','HTTP_CONFIGURATION',400) from None
+    except OSError as error:
+        name=f': {Path(str(error.filename)).name}' if error.filename else ''
+        raise HTTPFault(f'A TLS certificate, private key or store file cannot be read{name}','HTTP_CONFIGURATION',400) from None
+    except (ValueError,TypeError):
+        raise HTTPFault('A TLS store cannot be opened; check its type, password and contents','HTTP_CONFIGURATION',400) from None
+
+def _tls_context(cfg,server):
     verify=boolean(cfg.get('verifyTls'),True)
     if boolean(cfg.get('defaultConfidentiality')) and not verify:raise HTTPFault('Default confidentiality requires server certificate and hostname verification','HTTP_CONFIGURATION',400)
     ctx=ssl.create_default_context(ssl.Purpose.CLIENT_AUTH if server else ssl.Purpose.SERVER_AUTH)
@@ -120,6 +134,7 @@ def tls_context(cfg,server=False):
     if version not in versions: raise HTTPFault('Only TLSv1.2 and TLSv1.3 are supported','HTTP_CONFIGURATION',400)
     ctx.minimum_version=versions[version]
     if cfg.get('maximumTlsVersion'):
+        if cfg['maximumTlsVersion'] not in versions: raise HTTPFault('Only TLSv1.2 and TLSv1.3 are supported','HTTP_CONFIGURATION',400)
         ctx.maximum_version=versions[cfg['maximumTlsVersion']]
         if ctx.maximum_version<ctx.minimum_version: raise HTTPFault('Maximum TLS version precedes minimum','HTTP_CONFIGURATION',400)
     if cfg.get('cipherSuites'): ctx.set_ciphers(str(cfg['cipherSuites']))
@@ -138,7 +153,7 @@ def tls_context(cfg,server=False):
         with tempfile.TemporaryDirectory(prefix='mina-tls-') as folder:
             cp=Path(folder)/'cert.pem';kp=Path(folder)/'key.pem';cp.write_bytes(cert_data);kp.write_bytes(key_data);os.chmod(kp,0o600);ctx.load_cert_chain(cp,kp)
     elif cert:
-        ctx.load_cert_chain(str(cert),str(key) if key else None,cfg.get('privateKeyPassword') or cfg.get('clientKeyPassword') or None)
+        ctx.load_cert_chain(str(cert),str(key) if key else None,cfg.get('privateKeyPassword') or cfg.get('clientKeyPassword') or '')  # None would make OpenSSL ask on the console
     elif server: raise HTTPFault('HTTPS server requires an identity store or certificate and private key','HTTP_CONFIGURATION',400)
     if server:
         mode=str(cfg.get('clientAuthentication') or 'none').lower()
@@ -148,12 +163,14 @@ def tls_context(cfg,server=False):
 
 def validate_authentication(cfg,server=False):
     scheme=str(cfg.get('authentication') or 'None').lower()
-    allowed={'none','basic','bearer','jwt','hmac','oauth2','certificate'}|({'ldap'} if server else {'digest','ntlm'})
+    allowed={'none','basic','bearer','jwt','hmac','oauth2','certificate','api key'}|({'ldap'} if server else {'digest','ntlm','aws signature v4'})
     if scheme not in allowed:raise HTTPFault('Authentication is not supported for this connection role','HTTP_CONFIGURATION',400)
     def require(key,label):
         if not cfg.get(key):raise HTTPFault(label+' is required','HTTP_CONFIGURATION',400)
     if scheme in ('basic','digest','ntlm'):require('username','Username');require('password','Password')
     elif scheme=='bearer':require('bearerToken','Bearer token')
+    elif scheme=='api key':api_key(cfg)
+    elif scheme=='aws signature v4':validate_aws(cfg)
     elif scheme=='hmac':require('hmacSecret','HMAC secret')
     elif scheme=='jwt' and not (not server and cfg.get('jwtToken')):
         if server and cfg.get('jwtJwksUrl'):
@@ -170,6 +187,7 @@ def validate_authentication(cfg,server=False):
             if str(cfg.get('oauthClientAssertionAlgorithm') or 'RS256') not in ('RS256', 'RS384', 'RS512', 'ES256', 'ES384', 'ES512'):
                 raise HTTPFault('OAuth client assertions require a supported asymmetric algorithm','HTTP_CONFIGURATION',400)
         secure_url(str(cfg.get('oauthIntrospectionUrl' if server else 'oauthTokenUrl') or ''),{**cfg,'confidentiality':True})
+        if not server and cfg.get('oauthGrantType')=='password':require('oauthUsername','OAuth user name');require('oauthPassword','OAuth user password')
     elif scheme=='ldap':
         require('ldapUrl','LDAP URL')
         if not cfg.get('ldapUserDnTemplate') and not cfg.get('ldapBaseDn'):raise HTTPFault('LDAP user DN template or search base is required','HTTP_CONFIGURATION',400)
@@ -270,7 +288,7 @@ def _acquire_route(client, route, timeout):
         raise
     return gate
 
-_NETWORK=('defaultConfidentiality','confidentiality','tlsEnabled','verifyTls','tlsVersion','maximumTlsVersion','cipherSuites','certificateAuthorityFile','trustStoreFile','trustStoreType','trustStorePassword','identityStoreFile','identityStoreType','identityStorePassword','keyAlias','certificateFile','privateKeyFile','privateKeyPassword','clientCertificateFile','clientKeyFile','clientKeyPassword','crlFile','proxyHost','proxyPort','proxyUrl','proxyUsername','proxyPassword','httpVersion','maximumTotalConnections','maximumConnectionsPerHost','idleConnectionTimeoutMs','disableConnectionPooling','usePersistentConnections','authentication','username','password','bearerToken','oauthClientId','oauthClientSecret','oauthTokenUrl','oauthScope','oauthGrantType','oauthRefreshToken','oauthAuthorizationCode','oauthRedirectUri','jwtSecret','jwtToken','hmacSecret','hmacKeyId','enableCookies','resourceId','_httpScope','baseUrl','oauthCodeVerifier','oauthClientAuthentication','jwtPrivateKeyFile','jwtPublicKeyFile')
+_NETWORK=('defaultConfidentiality','confidentiality','tlsEnabled','verifyTls','tlsVersion','maximumTlsVersion','cipherSuites','certificateAuthorityFile','trustStoreFile','trustStoreType','trustStorePassword','identityStoreFile','identityStoreType','identityStorePassword','keyAlias','certificateFile','privateKeyFile','privateKeyPassword','clientCertificateFile','clientKeyFile','clientKeyPassword','crlFile','proxyHost','proxyPort','proxyUrl','proxyUsername','proxyPassword','httpVersion','maximumTotalConnections','maximumConnectionsPerHost','idleConnectionTimeoutMs','disableConnectionPooling','usePersistentConnections','authentication','username','password','bearerToken','oauthClientId','oauthClientSecret','oauthTokenUrl','oauthScope','oauthGrantType','oauthRefreshToken','oauthAuthorizationCode','oauthRedirectUri','jwtSecret','jwtToken','hmacSecret','hmacKeyId','enableCookies','resourceId','_httpScope','baseUrl','oauthCodeVerifier','oauthClientAuthentication','jwtPrivateKeyFile','jwtPublicKeyFile','apiKeySecret','awsAccessKeyId','oauthUsername','oauthAudience','oauthResource')
 def _fingerprint(cfg):
     values={key:cfg.get(key) for key in _NETWORK}
     if str(cfg.get('httpVersion')) == '3':
@@ -320,7 +338,9 @@ def client_for(cfg):
 
 def _jwt_key(cfg,sign=False):
     key=cfg.get('jwtPrivateKeyFile') if sign else cfg.get('jwtPublicKeyFile')
-    return Path(key).read_text(encoding='utf-8') if key else str(cfg.get('jwtSecret') or '')
+    if not key:return str(cfg.get('jwtSecret') or '')
+    try:return Path(key).expanduser().read_text(encoding='utf-8')
+    except (OSError,UnicodeError):raise HTTPFault('The JWT key file cannot be read','HTTP_CONFIGURATION',400) from None
 
 def jwt_token(cfg):
     if cfg.get('jwtToken'):return str(cfg['jwtToken'])
@@ -332,7 +352,8 @@ def jwt_token(cfg):
     now=int(time.time());claims=object_value(cfg.get('jwtClaims'),'JWT claims');claims={**claims,'iat':now,'exp':now+int(number(cfg,'jwtLifetimeSeconds',300,1,86400))}
     if cfg.get('jwtIssuer'):claims['iss']=cfg['jwtIssuer']
     if cfg.get('jwtAudience'):claims['aud']=cfg['jwtAudience']
-    return jwt.encode(claims,key,algorithm=algorithm)
+    try:return jwt.encode(claims,key,algorithm=algorithm)
+    except (ValueError,TypeError,jwt.PyJWTError):raise HTTPFault('The JWT key cannot sign with the selected algorithm','HTTP_CONFIGURATION',400) from None
 
 def oauth_client_auth(cfg, endpoint, data):
     client_id = str(cfg.get('oauthClientId') or '')
@@ -424,7 +445,7 @@ def _oauth_key(cfg):
     if cfg.get('sessionExchange'):
         # Both the response path and the receiving origin are part of token identity.
         cfg = {**cfg, 'oauthScope': json.dumps([cfg['sessionExchange'],cfg.get('url')],sort_keys=True)}
-    return hashlib.sha256((_fingerprint(cfg)+json.dumps({k:cfg.get(k) for k in ('oauthTokenUrl','oauthClientId','oauthClientSecret','oauthScope','oauthGrantType','oauthRefreshToken','oauthAuthorizationCode','oauthRedirectUri','oauthClientPrivateKeyFile','oauthClientAssertionAlgorithm','oauthClientAssertionKeyId')},sort_keys=True)).encode()).hexdigest()
+    return hashlib.sha256((_fingerprint(cfg)+json.dumps({k:cfg.get(k) for k in ('oauthTokenUrl','oauthClientId','oauthClientSecret','oauthScope','oauthGrantType','oauthRefreshToken','oauthAuthorizationCode','oauthRedirectUri','oauthClientPrivateKeyFile','oauthClientAssertionAlgorithm','oauthClientAssertionKeyId','oauthUsername','oauthPassword','oauthAudience','oauthResource')},sort_keys=True)).encode()).hexdigest()
 
 
 def _oauth(cfg,client):
@@ -441,7 +462,10 @@ def _oauth(cfg,client):
         if cfg.get('oauthScope'):data['scope']=cfg['oauthScope']
         if grant=='refresh_token':data.setdefault('refresh_token',cfg.get('oauthRefreshToken'))
         elif grant=='authorization_code':data.update(code=cfg.get('oauthAuthorizationCode'),redirect_uri=cfg.get('oauthRedirectUri'))
+        elif grant=='password':data.update(username=cfg.get('oauthUsername'),password=cfg.get('oauthPassword'))
         elif grant!='client_credentials':raise HTTPFault('Unsupported OAuth grant','HTTP_CONFIGURATION',400)
+        for setting,name in (('oauthAudience','audience'),('oauthResource','resource')):
+            if cfg.get(setting):data[name]=cfg[setting]
         if cfg.get('oauthCodeVerifier'):data['code_verifier']=cfg['oauthCodeVerifier']
         cid=str(cfg.get('oauthClientId') or '')
         if not cid:raise HTTPFault('OAuth client ID is required','HTTP_CONFIGURATION',400)
@@ -511,6 +535,12 @@ def success_status_ranges(value):
 
 def request(cfg,connection=None):
     cfg=merged(connection,cfg)
+    if cfg.get('pagination') and cfg.get('operation') in (None,'','request','invoke'):
+        from .http_paging import paged, paging_mode
+        if paging_mode(cfg):return paged(cfg,_dispatch)
+    return _dispatch(cfg)
+
+def _dispatch(cfg):
     if cfg.get('backupUrls') and cfg.get('operation') != 'write_precondition':
         from .http_failover import balanced, endpoints
         urls=endpoints(cfg)
@@ -575,7 +605,7 @@ def _request(cfg):
         secure_url(url,cfg)
     method='GET' if operation == 'sse_read' else str(cfg.get('method') or 'GET').upper()
     if method not in ('GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS','TRACE'):raise HTTPFault('Unsupported HTTP method','HTTP_CONFIGURATION',400)
-    headers={str(k).lower():([str(item) for item in v] if isinstance(v,list) else str(v)) for k,v in cfg['headers'].items()}
+    headers={str(k).lower():([wire_text(item) for item in v if item is not None] if isinstance(v,list) else wire_text(v)) for k,v in cfg['headers'].items() if v is not None}
     if boolean(cfg.get('propagateTraceContext')) and 'traceparent' not in headers:
         outbound_trace(headers)
     if cfg.get('accept'):headers.setdefault('accept',str(cfg['accept']))
@@ -630,7 +660,7 @@ def _request(cfg):
             raw, headers['content-type'] = multipart_form_bytes(cfg, body, int(number(cfg,'maxRequestBodyBytes',64*1024**2,1)))
         except (ValueError, TypeError) as error:
             raise HTTPFault(str(error),'REST_VALIDATION',400) from None
-    elif body_type=='form':raw=urllib.parse.urlencode(object_value(body,'Form body'),doseq=True).encode();headers.setdefault('content-type','application/x-www-form-urlencoded')
+    elif body_type=='form':raw=urllib.parse.urlencode({key:[wire_text(item) for item in value] if isinstance(value,(list,tuple)) else wire_text(value) for key,value in object_value(body,'Form body').items()},doseq=True).encode();headers.setdefault('content-type','application/x-www-form-urlencoded')
     elif body_type=='file':
         source=Path(str(body)).expanduser()
         try:
@@ -651,6 +681,9 @@ def _request(cfg):
         try:raw=str(body).encode(str(cfg.get('encoding') or 'utf-8'))
         except (LookupError, UnicodeError):raise HTTPFault('HTTP request body cannot be represented in the selected encoding','HTTP_CONFIGURATION',400) from None
     if len(raw)>number(cfg,'maxRequestBodyBytes',64*1024**2,1):raise HTTPFault('HTTP request body limit exceeded','HTTP_BAD_REQUEST',413)
+    if boolean(cfg.get('compressRequest')) and (raw or content_factory) and 'content-encoding' not in headers:
+        if content_factory:raise HTTPFault('Request compression needs a buffered request body','HTTP_CONFIGURATION',400)
+        raw=gzip.compress(raw,mtime=0);headers['content-encoding']='gzip'
     scheme=str(cfg.get('authentication') or 'None').lower()
     use_shared_cache = boolean(cfg.get('sharedHttpCache'))
     cache_only = use_shared_cache and cache_only_request(headers)
@@ -665,10 +698,11 @@ def _request(cfg):
         if not token:raise HTTPFault('Bearer token is required','HTTP_CONFIGURATION',400)
         auth_field,auth_value = _session_header(cfg if scheme=='oauth2' else {},token)
         headers[auth_field]=auth_value
+    elif scheme=='api key':url,query=apply_api_key(cfg,headers,url,query)
     elif scheme=='ntlm':
         from httpx_ntlm import HttpNtlmAuth
         auth=HttpNtlmAuth(str(cfg.get('username') or ''),str(cfg.get('password') or ''))
-    elif scheme not in ('none','certificate','hmac'):raise HTTPFault('Unsupported outbound authentication','HTTP_CONFIGURATION',400)
+    elif scheme not in ('none','certificate','hmac','aws signature v4'):raise HTTPFault('Unsupported outbound authentication','HTTP_CONFIGURATION',400)
     if content_factory and auth is not None and getattr(auth,'requires_request_body',False):raise HTTPFault('Streaming uploads require authentication that does not buffer the request body; use preemptive Basic, Bearer, OAuth2, JWT, HMAC or certificates','HTTP_CONFIGURATION',400)
     if scheme=='certificate' and not (cfg.get('identityStoreFile') or cfg.get('certificateFile') or cfg.get('clientCertificateFile')):raise HTTPFault('Certificate authentication requires an identity','HTTP_CONFIGURATION',400)
     timeout=httpx.Timeout(connect=_seconds(cfg,'connectionTimeoutMs','connectTimeoutSeconds',30),read=_seconds(cfg,'socketTimeoutMs','timeoutSeconds',60),write=_seconds(cfg,'writeTimeoutMs','writeTimeoutSeconds',60),pool=_seconds(cfg,'poolTimeoutMs','poolTimeoutSeconds',30))
@@ -696,14 +730,19 @@ def _request(cfg):
                 req=client.build_request(method,url,params=query,headers=pairs,content=content,timeout=timeout)
                 req.extensions['mina_remaining']=max(0.001,deadline-time.monotonic())
                 if not boolean(cfg.get('enableCookies')) and not any(key.lower()=='cookie' for key in headers):req.headers.pop('cookie',None)
-                if scheme=='hmac':
-                    if boolean(cfg.get('followRedirects')):raise HTTPFault('Signed HMAC requests cannot follow redirects','HTTP_CONFIGURATION',400)
+                if scheme in ('hmac','aws signature v4'):
+                    if boolean(cfg.get('followRedirects')):raise HTTPFault(('Signed HMAC' if scheme=='hmac' else 'AWS signed')+' requests cannot follow redirects','HTTP_CONFIGURATION',400)
                     stamp=str(int(time.time()));nonce=uuid.uuid4().hex;signing_body=raw
                     if content_factory:
                         from .http_listener import HashedBody
                         digest=hashlib.sha256()
                         for chunk in content_factory():digest.update(chunk)
                         signing_body=HashedBody(digest.hexdigest())
+                if scheme=='aws signature v4':
+                    # AWS canonicalizes a space as %20; the plus sign of form encoding would break the signature.
+                    if b'+' in req.url.query:req.url=req.url.copy_with(query=req.url.query.replace(b'+',b'%20'))
+                    req.headers.update(sign_aws(cfg,method,str(req.url),req.headers,signing_body.sha256 if hasattr(signing_body,'sha256') else hashlib.sha256(signing_body).hexdigest()))
+                elif scheme=='hmac':
                     req.headers['X-MINA-Timestamp']=stamp;req.headers['X-MINA-Nonce']=nonce;req.headers['X-MINA-Key-Id']=str(cfg.get('hmacKeyId') or 'default');req.headers['Authorization']='HMAC '+hmac_signature(cfg,method,req.url.raw_path.decode('ascii'),signing_body,stamp,nonce)
                 follow=boolean(cfg.get('followRedirects'))
                 if follow:
@@ -769,6 +808,7 @@ def _request(cfg):
                     accepted = any(start <= response.status_code <= end for start, end in accepted_status_ranges)
                     if boolean(cfg.get('raiseForStatus'), True) and not accepted:
                         raise http_status_fault(response.status_code, response.headers)
+                    if cfg.get('_sentRequest') is not None:cfg['_sentRequest']['url']=str(response.url if cached is None else req.url)
                     has_body=method!='HEAD' and response.status_code not in (204,205,304)
                     destination=cfg.get('responseFile') if has_body else None
                     temporary=None;sink=None
@@ -798,15 +838,19 @@ def _request(cfg):
                         raise
                     finally:
                         if sink:sink.close()
-                    data=b''.join(chunks);text=data.decode(response.encoding or 'utf-8',errors='replace')
+                    data=b''.join(chunks);text=data.decode(response_encoding(response,data),errors='replace')
                     actual_media = response.headers.get('content-type', '')
                     response_type=actual_media.split(';',1)[0].strip().lower()
                     value=text
                     if str(cfg.get('responseBodyMode') or '')!='binary' and (not response_type or response_type.endswith(('/json','+json'))):
-                        try:value=parse_json(text)
+                        try:value=parse_json(text.removeprefix('\ufeff'))
                         except ValueError:
                             if data and response_type:raise HTTPFault('Invalid JSON response body','HTTP_BAD_RESPONSE',502) from None
                     if str(cfg.get('responseBodyMode') or '')=='binary' or response_type=='application/octet-stream':value=data
+                    attachments=None
+                    if operation=='request_reply' and response_type=='multipart/related' and data:
+                        try:value,attachments=soap_multipart(actual_media,data)
+                        except ValueError as error:raise HTTPFault(str(error),'HTTP_BAD_RESPONSE',502) from None
                     schema=response_schema(cfg,response.status_code,actual_media)
                     if has_body and boolean(cfg.get('validateResponse'),bool(cfg.get('openApiDocument'))) and response_content(cfg,response.status_code) and media_schema(response_content(cfg,response.status_code),actual_media)[0] is None:raise HTTPFault('Undeclared response content type','REST_VALIDATION',502)
                     if has_body and boolean(cfg.get('validateResponse'),bool(cfg.get('openApiDocument'))) and schema is not None and schema_errors(value,schema):raise HTTPFault('Response schema validation failed','REST_VALIDATION',502)
@@ -821,6 +865,7 @@ def _request(cfg):
                             raise HTTPFault('HTTP download could not publish the destination file','HTTP_FILE_IO',500) from None
                         value={'fileName':str(target),'size':size}
                     result={'statusCode':response.status_code,'headers':{key:response.headers.get_list(key) if len(response.headers.get_list(key))>1 else val for key,val in response.headers.items()},'body':value,'elapsedMs':round((time.monotonic()-started)*1000),'httpVersion':response.http_version}
+                    if attachments is not None:result['attachments']=attachments
                     if cfg.get('_structuredRequest') or cfg.get('requestModel')=='tree':
                         try:tree=response_tree(response,None if destination else data,has_body=has_body)
                         except (ValueError,LookupError) as error:raise HTTPFault(str(error),'HTTP_BAD_RESPONSE',502) from None
@@ -847,7 +892,7 @@ def _request(cfg):
             except httpx.TimeoutException:raise HTTPFault('HTTP request timed out','HTTP_TIMEOUT',504) from None
             except httpx.LocalProtocolError:raise HTTPFault('The HTTP request cannot be sent; check its header names and values','HTTP_CONFIGURATION',400) from None
             except httpx.DecodingError:raise HTTPFault('HTTP response content encoding could not be decoded','HTTP_BAD_RESPONSE',502) from None
-            except httpx.HTTPError:raise HTTPFault('HTTP transport failed','HTTP_CONNECTIVITY',502) from None
+            except httpx.HTTPError as error:raise HTTPFault('HTTP transport failed'+_connection_detail(url,error),'HTTP_CONNECTIVITY',502) from None
             finally:
                 if 'content' in locals() and hasattr(content,'close'):content.close()
     except HTTPFault as error:
@@ -856,10 +901,38 @@ def _request(cfg):
         try:circuit_result(cfg,circuit,failed)
         finally:_release_route(client,route,gate)
 
+def claim_once(cfg,identity,nonce,window):
+    """Accept a nonce once within a time window, across replicas with a Redis policy store."""
+    if str(cfg.get('policyStore') or 'memory')=='redis':
+        from .http_policy import claim_nonce
+        if not claim_nonce({**cfg,'hmacSecret':identity},nonce,window):raise HTTPFault('Authentication failed')
+        return
+    with _SECURITY_LOCK:
+        now=time.time()
+        # Expire through a deadline heap: sweeping every nonce on every
+        # request held _SECURITY_LOCK for milliseconds per HMAC request.
+        if len(_NONCE_EXPIRY)>2*len(_NONCES)+1024:
+            _NONCE_EXPIRY[:]=[(deadline,key) for key,deadline in _NONCES.items()];heapq.heapify(_NONCE_EXPIRY)
+        while _NONCE_EXPIRY and _NONCE_EXPIRY[0][0]<now:
+            _,key=heapq.heappop(_NONCE_EXPIRY)
+            if _NONCES.get(key,now)<now:del _NONCES[key]
+        key=hashlib.sha256((identity+nonce).encode()).hexdigest()
+        if key in _NONCES:
+            if _NONCES[key]>=now:raise HTTPFault('Authentication failed')
+            del _NONCES[key]
+        if len(_NONCES)>=100000:raise HTTPFault('Authentication capacity exceeded','HTTP_SECURITY',503)
+        _NONCES[key]=now+window;heapq.heappush(_NONCE_EXPIRY,(now+window,key))
+
 def _same_secret(supplied,expected):
     """Constant-time text comparison. ``hmac.compare_digest`` raises TypeError for
     non-ASCII ``str``, which turned a caller's non-ASCII credential into HTTP 500."""
     return hmac.compare_digest(str(supplied).encode('utf-8','surrogatepass'),str(expected).encode('utf-8','surrogatepass'))
+
+def _bearer(authorization):
+    """The token of a Bearer credential; the scheme name is case-insensitive (RFC 9110)."""
+    scheme,_,token=authorization.partition(' ')
+    if scheme.lower()!='bearer' or not token:raise HTTPFault('Authentication failed')
+    return token
 
 def _basic(headers):
     try:
@@ -919,28 +992,37 @@ def authorize(cfg,method,target,headers,body=b'',peer_verified=False):
     if scheme=='certificate':
         if not peer_verified:raise HTTPFault('Verified mutual TLS is required')
         return {'certificateVerified':True}
+    if scheme=='api key':
+        supplied=supplied_api_keys(cfg,target,headers)
+        if len(supplied)!=1 or not _same_secret(supplied[0],api_key(cfg)[2]):raise HTTPFault('Authentication failed')
+        return {}
     authorization=headers.get('authorization','')
     if scheme=='bearer':
         token=str(cfg.get('bearerToken') or '')
-        if not token or not _same_secret(authorization,'Bearer '+token):raise HTTPFault('Authentication failed')
+        if not token or not _same_secret(_bearer(authorization),token):raise HTTPFault('Authentication failed')
         return {}
     if scheme=='jwt':
         import jwt
-        if not authorization.startswith('Bearer ') or not authorization[7:]:raise HTTPFault('Authentication failed')
+        token=_bearer(authorization)
         alg=str(cfg.get('jwtAlgorithm') or 'HS256')
         if alg not in ('HS256','HS384','HS512','RS256','RS384','RS512','ES256','ES384'):raise HTTPFault('Unsupported JWT algorithm','HTTP_CONFIGURATION',400)
         if cfg.get('jwtJwksUrl'):
             from .http_policy import jwks_key
-            key=jwks_key(cfg,authorization[7:])
+            key=jwks_key(cfg,token)
         else:key=_jwt_key(cfg)
         if not key:raise HTTPFault('JWT verification key is required','HTTP_CONFIGURATION',400)
-        try:return jwt.decode(authorization.removeprefix('Bearer '),key,algorithms=[alg],issuer=cfg.get('jwtIssuer') or None,audience=cfg.get('jwtAudience') or None,leeway=number(cfg,'jwtClockSkewSeconds',30,0,300),options={'require':['exp'],'verify_aud':bool(cfg.get('jwtAudience'))})
+        try:claims=jwt.decode(token,key,algorithms=[alg],issuer=cfg.get('jwtIssuer') or None,audience=cfg.get('jwtAudience') or None,leeway=number(cfg,'jwtClockSkewSeconds',30,0,300),options={'require':['exp'],'verify_aud':bool(cfg.get('jwtAudience'))})
         except Exception:raise HTTPFault('Authentication failed') from None
+        required=set(str(cfg.get('jwtRequiredScopes') or '').replace(',',' ').split())
+        if required:
+            granted=claims.get('scope',claims.get('scp')) or ''
+            if not required.issubset(map(str,granted) if isinstance(granted,list) else str(granted).split()):raise HTTPFault('The token does not have the required scope','HTTP_SECURITY',403)
+        return claims
     if scheme=='oauth2':
         endpoint=secure_url(str(cfg.get('oauthIntrospectionUrl') or ''),{**cfg,'confidentiality':True})
-        if not authorization.startswith('Bearer ') or not authorization[7:]:raise HTTPFault('Authentication failed')
+        token=_bearer(authorization)
         try:
-            data = {'token': authorization[7:]}
+            data = {'token': token}
             auth = oauth_client_auth(cfg, endpoint, data)
             response=client_for(cfg).post(endpoint,data=data,auth=auth,timeout=number(cfg,'oauthTimeoutSeconds',30,1,300),follow_redirects=False);response.raise_for_status();claims=response.json()
             if claims.get('active') is not True or claims.get('exp') is not None and (not math.isfinite(float(claims['exp'])) or float(claims['exp'])<=time.time()):raise ValueError()
@@ -955,24 +1037,6 @@ def authorize(cfg,method,target,headers,body=b'',peer_verified=False):
         if not valid or not re.fullmatch(r'[A-Za-z0-9_-]{16,128}',nonce) or headers.get('x-mina-key-id')!=str(cfg.get('hmacKeyId') or 'default'):raise HTTPFault('Authentication failed')
         expected='HMAC '+hmac_signature(cfg,method,target,body,stamp,nonce)
         if not _same_secret(authorization,expected):raise HTTPFault('Authentication failed')
-        if str(cfg.get('policyStore') or 'memory')=='redis':
-            from .http_policy import claim_nonce
-            if not claim_nonce(cfg,nonce,2*window):raise HTTPFault('Authentication failed')
-            return {'keyId':cfg.get('hmacKeyId') or 'default'}
-        with _SECURITY_LOCK:
-            now=time.time()
-            # Expire through a deadline heap: sweeping every nonce on every
-            # request held _SECURITY_LOCK for milliseconds per HMAC request.
-            if len(_NONCE_EXPIRY)>2*len(_NONCES)+1024:
-                _NONCE_EXPIRY[:]=[(deadline,key) for key,deadline in _NONCES.items()];heapq.heapify(_NONCE_EXPIRY)
-            while _NONCE_EXPIRY and _NONCE_EXPIRY[0][0]<now:
-                _,key=heapq.heappop(_NONCE_EXPIRY)
-                if _NONCES.get(key,now)<now:del _NONCES[key]
-            key=hashlib.sha256((str(cfg.get('hmacSecret'))+nonce).encode()).hexdigest()
-            if key in _NONCES:
-                if _NONCES[key]>=now:raise HTTPFault('Authentication failed')
-                del _NONCES[key]
-            if len(_NONCES)>=100000:raise HTTPFault('Authentication capacity exceeded','HTTP_SECURITY',503)
-            _NONCES[key]=now+2*window;heapq.heappush(_NONCE_EXPIRY,(now+2*window,key))
+        claim_once(cfg,str(cfg.get('hmacSecret')),nonce,2*window)
         return {'keyId':cfg.get('hmacKeyId') or 'default'}
     raise HTTPFault('Unsupported inbound authentication','HTTP_CONFIGURATION',400)

@@ -49,18 +49,32 @@ export function deleteSnippet(id: string, storage: Storage | undefined = globalT
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Rewrite `${old...}` and `activities.old.output` references to the new ids in one pass (no chained renames). */
+const CONSTANT = "__mina_constant__:";
+// tasks.Other.activities.Read is an activity of another task and keeps its name.
+const OTHER_TASK = `(?<!tasks(?:\\.[^.\\s}]+|\\[[^\\]]*\\])\\.?\\[?\\s*['"]?)(?<!/)`;
+
+/** Point references at the new ids in one pass (no chained renames): `${old.x}`, `activities.old.output`,
+ * `activities["old"]` and a plain DataCompose source such as `old.id`. The forms are those Rename follows. */
 export function rewriteReferences<T>(value: T, idMap: Record<string, string>): T {
   const ids = Object.keys(idMap).filter(id => id && idMap[id] !== id).sort((a, b) => b.length - a.length);
   if (!ids.length) return value;
   const names = ids.map(escapeRegExp).join("|");
-  const token = new RegExp(`\\$\\{(${names})(?=\\.|\\}|\\[)`, "g");
-  const path = new RegExp(`(\\bactivities\\.)(${names})(?=\\.output\\b)`, "g");
-  const visit = (item: unknown): unknown => {
-    if (typeof item === "string") return item.replace(token, (_match, id: string) => `\${${idMap[id]}`).replace(path, (_match, prefix: string, id: string) => `${prefix}${idMap[id]}`);
-    if (Array.isArray(item)) return item.map(visit);
-    if (item && typeof item === "object") return Object.fromEntries(Object.entries(item).map(([key, child]) => [key, visit(child)]));
+  const quoted = `${OTHER_TASK}\\bactivities(?:['"]\\s*\\])?\\??\\.?\\[\\s*(?<quote>['"])(?:${names})\\k<quote>\\s*\\]`;
+  const places = new RegExp(`\\$\\{[^{}]*\\}|${OTHER_TASK}\\bactivities\\.(?:${names})(?=\\.output\\b)|${quoted}`, "g");
+  const inside = new RegExp(`(?<=^\\$\\{\\s*)(?:${names})(?=\\s*[.}[])|(?<=${OTHER_TASK}\\bactivities\\.)(?:${names})(?![\\w-])|${quoted}`, "g");
+  const name = new RegExp(`(['"])(${names})(?=\\1)`);
+  const plain = new RegExp(`^(\\s*)(${names})(?=[.[]|\\s*$)`);
+  const rewrite = (text: string) => text.replace(places, place => place.replace(inside, found => idMap[found]
+    ?? found.replace(name, (_match, quote: string, id: string) => quote + idMap[id])));
+  const visit = (item: unknown, path: string): unknown => {
+    if (typeof item === "string") {
+      if (item.startsWith(CONSTANT)) return item;
+      const next = rewrite(item);
+      return next === item && /^\.mappings\b.*\.(source|select)$/.test(path) ? item.replace(plain, (_match, space: string, id: string) => space + idMap[id]) : next;
+    }
+    if (Array.isArray(item)) return item.map(child => visit(child, path));
+    if (item && typeof item === "object") return Object.fromEntries(Object.entries(item).map(([key, child]) => [key, visit(child, `${path}.${key}`)]));
     return item;
   };
-  return visit(value) as T;
+  return visit(value, "") as T;
 }

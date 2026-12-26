@@ -3,6 +3,7 @@
 import type { DeleteReference } from "./deleteReferences";
 import type { RefactorProject, RefactorTask } from "./studioRefactor";
 import type { SearchLocation } from "./projectSearch";
+import { fillProperties } from "./propertyNames";
 import { activityReferenceName, reservedReferenceNames, resolveWorkspaceSubtask } from "./studioObjectName";
 import { remapSuiteActivities, type ProjectTestSuites } from "./mypyUnitProjectSuites";
 import { renameTransitionReference } from "./TransitionConditionEditor";
@@ -97,8 +98,8 @@ export function planActivityRename<P extends RefactorProject>(project: P, taskId
   // Outputs travel with a call: the caller keeps those of the task it called, and the called task reads the caller's.
   const targets = (item: RefactorTask) => item.activities.filter(entry => entry.type === "call_task").flatMap(entry => [entry.config?.taskId, entry.config?.dynamicTaskId])
     .flatMap(value => {
-      const key = /^\$\{properties\.([^}]+)\}$/.exec(String(value || "").trim())?.[1];
-      return key ? Object.values(project.properties || {}).flatMap(list => list.filter(entry => entry.key === key).map(entry => String(entry.value))) : [String(value || "").trim()];
+      const text = String(value || "").trim();
+      return text.includes("${") ? Object.values(project.properties || {}).map(list => String(fillProperties(text, new Map(list.map(entry => [entry.key, entry.value]))) ?? "")) : [text];
     }).map(value => resolveWorkspaceSubtask(project.tasks as (RefactorTask & { kind: string })[], value)?.id).filter(Boolean) as string[];
   const graph = new Map(project.tasks.map(item => [item.id, targets(item)]));
   const reached = new Set([taskId]);

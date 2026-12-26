@@ -135,7 +135,7 @@ asyncio.run(check())
     def test_connector_dependency_closure(self):
         base = self.BASE
         for kind, extra in [
-            ('sap', {'sap', 'java_bridge'}), ('jdbc', {'jdbc', 'java_bridge', 'snowflake', 'sql_bindings'}),
+            ('sap', {'sap', 'java_bridge'}), ('jdbc', {'jdbc', 'jdbc_pool', 'java_bridge', 'snowflake', 'sql_bindings'}),
             ('ems', {'java_bridge'}), ('jms', {'java_bridge'}),
             ('pubsub', {'google_pubsub'}), ('amqp', {'amqp'}),
             ('snowflake', {'snowflake', 'sql_bindings'}),

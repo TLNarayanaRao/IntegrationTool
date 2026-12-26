@@ -619,3 +619,6 @@
 
 /* The picker has its own clear button; the browser drew a second one inside the box. */
 .activity-picker input[type="search"]::-webkit-search-cancel-button { display: none; }
+/* The base rule paints header buttons white, which disappears on the light header of the light themes. */
+.runtime-modal > header :is(.editor-navigation button, button[aria-label^="Close"]),
+.runtime-modal > header > button:not([class]) { color: inherit; }

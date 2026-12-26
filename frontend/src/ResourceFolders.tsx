@@ -23,8 +23,8 @@ type FolderProject = {
 };
 type Command = { label: string; detail: string; icon: ReactNode; run: () => void; disabled?: boolean };
 
-export default function ResourceFolders<P extends FolderProject>({ project, open, toggle, readOnly, onLibraries, onLookups, onSharedVariables, onTaskVariables, onReferences, onOpenReference, onTest, onChange }: {
-  project: P; open: Record<string, boolean | undefined>; toggle: (folder: string) => void; readOnly: boolean;
+export default function ResourceFolders<P extends FolderProject>({ project, open: saved, matches, toggle, readOnly, onLibraries, onLookups, onSharedVariables, onTaskVariables, onReferences, onOpenReference, onTest, onChange }: {
+  project: P; open: Record<string, boolean | undefined>; matches?: (...text: (string | undefined)[]) => boolean; toggle: (folder: string) => void; readOnly: boolean;
   onLibraries: (mode: LibraryDialogMode, alias?: string) => void; onLookups: (table: string) => void;
   onSharedVariables: (id: string) => void; onTaskVariables: (taskId?: string, name?: string) => void;
   onReferences: (target: Target) => void; onOpenReference: (location: RefactorLocation) => void; onTest: (id: string) => void; onChange: (apply: (project: P) => P) => void;
@@ -42,11 +42,17 @@ export default function ResourceFolders<P extends FolderProject>({ project, open
       if (await askToDelete({ title: `Delete ${name}?`, message: "Undo (Ctrl+Z) restores it.", references, onOpen: onOpenReference })) onChange(apply);
     })(),
   });
+  // While the explorer is filtered, only folders with a match are listed, and they are open.
+  const keep = <T,>(items: T[], text: (item: T) => (string | undefined)[]) => matches ? items.filter(item => matches(...text(item))) : items;
   const chevron = (folder: string) => open[folder] ? <ChevronDown/> : <ChevronRight/>;
-  const pins = project.libraries || [], shared = project.shared_variables || [], tables = project.lookup_tables || {};
-  const names = Object.keys(tables).sort((a, b) => a.localeCompare(b));
+  const tables = project.lookup_tables || {};
+  const pins = keep(project.libraries || [], pin => [pin.library.name, pin.alias]), shared = keep(project.shared_variables || [], variable => [variable.name]);
+  const names = keep(Object.keys(tables).sort((a, b) => a.localeCompare(b)), name => [name]);
   const owners = project.tasks.filter(item => !item.library_origin);
-  const taskVariables = owners.reduce((sum, owner) => sum + (owner.task_variables?.length || 0), 0);
+  const variables = keep(owners.flatMap(owner => (owner.task_variables || []).map(variable => ({ owner, variable }))), ({ owner, variable }) => [owner.name, variable.name]);
+  const counts: Record<string, number> = { Libraries: pins.length, LookupTables: names.length, SharedVariables: shared.length, TaskVariables: variables.length };
+  const open = matches ? { ...Object.fromEntries(Object.entries(counts).map(([folder, count]) => [folder, count > 0])), Connections: true } as typeof saved : saved;
+  const listed = (folder: string) => !matches || counts[folder] > 0;
   const importLibrary: Command = { label: "Import Integration Library", detail: "Add a release from the catalog or a file", icon: <Download/>, run: () => onLibraries("install") };
   const libraryCommand = (alias: string): Command => ({ label: "Open Library", detail: "Contents, usage, updates and removal", icon: <BookOpen/>, run: () => onLibraries("install", alias) });
   const manageTables: Command = { label: "Manage Lookup Tables", detail: "Create, import and edit tables", icon: <Table2/>, run: () => onLookups("") };
@@ -54,7 +60,7 @@ export default function ResourceFolders<P extends FolderProject>({ project, open
   const manageTask: Command = { label: "Manage Task Variables", detail: "Add and edit variables", icon: <Plus/>, disabled: !owners.length, run: () => onTaskVariables() };
 
   return <>
-    {open.Connections && project.resources.filter(item => item.library_origin?.public).map(item => (
+    {open.Connections && keep(project.resources.filter(item => item.library_origin?.public), item => [item.name, item.type]).map(item => (
       <button type="button" key={item.id} className="tree-row indent3"
         title={`${item.name} · Imported from library ${item.library_origin!.alias} ${item.library_origin!.version} · Read only`}
         onClick={() => onLibraries("install", item.library_origin!.alias)}
@@ -65,15 +71,15 @@ export default function ResourceFolders<P extends FolderProject>({ project, open
         <small className="task-variable-owner-name">Library · {item.library_origin!.alias}</small>
       </button>
     ))}
-    <button type="button" className="tree-row indent2" aria-expanded={!!open.Libraries} onClick={() => toggle("Libraries")}
+    {listed("Libraries") && <button type="button" className="tree-row indent2" aria-expanded={!!open.Libraries} onClick={() => toggle("Libraries")}
       onContextMenu={context("Libraries", [importLibrary,
         { label: "Create Integration Library", detail: "Publish Subtasks, connections and schemas", icon: <LibraryBig/>, run: () => onLibraries("publish") }])}>
       {chevron("Libraries")}<LibraryBig/> Libraries <small>{pins.length}</small>
-    </button>
+    </button>}
     {open.Libraries && <>
-      <button type="button" className="tree-row indent3" title="Import Integration Library" onClick={() => onLibraries("install")}>
+      {!matches && <button type="button" className="tree-row indent3" title="Import Integration Library" onClick={() => onLibraries("install")}>
         <Download/><span className="explorer-item-name">Import Integration Library</span>
-      </button>
+      </button>}
       {pins.map(pin => <button type="button" key={pin.alias} className="tree-row indent3"
         title={`${pin.library.name} · ${pin.alias} · ${pin.library.version}`} onClick={() => onLibraries("install", pin.alias)}
         onContextMenu={context(`${pin.library.name} (${pin.alias})`, [libraryCommand(pin.alias),
@@ -81,14 +87,14 @@ export default function ResourceFolders<P extends FolderProject>({ project, open
         <BookOpen/><span className="explorer-item-name">{pin.library.name} ({pin.alias})</span><small>{pin.library.version}</small>
       </button>)}
     </>}
-    <button type="button" className="tree-row indent2" aria-expanded={!!open.LookupTables} onClick={() => toggle("LookupTables")}
+    {listed("LookupTables") && <button type="button" className="tree-row indent2" aria-expanded={!!open.LookupTables} onClick={() => toggle("LookupTables")}
       onContextMenu={context("Lookup Tables", [manageTables])}>
       {chevron("LookupTables")}<Table2/> Lookup Tables <small>{names.length}</small>
-    </button>
+    </button>}
     {open.LookupTables && <>
-      <button type="button" className="tree-row indent3" onClick={() => onLookups("")}>
+      {!matches && <button type="button" className="tree-row indent3" onClick={() => onLookups("")}>
         <Table2/><span className="explorer-item-name">Manage lookup tables</span>
-      </button>
+      </button>}
       {names.map(name => <button type="button" key={name} className="tree-row indent3" title={name} onClick={() => onLookups(name)}
         onContextMenu={context(name, [
           { label: "Edit Table", detail: "Entries, name and environment overrides", icon: <Settings2/>, run: () => onLookups(name) },
@@ -98,14 +104,14 @@ export default function ResourceFolders<P extends FolderProject>({ project, open
         <Table2/><span className="explorer-item-name">{name}</span><small>{Object.keys(tables[name]["*"] || {}).length}</small>
       </button>)}
     </>}
-    <button type="button" className="tree-row indent2" aria-expanded={!!open.SharedVariables} onClick={() => toggle("SharedVariables")}
+    {listed("SharedVariables") && <button type="button" className="tree-row indent2" aria-expanded={!!open.SharedVariables} onClick={() => toggle("SharedVariables")}
       onContextMenu={context("Shared Variables", [manageShared])}>
       {chevron("SharedVariables")}<SharedVariableIcon/> Shared Variables <small>{shared.length}</small>
-    </button>
+    </button>}
     {open.SharedVariables && <>
-      <button type="button" className="tree-row indent3" onClick={() => onSharedVariables("")}>
+      {!matches && <button type="button" className="tree-row indent3" onClick={() => onSharedVariables("")}>
         <SharedVariableIcon/><span className="explorer-item-name">Manage shared variables</span>
-      </button>
+      </button>}
       {shared.map(variable => {
         const id = sharedVariableKey(variable), target: Target = { kind: "sharedVariable", id };
         return <button type="button" className="tree-row indent3" key={id} onClick={() => onSharedVariables(id)}
@@ -118,15 +124,15 @@ export default function ResourceFolders<P extends FolderProject>({ project, open
         </button>;
       })}
     </>}
-    <button type="button" className="tree-row indent2" aria-expanded={!!open.TaskVariables} onClick={() => toggle("TaskVariables")}
+    {listed("TaskVariables") && <button type="button" className="tree-row indent2" aria-expanded={!!open.TaskVariables} onClick={() => toggle("TaskVariables")}
       onContextMenu={context("Task Variables", [manageTask])}>
-      {chevron("TaskVariables")}<TaskVariableIcon aria-hidden="true"/> Task Variables <small>{taskVariables}</small>
-    </button>
+      {chevron("TaskVariables")}<TaskVariableIcon aria-hidden="true"/> Task Variables <small>{variables.length}</small>
+    </button>}
     {open.TaskVariables && <>
-      <button type="button" className="tree-row indent3" disabled={!owners.length} onClick={() => onTaskVariables()}>
+      {!matches && <button type="button" className="tree-row indent3" disabled={!owners.length} onClick={() => onTaskVariables()}>
         <TaskVariableIcon aria-hidden="true"/><span className="explorer-item-name">Manage task variables</span>
-      </button>
-      {owners.flatMap(owner => (owner.task_variables || []).map(variable => {
+      </button>}
+      {variables.map(({ owner, variable }) => {
         const target: Target = { kind: "variable", taskId: owner.id, id: variable.name };
         return <button type="button" className="tree-row indent3" key={`${owner.id}:${variable.name}`}
           title={`${owner.package_path || "Default"}/${owner.name} · ${variable.name}`} onClick={() => onTaskVariables(owner.id, variable.name)}
@@ -137,7 +143,7 @@ export default function ResourceFolders<P extends FolderProject>({ project, open
           ])}>
           <TaskVariableIcon aria-hidden="true"/><span className="explorer-item-name">{variable.name}</span><small className="task-variable-owner-name">{owner.name}</small>
         </button>;
-      }))}
+      })}
     </>}
     {menu && <ViewportMenu className="canvas-menu resource-menu" role="group" aria-label={`${menu.title} commands`} x={menu.x} y={menu.y} close={() => setMenu(null)}>
       <b>{menu.title}</b>

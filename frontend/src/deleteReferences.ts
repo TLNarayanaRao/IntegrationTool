@@ -1,6 +1,6 @@
 // What still refers to something the user is about to delete. Pure functions
 // over a project snapshot; the delete pop-up lists the rows they return.
-import { projectReferences, type ReferenceTarget, type SearchLocation, type SearchProject } from "./projectSearch";
+import { locationTask, projectReferences, type ReferenceTarget, type SearchLocation, type SearchProject } from "./projectSearch";
 import { variableUsages, type RefactorLocation, type RefactorProject, type VariableTarget } from "./studioRefactor";
 import { pruneGroupMembers } from "./groupEditing";
 import { planActivityRename } from "./activityRename";
@@ -183,7 +183,7 @@ export function objectDeleteReferences(project: SuiteProject, target: ReferenceT
   if (target.kind === "variable") return variableUsages(project as unknown as RefactorProject, target);
   if (target.kind === "activity") return activityDeleteReferences(project, target.taskId, [target.id]);
   const rows = (projectReferences(project, target) as Row[]).filter(row => target.kind !== "task" ||
-    !(row.location.kind === "task" && row.location.id === target.id));
+    locationTask(row.location) !== target.id);
   if (target.kind !== "task") return rows;
   const names = new Map((ownTask(project, target.id)?.activities || []).map(item => [item.id, item.name]));
   return [...rows, ...suiteReferences(project, target.id, names, true)];

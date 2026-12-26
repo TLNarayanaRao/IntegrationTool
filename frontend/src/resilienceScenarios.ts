@@ -1,5 +1,6 @@
 import type {JsonObject} from './MypyUnitValueEditor';
 import type {TestTask} from './MypyUnitSuiteEditor';
+import {fillProperties} from './propertyNames';
 import {supportsActivityCircuit, supportsOutboundRetry} from './activityResilience';
 
 export type Target = {task: string; activity: string};
@@ -65,8 +66,7 @@ export function retrySettings(activity: TestTask['activities'][number] | undefin
   const read = (name: string, fallback: unknown) => {
     const inherited = !explicit && (name !== 'retryEnabled' || activity?.type !== 'basic');
     const raw = settings[name] ?? (inherited ? properties['advanced.'+name] : undefined) ?? fallback;
-    const ref = typeof raw === 'string' && /^\$\{properties\.(.+)\}$/.exec(raw);
-    return ref ? properties[ref[1]] : raw;
+    return fillProperties(raw, new Map(Object.entries(properties)));
   };
   const outbound = supportsOutboundRetry(activity?.type, String(config.operation || ''));
   const enabled = explicit ? 'true' : outbound ? String(read('retryEnabled',false)).toLowerCase().trim() : 'false';

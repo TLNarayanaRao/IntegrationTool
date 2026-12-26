@@ -23,11 +23,11 @@ def response_message(config, default_body=None):
             value=values[0]
         for item in values:
             if not isinstance(item,(str,int,float,bool)):raise ValueError('Response header values must be scalars')
-            text=str(item)
+            text=wire_text(item)
             if any(ord(char)<32 and char!='\t' or ord(char)==127 for char in text):raise ValueError('Invalid response header value')
             try:text.encode('latin1')
             except UnicodeEncodeError:raise ValueError('Response header values must use HTTP Latin-1 encoding') from None
-        headers[name.lower()]=[str(item) for item in values] if isinstance(value,list) else str(value)
+        headers[name.lower()]=[wire_text(item) for item in values] if isinstance(value,list) else wire_text(value)
     for name,value in object_value(config.get('headers'),'Response headers').items():header(name,value)
     if config.get('contentType'):header('content-type',config['contentType'])
     standard=object_value(config.get('HTTPHeaders'),'HTTPHeaders')
@@ -146,6 +146,73 @@ def soap_fault(document):
             'detail':content(fault.find('{%s}Detail'%ns))}
 
 
+def soap_operation(envelope,headers=None):
+    """Name the called operation: the first Body element, or the SOAP action of an empty Body."""
+    root=_soap_root(envelope)
+    if root is not None and root.tag in ('{%s}Envelope'%SOAP11_NAMESPACE,'{%s}Envelope'%SOAP12_NAMESPACE):
+        body=root.find(root.tag.replace('}Envelope','}Body'))
+        if body is not None and len(body):return body[0].tag.rsplit('}',1)[-1]
+    headers=headers or {}
+    action=str(headers.get('soapaction') or '').strip().strip('"')
+    if not action:
+        found=re.search(r';\s*action\s*=\s*"?([^";]+)',str(headers.get('content-type') or ''),re.I)
+        action=found[1].strip() if found else ''
+    return action or None
+
+
+def soap_fault_envelope(message,soap12=False,client=False):
+    """Render a transport or execution failure as the SOAP Fault a SOAP client can read."""
+    from xml.sax.saxutils import escape
+    text=escape(str(message))
+    if soap12:
+        return (f'<?xml version="1.0" encoding="UTF-8"?><env:Envelope xmlns:env="{SOAP12_NAMESPACE}"><env:Body><env:Fault>'
+                f'<env:Code><env:Value>env:{"Sender" if client else "Receiver"}</env:Value></env:Code>'
+                f'<env:Reason><env:Text xml:lang="en">{text}</env:Text></env:Reason></env:Fault></env:Body></env:Envelope>').encode()
+    return (f'<?xml version="1.0" encoding="UTF-8"?><soap:Envelope xmlns:soap="{SOAP11_NAMESPACE}"><soap:Body><soap:Fault>'
+            f'<faultcode>soap:{"Client" if client else "Server"}</faultcode><faultstring>{text}</faultstring>'
+            '</soap:Fault></soap:Body></soap:Envelope>').encode()
+
+
+def soap_multipart(content_type,raw):
+    """Split an MTOM or SOAP-with-attachments message into its envelope and attachments."""
+    message=parse_mime_entity(content_type,raw);parts=list(message.iter_parts())
+    if not parts or len(parts)>256:raise ValueError('A multipart SOAP message requires 1 to 256 parts')
+    def content_id(part):return str(part.get('Content-ID') or '').strip().strip('<>')
+    start=str(message.get_param('start') or '').strip().strip('<>')
+    root=next((part for part in parts if start and content_id(part)==start),parts[0])
+    payload=root.get_payload(decode=True) or b''
+    try:envelope=payload.decode(root.get_content_charset() or xml_encoding(payload,'text/xml') or 'utf-8')
+    except (LookupError,UnicodeError):raise ValueError('The SOAP envelope part has an invalid encoding') from None
+    attachments=[]
+    for part in parts:
+        if part is root:continue
+        name=re.sub(r'[\x00-\x1f\x7f]','',(part.get_filename() or '').replace('\\','/').rsplit('/',1)[-1])
+        attachments.append({'contentId':content_id(part),'contentType':part.get_content_type(),
+                            **({'fileName':name} if name not in ('','.','..') else {}),
+                            'binaryContent':base64.b64encode(part.get_payload(decode=True) or b'').decode()})
+    return envelope,attachments
+
+
+def xml_encoding(raw,media):
+    """Encoding an XML document declares itself (RFC 7303), for a message without a charset parameter."""
+    import codecs
+    if not media.split(';',1)[0].strip().lower().endswith(('/xml','+xml')):return None
+    if raw.startswith(b'\xef\xbb\xbf'):return 'utf-8-sig'
+    if raw.startswith((b'\xff\xfe',b'\xfe\xff')):return 'utf-16'
+    found=re.match(rb'\s*<\?xml[^>]*?encoding\s*=\s*["\']([A-Za-z0-9._-]+)["\']',raw[:256])
+    if not found:return None
+    name=found[1].decode()
+    try:return name if codecs.lookup(name)._is_text_encoding else None
+    except LookupError:return None
+
+
+def wire_text(value):
+    """Header and form text: true/false as in JSON, never Python's True/False; no text for null."""
+    if isinstance(value,bool):return 'true' if value else 'false'
+    if isinstance(value,(dict,list)):return dumps_exact(value,ensure_ascii=False)
+    return '' if value is None else str(value)
+
+
 def multi_values(pairs):
     result={}
     for key,value in pairs:
@@ -186,7 +253,7 @@ def header_values(values):
             raise ValueError('Dynamic header values must be scalars or a list of scalars')
         key = name.lower()
         for entry in entries:
-            text = str(entry)
+            text = wire_text(entry)
             if not text.isascii() or '\r' in text or '\n' in text:
                 raise ValueError('Dynamic header values must be US-ASCII without newlines')
             seen[key] = seen.get(key, 0) + 1
@@ -304,6 +371,10 @@ def parse_mime_entity(content_type, raw):
     )
 
 
+def response_encoding(response,raw):
+    return (response.charset_encoding and response.encoding) or xml_encoding(raw,response.headers.get('content-type','')) or 'utf-8'
+
+
 def response_tree(response,raw,*,mime=None,has_body=True):
     headers=response.headers;group={key.lower():headers.get_list(key) if len(headers.get_list(key))>1 else value for key,value in headers.items()}
     for name in ('Allow','Content-Type','Content-Length','Content-Encoding','Date','Location','Set-Cookie','Pragma'):
@@ -312,7 +383,7 @@ def response_tree(response,raw,*,mime=None,has_body=True):
     result={'statusLine':{'httpVersion':response.http_version,'statusCode':response.status_code,'reasonPhrase':response.reason_phrase},'Headers':group,'body':None}
     if raw is None:
         return result
-    result.update(asciiContent=raw.decode(response.encoding or 'utf-8',errors='replace'),binaryContent=base64.b64encode(raw).decode())
+    result.update(asciiContent=raw.decode(response_encoding(response,raw),errors='replace'),binaryContent=base64.b64encode(raw).decode())
     if has_body and 'multipart/' in headers.get('content-type','').lower():
         message=mime if mime is not None else parse_mime_entity(headers['content-type'],raw);count=[0]
         def unpack(message,depth=0):

@@ -21,6 +21,16 @@
 .mypyunit-dialog .mypyunit-check input { width: auto; margin: 0; }
 .mypyunit-dialog :is(input, select, textarea) { min-width: 0; max-width: 100%; }
 .mypyunit-dialog textarea { resize: vertical; }
+.mypyunit-list > label > textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+}
+.mypyunit-list > label:has(> textarea) { width: 100%; }
 .mypyunit-dialog .mypyunit-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 6px; }
 .mypyunit-dialog .mypyunit-actions button[aria-pressed="true"] { border-color: var(--accent); }
 .mypyunit-dialog .mypyunit-editor-controls { min-width: 0; border: 0; padding: 0; margin: 0; }

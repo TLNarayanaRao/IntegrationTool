@@ -1,5 +1,6 @@
 {
   "id":"sample-excel-multisheet","name":"Sample - Excel Multi-sheet Reader","description":"Set the workbook path property, then read all tabs into nested JSON.","active_environment":"local","active_task_id":"main",
+  "properties":{"local":[{"key":"samples.excel.workbookPath","value":"","data_type":"string"}]},
   "tasks":[{"id":"main","name":"Read Workbook","kind":"starter","activities":[
     {"id":"start","type":"start","name":"Start","position":{"x":55,"y":160},"config":{}},
     {"id":"excel","type":"excel","name":"Read All Worksheets","position":{"x":280,"y":160},"config":{"operation":"read","filePath":"${properties.samples.excel.workbookPath}","sheetSelection":"All sheets","firstRowHeaders":true,"includeEmptyRows":false,"includeFormulas":false}},

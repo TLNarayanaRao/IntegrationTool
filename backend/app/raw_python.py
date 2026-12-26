@@ -118,7 +118,7 @@ SUPPORTED = {
     ('basic', 'get_shared_variable'), ('basic', 'set_shared_variable'), ('basic', 'external_command'),
     ('basic', 'get_context'), ('basic', 'set_context'),
     *((('file', operation) for operation in ('read', 'write', 'list', 'delete', 'rename', 'copy', 'poll', 'checksum', 'mkdir', 'exists',
-                                           'read_batch_delimited', 'read_batch_text', 'read_batch_xml', 'read_batch_json', 'path_parts', 'compare_content'))),
+                                           'read_batch_delimited', 'read_batch_text', 'read_batch_xml', 'read_batch_json', 'path_parts', 'compare_content', 'wait'))),
     *((('ftp', operation) for operation in ('get', 'put', 'delete', 'dir', 'change_dir'))),
     *((('sftp', operation) for operation in ('get', 'put', 'delete', 'dir', 'change_dir'))),
     ('http_listener', 'listen'), ('http', 'request'), ('rest', 'receiver'), ('rest', 'invoke'),
@@ -509,6 +509,45 @@ def _project_artifact_closure(project: dict) -> tuple[list[dict], list[dict]]:
     return selected_resources, selected_schemas
 
 
+def property_names(source) -> tuple[set[str], set[str]]:
+    """The ``${...}`` expressions in a project part, and the property names it
+    reads through ``getMinaProperty('name')`` in XPath and stylesheets."""
+    expressions, named, pending = set(), set(), [source]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, (list, tuple)):
+            pending.extend(value)
+        elif isinstance(value, str):
+            if '${' in value:
+                expressions.update(re.findall(r'\$\{([^{}]+)\}', value))
+            if 'getMinaProperty' in value:
+                from html import unescape
+                # A call inside another call has escaped quotes.
+                text = unescape(value).replace(r'\"', '"').replace(r"\'", "'")
+                named.update(match[2] for match in re.finditer(r""":getMinaProperty\s*\(\s*(['"])([^'"]+)\1\s*\)""", text))
+    return expressions, named
+
+
+def property_keys(expressions, named, keys) -> set[str]:
+    """The declared properties behind those names, in every form the runtime
+    accepts: ``${properties.key}``, ``${connections.key}`` and a path inside a
+    JSON property such as ``${properties.limits.max}``."""
+    found = {name for name in named if name in keys}
+    for expression in expressions:
+        if expression in keys:
+            found.add(expression)
+        if not expression.startswith('properties.'):
+            continue
+        name = expression.removeprefix('properties.')
+        while name not in keys and max(name.rfind('.'), name.rfind('[')) > 0:
+            name = name[:max(name.rfind('.'), name.rfind('['))]
+        if name in keys:
+            found.add(name)
+    return found
+
+
 def _profile_closure(project: dict, profiles: dict[str, list[dict]]) -> dict[str, list[dict]]:
     if __package__:
         from .retry_policy import outbound_activity
@@ -519,24 +558,7 @@ def _profile_closure(project: dict, profiles: dict[str, list[dict]]) -> dict[str
     includes_outbound = any(outbound_activity(activity['type'], (activity.get('config') or {}).get('operation', ''))
                             for task in project.get('tasks') or [] for activity in task.get('activities') or [])
     referenced = {key: project.get(key) or [] for key in ('tasks', 'resources', 'schemas', 'custom_functions')}
-    searchable = repr(referenced)
-    expressions = set(re.findall(r'\$\{([^}]+)\}', searchable))
-    explicit_properties = {value.removeprefix('properties.') for value in expressions if value.startswith('properties.')}
-    # XPath and stylesheets can name a property without a template reference.
-    # Inspect the original strings so quoting in repr does not change the key.
-    if 'getModuleProperty' in searchable:
-        property_call = re.compile(r""":getModuleProperty\s*\(\s*(['"])([^'"]+)\1\s*\)""")
-        pending_values = [referenced]
-        while pending_values:
-            value = pending_values.pop()
-            if isinstance(value, dict):
-                pending_values.extend(value.values())
-            elif isinstance(value, (list, tuple)):
-                pending_values.extend(value)
-            elif isinstance(value, str) and 'getModuleProperty' in value:
-                from html import unescape
-                text = unescape(value).replace(r'\"', '"').replace(r"\'", "'")
-                explicit_properties.update(match[2] for match in property_call.finditer(text))
+    expressions, explicit_properties = property_names(referenced)
     result = {}
     for environment, values in profiles.items():
         by_key = {str(item.get('key') or ''): item for item in values}
@@ -544,18 +566,16 @@ def _profile_closure(project: dict, profiles: dict[str, list[dict]]) -> dict[str
         # concise `${connections.sap.host}` form.  Treat an expression as a
         # profile reference when it exactly matches a declared property key;
         # expressions such as `${input.id}` remain runtime expressions.
-        required = set(explicit_properties)
+        required = property_keys(expressions, explicit_properties, by_key)
         if 'advanced.logPayload' in by_key:
             required.add('advanced.logPayload')
-        required.update(value for value in expressions if value in by_key)
         if includes_outbound:
             required.update(key for key in by_key if key.startswith('advanced.retry'))
         pending = list(required)
         while pending:
             item = by_key.get(pending.pop())
             if not item: continue
-            aliases = set(re.findall(r'\$\{([^}]+)\}', str(item.get('value') or '')))
-            for alias in {value.removeprefix('properties.') for value in aliases if value.startswith('properties.')} | (aliases & set(by_key)):
+            for alias in property_keys(*property_names(item.get('value')), by_key):
                 if alias not in required: required.add(alias); pending.append(alias)
         result[environment] = [item for item in values if str(item.get('key') or '') in required]
     return result
@@ -571,7 +591,7 @@ def referenced_secret_keys(project: dict, keys: list[str]) -> list[str]:
     """
     text = repr({key: value for key, value in project.items() if key != 'properties'})
     text += repr([item.get('value') for values in (project.get('properties') or {}).values() for item in values])
-    computed = re.search(r"\$\{\s*properties\s*\}|\bproperties\s*\[|\bproperties\.(?:get|items|keys|values)\b|getModuleProperty\s*\(\s*(?:[^\s'\"\\&]|\\\\)", text)
+    computed = re.search(r"\$\{\s*properties\s*\}|\bproperties\s*\[|\bproperties\.(?:get|items|keys|values)\b|getMinaProperty\s*\(\s*(?:[^\s'\"\\&]|\\\\)", text)
     if computed:
         return list(keys)
     return [key for key in keys if key.startswith(('resources.', 'runtime.', 'advanced.')) or key in text]
@@ -771,9 +791,12 @@ def raw_python_requirements(project: dict, *, mode: str = 'engine') -> tuple[lis
     java_modes={'jdbc','java','java bridge','jdbc (java bridge)'}
     jdbc_profiles=[{item.get('key'):item.get('value') for item in values} for values in (project.get('properties') or {}).values()] or [{}]
     def jdbc_setting(value,profile):
-        binding=re.fullmatch(r'\$\{properties\.([^}]+)\}',str(value))
-        resolved=profile.get(binding.group(1)) if binding else value
-        return str(resolved).lower() if resolved is not None else None
+        # A property may refer to another one. One this profile lacks says nothing about the driver.
+        for _ in range(6):
+            binding=re.fullmatch(r'\$\{(?:properties\.)?([^{}]+)\}',str(value))
+            if not binding:break
+            value=profile.get(binding[1])
+        return str(value).lower() if value is not None else None
     for config in jdbc_configs:
         for profile in jdbc_profiles:
             driver=jdbc_setting(config.get('driver') or 'sqlite',profile)
@@ -1028,6 +1051,12 @@ def _engine_module_files(project: dict, source_root: Path) -> dict[str, bytes]:
     optional = set(ENGINE_CAPABILITY_MODULES.values()) | {'http_policy', 'transform_engine', 'event_contracts', 'platform_connectors', 'trading_partner', 'file_batches', 'payload_codecs', 'watermark_state', 'control_totals', 'record_tools'}
     pending = {'runtime', 'models', 'mapper', 'time_utils'}
     optional.add('delivery_recovery')
+    # Message and WSDL handling belong to the HTTP family only.
+    optional.update({'http_messages', 'soap_contract'})
+    if kinds & {'http', 'http_listener', 'http_response', 'rest', 'soap'}:
+        pending.add('http_messages')
+    if 'soap' in kinds:
+        pending.add('soap_contract')
     if any(a.get('config', {}).get('deliveryRecovery') for t in project.get('tasks', []) for a in t.get('activities', [])):
         pending.add('delivery_recovery')
     pending.update(module for kind, module in ENGINE_CAPABILITY_MODULES.items() if kind in kinds)

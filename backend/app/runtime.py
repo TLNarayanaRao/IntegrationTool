@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from collections import deque
 from itertools import count
 from contextlib import nullcontext
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
@@ -12,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor, Future as ConcurrentFuture
 from .models import Activity, GroupDefinition, ProcessDefinition, Project, RunResult, Transition, find_schema, find_subtask, transport_placeholder_message
 from .group_execution import MULTI_ROUTE_GROUPS, ROUTED_GROUPS, iteration_items, partition_routes, scope_fault_action, scope_variables
 from .flow_intake import next_cron_time
-from .mapper import INPUT_OCCURRENCES, activity_group_focus, activity_occurrence_rules, _function_arguments, _relative_path, apply_function, evaluate_condition, get_path, has_linked_xsd, mapping_collection_path, mapping_group_identity, mapping_group_source, mapping_loop_bindings, mapping_source_parent, order_mapping_iterations, resolve_loop_focus, execute_async as execute_mapping_async
+from .mapper import INPUT_OCCURRENCES, activity_group_focus, activity_occurrence_rules, _function_arguments, _relative_path, apply_function, evaluate_condition, fill_properties, get_path, has_linked_xsd, mapping_collection_path, mapping_group_identity, mapping_group_source, mapping_loop_bindings, mapping_source_parent, order_mapping_iterations, property_value, resolve_loop_focus, execute_async as execute_mapping_async
 from .script_transform import ScriptTransformError
 from .transform_engine import execute_activity_async as execute_transform_activity
 from .sap import sap_adapter, SapConfigurationError
@@ -38,6 +39,34 @@ from .variable_state import SharedVariables, access_task_variable, declared_task
 from .tracked_fields import evaluate as evaluate_tracked_fields
 
 class RuntimeErrorWithLogs(Exception): pass
+
+# Sub Tasks waiting for one another. A task that calls itself without an end used
+# to run until Python's own stack was exhausted, or for ever in Debug.
+MAX_NESTED_CALLS = 100
+_nested_calls = ContextVar('mina_nested_calls', default=0)
+
+
+def check_nested_calls(depth, task):
+    if depth > MAX_NESTED_CALLS:
+        raise MinaFault(f'Sub Task {task.name} was not called: {MAX_NESTED_CALLS} Sub Tasks are already waiting for each other. '
+                        'Check for a task that calls itself, directly or through another task, without a condition that ends it.',
+                        fault_type='TASK_RECURSION')
+
+
+def missing_subtask(tasks, reference):
+    """Why a Call Sub Task found nothing to call."""
+    message = f'Sub Task {reference!r} was not found'
+    if not reference:
+        return 'No Sub Task is selected'
+    key = lambda value: '-'.join(str(value).split()).casefold()
+    named = [task for task in tasks if not task.library_origin and reference in (task.id, task.name) or
+             not task.library_origin and key(reference) in (key(task.name), key(f'{task.package_path}/{task.name}'))]
+    if any(task.kind == 'starter' for task in named) and not any(task.kind == 'subtask' for task in named):
+        return f'{message}: {named[0].name} is a Starter Task, which cannot be called'
+    if len(named) > 1:
+        places = ', '.join(sorted(f'{task.package_path}/{task.name}' for task in named))
+        return f'{message}: {len(named)} tasks have this name. Use the package too: {places}'
+    return message
 
 
 class ParallelBranchFault(RuntimeErrorWithLogs):
@@ -131,6 +160,11 @@ def application_identity(project) -> dict[str, str]:
     return {'applicationName': str(getattr(project, 'name', '') or ''),
             'applicationVersion': str(packaging.get('version') or ''),
             'hostName': _HOST_NAME}
+
+
+def _property_path(path, ctx):
+    """``connections.db.host`` is the short form of the property with that name."""
+    return 'properties.' + path if path.startswith('connections.') and path in (ctx.get('properties') or {}) else path
 
 
 class WorkflowRuntime(DataFormats):
@@ -1844,11 +1878,16 @@ class WorkflowRuntime(DataFormats):
                 payload = source_output['IDocXML']
         # The "Include payload" checkbox decides when it is set. Activities saved
         # before it existed include the payload when they map one.
-        include_payload = (self.as_bool(activity.config.get('includePayload')) if 'includePayload' in activity.config
+        # These can come from an environment property, like every other setting.
+        settings = {key: self.resolve(activity.config[key], ctx)
+                    for key in ('includePayload', 'maskSensitive', 'logPayloadLimit') if key in activity.config}
+        # Only an explicit "off" stops masking: a reference to a missing property does not.
+        mask = str(settings.get('maskSensitive', True)).strip().lower() not in ('false', '0', 'no', 'off')
+        include_payload = (self.as_bool(settings['includePayload']) if 'includePayload' in settings
                            else 'payload' in mappings)
         # Secrets never reach a log: password-typed property values and
         # sensitive field names are masked, unless masking is switched off.
-        if self.as_bool(activity.config.get('maskSensitive', True), True):
+        if mask:
             secrets = self._log_secret_values(ctx)
             message = self._mask_log_value(message, secrets)
             if include_payload: payload = self._mask_log_value(payload, secrets)
@@ -1856,14 +1895,14 @@ class WorkflowRuntime(DataFormats):
         details = {}
         if include_payload:
             payload_format = 'XML' if isinstance(payload, str) and payload.lstrip().startswith('<') else 'JSON' if isinstance(payload, (dict, list)) else 'TEXT'
-            try: limit = int(activity.config.get('logPayloadLimit', self.LOG_PAYLOAD_LIMIT))
+            try: limit = int(settings.get('logPayloadLimit', self.LOG_PAYLOAD_LIMIT))
             except (TypeError, ValueError): limit = self.LOG_PAYLOAD_LIMIT
             payload, truncated = self._limit_log_payload(payload, limit)
             details = {'payload': payload, 'payloadFormat': payload_format, **({'payloadTruncated': True} if truncated else {})}
         fields = cfg.get('fields')
         if isinstance(fields, dict) and fields:
             # Business fields (orderId, customer ...) attached to this entry for search.
-            details['fields'] = self._mask_log_value(fields, self._log_secret_values(ctx)) if self.as_bool(activity.config.get('maskSensitive', True), True) else fields
+            details['fields'] = self._mask_log_value(fields, self._log_secret_values(ctx)) if mask else fields
         event = {'level': level, 'message': message, 'activityId': activity.id, 'activityName': activity.name, **details}
         self.log(ctx.setdefault('logs', []), level, message, activity.id, activityName=activity.name,
                  **({'kind': 'library_log'} if getattr(ctx.get('_process'), 'library_origin', None) and cfg.get('message') not in (None, '') else {}),
@@ -1995,7 +2034,7 @@ class WorkflowRuntime(DataFormats):
             # Quotes around a program path belong to argv parsing, not a string literal.
             for key in ('command', 'commandToExecute'):
                 command = activity.config.get(key)
-                if isinstance(command, str) and '${properties.' not in command and command.startswith(('"', "'")):
+                if isinstance(command, str) and '${properties.' not in command and '${connections.' not in command and command.startswith(('"', "'")):
                     literal_keys.add(key)
         resolve_settings = self._resolve_sap_settings if activity.type == 'sap' else self.resolve
         tables = self.lookup_scope(ctx)
@@ -2507,14 +2546,10 @@ class WorkflowRuntime(DataFormats):
                 return response
             return response['body'] if activity.type == 'http' and cfg.get('responseMode', 'payload') == 'payload' and not (cfg.get('RestInputRequest') is not None or cfg.get('requestModel') == 'tree') else response
         if activity.type == 'soap' and cfg.get('operation') == 'request_reply':
-            envelope = cfg.get('envelope') or ctx['last']
-            if not isinstance(envelope, (str, bytes)): envelope = self.render_xml(envelope, cfg.get('rootElement', 'Request'))
-            from .http_messages import soap_fault, soap_request_headers
+            from .http_messages import soap_fault
             from .http_transport import HTTPFault, boolean, http_status_fault, success_status_ranges
-            # SOAP 1.2 envelopes need application/soap+xml with an action parameter, not SOAPAction.
-            try: soap_headers = soap_request_headers(envelope, cfg.get('headers'), cfg.get('contentType'), cfg.get('soapAction'))
-            except ValueError as exc: raise HTTPFault(str(exc), 'HTTP_CONFIGURATION', 400) from None
-            request_cfg = {**cfg, 'method': 'POST', 'body': envelope, 'bodyType': 'text', 'headers': soap_headers}
+            from .soap_contract import outbound
+            request_cfg, service, _ = await asyncio.to_thread(outbound, cfg, cfg.get('envelope') or ctx['last'], self.render_xml)
             request_cfg['_httpScope'] = getattr(ctx.get('project'), 'id', None) or str(id(self))
             strict = boolean(cfg.get('raiseForStatus'), True)
             if strict: request_cfg['raiseForStatus'] = False  # Inspect the body for a SOAP Fault first.
@@ -2526,6 +2561,9 @@ class WorkflowRuntime(DataFormats):
                                     code=fault['faultCode'], details={'statusCode': response['statusCode'], **fault})
                 if not any(start <= response['statusCode'] <= end for start, end in success_status_ranges(cfg.get('successStatusCodes'))):
                     raise http_status_fault(response['statusCode'], response.get('headers') or {})
+            if service:
+                problems = service.errors(response.get('body') or '', 'output', cfg.get('operationName') or None)
+                if problems: raise HTTPFault('SOAP response validation failed: ' + '; '.join(problems[:5]), 'REST_VALIDATION', 502)
             return response
         if activity.type == 'file':
             from .file_operations import file_activity, run_io
@@ -2644,7 +2682,7 @@ class WorkflowRuntime(DataFormats):
             dynamic_value = cfg.get('dynamicTaskId')
             task_id = str(dynamic_value).strip() if dynamic_value not in (None, '') else str(cfg.get('taskId') or '').strip()
             task = find_subtask(project.tasks, task_id, caller_id=str(ctx.get('context', {}).get('taskId') or ''))
-            if not task or task.kind != 'subtask': raise MinaFault(f'Sub Task {task_id!r} was not found', fault_type='TASK_NOT_FOUND')
+            if not task or task.kind != 'subtask': raise MinaFault(missing_subtask(project.tasks, task_id), fault_type='TASK_NOT_FOUND')
             mapped_values = ctx.get('_resolvedActivityInputs', {}).get(activity.id, {})
             fallback = ctx['last'] if isinstance(ctx['last'], dict) else {'value': ctx['last']}
             mapped = mapped_boundary(mapped_values, 'payload', fallback, cfg.get('inputMappings'))
@@ -2670,6 +2708,7 @@ class WorkflowRuntime(DataFormats):
                                   held_locks=None if self.as_bool(cfg.get('spawn')) else ctx.get('_heldLocks'))
             if self.as_bool(cfg.get('spawn')):
                 async def run_detached():
+                    _nested_calls.set(0)  # nothing waits for a spawned task
                     result = await invocation()
                     if self.on_detached_result is not None and not task.library_origin:
                         await self.on_detached_result(project, task, metadata.get('environment'), result)
@@ -2677,7 +2716,13 @@ class WorkflowRuntime(DataFormats):
                 self._detached_runs.add(detached)
                 detached.add_done_callback(self._detached_runs.discard)
                 return {'spawned': True, 'taskId': task.id}
-            result = await invocation()
+            depth = _nested_calls.get() + 1
+            check_nested_calls(depth, task)
+            nested = _nested_calls.set(depth)
+            try:
+                result = await invocation()
+            finally:
+                _nested_calls.reset(nested)
             if protected_call:
                 for entry in result.logs:
                     if entry.get('kind') == 'library_log':
@@ -3815,14 +3860,15 @@ class WorkflowRuntime(DataFormats):
         if isinstance(expression, str):
             reference = re.fullmatch(r'\$\{([^}]+)\}', expression.strip())
             if reference and (omit_missing or '[' in reference[1] or (sequence or exact) and not reference[1].startswith('connections.')):
-                path = reference[1]
+                path = _property_path(reference[1], ctx)
                 missing = object()
                 scoped, value = self.scoped_mapping_reference(path, ctx, missing, flatten=sequence)
                 if not scoped:
                     head = re.split(r'[.\[]', path, maxsplit=1)[0]
                     if head not in ('input', 'last', 'vars', 'properties', 'activities', 'context', 'tasks', 'attributes'):
                         path = 'activities.' + head + '.output' + path[len(head):]
-                    value = get_path(ctx, path, missing, flatten=sequence)
+                    value = (property_value(ctx.get('properties'), path[11:], missing) if path.startswith('properties.')
+                             else get_path(ctx, path, missing, flatten=sequence))
                 return (not omit_missing, None) if value is missing else (True, value)
         return True, self.mapping_value(expression, ctx)
 
@@ -3875,10 +3921,11 @@ class WorkflowRuntime(DataFormats):
         focused, value = resolve_loop_focus(text, ctx.get('_mappingFocus') or activity_group_focus(ctx))
         if focused: return value
         if condition_paths and (reference := re.fullmatch(r'\$\{([^}]+)\}', text)):
-            path = reference.group(1)
+            path = _property_path(reference.group(1), ctx)
             scoped, value = self.scoped_mapping_reference(path, ctx)
             if scoped: return value
             root = re.split(r'[.\[]', path, maxsplit=1)[0]
+            if path.startswith('properties.'): return property_value(ctx.get('properties'), path[11:], None)
             if root in ('input', 'last', 'vars', 'properties', 'activities', 'tasks', 'context', 'attributes'):
                 return get_path(ctx, path)
             return get_path(ctx.get('activities', {}), root + '.output' + path[len(root):])
@@ -3990,12 +4037,9 @@ class WorkflowRuntime(DataFormats):
         if value == '${input}': return ctx['input']
         if value == '${properties}': return ctx['properties']
         if value == '${vars}': return ctx['vars']
-        if isinstance(value, str) and value.startswith('${connections.') and value.endswith('}'):
-            key = value[2:-1]
-            if key in ctx.get('properties', {}):
-                return ctx['properties'][key]
-        if isinstance(value, str) and value.startswith('${properties.') and value.endswith('}'):
-            return ctx['properties'].get(value[13:-1], '')
+        if isinstance(value, str) and value.startswith(('${connections.', '${properties.')) and re.fullmatch(r'\$\{[^{}]+\}', value):
+            filled = fill_properties(value, ctx.get('properties'))
+            if filled is not value: return filled
         if isinstance(value, str) and value.startswith('${') and value.endswith('}'):
             if '[' in value and re.search(r'\[\d+\]', value):
                 exists, selected = self.input_mapping_source(value, ctx, omit_missing=True)
@@ -4023,8 +4067,8 @@ class WorkflowRuntime(DataFormats):
             if self.pending_step(path[0], ctx): return ''
         if isinstance(value, str) and re.fullmatch(r'[\w:-]+\(.*\)', value.strip(), re.S):
             return self.evaluate_function_expression(value, ctx)
-        if isinstance(value, str) and '${properties.' in value:
-            return re.sub(r'\$\{properties\.([^}]+)\}', lambda match: str(ctx['properties'].get(match.group(1), '')), value)
+        if isinstance(value, str) and ('${properties.' in value or '${connections.' in value):
+            return fill_properties(value, ctx.get('properties'))
         # Secret-like settings (passwords, tokens, keys) are used verbatim: a
         # password that starts and ends with a quote must not be unquoted or
         # have its backslash escapes interpreted.

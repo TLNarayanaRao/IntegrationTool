@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, CalendarClock, CheckCircle2, FlaskConical, ShieldAlert, Sparkles, WandSparkles, Workflow } from "lucide-react";
 import DataNodeIcon from "./DataNodeIcon";
+import PropertyField from "./PropertyField";
 import TransformerFeatures, { TransformStreamEditor } from "./TransformerFeatures";
 import XsdStructurePicker from "./XsdStructurePicker";
 import { selectedSchemaText } from "./xsdSelection";
@@ -11,13 +12,13 @@ import { resolveWorkspaceSubtask } from "./studioObjectName";
 
 const Braces = DataNodeIcon;
 
-export function CallTaskRoutingEditor({ config, tasks, properties, set }: any) {
+export function CallTaskRoutingEditor({ config, tasks, set }: any) {
   const subtasks = (tasks || []).filter((task: any) => task.kind === "subtask");
   const expression = String(config.dynamicTaskId || ""), literal = expression && !expression.startsWith("${");
   const resolvedDesignTime = resolveWorkspaceSubtask(subtasks, literal ? expression : config.taskId || "");
   return <section className="call-task-routing">
     <header><Workflow/><span><b>DYNAMIC SUB TASK ROUTING</b></span><i>{expression ? "OVERRIDE ACTIVE" : "STATIC FALLBACK"}</i></header>
-    <div><label>Dynamic ID/name expression<input value={expression} onChange={(event) => set("dynamicTaskId", event.target.value)} placeholder="${properties.routing.targetTask}"/></label><label>Insert project property<select value="" onChange={(event) => event.target.value && set("dynamicTaskId", `\${properties.${event.target.value}}`)}><option value="">Browse properties…</option>{(properties || []).map((property: any) => <option key={property.key} value={property.key}>{property.key}</option>)}</select></label></div>
+    <div><label>Dynamic ID/name expression<PropertyField label="Dynamic ID/name expression" name="dynamicTaskId" value={expression} onChange={value => set("dynamicTaskId", value)} placeholder="${properties.routing.targetTask}"/></label></div>
     <footer><span><b>Design-time interface</b>{resolvedDesignTime ? `${resolvedDesignTime.name} (${resolvedDesignTime.id})` : "No valid fallback Sub Task selected"}</span><span><b>Runtime precedence</b>dynamic override → selected fallback → TASK_NOT_FOUND</span></footer>
   </section>;
 }
@@ -44,12 +45,12 @@ export function SchedulerEditor({ config, set }: any) {
       <button type="button" className={mode === "cron" ? "active" : ""} onClick={() => set("scheduleMode", "cron")}>Cron</button>
     </div>
     {mode === "dateTime" ? <div className="scheduler-fields">
-      <label>First execution date and time<input type="datetime-local" value={config.scheduledDateTime || ""} onChange={(event) => set("scheduledDateTime", event.target.value)}/></label>
+      <label>First execution date and time<PropertyField label="First execution date and time" name="scheduledDateTime" type="datetime-local" value={config.scheduledDateTime} onChange={value => set("scheduledDateTime", value)}/></label>
       <label>Time zone<select value={config.timezone || "local"} onChange={(event) => set("timezone", event.target.value)}><option value="local">Machine local time</option><option value="UTC">UTC</option></select></label>
       <label className="scheduler-check"><input type="checkbox" checked={!!config.repeatEnabled} onChange={(event) => set("repeatEnabled", event.target.checked)}/> Repeat after the first execution</label>
-      {config.repeatEnabled && <><label>Every<input type="number" min="1" value={config.interval || 1} onChange={(event) => set("interval", Number(event.target.value))}/></label><label>Interval unit<select value={config.unit || "minutes"} onChange={(event) => set("unit", event.target.value)}><option>seconds</option><option>minutes</option><option>hours</option><option>days</option></select></label></>}
+      {config.repeatEnabled && <><label>Every<PropertyField label="Every" name="interval" type="number" min={1} value={config.interval || 1} onChange={value => set("interval", value)}/></label><label>Interval unit<select value={config.unit || "minutes"} onChange={(event) => set("unit", event.target.value)}><option>seconds</option><option>minutes</option><option>hours</option><option>days</option></select></label></>}
     </div> : <div className="scheduler-fields cron-fields">
-      <label>Cron expression<input value={config.cronExpression || "0 * * * *"} onChange={(event) => set("cronExpression", event.target.value)} placeholder="minute hour day month weekday"/></label>
+      <label>Cron expression<PropertyField label="Cron expression" name="cronExpression" value={config.cronExpression || "0 * * * *"} onChange={value => set("cronExpression", value)} placeholder="minute hour day month weekday"/></label>
       <label>Time zone<select value={config.timezone || "local"} onChange={(event) => set("timezone", event.target.value)}><option value="local">Machine local time</option><option value="UTC">UTC</option></select></label>
     </div>}
     <label className="scheduler-run-once"><input type="checkbox" checked={config.runOnceOnLocalStart !== false} onChange={(event) => set("runOnceOnLocalStart", event.target.checked)}/><span><b>Run once now for local Run/Debug</b></span></label>
@@ -166,8 +167,8 @@ export function TransformPoliciesEditor({ config, setConfig }: any) {
       <label>Null and missing values<select value={config.nullPolicy || "omit"} onChange={(event) => change("nullPolicy", event.target.value)}><option value="omit">Omit target field</option><option value="preserve">Preserve null / xsi:nil</option><option value="empty-string">Emit empty string</option><option value="default">Use configured default</option></select></label>
       <label>Type coercion<select value={config.typeCoercion || "safe"} onChange={(event) => change("typeCoercion", event.target.value)}><option value="strict">Strict schema types</option><option value="safe">Safe automatic coercion</option><option value="off">No coercion</option></select></label>
       <label>Mapping error behavior<select value={config.onMappingError || "fail"} onChange={(event) => change("onMappingError", event.target.value)}><option value="fail">Fail activity</option><option value="skip-field">Skip failed field</option><option value="use-null">Map null and continue</option></select></label>
-      <label>Maximum output size (KB)<input type="number" min="0" step="1" value={config.maxOutputSizeKb || 0} onChange={(event) => change("maxOutputSizeKb", Math.max(0, Number(event.target.value) || 0))}/></label>
-      {config.nullPolicy === "default" && <label>Default null value<input value={config.defaultValue ?? ""} onChange={(event) => change("defaultValue", event.target.value)} placeholder="Schema-compatible fallback"/></label>}
+      <label>Maximum output size (KB)<PropertyField label="Maximum output size (KB)" name="maxOutputSizeKb" type="number" min={0} step={1} empty={0} value={config.maxOutputSizeKb || 0} onChange={value => change("maxOutputSizeKb", typeof value === "number" ? Math.max(0, value) : value)}/></label>
+      {config.nullPolicy === "default" && <label>Default null value<PropertyField label="Default null value" name="defaultValue" value={config.defaultValue} onChange={value => change("defaultValue", value)} placeholder="Schema-compatible fallback"/></label>}
       <label className="policy-switch"><input type="checkbox" checked={config.validateOutput !== false} onChange={(event) => change("validateOutput", event.target.checked)}/><span><b>Validate target output</b></span></label>
       <label className="policy-switch"><input type="checkbox" checked={config.trimStrings === true} onChange={(event) => change("trimStrings", event.target.checked)}/><span><b>Trim mapped strings</b></span></label>
       <label className="policy-switch"><input type="checkbox" checked={config.removeEmptyStructures === true} onChange={(event) => change("removeEmptyStructures", event.target.checked)}/><span><b>Remove empty structures</b></span></label>

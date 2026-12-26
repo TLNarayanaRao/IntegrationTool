@@ -59,6 +59,19 @@ class LogActivity(unittest.TestCase):
         _, whole = run_log({'level': 'INFO', 'message': 'big', 'includePayload': True, 'logPayloadLimit': 0}, {'blob': 'x' * 5000})
         self.assertEqual(len(whole[0]['payload']['blob']), 5000)
 
+    def test_log_settings_can_come_from_properties(self):
+        config = {'level': 'INFO', 'message': 'x', 'includePayload': '${properties.log.payload}',
+                  'maskSensitive': '${properties.log.mask}', 'logPayloadLimit': '${properties.log.limit}'}
+        values = {'log.payload': True, 'log.mask': False, 'log.limit': 40}
+        _, entries = run_log(config, {'password': 'hunter2', 'blob': 'x' * 500}, properties=values)
+        self.assertTrue(entries[0]['payloadTruncated'])
+        self.assertIn('hunter2', entries[0]['payload'])
+        _, entries = run_log(config, {'password': 'hunter2'}, properties={**values, 'log.payload': 'false'})
+        self.assertNotIn('payload', entries[0])
+        # A name no property has must not switch masking off.
+        _, entries = run_log(config, {'password': 'hunter2'}, properties={'log.payload': True})
+        self.assertEqual(entries[0]['payload']['password'], '****')
+
     def test_message_template_fills_references_and_flags_missing_ones(self):
         _, entries = run_log({'level': 'INFO', 'message': 'Order ${input.id} for ${input.customer.name}; ${input.missing}'},
                              {'id': 42, 'customer': {'name': 'Ann'}})

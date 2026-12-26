@@ -11,6 +11,24 @@ Open the [Studio samples and flow walkthroughs](STUDIO_SAMPLE_PROJECTS.md) for a
 Activity Configuration, Input, Output, Advanced and Errors sections are generated from Studio's base contracts and documentation definitions. Tasks, loops, mapping, functions, shared connections, deployment, debugging, administration and security guides are included. Project-selected schemas, provider modes and JDBC parameters can change the fields shown in Studio: the reference does not substitute for those project-specific schemas. Provider prerequisites and production qualification still apply.
 
 Select an activity on the orchestration canvas to open **Configuration**.
+
+### Settings from environment properties
+
+Every setting you can type in **Configuration**, including numbers and long text, has a
+property button beside it. Use it to avoid a fixed value:
+
+- Choose a property from the list. The setting then uses the value of the environment
+  that runs, and the line below shows the value for the active environment.
+- **Insert at the cursor** keeps the text around the property, for example
+  `https://${properties.orders.host}/v1`. **Replace the value** uses only the property.
+- **New property** makes a property from the current value, adds it to every environment and
+  uses it. Then set each environment's value in Properties. A secret is moved to the
+  active environment only.
+
+A red line means the active environment has no property with that name. The retry, circuit breaker
+and logging boxes on **Advanced** work the same way. Pasted schemas and scripts are used exactly
+as written and have no property button. For a value that changes with each message, map
+the field on **Input**.
 The heading uses the activity's built-in palette name, such as **Parse JSON**
 or **HTTP Request**. **Display name** shows the name assigned to that activity
 in the flow.
@@ -21,6 +39,18 @@ Only explicitly selected product source files and guides are read. The generator
 
 Open a Studio menu with a click or the Down Arrow. Right-click an item in Project Explorer, a task tab, or the canvas for its commands. Menus stay in front and shift inside the window near an edge. If the full list exceeds the window height, scroll inside the menu or use the arrow keys, Home, and End to reach a command. Press Enter to activate the command or Escape to close the menu.
 
+Type in **Find in explorer…** above the tree to show only the tasks, connections, schemas and properties whose name or package contains every word you enter. The two buttons beside the box expand or collapse all folders. Select a row to use the keyboard:
+
+- **Up**, **Down**, **Home** and **End** move between rows. **Right** opens a folder and **Left** closes it.
+- **F2** renames the item and **Delete** removes it after the reference check. **Ctrl+C**, **Ctrl+V** and **Ctrl+D** copy, paste and duplicate it.
+
+These keys act on the explorer row, not on the activity selected in the canvas. Drag an item onto a package to move it there. Drag a Sub Task onto the canvas to add a **Call Sub Task** activity that already points to it. You can paste a task, connection or schema into another open project. Studio links it to connections, schemas and Sub Tasks that have the same name there, and lists the ones it could not find.
+
+Right-click a task and choose **Task Details** to edit its description and to see which tasks call it and which tasks it calls. **New Starter Task** lists every installed activity that can start a task.
+
+To move an arrow, select it, then drag the round handle at either end onto another activity. Dragging the end where the arrow starts changes its source, and dragging the arrowhead changes its target. The type, condition, label and color stay. Press **Escape** to keep the arrow where it was. The button that starts a new arrow is at the upper right of an activity, clear of existing arrows.
+
+A Sub Task cannot call itself without end. Studio warns when calls lead back to the same task, and a job stops with a `TASK_RECURSION` fault after 100 nested calls.
 In **Samples → Projects**, open **Router–Main Integration Template**.
 Select a starter to import an editable copy with that activity at the head of
 Router, or select **Import as is** to keep Router callable from **Test Subtask**.
@@ -285,7 +315,7 @@ to add the order binding while keeping the existing field bindings. Preserving t
 
 Use **Import existing project** on the home screen, or **Open** or **Import** on the Project ribbon. A pop-up asks what to open: `.mpackage`, `.mpkg`, ZIP, JSON, a structured project folder or an Integration Library (`.mlib`). A library is added to the library catalog; in an open project, Studio then offers **Add to project**. **Save** writes back to the opened project file or folder. For a workspace-only project, Save updates the Studio workspace. **Export** creates a separate copy and keeps the existing Save destination. Deployment archives imported for editing are saved in the workspace.
 
-Click or drag an item from the Activity Palette to add it to the open task. Click an activity’s **+** handle to add and connect its successor, or drag the handle to position the successor on the canvas. To connect two existing activities, click the arrow handle and then the target activity, or drag the arrow handle to the target. Press **Escape** to cancel. In the Input editor, open **Functions → New** to enter the function name, parameters, and expression in one dialog.
+Click or drag an item from the Activity Palette to add it to the open task. Type in **Find activity** to search every group by name; press **Enter** to add the activity when one matches. Right-click an activity to keep it in **Favorites** at the top of the palette, and right-click it again to remove it. Favorites belong to your browser, not to the project. Click an activity’s **+** handle to add and connect its successor, or drag the handle to position the successor on the canvas. To connect two existing activities, click the arrow handle and then the target activity, or drag the arrow handle to the target. Press **Escape** to cancel. In the Input editor, open **Functions → New** to enter the function name, parameters, and expression in one dialog.
 
 New projects start with a Sub Task containing Start and End. Use a Starter Task when an external event, such as HTTP, a timer, or a message, starts the workflow. Use **Call Sub Task** to invoke reusable logic. Starter and Sub Task icons distinguish the two in Project Explorer.
 
@@ -349,6 +379,14 @@ Open **Samples → Tools** for examples of all 21 tools. Select **Try Example** 
 
 To protect a connector credential through this workflow, bind the connector field to a Password property with `${properties.yourKey}`. Run and Debug resolve the property using the Studio key. Deployment packages keep their existing secret injection workflow. Keep the Studio key separate from project files and backups. A different workspace needs the original key to read these values. [Studio key configuration](ENVIRONMENT_VARIABLES.md)
 
+Each transition has one of four types:
+
+- **Success** runs whenever the source activity completes, also beside a condition that is true.
+- **Success with condition** runs when its condition is true. When several conditions are true, all of them run in parallel.
+- **Otherwise** runs when no condition on the same source activity is true.
+- **Error** runs when the source activity fails. Without it, the failure goes to a loop fault handler, then to **Catch**.
+
+Run, Debug, the exported Python engine and the Control Plane follow the same rules. **Validate Current Task** and **Validate Project** warn about a transition that can never run: a second **Error** from one activity, **Otherwise** beside a plain **Success** with no condition, or anything except **Error** that leaves **End** or **HTTP Send Response**. An arrow from **HTTP Send Response** to **End** is fine.
 For branching, select a transition, choose **Success with condition**, then
 select **Edit condition**. Browse **Data**, **Functions**, and **Constants**
 as in an activity’s Input tab. Drag an operand into the expression, or

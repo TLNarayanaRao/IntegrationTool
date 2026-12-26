@@ -16,10 +16,22 @@ from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.encoders import jsonable_encoder
+from fastapi.encoders import ENCODERS_BY_TYPE, jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse as _StarletteJSONResponse, Response, StreamingResponse
 from .json_exact import dumps_exact as _dumps_exact
+
+
+def _bytes_text(value: bytes) -> str:
+    """Bytes in an API answer: text when they are UTF-8, otherwise Base64."""
+    try: return value.decode()
+    except UnicodeDecodeError:
+        import base64
+        return base64.b64encode(value).decode('ascii')
+
+
+# FastAPI only decodes UTF-8, so a database BLOB failed the whole answer.
+ENCODERS_BY_TYPE[bytes] = _bytes_text
 
 
 class JSONResponse(_StarletteJSONResponse):
@@ -42,12 +54,13 @@ from .password_properties import PasswordProtectionError
 from .project_import import MAX_IMPORT_BYTES, project_payload, read_project_document, validate_member_paths
 from .runtime import WorkflowRuntime, application_identity
 from .schedule_preview import preview_cron
-from .file_operations import file_poll_events, file_poll_redeliver
+from .file_operations import file_poll_events, file_poll_finish, file_poll_redeliver
 from .flow_intake import event_available as _event_available, timer_repeat
 from .http_transport import HTTPFault
 from .debugger import DebugManager
 from .mapper import active_mapping_rules, execute as execute_mapping, recommend
 from .mapper_learning import shared_paths
+from .raw_python_support.deployment_values import property_text
 from .mapper_binding import generate_binding, reopen_binding
 from .script_transform import ScriptTransformError, execute_details as execute_script_transform
 from .transform_compat import LEGACY_SCRIPT_KIND
@@ -958,8 +971,12 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                         session['frames'][-1]['context']['transport'] = delivery_transport
                         if not repeat:
                             session['oneShotEvent'] = True
+                    polled = json.loads(json.dumps(output, default=str)) if activity.type == 'file' else None
                     await debugger.trigger_event(debug_session_id, output)
                     session = debugger.sessions.get(debug_session_id)
+                    if polled and session and session.get('status') == 'listening':
+                        for problem in await asyncio.to_thread(file_poll_finish, polled, resolved_config, not delivery_transport.get('eventFailed')):
+                            session['logs'].append({'time': log_timestamp(), 'level': 'WARNING', 'kind': 'connector', 'message': problem, 'activityId': activity.id, 'taskId': task.id})
                     if sap_delivery_id and sap_listener_key and not delivery_transport.get('completed'):
                         if session and session.get('status') == 'listening':
                             request_reply = activity.config.get('operation') == 'rfc_bapi_listener' and str(delivery_transport.get('invocationProtocol') or 'Request/Reply').lower().replace('-', '').replace('/', '') in ('requestreply', 'srfc')
@@ -1008,6 +1025,12 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                 if result.status != 'completed' and activity.type == 'file' and activity.config.get('operation') == 'poll':
                     # Report the files of a failed job again on the next poll.
                     seen_files = file_poll_redeliver(output, resolved_config, seen_files)
+                if activity.type == 'file' and activity.config.get('operation') == 'poll':
+                    problems = await asyncio.to_thread(file_poll_finish, output, resolved_config, result.status == 'completed')
+                    if problems:
+                        notes = [{'time': log_timestamp(), 'level': 'WARNING', 'kind': 'connector', 'message': problem, 'activityId': activity.id, 'taskId': task.id} for problem in problems]
+                        append_project_logs(project_id, item.name, notes, _project_log_directory(item, environment))
+                        _publish_runtime_state(project_id, status='listening', logs=(combined_logs + notes)[-500:], environment=environment)
                 if result.status != 'completed' and activity.type not in ('timer', 'file'):
                     # The released message is redelivered; back off so a poison
                     # message cannot spin the listener (matches engine_main).
@@ -1395,10 +1418,18 @@ def _plain_json_response(payload, response: Response | None = None):
     return result
 
 
+class _SnapshotResponse(JSONResponse):
+    """Refuses bytes, so that FastAPI's encoder writes them as before (readable text stays text)."""
+
+    def render(self, content) -> bytes:
+        def refuse(item): raise TypeError(f'{type(item).__name__} needs the framework encoder')
+        return _dumps_exact(content, default=refuse, ensure_ascii=False, allow_nan=False, indent=None, separators=(',', ':')).encode('utf-8')
+
+
 def _execution_response(payload):
     """Skip FastAPI's recursive conversion for ordinary JSON execution snapshots."""
     try:
-        response = JSONResponse(payload, headers={'Cache-Control': 'no-store'})
+        response = _SnapshotResponse(payload, headers={'Cache-Control': 'no-store'})
     except (TypeError, ValueError, OverflowError):
         # Keep framework conversions for bytes, datetimes, decimals and model objects.
         return payload
@@ -2294,10 +2325,9 @@ def packaging_task_closure(item: Project, starter_ids: list[str] | None = None,
     selected.packaging = {**selected.packaging, 'starterTaskIds': roots, 'includedTaskIds': included}
     return selected, roots, included
 
-PROPERTY_REFERENCE = re.compile(r"\$\{properties\.([^}]+)\}")
 PACKAGE_SECRET_NAME = re.compile(r'password|passwd|secret|token|private.?key|credential|service.?account|api.?key$|access.?key$', re.I)
 _AUTH_HEADER = re.compile(r'(?:proxy-)?authorization|(?:x[-_])?api[-_]?key|x-auth-token', re.I)
-_PROPERTY_REFERENCE = re.compile(r'\$\{properties\.[^{}]+\}')
+_PROPERTY_REFERENCE = re.compile(r'\$\{(?:properties|connections)\.[^{}]+\}')
 _AUTH_SCHEME_LITERAL = re.compile(
     r'\s*(?:(?:Bearer|Basic|Digest|Token|ApiKey|Key|Negotiate|OAuth|SharedAccessSignature|SSWS)\s*)?', re.I)
 _QUOTED_LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"' + r"|'((?:[^'\\]|\\.)*)'")
@@ -2375,31 +2405,27 @@ def deployment_property_profile(item: Project, environment: str) -> list[dict]:
     configuration. Unreferenced connector defaults are intentionally omitted.
     """
     source = [value.model_dump() for value in item.properties[environment]]
+    from .raw_python import property_keys, property_names
     by_key = {str(value.get('key')): value for value in source}
     task_models = [task.model_dump() for task in item.tasks]
-    referenced_resource_ids: set[str] = set()
-    def collect_resource_ids(value):
+    texts: set[str] = set()
+    def collect_texts(value):
         if isinstance(value, dict):
-            resource_id = value.get('resourceId')
-            if isinstance(resource_id, str) and resource_id.strip(): referenced_resource_ids.add(resource_id.strip())
-            for child in value.values(): collect_resource_ids(child)
+            for child in value.values(): collect_texts(child)
         elif isinstance(value, list):
-            for child in value: collect_resource_ids(child)
-    for task in task_models: collect_resource_ids(task)
-    resources = [resource.model_dump() for resource in item.resources if resource.id in referenced_resource_ids]
-    searchable = task_models + resources
-    referenced: set[str] = set()
-    for value in searchable:
-        referenced.update(match.group(1) for match in PROPERTY_REFERENCE.finditer(json.dumps(value, ensure_ascii=False)))
+            for child in value: collect_texts(child)
+        elif isinstance(value, str): texts.add(value.strip())
+    collect_texts(task_models)
+    # A connection can also be chosen by a property, per environment.
+    collect_texts([value.get('value') for value in source])
+    resources = [resource.model_dump() for resource in item.resources if resource.id in texts]
+    referenced = property_keys(*property_names([task_models, resources, [function.model_dump() for function in item.custom_functions]]), by_key)
     if 'runtime.logDirectory' in by_key:
         referenced.add('runtime.logDirectory')
-    # Resolve property aliases such as ${properties.connections.sap.host}.
+    # Follow a property whose value refers to another property.
     pending = list(referenced)
     while pending:
-        key = pending.pop()
-        value = by_key.get(key)
-        if not value: continue
-        for alias in PROPERTY_REFERENCE.findall(str(value.get('value', ''))):
+        for alias in property_keys(*property_names(by_key[pending.pop()].get('value')), by_key):
             if alias not in referenced:
                 referenced.add(alias); pending.append(alias)
     # Keep every value the user actually configured, even when a dynamic
@@ -2579,7 +2605,7 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
             for name, port in zip(port_names, listener_ports)
         ) if listener_ports else ''
         public_properties = [value for value in properties if value.get('data_type') != 'password']
-        config_data = '\n'.join(f'  {value["key"]}: {json.dumps(str(value.get("value", "")))}' for value in public_properties) or '  {}'
+        config_data = '\n'.join(f'  {value["key"]}: {json.dumps(property_text(value.get("value")))}' for value in public_properties) or '  {}'
         secret_data = json.dumps(json.dumps(dict.fromkeys(secret_keys, '')))
         if 'dockerfile' in selected_artifacts:
             files['deployment/cloud/Dockerfile'] = (f'''ARG MINA_RUNTIME_IMAGE=mina-runtime:local
@@ -2724,7 +2750,7 @@ commonLabels:
                 'installRoot': install_root,
             }, indent=2).encode()
         if 'environment' in selected_artifacts:
-            files['deployment/on-prem/environment.properties'] = ('\n'.join(f'{value["key"]}={value.get("value", "")}' for value in properties if value.get('data_type') != 'password') + '\n').encode()
+            files['deployment/on-prem/environment.properties'] = ('\n'.join(f'{value["key"]}={property_text(value.get("value"))}' for value in properties if value.get('data_type') != 'password') + '\n').encode()
         if 'administrator' in selected_artifacts:
             files['deployment/on-prem/deploy.sh'] = f'''#!/usr/bin/env sh
 set -eu
@@ -3410,6 +3436,17 @@ async def import_project(response: Response, file: UploadFile = File(...), open_
         raise
     except Exception as exc: raise HTTPException(400, f'Invalid MINA project: {exc}')
 
+@app.post('/api/projects/read-file')
+async def read_project_file(file: UploadFile = File(...)):
+    """The project in a file, for MINA Review. Nothing is saved or opened."""
+    raw = await file.read(MAX_IMPORT_BYTES + 1)
+    def read():
+        document, _ = read_project_document(raw, file.filename or '')
+        return libraries.studio_project(libraries.studio_project_input(document))
+    try:
+        return _plain_json_response(await asyncio.to_thread(read))
+    except Exception as exc: raise HTTPException(400, f'Invalid MINA project: {exc}') from None
+
 @app.post('/api/task-variables/validate')
 def validate_task_variable_declarations(payload: dict):
     from types import SimpleNamespace
@@ -3502,6 +3539,24 @@ async def check_schema_document(data: SchemaCheckRequest):
         return await asyncio.to_thread(check_schema, data.content, data.name, data.documents, data.instance)
     except (ValueError, RecursionError) as error:
         raise HTTPException(400, f'Cannot check this schema: {error}') from error
+
+
+class WsdlRequest(BaseModel):
+    wsdlContent: str = Field(default='', max_length=16 * 1024 * 1024)
+    wsdl: str = Field(default='', max_length=16 * 1024 * 1024)
+
+
+@app.post('/api/wsdl/describe')
+async def describe_wsdl(data: WsdlRequest):
+    """Operations, endpoints and sample messages of a WSDL text or file."""
+    from .soap_contract import contract
+    try:
+        service = await asyncio.to_thread(contract, data.model_dump())
+        if service is None:
+            raise ValueError('Choose a WSDL')
+        return await asyncio.to_thread(service.describe)
+    except (ValueError, RecursionError) as error:
+        raise HTTPException(400, str(error)) from None
 
 
 @app.post('/api/connections/test')
@@ -3682,7 +3737,17 @@ async def jdbc_test_query(payload: dict):
         resource = SharedResource.model_validate(payload.get('resource') or {})
         if resource.type != 'jdbc': raise ValueError('A JDBC shared connection is required')
         config = dict(payload.get('config') or {}); config['operation'] = payload.get('operation') or config.get('operation') or 'query'
-        return await __import__('asyncio').to_thread(jdbc_adapter.execute, resource.config, config)
+        if config['operation'] in ('insert', 'update', 'delete'):
+            # The designer needs only the shape of the result: undo the change.
+            def attempt():
+                config.pop('overrideTransactionBehavior', None)
+                connection = jdbc_adapter.connect(resource.config)
+                try:
+                    try: return {**jdbc_adapter.execute(resource.config, config, connection, False), 'rolledBack': True}
+                    finally: connection.rollback()
+                finally: connection.close()
+            return await asyncio.to_thread(attempt)
+        return await asyncio.to_thread(jdbc_adapter.execute, resource.config, config)
     except Exception as exc: raise HTTPException(400, f'JDBC test failed: {exc}')
 
 @app.post('/api/mapper/suggest')
@@ -4343,21 +4408,26 @@ for method in HTTP_LISTENER_METHODS:
                       methods=[method], operation_id=f'preview_batch_listener_{method.lower()}')
 
 
+def _soap_text(request: Request, raw: bytes) -> str:
+    from email.message import Message
+    from .http_messages import xml_encoding
+    media = Message(); media['content-type'] = request.headers.get('content-type', '')
+    try: return raw.decode(media.get_content_charset() or xml_encoding(raw, media.get_content_type()) or 'utf-8', errors='replace')
+    except LookupError: return raw.decode(errors='replace')
+
+
 def _soap_preview_fault(request: Request, result) -> Response:
     """Return a generic SOAP fault. Execution logs stay in Studio and the project log."""
-    from xml.sax.saxutils import escape
     run_id = str(getattr(result, 'run_id', '') or '')
-    message = escape(f'Integration execution failed. Run ID: {run_id}' if run_id else 'Integration execution failed.')
+    message = f'Integration execution failed. Run ID: {run_id}' if run_id else 'Integration execution failed.'
     headers = {'Cache-Control': 'no-store', 'X-MINA-Run-Id': run_id} if run_id else {'Cache-Control': 'no-store'}
-    if request.headers.get('content-type', '').split(';', 1)[0].strip().lower() == 'application/soap+xml':
-        body = ('<?xml version="1.0" encoding="UTF-8"?><env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope">'
-                '<env:Body><env:Fault><env:Code><env:Value>env:Receiver</env:Value></env:Code>'
-                f'<env:Reason><env:Text xml:lang="en">{message}</env:Text></env:Reason></env:Fault></env:Body></env:Envelope>')
-        return Response(body, status_code=500, media_type='application/soap+xml; charset=utf-8', headers=headers)
-    body = ('<?xml version="1.0" encoding="UTF-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">'
-            f'<soap:Body><soap:Fault><faultcode>soap:Server</faultcode><faultstring>{message}</faultstring>'
-            '</soap:Fault></soap:Body></soap:Envelope>')
-    return Response(body, status_code=500, media_type='text/xml; charset=utf-8', headers=headers)
+    return _soap_preview_error(request, 500, message, headers)
+
+
+def _soap_preview_error(request: Request, status: int, message: str, headers: dict | None = None) -> Response:
+    from .http_listener import error_response
+    body, media = error_response({'operation': 'service'}, status, message, request.headers.get('content-type', ''))
+    return Response(body, status_code=status, media_type=media, headers=headers)
 
 
 async def _invoke_listener(project_id: str, listener_path: str, request: Request, environment: str, *,
@@ -4399,6 +4469,8 @@ async def _invoke_listener(project_id: str, listener_path: str, request: Request
         configured=runtime.resolve(activity.config,{'properties':properties,'input':{},'last':{},'vars':{},'context':{}})
         return listener_config(connection,configured)
     from .api_docs import methods_for
+    from .http_listener import decompressed, soap_input, wsdl_document, wsdl_requested
+    from .http_security import api_key
     from .http_server import route_pattern, route_priority, route_shape
     resolved=[(task,activity,configured_listener(activity)) for task,activity in candidates]
     matching=[]
@@ -4410,7 +4482,7 @@ async def _invoke_listener(project_id: str, listener_path: str, request: Request
     if matching:
         best_shape=min((route_shape(entry[2]['path']) for entry in matching),key=route_priority)
         matching=[entry for entry in matching if route_shape(entry[2]['path'])==best_shape]
-    matched=next((entry for entry in matching if request.method in methods_for(entry[2]) or entry[1].type=='soap' and request.method=='GET' and 'wsdl' in request.query_params),None)
+    matched=next((entry for entry in matching if request.method in methods_for(entry[2]) or entry[1].type=='soap' and wsdl_requested(request.method,request.url.query)),None)
     if matched is None and request.method=='HEAD':
         matched=next((entry for entry in matching if 'GET' in methods_for(entry[2])),None)
     if matched is None:
@@ -4419,7 +4491,7 @@ async def _invoke_listener(project_id: str, listener_path: str, request: Request
     if not listener: raise HTTPException(404, f'No listener configured for {request.method} {request_path}')
     properties = {prop.key: prop.value for prop in item.properties.get(environment, [])}
     listener_cfg = _resolved_resource_config(item, listener, properties)
-    from .http_transport import HTTPFault, authorize, number
+    from .http_transport import HTTPFault, authorize, boolean, number
     listener_cfg = {**listener_cfg, '_httpScope':item.id, **runtime.resolve(listener.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}})}
     if listener.type != 'soap':
         from .http_server import ListenerApp, listener_config,server_tls
@@ -4453,22 +4525,27 @@ async def _invoke_listener(project_id: str, listener_path: str, request: Request
     raw_chunks=[];raw_size=0
     async for chunk in request.stream():
         raw_size+=len(chunk)
-        if raw_size>number(listener_cfg,'maxRequestBodyBytes',64*1024**2,1):return JSONResponse({'detail':'HTTP request body limit exceeded'},status_code=413)
+        if raw_size>number(listener_cfg,'maxRequestBodyBytes',64*1024**2,1):return _soap_preview_error(request,413,'HTTP request body limit exceeded')
         raw_chunks.append(chunk)
     raw=b''.join(raw_chunks)
     try:
         claims=await asyncio.to_thread(authorize,listener_cfg,request.method,request_path+('?' + request.url.query if request.url.query else ''),dict(request.headers),raw,False)
     except HTTPFault as error:
-        return JSONResponse({'detail':str(error)},status_code=error.status,headers={'WWW-Authenticate':'Basic realm="MINA"' if str(listener_cfg.get('authentication')).lower() in ('basic','ldap') else 'Bearer'})
-    if listener.type == 'soap' and request.method == 'GET' and 'wsdl' in request.query_params:
-        wsdl = listener.config.get('wsdlContent', '')
-        wsdl_path = listener.config.get('wsdl', '')
-        if not wsdl and wsdl_path and Path(wsdl_path).is_file(): wsdl = Path(wsdl_path).read_text()
-        if not wsdl: raise HTTPException(404, 'WSDL is not configured for this SOAP service')
-        return Response(wsdl, media_type='text/xml')
+        return _soap_preview_error(request,error.status,str(error),{'WWW-Authenticate':'Basic realm="MINA"' if str(listener_cfg.get('authentication')).lower() in ('basic','ldap') else 'ApiKey' if str(listener_cfg.get('authentication')).lower()=='api key' else 'Bearer'})
+    if wsdl_requested(request.method, request.url.query):
+        try: document, media = await asyncio.to_thread(wsdl_document, effective)
+        except HTTPFault as error: raise HTTPException(error.status, str(error)) from None
+        return Response(document, headers={'content-type': media})
+    try:
+        raw = await asyncio.to_thread(decompressed, effective, request.headers, raw)
+        soap = await asyncio.to_thread(soap_input, effective, {key.lower(): value for key, value in request.headers.items()}, raw, _soap_text(request, raw))
+    except HTTPFault as error: return _soap_preview_error(request, error.status, str(error))
     try: body = json.loads(raw) if raw else None
-    except (ValueError, UnicodeDecodeError): body = raw.decode(errors='replace')
-    payload = {'body': body, 'method': request.method, 'path': request_path, 'query': dict(request.query_params), 'headers': dict(request.headers), 'pathParameters': path_parameters, 'auth': claims}
+    except (ValueError, UnicodeDecodeError): body = _soap_text(request, raw)
+    payload = {'body': body, 'method': request.method, 'path': request_path, 'query': dict(request.query_params), 'headers': dict(request.headers), 'pathParameters': path_parameters, 'auth': claims, **soap}
+    if str(listener_cfg.get('authentication') or '').lower() == 'api key':
+        location, name, _ = api_key(listener_cfg)
+        payload['query' if location == 'query' else 'headers'].pop(name if location == 'query' else name.lower() if location == 'header' else 'cookie', None)
     resources = {resource.id: resource for resource in item.resources}
     result = await runtime.run(task, payload, resources, properties, listener.id, item, environment=environment)
     deployment = runtime_states.get(key, {})
@@ -4477,7 +4554,12 @@ async def _invoke_listener(project_id: str, listener_path: str, request: Request
     _publish_runtime_state(project_id, status='listening' if result.status == 'completed' else 'failed', logs=combined_logs[-500:], result=result, environment=environment)
     await _record_execution(execution_history.save_run, item, task, environment, result)
     if result.status == 'failed': return _soap_preview_fault(request, result)
-    return _soap_preview_response(request, result.output)
+    response = _soap_preview_response(request, result.output)
+    if boolean(effective.get('validateSoap')):
+        from .soap_contract import check_reply
+        problems = await asyncio.to_thread(check_reply, effective, bytes(response.body))
+        if problems: return _soap_preview_error(request, 500, 'The service reply does not conform to its WSDL: ' + '; '.join(problems[:5]))
+    return response
 
 
 def _soap_preview_response(request: Request, output) -> Response:

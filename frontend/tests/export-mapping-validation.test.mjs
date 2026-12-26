@@ -3,6 +3,11 @@ import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { createServer } from 'vite';
+const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+const helpers = Object.assign({}, ...await Promise.all(['canvasWires.ts', 'taskCalls.ts', 'httpRoutes.ts'].map(name => vite.ssrLoadModule(`/src/${name}`))));
+test.after(() => vite.close());
+
 const source=await readFile(new URL('../src/ActivityEditor.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('editor.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const validation=await readFile(new URL('../src/mappingValidation.ts',import.meta.url),'utf8');
@@ -49,16 +54,17 @@ test('Python package validation checks a subtask only in profiles that can call 
   for(const name of ['PRD','prod-eu','Production EU','eu_prod2']) assert.equal(studioEnvironmentEnabled(name),false,name);
   for(const name of ['pre','pre-prod','non_prod','product-test','local']) assert.equal(studioEnvironmentEnabled(name),true,name);
   const definition=vm.runInNewContext(validate+'\nvalidateProjectDefinition',{
-    studioEnvironmentEnabled,
+    ...helpers, fillProperties:value=>value, studioEnvironmentEnabled,
     validateTaskDefinition:(_project,task,environment)=>task.id==='database-task'&&!['qa',undefined].includes(environment)
       ? [{id:'missing-connection',severity:'error',message:'Database connection is missing'}] : [],
-    propertyReferences:config=>config?.keys || [],
+    declaredProperties:()=>new Set(),
+    propertyReferences:([configs])=>(configs || []).flatMap(config=>config?.keys || []),
     workspaceNameConflict:()=>undefined,
     packagePath:()=> 'Default',
   });
   const project={
     name:'Orders',packaging:{artifact_name:'orders',version:'1.0.0'},resources:[],schemas:[],
-    tasks:[{id:'starter',activities:[]},{id:'database-task',activities:[{type:'jdbc',config:{keys:['database']}}]}],
+    tasks:[{id:'starter',activities:[],transitions:[]},{id:'database-task',activities:[{type:'jdbc',config:{keys:['database']}}],transitions:[]}],
     properties:{local:[],qa:[{key:'database'}],broken:[]},
   };
   const scope={includedTaskIds:['starter','database-task'],environments:['local','qa','broken'],

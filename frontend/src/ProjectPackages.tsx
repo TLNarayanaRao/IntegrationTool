@@ -1,4 +1,4 @@
-import { useState, type MouseEvent, type ReactNode } from "react";
+import { useState, type DragEvent, type MouseEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, Folder, FolderOpen } from "lucide-react";
 import ModalLayer from "./ModalLayer";
 import { locationKey } from "./studioNavigation";
@@ -29,7 +29,7 @@ export function renamedPackagePath(path: string, from: string, to: string) {
 
 export const artifactNamePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
-export function PackageTree<T extends PackageItem>({ paths, items, indent, isCollapsed, toggle, onMenu, renderItem, category, selectedPath }: {
+export function PackageTree<T extends PackageItem>({ paths, items, indent, isCollapsed, toggle, onMenu, renderItem, category, selectedPath, accepts, onDropItem }: {
   paths: string[];
   items: T[];
   indent: number;
@@ -39,7 +39,25 @@ export function PackageTree<T extends PackageItem>({ paths, items, indent, isCol
   renderItem: (item: T) => ReactNode;
   category: PackageCategory;
   selectedPath?: string;
+  accepts?: (event: DragEvent) => boolean;
+  onDropItem?: (event: DragEvent, path: string) => void;
 }) {
+  const [dropPath, setDropPath] = useState("");
+  const dropProps = (path: string) => !accepts || !onDropItem ? {} : {
+    onDragOver: (event: DragEvent) => {
+      if (!accepts(event)) return;
+      event.preventDefault(); event.stopPropagation();
+      event.dataTransfer.dropEffect = "move";
+      if (dropPath !== path) setDropPath(path);
+    },
+    onDragLeave: (event: DragEvent) => { if (!event.currentTarget.contains(event.relatedTarget as globalThis.Node | null)) setDropPath(""); },
+    onDrop: (event: DragEvent) => {
+      if (!accepts(event)) return;
+      event.preventDefault(); event.stopPropagation();
+      setDropPath("");
+      onDropItem(event, path);
+    },
+  };
   const children = new Map<string, string[]>();
   const contents = new Map<string, T[]>();
   for (const path of paths) {
@@ -54,7 +72,7 @@ export function PackageTree<T extends PackageItem>({ paths, items, indent, isCol
   }
   const render = (parent: string, depth: number): ReactNode => children.get(parent)?.map(path => {
     const expanded = !isCollapsed(path);
-    return <div className="explorer-package" key={path}>
+    return <div className={`explorer-package${dropPath === path ? " drop-target" : ""}`} key={path} {...dropProps(path)}>
       <button type="button" className={`tree-row explorer-package-row${path === selectedPath ? " active" : ""}`}
         aria-expanded={expanded} aria-current={path === selectedPath ? "location" : undefined} title={path}
         data-navigation-key={locationKey({ kind: "package", category, path })}

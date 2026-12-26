@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
+import {dataContractsCode} from './data-contracts-source.mjs';
 
 // Load the Build Catch analysis from ActivityEditor.tsx the same way catch-ai-scope.test.mjs does.
 const source=await readFile(new URL('../src/ActivityEditor.tsx',import.meta.url),'utf8');
@@ -12,6 +13,7 @@ const names=['f','d','commonErrors','HTTP_METHODS','isMapperActivity','activityC
  'runtimeFaultCatalog','unraisedFaultNames','runtimeActivityFaults','calledSubtaskFor','taskExceptionCache','emptyCacheKey','analyseTaskExceptions'];
 const statements=ast.statements.filter(statement=>names.includes(statement.name?.text)||statement.declarationList?.declarations.some(item=>names.includes(item.name.text)));
 const context=vm.createContext({});
+vm.runInContext(await dataContractsCode(),context);
 vm.runInContext(ts.transpileModule(statements.map(statement=>statement.getText(ast).replace('export ','')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,context);
 let contractCalls=0;
 context.resolvedActivityContract=activity=>{contractCalls++;return context.activityContract(activity);};
@@ -50,7 +52,9 @@ test('offered fault types are the names the runtime raises',()=>{
   assert(!types.includes('TimeoutError')&&!types.includes('ConnectionError'),`${type} offers socket class names: ${types}`);
  }
  assert.deepEqual(offers('soap','request_reply').filter(t=>/^SOAP|^HTTP_/.test(t)).sort(),['HTTP_CLIENT_ERROR','HTTP_CONFIGURATION','HTTP_CONNECTIVITY','HTTP_SERVER_ERROR','HTTP_TIMEOUT','SOAP_FAULT']);
- assert(!offers('jdbc','query').some(t=>['InvalidSQLTypeException','InvalidTimeZoneException','LoginTimedOutException'].includes(t)));
+ for(const type of ['InvalidSQLTypeException','InvalidTimeZoneException','ActivityTimedOutException']) assert(offers('jdbc','query').includes(type),type);
+ assert(!offers('jdbc','query').includes('LoginTimedOutException'));
+ assert(offers('file','wait').includes('FileWaitTimeoutError'));
  assert(!offers('ems','send').some(t=>['ActivityTimedOutException','JMSInvalidInputException','JMSSessionCreateException'].includes(t)));
  // Snowflake reports the numbered JDBC error as the fault code, not the type.
  assert.deepEqual(offers('snowflake','bulk_load').filter(t=>/SNOWFLAKE/.test(t)).sort(),['SNOWFLAKE_CONNECTION','SNOWFLAKE_DATABASE_JDBC']);

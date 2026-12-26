@@ -16,7 +16,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from app.jdbc import execute,connect,JdbcAdapterError
+from app.jdbc import execute,connect,metadata,JdbcAdapterError
 
 
 @unittest.skipUnless(os.environ.get('MINA_TEST_MYSQLD'),'Set MINA_TEST_MYSQLD to run disposable real MySQL integration tests')
@@ -168,6 +168,42 @@ class MySQLLiveTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode,0,result.stdout)
             self.assertEqual(execute(self.config,{'sql':f'SELECT * FROM {table}'})['rows'],[])
         finally:execute(self.config,{'operation':'dynamic','sql':f'DROP TABLE {table}'})
+
+    def test_live_percent_signs_json_time_zone_and_schema_procedure(self):
+        table='values_'+uuid.uuid4().hex
+        execute(self.config,{'operation':'dynamic','sql':f'CREATE TABLE {table}(id INT AUTO_INCREMENT PRIMARY KEY,body JSON,at DATETIME,t TIME)'})
+        execute(self.config,{'operation':'dynamic','sql':'CREATE PROCEDURE plus_one(IN a INT, OUT b INT) BEGIN SET b=a+1; END'})
+        try:
+            execute(self.config,{'operation':'insert','sql':f'INSERT INTO {table}(body,at,t) VALUES (:body,:at,:t)','ServerTimeZone':'+05:30',
+                'preparedParameters':[{'name':'body','type':'json'},{'name':'at','type':'timestamp'},{'name':'t','type':'time'}],
+                'parameters':{'body':{'rate':'50%'},'at':'2026-01-02T00:00:00Z','t':'03:04:05'}})
+            for extra in ({},{'parameters':{'id':1}}):
+                rows=execute(self.config,{'sql':f"SELECT DATE_FORMAT(at,'%Y-%m-%d %H:%i') AS at,t FROM {table} WHERE body LIKE '%50\\%%'"+(' AND id=:id' if extra else ''),**extra})['rows']
+                self.assertEqual([(row['at'],row['t'].isoformat()) for row in rows],[('2026-01-02 05:30','03:04:05')])
+            for name in ({'procedure':'mina_connector_qa.plus_one'},{'procedure':'plus_one','schema':'mina_connector_qa'},{'procedure':'plus_one'}):
+                result=execute(self.config,{'operation':'call',**name,'parameters':{'a':4},'preparedParameters':[{'name':'a','type':'integer'},{'name':'b','type':'integer','direction':'OUT'}]})
+                self.assertEqual(result['outParameters'],{'b':5})
+            columns=next(item for item in metadata(self.config)['tables'] if item['name']==table)['columns']
+            self.assertEqual([column['name'] for column in columns if column['primaryKey']],['id'])
+        finally:
+            execute(self.config,{'operation':'dynamic','sql':'DROP PROCEDURE plus_one'})
+            execute(self.config,{'operation':'dynamic','sql':f'DROP TABLE {table}'})
+
+    def test_live_pool_reuses_limits_and_replaces_sessions(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from app import jdbc_pool
+        pooled={**self.config,'maximumPoolSize':3,'transactionIsolation':'READ COMMITTED'}
+        session=lambda _=0:execute(pooled,{'sql':'SELECT CONNECTION_ID() AS id, SLEEP(0.05) AS z, @@transaction_isolation AS level'})['rows'][0]
+        try:
+            first=session();self.assertEqual((session()['id'],first['level']),(first['id'],'READ-COMMITTED'))
+            with ThreadPoolExecutor(max_workers=10) as workers:
+                self.assertLessEqual(len({row['id'] for row in workers.map(session,range(30))}),3)
+            for row in execute(self.config,{'sql':'SELECT id FROM information_schema.processlist WHERE user=:u AND id<>CONNECTION_ID()','parameters':{'u':'root'}})['rows']:
+                execute(self.config,{'operation':'dynamic','sql':f"KILL {row['id']}"})
+            self.assertNotEqual(session()['id'],first['id'])
+            execute(pooled,{'operation':'dynamic','sql':'SET @leak=1'})
+            self.assertIsNone(execute(pooled,{'operation':'dynamic','sql':'SELECT @leak AS leak'})['rows'][0]['leak'])
+        finally:jdbc_pool.close_pools()
 
     def test_live_mysql_socket_read_timeout_is_enforced(self):
         start=time.monotonic()

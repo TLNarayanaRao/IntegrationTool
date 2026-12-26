@@ -57,7 +57,7 @@ test('options the runtime turns on by default are shown as enabled', async () =>
   // Each listed option must really default to on in the runtime.
   const source = await read('fieldDefaults.ts');
   const listed = [...source.slice(source.indexOf('['), source.indexOf(']')).matchAll(/"(\w+)"/g)].map(match => match[1]);
-  const backend = (await Promise.all(['runtime', 'security_activities', 'integration_toolkit', 'data_formats', 'sap']
+  const backend = (await Promise.all(['runtime', 'security_activities', 'integration_toolkit', 'data_formats', 'sap', 'file_operations']
     .map(name => readFile(new URL(`../../backend/app/${name}.py`, import.meta.url), 'utf8')))).join('\n');
   for (const key of listed) assert.match(backend, new RegExp(`get\\('${key}'(?:, True\\)|\\),? True)`), key);
 });

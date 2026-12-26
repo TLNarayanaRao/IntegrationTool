@@ -30,6 +30,7 @@ test('broken paths are still reported', () => {
   assert.match(validateMapping('${input.Order..id}', 'string', paths), /valid source field path/);
   assert.match(validateMapping('${input.Order id}', 'string', paths), /valid source field path/);
   assert.match(validateMapping('${input.Missing}', 'string', paths), /not found/);
+  assert.equal(validateMapping("concat('x', ${connections.db.host})", 'string', paths), '', 'the short form of a property');
   assert.match(validateMapping('${nowhere.field}', 'string', paths), /Unknown mapping source/);
 });
 

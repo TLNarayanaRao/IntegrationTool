@@ -2,9 +2,9 @@ import { savedArchiveFormat, archiveName } from "./archiveFormats";
 import { deleteGroup, groupsWithinSelection, pasteGroups, pruneGroupMembers } from "./groupEditing";
 import { connectionInstalled, groupInstalled, installedPacks, installedPaletteGroups, missingActivityGroup, paletteGroupsUserManaged, sampleInstalled, TRANSPORT_PALETTE_GROUPS } from "./installedGroups";
 import { aiDraftChanges, historyLabel, loadAiHistory, rememberAiRequirement } from "./aiBuildHistory";
-import { DEFAULT_JBOSS_PROVIDER, preferredJmsConnection } from "./jbossMq";
+import { DEFAULT_JBOSS_PROVIDER } from "./jbossMq";
 import TransportsDialog from "./TransportsDialog";
-import { securityActivityDefaults, securityActivityIssues } from "./securityActivities";
+import { securityActivityIssues } from "./securityActivities";
 import ExecutionDock from "./ExecutionDock";
 import ConfigDock from "./ConfigDock";
 import "./execution-history.css";
@@ -40,13 +40,22 @@ import IntegrationLibraries, { type LibraryDialogMode, type LibraryOrigin, type 
 import { followRenamedActivities, toggleBreakpointRules, type DebugBreakpointPhase, type DebugBreakpointRule } from "./debugBreakpoints";
 import { liveRules, loadDebugProfile, saveDebugProfile } from "./debugProfileStore";
 import { rewriteReferences } from "./activitySnippets";
+import ActivityPalette from "./ActivityPalette";
+import { defaultActivityConfig } from "./activityDefaults";
+import { planActivityRename } from "./activityRename";
+import { defaultCallTarget, recursiveCalls, taskCallers } from "./taskCalls";
+import { duplicateHttpRoutes } from "./httpRoutes";
+import { explorerMatcher, moveExplorerItem, pasteSource, relinkPasted, type PasteSource } from "./explorerItems";
+import { ExplorerFilter, carriesExplorerItem, droppedExplorerItem, explorerKeyDown, startExplorerDrag } from "./ExplorerTools";
+import { activityIconUrl } from "./activityIconUrl";
 import { freeActivityPosition, pasteOffset, separateStackedActivities } from "./activityPlacement";
 import "./debug-input-cases.css";
 import ExecutionSetupDialog from "./ExecutionSetupDialog";
 import type { SavedLaunchInputs } from "./launchInputs";
 import { insertNextStep } from "./stepInsertion";
 import { failedActivities } from "./runFailures";
-import { propertyReferences, type LaunchOptions, type SetupMode, type SubtaskInputFormat, type TaskLaunch } from "./executionSetup";
+import { declaredProperties, fillProperties, propertyReferences } from "./propertyNames";
+import { type LaunchOptions, type SetupMode, type SubtaskInputFormat, type TaskLaunch } from "./executionSetup";
 import "./api-blueprint.css";
 import JiraStoryDialog, { jiraInsertionTransitions, type JiraProjectSeed, type JiraStoryChange } from "./JiraStoryDialog";
 import { validateAiDraftIds, appendAiDraftTasks, mergeAiSuites, reuseAiDraftSchemas, rebindAiAssets } from "./aiDraftTasks";
@@ -59,7 +68,7 @@ import ActivityIcon from "./ActivityIcon";
 import { activityIconAsset, builtInActivityLabel, connectionIconUrl } from "./studioIcons";
 import { mapMcpTools, pinTaskCalls, studioEnvironmentEnabled, newStudioId, resolveWorkspaceSubtask, schemaObjectName, studioNameKey, studioObjectName, workspaceNameConflict } from "./studioObjectName";
 import { isTaskSelectionChange, locationKey, navigationIndex, recentNavigationEntries, rememberLocation, type StudioLocation, type StudioNavigation } from "./studioNavigation";
-import { GitCompare, History as HistoryIcon, Pencil, Replace, TextSearch, Unlink } from "lucide-react";
+import { ClipboardCheck, GitCompare, History as HistoryIcon, Pencil, Replace, TextSearch, Unlink } from "lucide-react";
 import { ArrowLeft, ArrowRight, Binary, CalendarClock, Clock, Fingerprint, Focus, Hash, Link2, Maximize, Ruler, Server, Wrench } from "lucide-react";
 import { RecentLocations } from "./EditorNavigation";
 import "./project-search.css";
@@ -72,8 +81,9 @@ import type { AssetReferenceTarget, SearchLocation } from "./projectSearch";
 import type { DeleteReference } from "./deleteReferences";
 import "./execution-analytics.css";
 import { transitionLanes } from "./transitionIndex";
+import { PropertyContext } from "./PropertyField";
 import LookupResources, {LookupContext, resolvedTables, type Resources as LookupTables} from "./LookupResources";
-import {Blocks, Palette, Table2, Tags} from "lucide-react";
+import {Blocks, ImageDown, ListTree, Palette, Table2, Tags} from "lucide-react";
 import React, { Component, ErrorInfo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import AboutMina from "./AboutMina";
 import { FontControl, useFontPreferences } from "./FontControls";
@@ -151,7 +161,8 @@ import ThemeBackdrop, { isDynamicTheme, isStillTheme, themeScene } from "./Theme
 import ActivityPicker from "./ActivityPicker";
 import CanvasMagnifier from "./CanvasMagnifier";
 import { centeredCanvasScroll, fitCanvasView, focusCanvasView, MAX_CANVAS_ZOOM, MIN_MANUAL_CANVAS_ZOOM, type CanvasPoint } from "./canvasViewport";
-import { activityWireGeometry } from "./canvasWires";
+import { StudioNotice } from "./StudioNotice";
+import { activityWireGeometry, idleTransitions, transitionEndProblem } from "./canvasWires";
 import DataNodeIcon from "./DataNodeIcon";
 import DebugJobData from "./DebugJobData";
 import { copyTask } from "./copyTask";
@@ -195,6 +206,7 @@ import ResourceVendorIcon from "./ResourceVendorIcon";
 import ResourceFolders, { type ResourceTarget } from "./ResourceFolders";
 import ConnectionConfig from "./ConnectionConfig";
 
+const TaskDetailsDialog = deferredDialog(() => import("./TaskDetailsDialog"));
 const SharedConnectionDialog = deferredDialog<any>(() => import("./SharedConnectionDialog"));
 
 const PackageDialog = deferredDialog(() => import("./PackageDialog"));
@@ -206,6 +218,7 @@ const TrackedFieldsDialog = deferredDialog(() => import("./TrackedFieldsDialog")
 const MypyUnitDialog = deferredDialog(() => import("./MypyUnitDialog"));
 const EnvironmentCompareDialog = deferredDialog(() => import("./EnvironmentCompareDialog"));
 const ProjectReportDialog = deferredDialog(() => import("./ProjectReportDialog"));
+const ProjectReviewDialog = deferredDialog(() => import("./ProjectReviewDialog"));
 const CallMapDialog = deferredDialog(() => import("./CallMapDialog"));
 const ConnectionTestDialog = deferredDialog(() => import("./ConnectionTestDialog"));
 const DeploymentExplorer = deferredDialog(() => import("./DeploymentExplorer"));
@@ -500,6 +513,7 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       ["mkdir", "Create Directory", "file-tools"],
       ["exists", "File Exists", "file-list"],
       ["path_parts", "File Path Parts", "file-tools"],
+      ["wait", "Wait for File", "file-poller"],
       ["poll", "File Poller", "file-poller"],
     ].map(
       ([operation, label, asset]) =>
@@ -905,7 +919,9 @@ const visiblePacks = installedPacks(packs, installedGroupNames);
 const activityInstallIssue = (type: string, operation?: string, variant?: string) => missingActivityGroup(packs, installedGroupNames, type, operation, variant);
 const routerStarterChoices = visiblePacks.flatMap(pack => pack.items)
   .filter(item => ["http", "schedule", "listener"].includes(starterMode(item) || ""));
-const routerStarterKey = (starter: Def) => `${starter.type}:${starter.operation ?? ""}`;
+// One clipboard for every open project.
+const explorerClipboard: { current: { type: string; value: any; source: PasteSource } | null } = { current: null };
+const routerStarterKey = (starter: Def) => `${starter.type}:${starter.operation ?? ""}${starter.variant ? `:${starter.variant}` : ""}`;
 const canvasDefinitions = new Map<string, Def[]>();
 for (const item of packs.flatMap(pack => pack.items)) {
   const items = canvasDefinitions.get(item.type) || [];
@@ -1205,7 +1221,7 @@ const protocolPropertyTemplates = (types: string[]) => {
   });
 };
 const propertyBindingKey = (value: unknown) => typeof value === "string"
-  ? value.match(/^\$\{properties\.([^}]+)\}$/)?.[1] : undefined;
+  ? value.match(/^\$\{(?:properties\.([^}]+)|(connections\.[^}]+))\}$/)?.slice(1).find(Boolean) : undefined;
 const connectionPropertyValue = (item: Property, resource: Resource): Property => {
   const value = resource.config[item.key.slice(connectorPropertyPrefix(resource.type).length)];
   if (item.data_type === "password" || value == null || propertyBindingKey(value)) return item;
@@ -1340,6 +1356,12 @@ const withHttpResponse = (task: Task): Task => {
     transitions: task.transitions.map(edge => edge.target === end.id ? { ...edge, target: id } : edge),
   };
 };
+function freeTransitionId(task: Pick<Task, "transitions">, id: string) {
+  let free = id;
+  for (let count = 2; task.transitions.some(item => item.id === free); count++) free = `${id}-${count}`;
+  return free;
+}
+
 const ensureTaskEnd = (task: Task): Task => {
   if (task.activities.some(isTaskTerminal)) return task;
   const rightmost = task.activities.reduce<Node | undefined>(
@@ -1362,8 +1384,9 @@ const ensureTaskEnd = (task: Task): Task => {
     activities: [...task.activities, end],
     transitions: [
       ...task.transitions,
-      ...terminals.map((activity, index) => ({
-        id: `${task.id}-end-edge-${Date.now()}-${index}`,
+      // The same id on every load, so that two versions of a task compare as equal.
+      ...terminals.map((activity) => ({
+        id: freeTransitionId(task, `${task.id}-end-edge-${activity.id}`),
         source: activity.id,
         target: endId,
         type: "success" as const,
@@ -1616,8 +1639,7 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
   const properties = new Map((project.properties[environment] || []).map(property => [property.key, property.value]));
   const configuredConnectionId = (value: unknown) => {
     if (typeof value !== "string") return undefined;
-    const key = propertyBindingKey(value);
-    return key ? String(properties.get(key) ?? "").trim() || undefined : value.includes("${") ? undefined : value;
+    return propertyBindingKey(value) ? String(fillProperties(value, properties) ?? "").trim() || undefined : value.includes("${") ? undefined : value;
   };
   const activityNames = new Map<string, string[]>();
   task.activities.forEach((item) => {
@@ -1650,6 +1672,8 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
     if (transition.source === transition.target) add("warning", "Transition", "A transition connects an activity to itself.", "Connect it to the intended downstream activity.", transition.source, target);
     if (transition.type === "success_condition" && !transition.condition?.trim()) add("error", "Transition", "A conditional transition has no executable condition.", "Enter and evaluate a boolean condition in the transition editor.", transition.source, target);
   });
+  for (const [id, reason] of idleTransitions(task.transitions, task.activities)) add("warning", "Transition", reason, "Change the transition type, or delete the transition.",
+    task.transitions.find(item => item.id === id)?.source, { kind: "transition", id });
   const startIds = [...events, ...task.activities.filter(item => item.type === "catch")].map(item => item.id);
   const reachable = new Set(startIds), queue = [...startIds];
   // Index transitions by source once: scanning every transition for each
@@ -1744,7 +1768,10 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
     if (connectionId && !project.resources.some((resource) => resource.id === connectionId)) add("error", "Connection", `${item.name} references a missing shared connection.`, "Select an existing connection or create one under Resources.", item.id);
     if (item.type === "call_task") {
       const dynamic = String(item.config.dynamicTaskId || "").trim();
-      const fallbackValid = project.tasks.some((candidate) => candidate.id === item.config.taskId && candidate.kind === "subtask");
+      const fallbackValid = !!resolveWorkspaceSubtask(project.tasks, String(item.config.taskId || "").trim());
+      // With a dynamic override only the override is used, so a wrong name fails even when a Sub Task is selected.
+      const resolved = String(fillProperties(dynamic, properties) ?? "").trim();
+      if (resolved && !resolved.includes("${") && !resolveWorkspaceSubtask(project.tasks, resolved)) add("error", "Task", `${item.name} calls the unknown Sub Task ${resolved}.`, "Correct the dynamic Sub Task. Use Package/Name when two Sub Tasks have the same name.", item.id);
       if (!dynamic && !fallbackValid) add("error", "Task", `${item.name} has no valid Sub Task or dynamic override.`, "Select a fallback Sub Task or enter a dynamic ID/name expression.", item.id);
       if (dynamic.startsWith("${") && !dynamic.endsWith("}")) add("error", "Task", `${item.name} has an incomplete dynamic Sub Task expression.`, "Close the expression with } or enter a literal Sub Task ID/name.", item.id);
     }
@@ -1766,7 +1793,7 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
       if (operation === "query" && !String(item.config.statement || item.config.sql || item.config.entity || "").trim()) add("error", "Snowflake", `${item.name} has no SELECT statement or entity.`, "Choose downloaded metadata or enter a Snowflake SELECT statement.", item.id);
       if (["insert", "update", "delete", "bulk_load"].includes(operation) && !String(item.config.entity || item.config.tableName || "").trim()) add("error", "Snowflake", `${item.name} has no target entity.`, "Choose a downloaded table or enter the target table name.", item.id);
       if (item.config.merge && !String(item.config.mergeOnColumns || "").trim()) add("error", "Snowflake", `${item.name} enables Merge without Merge On Columns.`, "Enter one or more comma-separated match columns.", item.id);
-      if (operation === "insert" && item.config.merge && Number(item.config.batchSize || 100) !== 1) add("error", "Snowflake", `${item.name} Merge requires Batch Size 1.`, "Set Batch Size to 1 as required by the Snowflake plug-in.", item.id);
+      if (operation === "insert" && item.config.merge && Number(fillProperties(item.config.batchSize || 100, properties)) !== 1) add("error", "Snowflake", `${item.name} Merge requires Batch Size 1.`, "Set Batch Size to 1 as required by the Snowflake plug-in.", item.id);
     }
     if (item.type === "amqp" && !item.config.resourceId) add("error", "AMQP", `${item.name} has no AMQP connection.`, "Select an AMQP shared connection.", item.id);
     if (item.type === "basic" && ["email_send", "email_receive", "ldap_search", "ldap_modify"].includes(operation) && !item.config.resourceId) add("error", "Connections", `${item.name} has no ${operation.startsWith("email_send") ? "SMTP" : operation.startsWith("email_") ? "IMAP" : "LDAP"} connection.`, "Select or create the shared connection in Configuration.", item.id);
@@ -1841,6 +1868,13 @@ const validateProjectDefinition = (project: Project, scope?: PackageValidationSc
     if (message) issues.push({id:`duplicate-name-${category}-${item.id}`,severity:"error",category:"Project Explorer",message,
       remedy:"Rename the object or move it to a different package.", ...(category === "tasks" ? {taskId:item.id} : {target:{kind:category === "resources" ? "resource" : "schema", id:item.id}})});
   }
+  for (const call of recursiveCalls(project.tasks)) if (!includedIds || includedIds.has(call.taskId)) issues.push({ id: `recursive-call-${call.taskId}-${call.activityId}`,
+    severity: "warning", category: "Task", message: `${call.activity} calls ${call.target}, which leads back to this task.`,
+    remedy: "Make sure a condition ends the calls. The runtime stops after 100 nested Sub Tasks.", taskId: call.taskId, activityId: call.activityId });
+  const routeProperties = new Map((project.properties[scope?.environments[0] || project.active_environment] || []).map(property => [property.key, property.value]));
+  for (const duplicate of duplicateHttpRoutes(tasks, project.resources, value => fillProperties(value, routeProperties))) issues.push({ id: `http-route-${duplicate.taskId}-${duplicate.activityId}`,
+    severity: "warning", category: "HTTP", message: `${duplicate.name} listens on ${duplicate.method} ${duplicate.path}, the same as ${duplicate.previous}.`,
+    remedy: "Use a different path, method or port. Two listeners with the same route cannot run in one application.", taskId: duplicate.taskId, activityId: duplicate.activityId });
   const sapRegistrations = new Map<string, { taskId: string; activityId: string; name: string }>();
   tasks.forEach((task) => task.activities.filter((activity) => activity.type === "sap" && activity.config.operation === "rfc_bapi_listener").forEach((activity) => {
     const key = `${activity.config.resourceId || ""}|${String(activity.config.functionName || "").trim().toUpperCase()}`;
@@ -1854,9 +1888,10 @@ const validateProjectDefinition = (project: Project, scope?: PackageValidationSc
     const keys = new Set(properties.map((item) => item.key));
     canonical.forEach((key) => { if (!keys.has(key)) issues.push({ id: `property-${environment}-${key}`, severity: "warning", category: "Properties", message: `${environment}.properties is missing ${key}.`, remedy: "Add the property so mappings behave consistently in every environment.", target:{kind:"properties", id:environment} }); });
   });
-  const resourceReferences = project.resources.flatMap((resource) => propertyReferences(resource.config));
-  const taskReferences = new Map(tasks.map(task =>
-    [task.id, task.activities.flatMap(activity => propertyReferences(activity.config))]));
+  const declared = declaredProperties(project.properties);
+  const resourceReferences = propertyReferences(project.resources.map(resource => resource.config), declared);
+  const taskReferences = new Map(tasks.map(task => [task.id, propertyReferences([task.activities.map(activity => activity.config),
+    task.groups?.map(group => group.config), task.transitions.map(edge => edge.condition)], declared)]));
   environments.forEach(([environment, properties]) => {
     const profileTaskIds = taskIdsByEnvironment.get(environment);
     const referenced = new Set(resourceReferences);
@@ -2145,7 +2180,6 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     schemaImportMode = useRef<"auto" | "sample" | "schema">("auto"),
     drag = useRef<any>(null),
     activityClipboard = useRef<{ activities: Node[]; transitions: Edge[]; groups?: GroupDefinition[]; cut?: boolean } | null>(null),
-    explorerClipboard = useRef<{ type: string; value: any } | null>(null),
     projectSaveLocation = useRef<ProjectSaveLocation | null>(entry?.location ?? null);
   const [dragPreview, setDragPreview] = useState<{ projectId: string; taskId: string; positions: Record<string, Node['position']> } | null>(null);
   const [libraryDialogMode, setLibraryDialogMode] = useState<LibraryDialogMode | null>(null);
@@ -2296,6 +2330,18 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setLogs([{ level: "ERROR", message: failure instanceof Error ? failure.message : "Could not create the design document." }]);
     }
   };
+  const downloadTaskPicture = async () => {
+    try {
+      const { taskPicture } = await import("./taskPicture");
+      const filename = `${task.name.replace(/[^A-Za-z0-9._-]+/g, "-") || "task"}.png`;
+      browserDownload(await taskPicture({ name: task.name, activities: nodes.map(item => ({ ...item, icon: activityIconUrl(activityIconAsset(item, canvasDefinitions)) })),
+        transitions: edges.map((item, index) => ({ ...item, lane: wireLanes[index] })),
+        loops: (task.groups || []).map(item => ({ name: item.name, kind: groupCatalog[item.type].label, ...groupBounds[item.id] })) }), filename);
+      setLogs([{ level: "INFO", message: `Created ${filename}, a picture of this task for a document or ticket.` }]);
+    } catch (failure) {
+      setLogs([{ level: "ERROR", message: failure instanceof Error && failure.message ? failure.message : "Could not create the task picture." }]);
+    }
+  };
   const [environmentCompareOpen, setEnvironmentCompareOpen] = useState(false);
   const [report, setReport] = useState("");
   const [callMapOpen, setCallMapOpen] = useState(false);
@@ -2350,7 +2396,6 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   /** Renames an activity and everything that names it. False when the user cancelled. */
   const renameActivity = async (id: string, name: string): Promise<boolean> => {
     if (!editorOpen || task.library_origin) return false;
-    const { planActivityRename } = await import("./activityRename");
     const plan = planActivityRename(project, task.id, id, name), to = activityReferenceName(name);
     if (!plan) return false;
     const count = plan.changes.length;
@@ -2359,9 +2404,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       references: plan.changes, summary: count ? `Used in ${count} place${count === 1 ? "" : "s"}. Studio updates ${count === 1 ? "it" : "all of them"} to the new name.` : "Studio found no reference it can update.",
       review: plan.review, confirmLabel: "Rename and update", harmless: true, onOpen: openDeleteReference,
     })) return false;
-    const snapshot = savedProjectSnapshot.current;
-    if (activityRenames.current.snapshot !== snapshot) activityRenames.current = { snapshot, log: [] };
-    activityRenames.current.log.push({ task: task.id, from: id, to });
+    logActivityRename(id, to);
     setProject(current => planActivityRename(current, task.id, id, name)?.project ?? current);
     setSelected(current => current === id ? to : current);
     setSelectedIds(ids => ids.map(item => item === id ? to : item));
@@ -2415,6 +2458,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const changedTaskIds = changedTasksOf(project.tasks, savedProjectSnapshot.current || openedTasks.current);
   const taskChangeDot = (id: string) => changedTaskIds.has(id) && <span className="workspace-dirty" role="img" aria-label="Unsaved changes" title="Unsaved changes">●</span>;
   const wireLanes = useMemo(() => transitionLanes(edges), [edges]);
+  const selectedWireIndex = edges.findIndex(item => item.id === selectedEdge), wireEdge = edges[selectedWireIndex];
+  const selectedWire = wireEdge && byId[wireEdge.source] && byId[wireEdge.target]
+    ? { edge: wireEdge, wire: activityWireGeometry(byId[wireEdge.source], byId[wireEdge.target], wireLanes[selectedWireIndex]) } : undefined;
   const [activeTab, setActiveTab] = useState<
       "configuration" | "input" | "map_test" | "output" | "advanced" | "errors" | "documentation"
     >("configuration"),
@@ -2732,10 +2778,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     };
   }, [zoom, project.id, task.id, editorOpen]);
   const connectActivities = (source: string, target: string) => {
-    if (target === source || !byId[target] || byId[target].type === "catch") return;
+    if (target === source || !byId[target]) return;
+    // Said aloud: the arrow used to vanish without a reason.
+    const problem = byId[target].type === "catch" ? `${byId[target].name} is a Catch activity. It starts by itself when an exception is not handled, so no arrow can point at it.` : "";
+    // The task ends at End and HTTP Send Response: only an Error route can leave them.
+    const type = byId[source] && isTaskTerminal(byId[source]) && byId[target].type !== "end" ? "error" : "success";
+    if (problem) { setLogs([{ level: "WARN", message: problem }]); return; }
     const existing = edges.find(item => item.source === source && item.target === target);
     const id = existing?.id || `edge-${newStudioId()}`;
-    if (!existing) mutateTask(current => ({...current, transitions: [...current.transitions, { id, source, target, type: "success" }]}));
+    if (!existing) mutateTask(current => ({...current, transitions: [...current.transitions, { id, source, target, type }]}));
     setSelectedEdge(id); setSelected(""); setSelectedIds([]); setSelectedResource(null); setActiveTab("configuration");
   };
   useEffect(() => {
@@ -2770,15 +2821,20 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setEdgeRewire((draft) => draft ? { ...draft, x: (event.clientX - box.left + canvas.current!.scrollLeft) / zoom, y: (event.clientY - box.top + canvas.current!.scrollTop) / zoom } : null);
     };
     const up = (event: PointerEvent) => {
-      const targetElement = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>(".node[data-node-id]");
-      const nodeId = targetElement?.dataset.nodeId;
-      if (nodeId && nodeId !== edgeRewire.fixedId && (edgeRewire.endpoint !== "target" || byId[nodeId]?.type !== "catch")) mutateTask((current) => ({ ...current, transitions: current.transitions.map((transition) => transition.id === edgeRewire.edgeId ? { ...transition, [edgeRewire.endpoint]: nodeId } : transition) }));
+      const hit = document.elementFromPoint(event.clientX, event.clientY);
+      const nodeId = hit && canvas.current?.contains(hit) ? hit.closest<HTMLElement>(".node[data-node-id]")?.dataset.nodeId : undefined;
+      const { edgeId, endpoint } = edgeRewire;
+      const problem = nodeId ? transitionEndProblem(edges, nodes, edgeId, endpoint, nodeId) : "";
+      if (problem) setLogs([{ level: "WARN", message: problem }]);
+      else if (nodeId) mutateTask(current => ({ ...current, transitions: current.transitions.map(transition => transition.id === edgeId && transition[endpoint] !== nodeId ? { ...transition, [endpoint]: nodeId } : transition) }));
       setEdgeRewire(null);
     };
     const cancel = () => setEdgeRewire(null);
+    const cancelOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") cancel(); };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up); window.addEventListener("pointercancel", cancel);
-    return () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", cancel); };
-  }, [edgeRewire?.edgeId, edgeRewire?.endpoint, project.active_task_id, zoom]);
+    window.addEventListener("keydown", cancelOnEscape);
+    return () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", cancel); window.removeEventListener("keydown", cancelOnEscape); };
+  }, [edgeRewire?.edgeId, edgeRewire?.endpoint, project.active_task_id, zoom, nodes, edges]);
   useEffect(() => {
     if (!quickAddDrag) return;
     const move = (event: PointerEvent) => {
@@ -2879,8 +2935,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const [navigation, setNavigation] = useState<StudioNavigation>(() => entry && initialProject.active_task_id
     ? { entries: [{kind:"task", id:initialProject.active_task_id}], index:0 } : { entries:[], index:-1 });
   const explorerTree = useRef<HTMLDivElement>(null);
+  const [explorerFilter, setExplorerFilter] = useState("");
+  const [taskDetailsFor, setTaskDetailsFor] = useState("");
   const recordNavigation = (location: StudioLocation) => setNavigation(current => rememberLocation(current, location));
-  const revealExplorer = (location: StudioLocation, category?: PackageCategory, path?: string) => {
+  const revealExplorer = (location: StudioLocation, category?: PackageCategory, path?: string, focus = false) => {
     if (category) {
       setOpen(current => ({
         ...current, ...(category === "tasks" ? { Tasks: true } : category === "resources" ? { Resources: true, Connections: true } : { Schemas: true }),
@@ -2892,9 +2950,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         return next;
       });
     }
-    requestAnimationFrame(() => explorerTree.current
-      ?.querySelector(`[data-navigation-key="${CSS.escape(locationKey(location))}"]`)
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" }));
+    requestAnimationFrame(() => {
+      const row = explorerTree.current?.querySelector<HTMLElement>(`[data-navigation-key="${CSS.escape(locationKey(location))}"]`);
+      row?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      if (focus) row?.focus({ preventScroll: true });
+    });
   };
   const openTaskLocation = (id: string, activityId?: string) => {
     const t = project.tasks.find((t) => t.id === id);
@@ -3009,9 +3069,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const calledTask = (activity: Node) => {
     if (activity.type !== "call_task") return undefined;
     const dynamic = String(activity.config?.dynamicTaskId || "").trim();
-    const key = /^\$\{properties\.([^}]+)\}$/.exec(dynamic)?.[1];
-    const known = key ? project.properties[project.active_environment]?.find(item => item.key === key)?.value :
-      dynamic.includes("${") ? "" : dynamic;
+    const filled = fillProperties(dynamic, new Map(project.properties[project.active_environment]?.map(item => [item.key, item.value])));
+    const known = typeof filled !== "string" || filled.includes("${") ? "" : filled;
     return resolveWorkspaceSubtask(project.tasks, String(known || activity.config?.taskId || ""));
   };
   const selectedCall = task.activities.find(activity => activity.id === selected && activity.type === "call_task");
@@ -3069,187 +3128,40 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     if (lastClosedTask) selectTask(lastClosedTask.id);
     setTaskTabMenu(null);
   };
+  /** A property made from an activity setting. A secret is not copied to the other environments. */
+  const createSettingProperty = (item: Property) => {
+    if (Object.values(project.properties).some(items => items.some(property => property.key === item.key))) {
+      return `Property ${item.key} already exists. Choose it from the list or enter another name.`;
+    }
+    setProject(current => ({ ...current, properties: Object.fromEntries(Object.entries(current.properties).map(([environment, items]) =>
+      [environment, [...items, item.data_type === "password" && environment !== current.active_environment ? { ...item, value: "" } : { ...item }]])) }));
+    return "";
+  };
   const createConnectionForField: CreateConnection = (kind, select) => setConnectionDialog({ kind, select });
-  const addActivity = (d: Def, pos?: ActivityPlacement, endpoint?: EndpointConfig) => {
+  const newActivityConfig = (d: Def, callerId = task.id) => defaultActivityConfig(d, {
+    resources: project.resources, advanced: advancedDefaults(d.type, d.operation || ""),
+    callTarget: d.type === "call_task" ? defaultCallTarget(project.tasks, callerId) : "",
+  });
+  const logActivityRename = (from: string, to: string) => {
+    const snapshot = savedProjectSnapshot.current;
+    if (activityRenames.current.snapshot !== snapshot) activityRenames.current = { snapshot, log: [] };
+    activityRenames.current.log.push({ task: task.id, from, to });
+  };
+  const addActivity = (d: Def, pos?: ActivityPlacement, endpoint?: EndpointConfig, callTaskId?: string) => {
     if (isHttpEndpoint(d.type, d.operation) && !endpoint) {
       setPendingEndpoint({ definition: d, position: pos });
       setMenu(null);
       return;
     }
-    const usedActivityNames = new Set(nodes.map((activity) => String(activity.name || "").trim().toLowerCase()).filter(Boolean)),
+    // Kafka Get Message added after another activity polls in the middle of the task; it does not start it.
+    const startsTask = isEventActivity(d) && !(d.type === "kafka" && d.operation === "get" && pos?.connectFrom);
+    const replacedEvent = startsTask ? taskEntryActivities(nodes, edges)[0] || nodes.find(isEventActivity) : undefined;
+    const usedActivityNames = new Set(nodes.filter(activity => activity !== replacedEvent).map((activity) => String(activity.name || "").trim().toLowerCase()).filter(Boolean)),
       activityName = uniqueActivityName(activityReferenceName(d.label), usedActivityNames),
       id = activityName,
-      config: any = {
-        operation: d.operation,
-        advanced: advancedDefaults(d.type, d.operation || ""),
-      };
-    if (d.type === "timer")
-      Object.assign(config, {
-        scheduleMode: "dateTime",
-        scheduledDateTime: "",
-        cronExpression: "0 * * * *",
-        timezone: "local",
-        repeatEnabled: false,
-        interval: 1,
-        unit: "minutes",
-        runOnceOnLocalStart: true,
-      });
-    if (d.type === "call_task")
-      Object.assign(config, {
-        taskId: project.tasks.find((t) => t.kind === "subtask")?.id || "",
-        spawn: false,
-        inputMappings: {},
-      });
-    if (["ems", "jms", "kafka", "pubsub"].includes(d.type))
-      Object.assign(config, {
-        resourceId: project.resources.find((r) => r.type === d.type)?.id || "",
-        topic: "",
-        queue: "",
-        subscription: "",
-        message: "${last}",
-        attributes: {},
-        groupId: "mina",
-        maxMessages: 1,
-      });
-    if (d.type === "ems") Object.assign(config, { messagingStyle: d.operation?.includes("topic") ? "Topic" : "Queue", messageType: "Text", acknowledgeMode: ["queue_receiver", "topic_subscriber"].includes(d.operation || "") ? "Auto" : undefined, deliveryMode: "Persistent", priority: 4, expiration: 0, queue: d.operation === "queue_receiver" ? "${properties.connections.ems.destination}" : undefined, topic: d.operation === "topic_subscriber" ? "${properties.connections.ems.destination}" : undefined, maxSessions: "${properties.connections.ems.sessionCount}", flowLimit: "${properties.connections.ems.flowLimit}", receiveTimeout: "${properties.connections.ems.receiveTimeoutMs}", dynamicProperties: "{}" });
-    if (d.type === "jms") config.resourceId = preferredJmsConnection(project.resources, d.variant === "jboss")?.id || "";
-    if (d.variant) config.variant = d.variant;
-    if (d.type === "jms") Object.assign(config, { messagingStyle: "Queue", messageType: "Text", acknowledgeMode: ["get_queue_message", "receive_message", "wait_request"].includes(d.operation || "") ? "Auto" : undefined, deliveryMode: "Persistent", priority: 4, expiration: 0, maxSessions: 1, receiveTimeout: 30000, requestTimeout: 30000, dynamicProperties: "{}" });
-    if (d.type === "kafka") Object.assign(config, { acknowledgeMode: d.operation === "receive" || d.operation === "get" ? "Auto" : undefined, keySerializer: "String", valueSerializer: "String", keyDeserializer: "String", valueDeserializer: "String", waitForDelivery: false, acks: "all", compressionType: "none", retries: 3, bufferMemory: 33554432, batchSize: 16384, lingerMs: 0, maxRequestSize: 1048576, enableIdempotence: false, enableAutoCommit: true, autoOffsetReset: "earliest", fetchMinBytes: 1, maxPollRecords: 1, sessionTimeoutMs: 45000, heartbeatIntervalMs: 3000, additionalProperties: "{}" });
-    if (d.type === "pubsub") Object.assign(config, { acknowledgeMode: d.operation === "subscribe" ? "Auto" : undefined, receiveTimeout: 10, publishTimeout: 60, waitForDelivery: false, batchMaxMessages: 100, batchMaxBytes: 1048576, attributes: {}, data: "${last}" });
-    if (d.type === "sap")
-      Object.assign(config, {
-        resourceId: project.resources.find((r) => r.type === "sap")?.id || "",
-        invocationProtocol: "Request/Reply",
-        idocInputMode: d.operation === "idoc_reader" ? "qRFC" : "tRFC",
-        inputFormat: "XML",
-        payload: "${last}",
-        idocOutputMode: "XML",
-        messagingSource: "NoMessaging",
-        idocType: project.resources.find((r) => r.type === "sap")?.config?.selectedIdoc?.idocType || "",
-      });
-    if (d.type === "jdbc")
-      Object.assign(config, {
-        resourceId: project.resources.find((r) => r.type === "jdbc")?.id || "",
-        sql: "",
-        parameters: {},
-      });
-    if (d.type === "snowflake")
-      Object.assign(config, {
-        resourceId: project.resources.find((r) => r.type === "snowflake")?.id || "",
-        entity: "", tableName: "", timeout: d.operation === "query" || d.operation === "delete" ? 100 : 0,
-        maximumRows: 100, batchSize: 100, createTableFromXsd: false,
-        valueColumns: "", parameterColumns: "", allowAllRows: false, preparedParameters: "",
-        overrideDatabaseName: "", overrideSchemaName: "", interpretEmptyStringAsNull: false,
-        merge: false, mergeOnColumns: "", faultOnBatchFailure: false, createTableIfNoneExists: false,
-        stageType: "UserStage", namedStage: "", fileFormat: "DelimitedFiles", validationMode: false,
-        purgeStageFiles: false, keepStageFiles: false, compressData: true, onError: "ABORT_STATEMENT",
-        skipFileErrorCount: 1, skipFileErrorPercentage: 1,
-      });
-    if (d.type === "amqp")
-      Object.assign(config, {
-        resourceId: project.resources.find((r) => r.type === "amqp")?.id || "",
-        queueName: "", entityType: "Queue", entityName: "", subscriptionName: "",
-        destinationType: "Queue", exchangeType: "direct", exchangeName: "", routingKey: "",
-        ...(d.operation === "send" ? { declareQueue: true, queueDurable: "" } : {}),
-        messageType: "TextMessage", acknowledgeMode: d.operation === "receive" ? "Auto" : "Auto",
-        deliveryMode: "Persistent", expiration: 0, priority: 4, getMessageID: true,
-        maxMessages: 1, receiverMode: "PeekLock", durableSubscription: false, sharedSubscription: false,
-        useRetry: false, totalTimeoutSeconds: 12, maxAttempts: 10, backoffTimeMsec: 1000,
-      });
-    if (d.type === "excel" && d.operation === "write") Object.assign(config, { outputMode: "base64", filePath: "", overwrite: false, sheetName: "Sheet1", columns: "", includeHeader: true, flattenNested: true, typedDates: true });
-    else if (d.type === "excel") Object.assign(config, { filePath: "", sheetName: "", headerRow: 1, startRow: 2, maximumRows: 0, dataOnly: true, nestedHeaders: true, skipBlankRows: true });
-    // Email, GraphQL and LDAP defaults; the shared connection is preselected when one exists.
-    const connectivityResource = ({ email_send: "smtp", email_receive: "imap", ldap_search: "ldap", ldap_modify: "ldap" } as Record<string, string>)[d.type === "basic" ? d.operation || "" : ""];
-    if (connectivityResource) config.resourceId = project.resources.find((r) => r.type === connectivityResource)?.id || "";
-    if (d.type === "basic") Object.assign(config, ({
-      email_receive: { mailbox: "INBOX", unseenOnly: true, maxMessages: 10, postAction: "mark_seen", includeAttachmentContent: true },
-      email_parse: { includeAttachmentContent: true },
-      graphql_invoke: { query: "", allowPartialData: false },
-      ldap_search: { filter: "(objectClass=*)", scope: "subtree", attributes: "", sizeLimit: 1000, pageSize: 0 },
-      ldap_modify: { changeType: "modify" },
-    } as Record<string, object>)[d.operation || ""] || {});
-    if (d.type === "basic" && d.operation === "external_command") Object.assign(config, { command: "", provideCommandOutput: true, removeParameterQuotes: false, outputFile: "", outputLineSplitting: "None", splitToken: "", workingDirectory: "", environment: "", timeoutSeconds: 300, encoding: "utf-8" });
-    if (d.type === "basic") Object.assign(config, ({
-      cache_get: { cacheNamespace: "default", cacheStore: "memory" },
-      cache_put: { cacheNamespace: "default", cacheStore: "memory", ttlSeconds: 300, onlyIfAbsent: false },
-      cache_delete: { cacheNamespace: "default", cacheStore: "memory" },
-      rate_limit: { rateLimitKey: "default", ratePerSecond: 10, burst: 10, cost: 1, rateLimitMode: "wait", maxWaitSeconds: 30, rateLimitStore: "memory" },
-      claim_check_store: { claimStore: "directory", ttlSeconds: 86400 },
-      claim_check_retrieve: { claimStore: "", deleteOnRetrieve: false },
-      claim_check_delete: { claimStore: "" },
-      resequence: { namespace: "default", action: "submit", firstSequence: 1, maxBuffered: 1000, gapTimeoutSeconds: 300 },
-      schedule_window: { timezone: "UTC", windows: "Mon-Fri 08:00-18:00", holidays: "", outsideAction: "route" },
-      signal_wait: { timeoutSeconds: 60 },
-      store_message: { storeName: "", uniqueKey: false, maxMessages: 10000 },
-      take_message: { storeName: "", maxAttempts: 4, failAction: "deactivate", leaseSeconds: 300, keepOrder: true },
-      settle_message: { storeName: "", outcome: "delivered", retrySeconds: 30 },
-      find_changes: { changeProfile: "", recordKey: "id", confirmMode: "confirm", reportDeletes: true },
-      confirm_changes: { changeProfile: "" },
-      golden_match: { goldenDomain: "", matchRules: "", whenNew: "create", updateMode: "latest" },
-      golden_get: { goldenDomain: "" },
-      mcp_server: { mcpTools: "", serverVersion: "1.0.0", includeErrorDetails: false },
-      signal_notify: { retainSeconds: 300, broadcast: false },
-      hl7_parse: { hl7DecodeValues: true },
-      hl7_render: { hl7Terminator: "CR", hl7EscapeValues: true },
-      hl7_ack: { ackCode: "AA" },
-      mllp_send: { host: "", port: 2575, tls: false, tlsVerify: true, timeoutSeconds: 30, waitForAck: true },
-      mqtt_publish: { host: "", port: 1883, tls: false, tlsVerify: true, topic: "", qos: 1, retain: false, timeoutSeconds: 30 },
-      mqtt_receive: { host: "", port: 1883, tls: false, tlsVerify: true, topicFilter: "", qos: 1, maxMessages: 1, waitSeconds: 10, parseJson: true, encoding: "utf-8", cleanSession: true },
-      yaml_parse: { yamlMultiDocument: false },
-      protobuf_parse: { descriptorSetFile: "", messageType: "", protobufProtoFieldNames: true, protobufIncludeDefaults: false, protobufEnumsAsNumbers: false },
-      protobuf_render: { descriptorSetFile: "", messageType: "", protobufIgnoreUnknownFields: false },
-      grpc_invoke: { descriptorSetFile: "", grpcTarget: "", grpcMethod: "", grpcUseTls: true, timeoutSeconds: 30, grpcMaxMessages: 1000, protobufProtoFieldNames: true },
-      copybook_parse: { copybook: "", copybookEncoding: "cp037", copybookRecordFormat: "fixed", copybookTrimText: true, copybookDecimals: "text", copybookStrictNumbers: true, copybookIncludeRedefines: true },
-      copybook_render: { copybook: "", copybookEncoding: "cp037", copybookRecordFormat: "fixed" },
-      copybook_layout: { copybook: "" },
-      yaml_render: { yamlIndent: 2, yamlSortKeys: false, yamlExplicitStart: false, yamlMultiDocument: false },
-      render_template: { template: "", escapeMode: "none", outputFormat: "text", missingValues: "fail" },
-      json_patch: { patchMode: "apply" },
-      query_records: { filter: "", matchMode: "all", sortBy: "", limit: 0 },
-      odata_query: { url: "", entitySet: "", odataVersion: "4.0", followNextLinks: true, maxPages: 10, maxRecords: 10000, includeCount: false },
-    } as Record<string, object>)[d.operation || ""] || {});
-    if (["mapper", "transform", "ai_transform"].includes(d.type))
-      Object.assign(config, {
-        language: "JSONPath / functions",
-        sourceSchema: {},
-        targetSchema: {},
-        mappings: [],
-        threshold: 70,
-      });
-    if (d.type === "script_transform")
-      Object.assign(config, {
-        script: "%mina 2.0\noutput application/json\n---\npayload",
-        inputMimeType: "application/json",
-        outputMimeType: "application/json",
-        outputTarget: "payload",
-        outputVariable: "transformResult",
-        variables: {},
-        sampleInput: "{}",
-      });
-    if (d.type === "log") Object.assign(config, { level: "INFO", message: "", includePayload: true, inputMappings: { payload: "${last}" } });
-    if (d.type === "confirm") Object.assign(config, { ackId: "${last.ackId}", failIfMissing: true });
-    // Match the runtime defaults so the checkboxes show what will actually run.
-    if (d.type === "catch") Object.assign(config, { catchAll: true });
-    if (d.type === "basic" && d.operation === "checkpoint") Object.assign(config, { includeProcessState: true });
-    if (d.type === "basic" && d.operation) Object.assign(config, securityActivityDefaults(d.operation));
-    if (d.type === "file") Object.assign(config, {
-      path: "", pattern: "*", encoding: "UTF-8", readAs: "Text", writeAs: "Text",
-      includeTimestamp: true, excludeFileContent: false, append: false, overwrite: false,
-      createDirectories: true, addLineSeparator: false, compression: "None", recursive: false,
-      ignoreMissing: false, preserveAttributes: true, listType: "Files and Directories",
-      sortBy: "Name", sortOrder: "Ascending", eventType: "Created", pollInterval: 5,
-      includeExisting: false, postAction: "None", moveTo: "",
-    });
-    if (d.type === "flat" && d.operation === "parse") config.inputSource = "String";
-    if (d.type === "xml" && d.operation === "render") config.prettyPrint = true;
-    if (d.type === "json") Object.assign(config, { schemaType: "XSD", jsonStyle: "None" });
+      config = newActivityConfig(d);
     if (endpoint) Object.assign(config, endpoint);
-    if (d.type === "http" || (d.type === "rest" && d.operation === "invoke"))
-      Object.assign(config, {
-        requestModel: "tree", responseMode: "envelope",
-        inputMappings: { "RestInputRequest.Config.Method": '"GET"' },
-      });
+    if (callTaskId) config.taskId = callTaskId;
     const n: Node = {
       id,
       type: d.type,
@@ -3272,23 +3184,30 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         return;
       }
     }
-    if (isEventActivity(n)) {
-      const existingEvent = nodes.find(isEventActivity);
-      if (existingEvent) {
-        if (n.type !== "start" && task.kind === "subtask" && project.tasks.some(caller => caller.activities.some(activity =>
-          mcpToolTasks(activity).some(name => resolveWorkspaceSubtask(project.tasks, name)?.id === task.id) || activity.type === "call_task" && [task.id, task.name].includes(activity.config.taskId)))) {
-          setLogs([{ level: "WARN", message: "This Subtask is called by another task. Create a separate Starter Task for the event." }]);
-          return;
-        }
-        if (existingEvent.type !== "start" && !confirm(`Replace the existing event activity “${existingEvent.name}” with “${n.name}”? A Task can have only one event activity.`)) return;
-        const replacement = { ...n, id: existingEvent.id, position: existingEvent.position };
-        mutateTask((current) => {
-          const kind = n.type === "start" ? "subtask" : "starter";
-          const updated: Task = { ...current, kind, activities: current.activities.map(activity => activity.id === existingEvent.id ? replacement : activity) };
-          return endpoint ? withHttpResponse(updated) : updated;
-        });
-        setSelected(existingEvent.id); setSelectedIds([existingEvent.id]); setSelectedEdge(null); setSelectedResource(null); setMenu(null);
-        setLogs([{ level: "INFO", message: `Replaced event activity ${existingEvent.name} with ${n.name}.` }]);
+    if (startsTask) {
+      const caller = n.type !== "start" && task.kind === "subtask" ? taskCallers(project.tasks, task.id)[0] : undefined;
+      if (caller) {
+        explorerWarning(`${task.name} is called by ${caller.activity} in ${caller.task.name}. Create a separate Starter Task for the event.`);
+        return;
+      }
+      if (replacedEvent) {
+        if (replacedEvent.type !== "start" && !confirm(`Replace the existing event activity “${replacedEvent.name}” with “${n.name}”? A Task can have only one event activity.`)) return;
+        const from = replacedEvent.id, position = replacedEvent.position;
+        const apply = (current: Project): Project => {
+          // An activity's id is its name, so what reads the old event follows it to the new one.
+          const renamed = planActivityRename(current, task.id, from, n.name)?.project ?? current;
+          return { ...renamed, process: undefined, tasks: renamed.tasks.map(item => {
+            if (item.id !== task.id) return item;
+            const updated: Task = { ...item, kind: n.type === "start" ? "subtask" : "starter",
+              activities: item.activities.map(activity => activity.id === from || activity.id === n.id ? { ...n, id: activity.id, name: activity.id === n.id ? n.name : activity.name, position } : activity) };
+            return endpoint ? withHttpResponse(updated) : updated;
+          }) };
+        };
+        const id = apply(project).tasks.find(item => item.id === task.id)?.activities.some(activity => activity.id === n.id) ? n.id : from;
+        if (id !== from) logActivityRename(from, id);
+        setProject(apply);
+        setSelected(id); setSelectedIds([id]); setSelectedEdge(null); setSelectedResource(null); setMenu(null);
+        setLogs([{ level: "INFO", message: `Replaced event activity ${replacedEvent.name} with ${n.name}.` }]);
         return;
       }
     }
@@ -3308,6 +3227,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       if (continued) return continued;
       const updated: Task = {
         ...t,
+        ...(startsTask ? { kind: n.type === "start" ? "subtask" as const : "starter" as const } : {}),
         activities: [...t.activities, n],
         transitions: pos?.connectFrom && t.activities.some((activity) => activity.id === pos.connectFrom) && !t.transitions.some((edge) => edge.source === pos.connectFrom && edge.target === id)
           ? [...t.transitions, { id: `transition-${Date.now()}`, source: pos.connectFrom, target: id, type: "success" }]
@@ -4478,11 +4398,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       : type === "schema" ? project.schemas.find((item) => item.id === id)
       : type === "property" ? { name: id, values: project.properties[id || ""] }
       : null;
-    if (value) { explorerClipboard.current = { type, value: structuredClone(value) }; setLogs([{ level: "INFO", message: `Copied ${type} ${id || ""} to Project Explorer clipboard.` }]); }
+    if (value) { explorerClipboard.current = { type, value: structuredClone(value), source: pasteSource(project.id, project) }; setLogs([{ level: "INFO", message: `Copied ${type} ${value.name || ""} to Project Explorer clipboard.` }]); }
   };
   const explorerPasteType = (target: string) => ({ tasks: "task", resources: "resource", "resources-root": "resource", schemas: "schema", properties: "property" } as Record<string, string>)[target];
   // A message in the closed execution panel was never seen.
-  const explorerWarning = (message: string) => { setLogs([{ level: "WARN", message }]); setExecutionPanelOpen(true); };
+  const explorerWarning = (message: string) => setLogs([{ level: "WARN", message }]);
   const explorerPaste = (target: string, path?: string) => {
     const copied = explorerClipboard.current;
     if (!copied) { setLogs([{ level: "WARN", message: "Project Explorer clipboard is empty." }]); return; }
@@ -4490,17 +4410,24 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       : (target === "resources" || target === "resources-root") && copied.type === "resource" ? "resources"
       : target === "schemas" && copied.type === "schema" ? "schemas" : null;
     if (category) {
-      const folder = packagePath(path || copied.value.package_path);
+      const elsewhere = copied.source.projectId !== project.id;
+      const folder = packagePath(path || (elsewhere ? undefined : copied.value.package_path));
       const original = studioObjectName(copied.value.name), extension = category === "schemas" ? original.match(/\.[^./]+$/)?.[0] || "" : "";
       const base = original.slice(0, original.length - extension.length) + "-Copy";
-      setProject(current => {
-        let name = base + extension, suffix = 2;
-        while (workspaceNameConflict(current, name, folder)) name = `${base}-${suffix++}${extension}`;
-        const id = `${copied.type}-${newStudioId()}`;
-        const item = category === "tasks" ? copyTask(repairCopiedTask(copied.value), id, name)
-          : {...structuredClone(copied.value), id, name, ...(category === "schemas" ? {source_path:""} : {})};
-        return {...current, [category]:[...current[category], {...item, package_path:folder}]};
-      });
+      let name = elsewhere ? original : base + extension, suffix = 2;
+      if (elsewhere && workspaceNameConflict(project, name, folder)) name = base + extension;
+      while (workspaceNameConflict(project, name, folder)) name = `${base}-${suffix++}${extension}`;
+      const id = `${copied.type}-${newStudioId()}`;
+      const { value, missing } = elsewhere ? relinkPasted(copied.value, copied.source, project) : { value: structuredClone(copied.value), missing: [] };
+      delete value.library_origin;
+      const item = category === "tasks" ? copyTask(repairCopiedTask(value), id, name)
+        : { ...value, id, name, ...(category === "schemas" ? { source_path: "" } : {}) };
+      setProject(current => ({ ...current, [category]: [...current[category], { ...item, package_path: folder }] }));
+      setExplorerFilter("");
+      revealExplorer({ kind: copied.type as "task" | "resource" | "schema", id }, category, folder, true);
+      if (missing.length) { explorerWarning(`Pasted ${name}. This project does not have: ${missing.join(", ")}. Select replacements in the pasted item.`); return; }
+      setLogs([{ level: "INFO", message: `Pasted ${name} into ${folder}.` }]);
+      return;
     } else if (target === "properties" && copied.type === "property") {
       setProject(current => {
         const keys = new Set(Object.keys(current.properties).map(studioNameKey)), base = copied.value.name + "-copy";
@@ -4510,6 +4437,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       });
     } else { setLogs([{ level: "WARN", message: `A ${copied.type} cannot be pasted into ${target}.` }]); return; }
     setLogs([{ level: "INFO", message: `Pasted ${copied.type} into ${target}.` }]);
+  };
+  const moveInExplorer = (category: PackageCategory, id: string, path: string) => {
+    if (!id) { explorerWarning("This item belongs to another project. Copy it there and paste it here."); return; }
+    const { project: next, error } = moveExplorerItem(project, category, id, path);
+    if (error) { explorerWarning(error); return; }
+    if (next === project) return;
+    setProject(current => moveExplorerItem(current, category, id, path).project);
+    revealExplorer({ kind: ({ tasks: "task", resources: "resource", schemas: "schema" } as const)[category], id }, category, path, true);
+    setLogs([{ level: "INFO", message: `Moved to ${path}. References keep working.` }]);
   };
   const explorerDuplicate = (type: string, id: string, target: string, path?: string) => {
     const held = explorerClipboard.current;
@@ -4579,7 +4515,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       ...(environment ? { consequence: "These values stay in the tables but nothing reads them." } : {}),
       onOpen: openDeleteReference,
     })) return;
-    if (type === "task" && id) setProject((current) => { const remaining = current.tasks.filter((item) => item.id !== id), first = remaining.find(item => !item.library_origin); return first ? { ...current, tasks: remaining, active_task_id: current.active_task_id === id ? first.id : current.active_task_id } : current; });
+    if (type === "task" && id) {
+      // The tab next to the deleted one comes to the front, not the first task of the project.
+      const next = latestProject.current.active_task_id === id ? closeTaskEditors(openTaskIds, id, id, "one").activeTaskId : null;
+      setProject((current) => { const remaining = current.tasks.filter((item) => item.id !== id), first = remaining.find(item => item.id === next) || remaining.find(item => !item.library_origin); return first ? { ...current, tasks: remaining, process: undefined, active_task_id: current.active_task_id === id ? first.id : current.active_task_id } : current; });
+      if (latestProject.current.active_task_id === id) {
+        const shown = project.tasks.find(item => item.id === next)?.activities[0]?.id || "";
+        setSelected(shown); setSelectedIds(shown ? [shown] : []); setSelectedEdge(null);
+      }
+    }
     if (type === "resource") setProject((current) => ({ ...current, resources: current.resources.filter((item) => item.id !== id) }));
     if (type === "schema") setProject((current) => ({ ...current, schemas: current.schemas.filter((item) => item.id !== id) }));
     if (type === "property" && id) setProject((current) => { const properties = { ...current.properties }; delete properties[id]; return { ...current, properties, active_environment: current.active_environment === id ? Object.keys(properties).find(studioEnvironmentEnabled) || "local" : current.active_environment }; });
@@ -4601,7 +4545,6 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setLogs([{ level: "INFO", message: "Project Explorer refreshed from saved project storage." }]);
     } catch (error: any) {
       setLogs([{ level: "ERROR", message: `Project Explorer could not refresh ${project.name}: ${error?.message || error}` }]);
-      setExecutionPanelOpen(true);
     } finally { setWorkStatus(""); }
   };
   // Installed library items are listed under Resources > Libraries, so their folders do not belong in these trees.
@@ -4611,12 +4554,28 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const paths = packagePaths(project.object_packages?.[category], packageItems(category), false);
     return paths.length ? paths : [DEFAULT_PACKAGE];
   };
+  const inExplorer = explorerMatcher(explorerFilter);
+  const explorerFolders = ["Tasks", "Resources", "Connections", "Libraries", "LookupTables", "SharedVariables", "TaskVariables", "Packaging", "Schemas", "Properties"];
+  const explorerOpen = (folder: string) => !!inExplorer || !!open[folder];
+  const setExplorerFolders = (shown: boolean) => {
+    setOpen(current => ({ ...current, ...Object.fromEntries(explorerFolders.map(folder => [folder, shown])) }));
+    setCollapsedPackages(current => ({ ...Object.fromEntries(Object.entries(current).filter(([key]) => !key.startsWith(`${project.id}:`))),
+      ...(shown ? {} : Object.fromEntries((["tasks", "resources", "schemas"] as const).flatMap(category => visiblePackagePaths(category).map(path => [`${project.id}:${category}:${path}`, true])))) }));
+  };
+  const explorerItems = {
+    tasks: project.tasks.filter(item => !item.library_origin && (!inExplorer || inExplorer(packagePath(item.package_path), item.name))),
+    resources: project.resources.filter(item => !item.library_origin && (!inExplorer || inExplorer(packagePath(item.package_path), item.name, item.type))),
+    schemas: project.schemas.filter(item => !item.library_origin && (!inExplorer || inExplorer(packagePath(item.package_path), item.name))),
+  };
+  const explorerEnvironments = Object.keys(project.properties).filter(name => !inExplorer || inExplorer(`${name}.properties`));
   const packageTreeProps = (category: PackageCategory) => ({
     category,
+    accepts: (event: React.DragEvent) => carriesExplorerItem(event, category),
+    onDropItem: (event: React.DragEvent, path: string) => moveInExplorer(category, droppedExplorerItem(event, category, project.id), path),
     selectedPath: currentLocation?.kind === "package" && currentLocation.category === category ? currentLocation.path : undefined,
-    paths: visiblePackagePaths(category),
+    paths: inExplorer ? packagePaths([], explorerItems[category], false) : visiblePackagePaths(category),
     indent: category === "resources" ? 37 : 25,
-    isCollapsed: (path: string) => !!collapsedPackages[`${project.id}:${category}:${path}`],
+    isCollapsed: (path: string) => !inExplorer && !!collapsedPackages[`${project.id}:${category}:${path}`],
     toggle: (path: string) => {
       const key = `${project.id}:${category}:${path}`;
       setCollapsedPackages(current => ({...current, [key]: !current[key]}));
@@ -4801,8 +4760,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   ];
   // The Insights menu: understand the open project and tidy it up.
   const insightCommands: StudioCommand[] = [
+      { label: "MINA Review", detail: "Check the whole application: mapping issues, problems and suggestions", icon: ClipboardCheck, action: () => setReport("review") },
       { label: "Call Map", detail: "See which task calls which Subtask, and Subtasks no Starter reaches", icon: Network, action: () => setCallMapOpen(true) },
       { label: "Design Document", detail: "Download task diagrams, steps and connections as one HTML page", icon: BookOpen, action: () => void downloadDesignDocument() },
+      { label: "Task Picture", detail: "Download the open task as a PNG picture", icon: ImageDown, action: () => void downloadTaskPicture(), disabled: !editorOpen || !nodes.length },
+      { label: "Property Usage", detail: "Every property, its value, and each place that reads it", icon: ListTree, action: () => setReport("properties") },
       { label: "Compare Environments", detail: "See missing and different property values side by side", icon: GitCompare, action: () => setEnvironmentCompareOpen(true) },
       { label: "External Systems", detail: "Hosts and ports this project connects to, per environment · CSV for firewall requests", icon: Server, action: () => setReport("systems") },
       { label: "Failure Handling", detail: "Retries and error paths of every call to another system", icon: ShieldAlert, action: () => setReport("failures") },
@@ -5137,7 +5099,16 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       <aside className="explorer">
         <div className="explorer-width-splitter" title="Drag left or right to resize Project Explorer" onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); explorerSplit.current = { x: event.clientX, width: explorerWidth }; }}><span /></div>
          <div className="pane-title">PROJECT EXPLORER</div>
-        <div ref={explorerTree} className="tree project-tree" style={{ height: treeHeight }}>
+        <ExplorerFilter query={explorerFilter} onQuery={setExplorerFilter} tree={explorerTree}
+          onExpand={() => setExplorerFolders(true)} onCollapse={() => { setExplorerFilter(""); setExplorerFolders(false); }}/>
+        <div ref={explorerTree} className="tree project-tree" style={{ height: treeHeight }}
+          onKeyDown={event => explorerKeyDown(event, {
+            rename: item => explorerRename(item.type, item.id), renameProject: () => setRenameOpen(true),
+            remove: item => void explorerRemove(item.type, item.id), copy: item => explorerCopy(item.type, item.id),
+            duplicate: (item, target) => explorerDuplicate(item.type, item.id, target.root, target.path), paste: target => explorerPaste(target.root, target.path),
+          })}>
+          {inExplorer && ![...Object.values(explorerItems), explorerEnvironments].some(items => items.length) &&
+            <p className="explorer-filter-empty" role="status">No task, connection, schema or environment matches “{explorerFilter.trim()}”.</p>}
           <div className="explorer-application">
             <button
               className="tree-row application-row"
@@ -5155,7 +5126,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           </div>
           <button
             className="tree-row indent"
-            aria-expanded={!!open.Tasks}
+            aria-expanded={explorerOpen("Tasks")}
+            data-explorer-root="tasks"
             title="Right-click to create a task"
             onClick={() => setOpen((o) => ({ ...o, Tasks: !o.Tasks }))}
             onContextMenu={(e) => {
@@ -5163,16 +5135,19 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               setMenu({ type: "tasks", x: e.clientX, y: e.clientY });
             }}
           >
-            {open.Tasks ? <ChevronDown /> : <ChevronRight />}
-            <Network aria-hidden="true" /> Tasks
+            {explorerOpen("Tasks") ? <ChevronDown /> : <ChevronRight />}
+            <Network aria-hidden="true" /> Tasks <small>{explorerItems.tasks.length}</small>
           </button>
-          {open.Tasks &&
-            <PackageTree {...packageTreeProps("tasks")} items={project.tasks.filter(item => !item.library_origin)} renderItem={t => {
+          {explorerOpen("Tasks") &&
+            <PackageTree {...packageTreeProps("tasks")} items={explorerItems.tasks} renderItem={t => {
               const mode = taskEntryMode(t);
               return (
                 <button
                   key={t.id}
                   data-navigation-key={locationKey({ kind: "task", id: t.id })}
+                  data-explorer-package={packagePath(t.package_path)}
+                  draggable
+                  onDragStart={event => startExplorerDrag(event, "tasks", project.id, t.id)}
                   className={`tree-row explorer-task-row ${mode} ${editorOpen && t.id === task.id ? "active" : ""}`}
                   onClick={() => selectTask(t.id)}
                   onDoubleClick={(e) => { e.preventDefault(); e.stopPropagation(); setRenameExplorerItem({type:"task",id:t.id}); }}
@@ -5188,18 +5163,20 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             }}/>}
           <button
             className="tree-row indent"
-            aria-expanded={!!open.Resources}
+            aria-expanded={explorerOpen("Resources")}
+            data-explorer-root="resources-root"
             onClick={() => setOpen((o) => ({ ...o, Resources: !o.Resources }))}
             onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "resources-root", x: e.clientX, y: e.clientY }); }}
           >
-            {open.Resources ? <ChevronDown /> : <ChevronRight />}
+            {explorerOpen("Resources") ? <ChevronDown /> : <ChevronRight />}
             <Boxes /> Resources
           </button>
-          {open.Resources && (
+          {explorerOpen("Resources") && (
             <>
               <button
                 className="tree-row indent2"
-                aria-expanded={!!open.Connections}
+                aria-expanded={explorerOpen("Connections")}
+                data-explorer-root="resources"
                 title="Right-click to create a shared connection"
                 onClick={() =>
                   setOpen((o) => ({ ...o, Connections: !o.Connections }))
@@ -5209,15 +5186,18 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                   setMenu({ type: "resources", x: e.clientX, y: e.clientY });
                 }}
               >
-                {open.Connections ? <ChevronDown /> : <ChevronRight />}
-                <Cable /> Connections <small>{project.resources.filter(item => !item.library_origin || item.library_origin.public).length}</small>
+                {explorerOpen("Connections") ? <ChevronDown /> : <ChevronRight />}
+                <Cable /> Connections <small>{project.resources.filter(item => (!item.library_origin || item.library_origin.public) && (!inExplorer || inExplorer(item.library_origin ? "" : packagePath(item.package_path), item.name, item.type))).length}</small>
               </button>
-              {open.Connections &&
-                <PackageTree {...packageTreeProps("resources")} items={project.resources.filter(item => !item.library_origin)} renderItem={r => (
+              {explorerOpen("Connections") &&
+                <PackageTree {...packageTreeProps("resources")} items={explorerItems.resources} renderItem={r => (
                   <button
                     className={`tree-row ${selectedResource === r.id || (currentLocation?.kind === "resource" && currentLocation.id === r.id) ? "active" : ""}`}
                     key={r.id}
                     data-navigation-key={locationKey({ kind: "resource", id: r.id })}
+                    data-explorer-package={packagePath(r.package_path)}
+                    draggable
+                    onDragStart={event => startExplorerDrag(event, "resources", project.id, r.id)}
                     onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "resource", id: r.id, path: packagePath(r.package_path), x: e.clientX, y: e.clientY }); }}
                     onClick={() => navigateTo({ kind: "resource", id: r.id })}
                   >
@@ -5226,7 +5206,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                     <small>{r.type}</small>
                   </button>
                 )}/>}
-              <ResourceFolders project={project} open={open} readOnly={executionActive}
+              <ResourceFolders project={project} open={open} matches={inExplorer} readOnly={executionActive}
                 toggle={key => setOpen(current => ({...current, [key]: !current[key]}))}
                 onLibraries={openLibraries} onLookups={setLookupOpen} onSharedVariables={setSharedVariablesOpen}
                 onTaskVariables={openTaskVariables} onReferences={target => setProjectSearch({target})} onOpenReference={openDeleteReference}
@@ -5235,14 +5215,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           )}
           <button
             className="tree-row indent"
-            aria-expanded={!!open.Packaging}
+            aria-expanded={explorerOpen("Packaging")}
             onClick={() => setOpen((o) => ({ ...o, Packaging: !o.Packaging }))}
             onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "packaging", x: e.clientX, y: e.clientY }); }}
           >
-            {open.Packaging ? <ChevronDown /> : <ChevronRight />}
+            {explorerOpen("Packaging") ? <ChevronDown /> : <ChevronRight />}
             <Package /> Packaging
           </button>
-          {open.Packaging && (
+          {open.Packaging && !inExplorer && (
             <button className="tree-row indent2" onClick={() => setPackageOpen(true)}
               onContextMenu={event => { event.preventDefault(); setMenu({type:"artifact", x:event.clientX, y:event.clientY}); }}>
               <Package />
@@ -5251,20 +5231,24 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           )}
           <button
             className="tree-row indent"
-            aria-expanded={!!open.Schemas}
+            aria-expanded={explorerOpen("Schemas")}
+            data-explorer-root="schemas"
             title="Right-click to create a schema"
             onClick={() => setOpen((o) => ({ ...o, Schemas: !o.Schemas }))}
             onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "schemas", x: e.clientX, y: e.clientY }); }}
           >
-            {open.Schemas ? <ChevronDown /> : <ChevronRight />}
-            <CodeXml /> Schemas
+            {explorerOpen("Schemas") ? <ChevronDown /> : <ChevronRight />}
+            <CodeXml /> Schemas <small>{explorerItems.schemas.length}</small>
           </button>
-          {open.Schemas &&
-            <PackageTree {...packageTreeProps("schemas")} items={project.schemas.filter(item => !item.library_origin)} renderItem={s => (
+          {explorerOpen("Schemas") &&
+            <PackageTree {...packageTreeProps("schemas")} items={explorerItems.schemas} renderItem={s => (
               <button
                 className={`tree-row ${currentLocation?.kind === "schema" && currentLocation.id === s.id ? "active" : ""}`}
                 key={s.id}
                 data-navigation-key={locationKey({ kind: "schema", id: s.id })}
+                data-explorer-package={packagePath(s.package_path)}
+                draggable
+                onDragStart={event => startExplorerDrag(event, "schemas", project.id, s.id)}
                 onClick={() => navigateTo({ kind: "schema", id: s.id })}
                 onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "schema", id: s.id, path: packagePath(s.package_path), x: e.clientX, y: e.clientY }); }}
               >
@@ -5274,22 +5258,24 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             )}/>}
           <button
             className="tree-row indent"
-            aria-expanded={!!open.Properties}
+            aria-expanded={explorerOpen("Properties")}
+            data-explorer-root="properties"
             title="Right-click to create an environment"
             onClick={() =>
               setOpen((o) => ({ ...o, Properties: !o.Properties }))
             }
             onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "properties", x: e.clientX, y: e.clientY }); }}
           >
-            {open.Properties ? <ChevronDown /> : <ChevronRight />}
+            {explorerOpen("Properties") ? <ChevronDown /> : <ChevronRight />}
             <PropertiesIcon aria-hidden="true"/> Properties
           </button>
-          {open.Properties &&
-            Object.keys(project.properties).map((name) => (
+          {explorerOpen("Properties") &&
+            explorerEnvironments.map((name) => (
               <button
                 title={studioEnvironmentEnabled(name) ? name : `${name} · edit only, not available for Run or Debug`}
                 className={`tree-row indent2 property-file ${project.active_environment === name ? "environment-active" : ""}`}
                 key={name}
+                data-explorer-property={name}
                 onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "property", id: name, x: e.clientX, y: e.clientY }); }}
                 onClick={() => {
                   if (studioEnvironmentEnabled(name)) setProject((p) => ({ ...p, active_environment: name }));
@@ -5320,42 +5306,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             {paletteOpen ? <ChevronDown /> : <ChevronRight />} ACTIVITY PALETTE{" "}
             <small>{paletteOpen ? "CLICK OR DRAG" : "OPEN"}</small>
           </button>
-          {paletteOpen &&
-            visiblePacks.map((p) => (
-              <div className="activity-group" key={p.name}>
-                <button
-                  className="group-title"
-                  onClick={() =>
-                    setOpen((o) => ({ ...o, [p.name]: !o[p.name] }))
-                  }
-                >
-                  {open[p.name] ? <ChevronDown /> : <ChevronRight />}
-                  <p.icon />
-                  <b>{p.name}</b>
-                  <small>{p.items.length}</small>
-                </button>
-                {open[p.name] && (
-                  <div className="activity-grid">
-                    {p.items.map((d) => (
-                      <button
-                        type="button"
-                        key={d.label}
-                        draggable={editorOpen}
-                        disabled={!editorOpen}
-                        title={`Add ${d.label} to the open task`}
-                        onClick={() => addActivity(d)}
-                        onDragStart={(e) =>
-                          e.dataTransfer.setData("activity", JSON.stringify(d))
-                        }
-                      >
-                        <span>{ai(d.asset)}</span>
-                        <em>{d.label}</em>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
+          {paletteOpen && <ActivityPalette packs={visiblePacks} enabled={editorOpen} open={open} onAdd={item => addActivity(item)}
+            onToggle={name => setOpen(current => ({ ...current, [name]: !current[name] }))}/>}
         </div>
       </aside>
       <main style={{ "--config-height": `${configHeight}px` } as React.CSSProperties}>
@@ -5414,7 +5366,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         {debugState && jobDataOpen && <DebugJobData state={debugState} tasks={project.tasks} onClose={() => setJobDataOpen(false)} />}
         {debugToolsOpen && <DebugToolsDialog tasks={project.tasks} onDownload={browserDownload} initialSection={debugToolsSection} state={debugState || {status:"idle"}} offline={!debugState} activities={nodes} rules={breakpointRules} watches={debugWatches} pauseOnError={pauseOnDebugError} pauseErrorTypes={debugErrorTypes} act={debugAction} onApply={(next: any) => { setBreakpointProfile({ projectId: project.id, rules: next.rules }); setDebugWatches(next.watches); setPauseOnDebugError(next.pauseOnError); setDebugErrorTypes(next.pauseErrorTypes); }} onClose={() => setDebugToolsOpen(false)} />}
         <div
-          className="canvas"
+          className={`canvas ${edgeRewire ? "edge-moving" : ""}`}
           ref={canvas}
           onScroll={event => {
             if (event.target !== event.currentTarget || pendingCanvasView.current) return;
@@ -5424,12 +5376,21 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             const raw = e.dataTransfer.getData("activity");
-            if (!raw || !canvas.current) return;
+            const droppedTask = carriesExplorerItem(e, "tasks");
+            if (!raw && !droppedTask || !canvas.current) return;
+            e.preventDefault();
             const r = canvas.current.getBoundingClientRect();
-            addActivity(JSON.parse(raw), {
+            const place = {
               x: (e.clientX - r.left + canvas.current.scrollLeft) / zoom - 55,
               y: (e.clientY - r.top + canvas.current.scrollTop) / zoom - 40,
-            });
+            };
+            if (raw) { addActivity(JSON.parse(raw), place); return; }
+            const called = project.tasks.find(item => item.id === droppedExplorerItem(e, "tasks", project.id));
+            const call = visiblePacks.flatMap(pack => pack.items).find(item => item.type === "call_task");
+            if (!called || !call) explorerWarning("Copy this task into this project before you call it.");
+            else if (called.kind !== "subtask") explorerWarning(`${called.name} is a Starter Task. Only a Sub Task can be called.`);
+            else if (called.id === task.id) explorerWarning(`${called.name} cannot call itself from here. Drop another Sub Task.`);
+            else addActivity(call, place, undefined, called.id);
           }}
           onContextMenu={(e) => {
             e.preventDefault();
@@ -5441,6 +5402,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               cx: (e.clientX - bounds.left + e.currentTarget.scrollLeft) / zoom,
               cy: (e.clientY - bounds.top + e.currentTarget.scrollTop) / zoom,
             });
+          }}
+          onPointerDownCapture={() => {
+            // Delete and Ctrl+C belong to the canvas again, not to the explorer row that had the focus.
+            if (explorerTree.current?.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
           }}
           onPointerDown={(event) => {
             const target = event.target as Element;
@@ -5514,7 +5479,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                 const visualLabel = e.label?.trim();
                 const traversed = executedTransitionIds.has(String(e.id)), current = currentTransitionIds.has(String(e.id));
                 const customColor = /^#[0-9a-f]{6}$/i.test(e.color || "") ? e.color : undefined;
-                const wireColor = current ? "#ffe27a" : traversed ? "#35e6b0" : customColor || (selectedEdge === e.id ? "#e7f7ff" : e.type === "error" ? "#ef6070" : e.type === "success_condition" ? "#e5ac45" : e.type === "success_no_match" ? "#9a77d7" : "#5b7590");
+                const wireColor = current ? "#ffe27a" : traversed ? "#35e6b0" : customColor || (e.type === "error" ? "#ef6070" : e.type === "success_condition" ? "#e5ac45" : e.type === "success_no_match" ? "#9a77d7" : selectedEdge === e.id ? "var(--accent)" : "#5b7590");
                 const markerId = `transition-color-arrow-${canvasId}-${edgeIndex}`;
                 return (
                   <g
@@ -5533,7 +5498,6 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                     <defs><marker id={markerId} viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" style={{ fill: wireColor }} /></marker></defs>
                     <path id={`edge-path-${e.id}`} className="edge-line" d={d} style={{ markerEnd: `url(#${markerId})` }} />
                     {visualLabel && <g className="edge-label" pointerEvents="none"><rect x={wire.label.x - Math.max(25, visualLabel.length * 3.5)} y={wire.label.y - 9} width={Math.max(50, visualLabel.length * 7)} height="14" rx="5" fill="#0d1724" opacity=".9"/><text x={wire.label.x} y={wire.label.y + 1} textAnchor="middle">{visualLabel}</text></g>}
-                    {selectedEdge === e.id && <><circle className="edge-rewire-handle source" cx={wire.start.x} cy={wire.start.y} r="7" onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); setEdgeRewire({ edgeId: e.id, endpoint: "source", fixedId: e.target, x: wire.start.x, y: wire.start.y }); }}/><circle className="edge-rewire-handle target" cx={wire.end.x} cy={wire.end.y} r="7" onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); setEdgeRewire({ edgeId: e.id, endpoint: "target", fixedId: e.source, x: wire.end.x, y: wire.end.y }); }}/></>}
                   </g>
                 );
               })}
@@ -5543,9 +5507,19 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                   d={`M${byId[connectionDraft.source].position.x + 104},${byId[connectionDraft.source].position.y + 38} C${byId[connectionDraft.source].position.x + 136},${byId[connectionDraft.source].position.y + 38} ${connectionDraft.x - 32},${connectionDraft.y} ${connectionDraft.x},${connectionDraft.y}`}
                 />
               )}
-              {quickAddDrag && byId[quickAddDrag.source] && <><path className="quick-add-draft" d={`M${byId[quickAddDrag.source].position.x + 104},${byId[quickAddDrag.source].position.y + 70} C${byId[quickAddDrag.source].position.x + 145},${byId[quickAddDrag.source].position.y + 70} ${quickAddDrag.x - 38},${quickAddDrag.y} ${quickAddDrag.x},${quickAddDrag.y}`}/><circle className="quick-add-drop" cx={quickAddDrag.x} cy={quickAddDrag.y} r="11"/><path className="quick-add-drop-plus" d={`M${quickAddDrag.x - 5},${quickAddDrag.y}H${quickAddDrag.x + 5}M${quickAddDrag.x},${quickAddDrag.y - 5}V${quickAddDrag.y + 5}`}/></>}
+              {quickAddDrag && byId[quickAddDrag.source] && <><path className="quick-add-draft" d={`M${byId[quickAddDrag.source].position.x + 104},${byId[quickAddDrag.source].position.y + 60} C${byId[quickAddDrag.source].position.x + 145},${byId[quickAddDrag.source].position.y + 60} ${quickAddDrag.x - 38},${quickAddDrag.y} ${quickAddDrag.x},${quickAddDrag.y}`}/><circle className="quick-add-drop" cx={quickAddDrag.x} cy={quickAddDrag.y} r="11"/><path className="quick-add-drop-plus" d={`M${quickAddDrag.x - 5},${quickAddDrag.y}H${quickAddDrag.x + 5}M${quickAddDrag.x},${quickAddDrag.y - 5}V${quickAddDrag.y + 5}`}/></>}
               {edgeRewire && byId[edgeRewire.fixedId] && <path className="draft-connection edge-rewire-draft" d={edgeRewire.endpoint === "target" ? `M${byId[edgeRewire.fixedId].position.x + 104},${byId[edgeRewire.fixedId].position.y + 38} C${byId[edgeRewire.fixedId].position.x + 136},${byId[edgeRewire.fixedId].position.y + 38} ${edgeRewire.x - 32},${edgeRewire.y} ${edgeRewire.x},${edgeRewire.y}` : `M${edgeRewire.x},${edgeRewire.y} C${edgeRewire.x + 32},${edgeRewire.y} ${byId[edgeRewire.fixedId].position.x - 32},${byId[edgeRewire.fixedId].position.y + 38} ${byId[edgeRewire.fixedId].position.x},${byId[edgeRewire.fixedId].position.y + 38}`} />}
             </svg>
+            {selectedWire && !edgeRewire && !task.library_origin && <svg className="wire-ends" width="1" height="1">
+              {(["source", "target"] as const).map(endpoint => {
+                const point = endpoint === "source" ? selectedWire.wire.start : selectedWire.wire.end;
+                return <circle key={endpoint} className={`edge-rewire-handle ${endpoint}`} cx={point.x} cy={point.y} r="7" onPointerDown={event => {
+                  if (event.button !== 0) return;
+                  event.preventDefault(); event.stopPropagation();
+                  setEdgeRewire({ edgeId: selectedWire.edge.id, endpoint, fixedId: selectedWire.edge[endpoint === "source" ? "target" : "source"], x: point.x, y: point.y });
+                }}><title>{endpoint === "source" ? "Drag to start this arrow at another activity" : "Drag to point this arrow at another activity"}</title></circle>;
+              })}
+            </svg>}
             {selectionBox && <div className="canvas-selection-box" style={{ left: Math.min(selectionBox.startX, selectionBox.x), top: Math.min(selectionBox.startY, selectionBox.y), width: Math.abs(selectionBox.x - selectionBox.startX), height: Math.abs(selectionBox.y - selectionBox.startY) }} />}
             {nodes.map((n) => {
               return (
@@ -5692,7 +5666,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             {node && !task.library_origin && <button className="delete-selected-activity" title="Delete selected activity (Delete or Backspace)" onClick={() => void deleteSelectedActivity()}><Trash2/> Delete Activity</button>}
           </div>
           {node ? (
-            <LookupContext.Provider value={lookups}><ActivityEditor
+            <PropertyContext.Provider value={{ properties: project.properties[project.active_environment] || [], owner: node.name,
+              create: task.library_origin ? undefined : createSettingProperty }}><LookupContext.Provider value={lookups}><ActivityEditor
               projectId={project.id}
               node={node}
               builtInName={builtInActivityLabel(node, canvasDefinitions)}
@@ -5716,7 +5691,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               handleExceptions={(types: string[]) => createExceptionHandlers(node.id, types)}
               navigateTask={selectTask}
               createConnection={createConnectionForField}
-            /></LookupContext.Provider>
+            /></LookupContext.Provider></PropertyContext.Provider>
           ) : edge ? (
             <EdgeConfig
               key={JSON.stringify([project.id, task.id, edge.id])}
@@ -5768,7 +5743,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setConnectionReviewProfile({ id, environment });
           setEditingConnection(connection);
         }}/>}
-      {report && <ProjectReportDialog report={report} project={project as any} onClose={() => setReport("")}
+      {report === "review" && <ProjectReviewDialog project={project as any} rules={reviewRules} prepare={normalizeProject as any} onClose={() => setReport("")}
+        onOpen={({ issue, location }) => { setReport(""); if (issue) openFinding(issue); else if (location) openSearchLocation(location); }}/>}
+      {report && report !== "review" && <ProjectReportDialog report={report} project={project as any} onClose={() => setReport("")}
         onOpen={location => { setReport(""); openSearchLocation(location); }}/>}
       {environmentCompareOpen && <EnvironmentCompareDialog properties={project.properties} environments={Object.keys(project.properties)} runnable={studioEnvironmentEnabled}
         active={project.active_environment} readOnly={executionActive} onClose={() => setEnvironmentCompareOpen(false)}
@@ -5882,6 +5859,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       {studioChoiceDialog}
       <footer className="studio-status-bar">
         <span className="status-context">{project.name}{editorOpen ? ` · ${task.name}` : ""}</span>
+        <StudioNotice logs={logs}/>
         <span className="status-spacer"/>
         {autosaveError && <button type="button" className="sample-mapping-warning-button" role="alert"
           title={`Autosave failed: ${autosaveError}. Click to retry.`}
@@ -5905,7 +5883,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           createConnection={(kind: ConnectionKind) => setConnectionDialog({kind, path:menu.path})}
           actions={{
             newProject, importProject: openGenericProject, exportProject, save, refresh: explorerRefresh,
-            rename: explorerRename, duplicate: explorerDuplicate, testConnection: setConnectionTestOpen, copy: explorerCopy, paste: explorerPaste, remove: explorerRemove,
+            taskDetails: setTaskDetailsFor, rename: explorerRename, duplicate: explorerDuplicate, testConnection: setConnectionTestOpen, copy: explorerCopy, paste: explorerPaste, remove: explorerRemove,
             references: (kind: AssetReferenceTarget["kind"], id: string) => setProjectSearch({ target: { kind, id } }),
             activityReferences: (id: string) => setProjectSearch({ target: { kind: "activity", taskId: task.id, id } }),
             newObjectPackage: (category: PackageCategory) => setObjectPackageDialog({category, parent:menu.path}),
@@ -5938,6 +5916,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setProject(current => ({...current, packaging:{...current.packaging, artifact_name:name}}));
           setRenameArtifactOpen(false);
         }}/>}
+      {taskDetailsFor && <TaskDetailsDialog key={taskDetailsFor} tasks={project.tasks} taskId={taskDetailsFor} onClose={() => setTaskDetailsFor("")}
+        onOpen={(id, activityId) => { setTaskDetailsFor(""); selectTask(id, activityId); }}
+        onSave={description => setProject(current => ({ ...current, tasks: current.tasks.map(item => item.id === taskDetailsFor ? { ...item, description } : item) }))}/>}
       {taskDialog && (
         <TaskDialog
           kind={taskDialog.kind}
@@ -5951,61 +5932,31 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           onClose={() => setTaskDialog(null)}
           onCreate={(
             name: string,
-            kind: "starter" | "subtask",
-            event: string,
+            starter: Def | undefined,
             path: string,
             endpoint?: EndpointConfig,
           ) => {
-            const id = `task-${Date.now()}`,
-              t = { ...newSubtask(id, name), kind, package_path:path };
-            if (kind === "starter")
-              t.activities[0] = {
-                ...t.activities[0],
-                type: event as Kind,
-                name:
-                  event === "timer"
-                    ? "Scheduler"
-                    : event === "sap"
-                      ? "SAP IDoc Listener"
-                      : event.replaceAll("_", " "),
-                config: {
-                  advanced: advancedDefaults(),
-                  operation:
-                    event === "rest"
-                      ? "receiver"
-                      : event === "file"
-                        ? "poll"
-                        : event === "ems"
-                          ? "queue_receiver"
-                          : event === "kafka"
-                            ? "receive"
-                            : event === "pubsub"
-                              ? "subscribe"
-                              : event === "amqp"
-                                ? "receive"
-                              : event === "sap"
-                                ? "idoc_listener"
-                                : event === "timer"
-                                  ? "schedule"
-                                  : "listen",
-                  resourceId:
-                    ["sap", "amqp"].includes(event)
-                      ? project.resources.find((r) => r.type === event)?.id || ""
-                      : undefined,
-                  path: "/events",
-                  ...(event === "timer" ? { scheduleMode: "dateTime", scheduledDateTime: "", cronExpression: "0 * * * *", timezone: "local", runOnceOnLocalStart: true } : {}),
-                  ...endpoint,
-                },
-              };
+            const id = `task-${Date.now()}`, base = { ...newSubtask(id, name), package_path: path };
+            let t: Task = base;
+            if (starter) {
+              // An activity's id is its name.
+              const event = uniqueActivityName(activityReferenceName(starter.label), new Set(["end"]));
+              t = { ...base, kind: "starter",
+                activities: [{ ...base.activities[0], id: event, name: event, type: starter.type, config: { ...newActivityConfig(starter, id), ...endpoint } }, ...base.activities.slice(1)],
+                transitions: base.transitions.map(edge => ({ ...edge, source: event })) };
+            }
             setProject((p) => ({
               ...p,
               tasks: [...p.tasks, endpoint ? withHttpResponse(t) : t],
+              process: undefined,
               active_task_id: id,
             }));
             setOpenTaskIds(current => [...current, id]);
             recordNavigation({ kind: "task", id });
-            setSelected(t.activities[0]?.id || "");
-            setSelectedIds(t.activities[0] ? [t.activities[0].id] : []);
+            setSelected(t.activities[0].id); setSelectedIds([t.activities[0].id]);
+            setSelectedEdge(null); setSelectedResource(null);
+            setExplorerFilter("");
+            revealExplorer({ kind: "task", id }, "tasks", path);
             setTaskDialog(null);
           }}
         />
@@ -7120,9 +7071,9 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
         if (!resource) throw new Error("Select an available JDBC connection.");
         const values = new Map(project.properties[project.active_environment]?.map(p => [p.key, p.value]));
         const config = Object.fromEntries(Object.entries(resource.config).map(([k,v]) => {
-          const ref = typeof v === "string" && v.match(/^\$\{properties\.([^}]+)\}$/);
-          if (ref && !values.has(ref[1])) throw new Error("Missing environment property " + ref[1]);
-          return [k, ref ? values.get(ref[1]) : v];
+          const unset = propertyReferences(v, new Set(values.keys())).find(name => !values.has(name));
+          if (unset) throw new Error("Missing environment property " + unset);
+          return [k, fillProperties(v, values)];
         }));
         const meta = await fetch("/api/jdbc/metadata", {method:"POST", signal:controller.signal,
           headers:{"content-type":"application/json"}, body:JSON.stringify({resource:{...resource,config}})});
@@ -8223,7 +8174,7 @@ function Context({
         </>
       )}
       {menu.type === "application" && <>{item("New Project", "Create another integration application", IntegrationApplicationIcon, actions.newProject)}{item("Run Task", "Choose a task to run", Zap, () => actions.run())}{item("Debug Task", "Choose a task to debug", Bug, () => actions.debug())}</>}
-      {menu.type === "task" && <>{item("Run Task", "Execute this task", Zap, () => actions.run(menu.id))}{item("Debug Task", "Debug this task", Bug, () => actions.debug(menu.id))}{item("Validate Task", "Validate configuration and mappings", ShieldCheck, () => actions.validate(menu.id))}</>}
+      {menu.type === "task" && <>{item("Task Details", "Description, callers and called tasks", BookOpen, () => actions.taskDetails(menu.id))}{item("Run Task", "Execute this task", Zap, () => actions.run(menu.id))}{item("Debug Task", "Debug this task", Bug, () => actions.debug(menu.id))}{item("Validate Task", "Validate configuration and mappings", ShieldCheck, () => actions.validate(menu.id))}</>}
       {menu.type === "resource" && item("Test Connection", "Check it with an environment's values", ShieldCheck, () => actions.testConnection(menu.id))}
       {["resources", "resources-root"].includes(menu.type) && item("Test All Connections", "Check every shared connection", ShieldCheck, () => actions.testConnection(""))}
       {menu.type === "schemas" && item("New Schema", "Design an XSD or JSON Schema", CodeXml, actions.newSchema)}
@@ -8282,7 +8233,7 @@ function TaskDialog({ kind, packages, initialPackage, validateName, resources, s
   createConnection: CreateConnection;
   connectionOpen: boolean;
   onClose: () => void;
-  onCreate: (name: string, kind: "starter" | "subtask", event: string, path: string, endpoint?: EndpointConfig) => void;
+  onCreate: (name: string, starter: Def | undefined, path: string, endpoint?: EndpointConfig) => void;
 }) {
   const [name, setName] = useState(() => {
       const base = kind === "starter" ? "New Starter Task" : "New Sub Task";
@@ -8290,19 +8241,20 @@ function TaskDialog({ kind, packages, initialPackage, validateName, resources, s
       for (let suffix = 2; suffix < 1000 && validateName(candidate, initialPackage); suffix++) candidate = `${base} ${suffix}`;
       return candidate;
     }),
-    [event, setEvent] = useState("http_listener");
+    [event, setEvent] = useState(() => routerStarterChoices[0] ? routerStarterKey(routerStarterChoices[0]) : "");
   const [endpoint, setEndpoint] = useState(newEndpointDraft);
   const [taskPackage, setTaskPackage] = useState(initialPackage);
   const [error, setError] = useState("");
   const nameError = validateName(name, taskPackage);
-  const needsEndpoint = kind === "starter" && isHttpEndpoint(event, event === "rest" ? "receiver" : undefined);
+  const starter = kind === "starter" ? routerStarterChoices.find(item => routerStarterKey(item) === event) : undefined;
+  const needsEndpoint = !!starter && isHttpEndpoint(starter.type, starter.operation);
   const create = () => {
     if (nameError) return;
     if (!packages.includes(taskPackage)) { setError("Select a task package."); return; }
     let config;
     try { if (needsEndpoint) config = endpointConfig(endpoint, { resources, schemas }); }
     catch (error) { setError((error as Error).message); return; }
-    onCreate(studioObjectName(name), kind, event, taskPackage, config);
+    onCreate(studioObjectName(name), starter, taskPackage, config);
   };
   return (
     <ModalLayer className="modal-backdrop" onEscape={onClose}>
@@ -8324,19 +8276,15 @@ function TaskDialog({ kind, packages, initialPackage, validateName, resources, s
             <label>
               How the task starts
               <select value={event} onChange={(e) => { setEvent(e.target.value); setError(""); }}>
-                <option value="http_listener">HTTP Listener</option>
-                <option value="rest">REST API Receiver</option>
-                <option value="file">File Poller</option>
-                <option value="timer">Scheduler</option>
-                {[["ems", "EMS Queue Receiver"], ["kafka", "Kafka Receive Message"], ["pubsub", "GCP Pub/Sub Subscriber"], ["amqp", "AMQP Receive Message"], ["sap", "SAP IDoc Listener"]]
-                  .filter(([type]) => connectionInstalled(type, installedGroupNames)).map(([type, label]) => <option key={type} value={type}>{label}</option>)}
+                {([["http", "Called over HTTP"], ["schedule", "On a schedule"], ["listener", "When something arrives"]] as const).map(([mode, label]) => {
+                  const choices = routerStarterChoices.filter(item => starterMode(item) === mode);
+                  return !!choices.length && <optgroup key={mode} label={label}>{choices.map(item => <option key={routerStarterKey(item)} value={routerStarterKey(item)}>{item.label}</option>)}</optgroup>;
+                })}
               </select>
             </label>
           )}
           {needsEndpoint && <HttpEndpointFields resources={resources} schemas={schemas} createConnection={createConnection}
             draft={endpoint} onChange={value => { setEndpoint(value); setError(""); }}/>}
-          {nameError && <p id="task-name-error" className="endpoint-setup-error" role="alert">{nameError}</p>}
-          {error && <p className="endpoint-setup-error" role="alert">{error}</p>}
           <p>
             {kind === "subtask"
               ? "Reusable task invoked directly by Call Sub Task. Input and output return to the parent unless Spawn is enabled."
@@ -8344,6 +8292,7 @@ function TaskDialog({ kind, packages, initialPackage, validateName, resources, s
           </p>
         </main>
         <footer>
+          {(nameError || error) && <p id="task-name-error" className="endpoint-setup-error" role="alert">{nameError || error}</p>}
           <button onClick={onClose}>Cancel</button>
           <button
             className="primary"
@@ -8455,8 +8404,11 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "clientSecret", label: "Databricks OAuth client secret", password: true, when: (config: any) => config.driver === "databricks" && config.authentication === "OAuth M2M" },
     { key: "catalog", label: "Databricks catalog", when: (config: any) => config.driver === "databricks" },
     { key: "useCloudFetch", label: "Databricks CloudFetch", options: ["true", "false"], when: (config: any) => config.driver === "databricks" },
+    { key: "transactionIsolation", label: "Transaction isolation (blank = database default)", options: ["", "READ UNCOMMITTED", "READ COMMITTED", "REPEATABLE READ", "SERIALIZABLE"], when: (config: any) => ["postgresql", "mysql", "mariadb", "sqlserver", "mssql", "oracle"].includes(config.driver),
+      help: (config: any) => config.driver === "oracle" ? "Oracle supports READ COMMITTED and SERIALIZABLE." : undefined },
     { key: "timeoutSeconds", label: "Connection timeout (seconds)" },
-    { key: "minimumPoolSize", label: "Minimum pool size" }, { key: "maximumPoolSize", label: "Maximum pool size" },
+    { key: "minimumPoolSize", label: "Minimum pool size", when: (config: any) => config.driver !== "sqlite" },
+    { key: "maximumPoolSize", label: "Maximum pool size (0 = sign in for every statement)", when: (config: any) => config.driver !== "sqlite" },
   ],
   snowflake: [
     { key: "mode", label: "Runtime mode", options: ["external", "mock"] },
@@ -8521,7 +8473,7 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "apiPublicBaseUrl", label: "Public API base URL", help: "Optional externally reachable HTTP or HTTPS URL, including a gateway prefix. Used by generated API clients. Run and Debug show the live listener address separately. Do not include credentials, query strings, or fragments.", when: (config: any) => config.connectorMode !== "client" },
     { key: "baseUrl", label: "Outbound base URL", when: (config: any) => config.connectorMode !== "server" },
     { key: "httpVersion", label: "HTTP protocol version", options: ["1.1", "2", "3"] },
-    { key: "authentication", label: "Authentication", options: ["None", "Basic", "Digest", "NTLM", "Bearer", "OAuth2", "JWT", "HMAC", "LDAP", "Certificate"] },
+    { key: "authentication", label: "Authentication", options: ["None", "Basic", "Digest", "NTLM", "Bearer", "OAuth2", "JWT", "HMAC", "API Key", "AWS Signature V4", "LDAP", "Certificate"] },
     { key: "username", label: "Username", when: (config: any) => ["Basic", "Digest", "NTLM"].includes(config.authentication) },
     { key: "password", label: "Password", password: true, when: (config: any) => ["Basic", "Digest", "NTLM"].includes(config.authentication) },
     { key: "nonPreemptiveAuthentication", label:"Non-preemptive Basic authentication", options:["false","true"], when:(config:any)=>config.authentication === "Basic" && config.connectorMode !== "server" },
@@ -8583,6 +8535,8 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "policyTimeoutSeconds", label: "Redis policy timeout (seconds)", help: "Bound Redis connection and socket waits. Default 3 seconds; failures reject protected requests with 503.", when: (config: any) => config.policyStore === "redis" },
     { key: "requestBodyMode", label: "Inbound body storage", options: ["memory", "file"], help: "File mode streams uploads to a temporary file; mappings receive fileName/size. The file is removed after the request flow finishes. Schema body validation requires memory mode.", when: (config: any) => config.connectorMode !== "client" },
     { key: "uploadDirectory", label: "Temporary upload directory", help: "Existing writable runtime directory for file-backed request bodies. Uploaded files are automatically cleaned on completion, failure and disconnect.", when: (config: any) => config.requestBodyMode === "file" },
+    { key: "compressRequest", label: "Compress request bodies (gzip)", options: ["false", "true"], help: "Enable only when the endpoint accepts Content-Encoding: gzip. Streamed files cannot be compressed.", when: (config: any) => config.connectorMode !== "server" },
+    { key: "compressResponses", label: "Compress responses (gzip)", options: ["false", "true"], help: "Compresses text, JSON and XML responses of 1 KB or more for callers that accept gzip.", when: (config: any) => config.connectorMode !== "client" },
     { key: "enableCookies", label: "Accept and resend cookies", options: ["false", "true"], when: (config: any) => config.connectorMode !== "server" },
     { key: "headers", label: "Default headers JSON", multiline: true, when: (config: any) => config.connectorMode !== "server" },
     { key: "query", label: "Default query parameters JSON", multiline: true, when: (config: any) => config.connectorMode !== "server" },
@@ -8610,7 +8564,7 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "sharedHttpCache", label: "Shared public response cache", options: ["false", "true"], when: (config: any) => config.connectorMode !== "server" },
     { key: "callbackAllowedOrigins", label: "Allowed callback HTTPS origins", when: (config: any) => config.connectorMode !== "server" },
     { key: "activityTimeoutSeconds", label: "Total activity / listener timeout (seconds)" },
-    { key: "oauthGrantType", label: "OAuth2 grant", options: ["client_credentials", "authorization_code", "refresh_token"], when: (config: any) => ["OAuth2"].includes(config.authentication) },
+    { key: "oauthGrantType", label: "OAuth2 grant", options: ["client_credentials", "password", "authorization_code", "refresh_token"], when: (config: any) => ["OAuth2"].includes(config.authentication) },
     { key: "oauthTokenUrl", label: "OAuth2 token URL", when: (config: any) => ["OAuth2"].includes(config.authentication) },
     { key: "oauthClientId", label: "OAuth2 client ID", when: (config: any) => ["OAuth2"].includes(config.authentication) },
     { key: "oauthClientSecret", label: "OAuth2 client secret", password: true, when: (config: any) => config.authentication === "OAuth2" && config.oauthClientAuthentication !== "private_key_jwt" },
@@ -8618,6 +8572,10 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "oauthClientPrivateKeyFile", label: "OAuth client signing key file", required: true, when: (config: any) => config.authentication === "OAuth2" && config.oauthClientAuthentication === "private_key_jwt" },
     { key: "oauthClientAssertionAlgorithm", label: "OAuth client assertion algorithm", options: ["RS256", "RS384", "RS512", "ES256", "ES384", "ES512"], when: (config: any) => config.authentication === "OAuth2" && config.oauthClientAuthentication === "private_key_jwt" },
     { key: "oauthClientAssertionKeyId", label: "OAuth client assertion key ID", when: (config: any) => config.authentication === "OAuth2" && config.oauthClientAuthentication === "private_key_jwt" },
+    { key: "oauthUsername", label: "OAuth2 user name", required: true, when: (config: any) => config.authentication === "OAuth2" && config.oauthGrantType === "password" },
+    { key: "oauthPassword", label: "OAuth2 user password", password: true, required: true, when: (config: any) => config.authentication === "OAuth2" && config.oauthGrantType === "password" },
+    { key: "oauthAudience", label: "OAuth2 audience", help: "API identifier that some providers need to issue a token, for example Auth0.", when: (config: any) => config.authentication === "OAuth2" && config.connectorMode !== "server" },
+    { key: "oauthResource", label: "OAuth2 resource", help: "Resource identifier for providers that use the resource parameter instead of an audience.", when: (config: any) => config.authentication === "OAuth2" && config.connectorMode !== "server" },
     { key: "oauthScope", label: "OAuth2 scopes", when: (config: any) => ["OAuth2"].includes(config.authentication) },
     { key: "oauthAuthorizationCode", label: "OAuth2 authorization code", password: true, when: (config: any) => ["OAuth2"].includes(config.authentication) },
     { key: "oauthRedirectUri", label: "OAuth2 redirect URI", when: (config: any) => ["OAuth2"].includes(config.authentication) },
@@ -8637,9 +8595,18 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "jwtJwksTimeoutSeconds", label: "JWKS fetch timeout (seconds)", help: "Maximum wait for key discovery. Default 5 seconds. Responses are bounded to 1 MiB and 128 keys.", when: (config: any) => config.authentication === "JWT" && !!config.jwtJwksUrl },
     { key: "jwtIssuer", label: "JWT issuer", when: (config: any) => ["JWT"].includes(config.authentication) },
     { key: "jwtAudience", label: "JWT audience", when: (config: any) => ["JWT"].includes(config.authentication) },
+    { key: "jwtRequiredScopes", label: "Required inbound JWT scopes", help: "Space-separated scopes that the scope or scp claim must contain. A token without them receives 403.", when: (config: any) => config.authentication === "JWT" && config.connectorMode !== "client" },
     { key: "jwtClaims", label: "Outbound JWT claims JSON", multiline: true, when: (config: any) => ["JWT"].includes(config.authentication) },
     { key: "jwtLifetimeSeconds", label: "JWT lifetime (seconds)", when: (config: any) => ["JWT"].includes(config.authentication) },
     { key: "jwtClockSkewSeconds", label: "JWT clock skew (seconds)", when: (config: any) => ["JWT"].includes(config.authentication) },
+    { key: "apiKeyLocation", label: "API key location", options: ["header", "query", "cookie"], help: "Where the key travels. Prefer a header: query strings are often written to access logs.", when: (config: any) => config.authentication === "API Key" },
+    { key: "apiKeyName", label: "API key name", placeholder: "X-API-Key", help: "Name of the header, query parameter or cookie.", when: (config: any) => config.authentication === "API Key" },
+    { key: "apiKeySecret", label: "API key", password: true, required: true, when: (config: any) => config.authentication === "API Key" },
+    { key: "awsRegion", label: "AWS region", placeholder: "eu-west-1", required: true, when: (config: any) => config.authentication === "AWS Signature V4" },
+    { key: "awsService", label: "AWS service name", placeholder: "execute-api", required: true, help: "Signing name of the service, such as execute-api, s3, es or lambda.", when: (config: any) => config.authentication === "AWS Signature V4" },
+    { key: "awsAccessKeyId", label: "AWS access key ID", required: true, when: (config: any) => config.authentication === "AWS Signature V4" },
+    { key: "awsSecretAccessKey", label: "AWS secret access key", password: true, required: true, when: (config: any) => config.authentication === "AWS Signature V4" },
+    { key: "awsSessionToken", label: "AWS session token", password: true, help: "Only for temporary credentials.", when: (config: any) => config.authentication === "AWS Signature V4" },
     { key: "hmacAlgorithm", label: "Request HMAC algorithm", options: ["SHA256", "SHA384", "SHA512"], when: (config: any) => ["HMAC"].includes(config.authentication) },
     { key: "hmacKeyId", label: "Request HMAC key ID", when: (config: any) => ["HMAC"].includes(config.authentication) },
     { key: "hmacSecret", label: "Request HMAC secret", password: true, when: (config: any) => ["HMAC"].includes(config.authentication) },
@@ -8777,6 +8744,7 @@ const attentionRules = {
   // A field that the current settings hide is not used, so it cannot be missing.
   activityFields: (activity: any) => activityContract(activity).configuration.filter((field: any) => !field.when || field.when(activity.config)),
 };
+const reviewRules = { ...attentionRules, connectionFields: (type: string) => (connectionFieldSets[type] || []) as any[] };
 /** What the connection dialog needs to know about a connector. */
 const connectionDialogProps = (type: string, creating = false) => ({
   fields: connectionFieldSets[type] || [], defaults: connectionDefaults(type), propertyPrefix: connectorPropertyPrefix(type),

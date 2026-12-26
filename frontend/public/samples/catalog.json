@@ -1,5 +1,19 @@
 [
   {
+    "id": "property-reading",
+    "name": "Reading Properties",
+    "category": "General",
+    "description": "Every way to read an environment property: by name, short connection form, inside text and functions, inside JSON, through another property and in XPath, then in a condition, a loop and a Subtask choice. Runs offline.",
+    "activities": [
+      "DataCompose",
+      "Log",
+      "For Each",
+      "Call Task"
+    ],
+    "file": "/samples/property-reading.json",
+    "ready": true
+  },
+  {
     "id": "deployment-recovery",
     "name": "Deployment Recovery",
     "category": "Orchestration",

@@ -1,0 +1,708 @@
+{
+  "id": "sample-property-reading",
+  "name": "Reading Properties",
+  "description": "Every way to read an environment property: by name, short connection form, inside text and functions, inside JSON, through another property and in XPath, then in a condition, a loop and a Subtask choice. Runs offline.",
+  "active_environment": "local",
+  "active_task_id": "Read-in-Mappings",
+  "properties": {
+    "local": [
+      {
+        "key": "shop.name",
+        "value": "Local Shop",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.region",
+        "value": "EU",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.batches",
+        "value": 2,
+        "data_type": "integer"
+      },
+      {
+        "key": "shop.expressEnabled",
+        "value": true,
+        "data_type": "boolean"
+      },
+      {
+        "key": "shop.limits",
+        "value": {
+          "maxLines": 200,
+          "currencies": [
+            "EUR",
+            "USD"
+          ]
+        },
+        "data_type": "json"
+      },
+      {
+        "key": "connections.shop.host",
+        "value": "localhost",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.displayName",
+        "value": "${properties.shop.name}",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.reportTask",
+        "value": "Describe-Shop",
+        "data_type": "string"
+      }
+    ],
+    "dev": [
+      {
+        "key": "shop.name",
+        "value": "Development Shop",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.region",
+        "value": "EU",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.batches",
+        "value": 2,
+        "data_type": "integer"
+      },
+      {
+        "key": "shop.expressEnabled",
+        "value": true,
+        "data_type": "boolean"
+      },
+      {
+        "key": "shop.limits",
+        "value": {
+          "maxLines": 200,
+          "currencies": [
+            "EUR",
+            "USD"
+          ]
+        },
+        "data_type": "json"
+      },
+      {
+        "key": "connections.shop.host",
+        "value": "dev.shop.example",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.displayName",
+        "value": "${properties.shop.name}",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.reportTask",
+        "value": "Describe-Shop",
+        "data_type": "string"
+      }
+    ],
+    "qa": [
+      {
+        "key": "shop.name",
+        "value": "Test Shop",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.region",
+        "value": "US",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.batches",
+        "value": 3,
+        "data_type": "integer"
+      },
+      {
+        "key": "shop.expressEnabled",
+        "value": false,
+        "data_type": "boolean"
+      },
+      {
+        "key": "shop.limits",
+        "value": {
+          "maxLines": 300,
+          "currencies": [
+            "USD",
+            "EUR"
+          ]
+        },
+        "data_type": "json"
+      },
+      {
+        "key": "connections.shop.host",
+        "value": "qa.shop.example",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.displayName",
+        "value": "${properties.shop.name}",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.reportTask",
+        "value": "Describe-Shop",
+        "data_type": "string"
+      }
+    ],
+    "pre": [
+      {
+        "key": "shop.name",
+        "value": "Acceptance Shop",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.region",
+        "value": "US",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.batches",
+        "value": 3,
+        "data_type": "integer"
+      },
+      {
+        "key": "shop.expressEnabled",
+        "value": false,
+        "data_type": "boolean"
+      },
+      {
+        "key": "shop.limits",
+        "value": {
+          "maxLines": 300,
+          "currencies": [
+            "USD",
+            "EUR"
+          ]
+        },
+        "data_type": "json"
+      },
+      {
+        "key": "connections.shop.host",
+        "value": "pre.shop.example",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.displayName",
+        "value": "${properties.shop.name}",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.reportTask",
+        "value": "Describe-Shop",
+        "data_type": "string"
+      }
+    ],
+    "production": [
+      {
+        "key": "shop.name",
+        "value": "Example Shop",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.region",
+        "value": "US",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.batches",
+        "value": 5,
+        "data_type": "integer"
+      },
+      {
+        "key": "shop.expressEnabled",
+        "value": true,
+        "data_type": "boolean"
+      },
+      {
+        "key": "shop.limits",
+        "value": {
+          "maxLines": 500,
+          "currencies": [
+            "USD",
+            "EUR"
+          ]
+        },
+        "data_type": "json"
+      },
+      {
+        "key": "connections.shop.host",
+        "value": "shop.example",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.displayName",
+        "value": "${properties.shop.name}",
+        "data_type": "string"
+      },
+      {
+        "key": "shop.reportTask",
+        "value": "Describe-Shop",
+        "data_type": "string"
+      }
+    ]
+  },
+  "resources": [],
+  "schemas": [],
+  "tasks": [
+    {
+      "id": "Read-in-Mappings",
+      "name": "Read-in-Mappings",
+      "kind": "starter",
+      "package_path": "Reading-Properties",
+      "description": "DataCompose maps one field for each way to read a property. Open its Input tab next to the properties of the environment, then Run with another environment and compare the End output.",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "byName": {
+            "type": "string"
+          },
+          "connectionShortForm": {
+            "type": "string"
+          },
+          "insideText": {
+            "type": "string"
+          },
+          "inFunction": {
+            "type": "string"
+          },
+          "numberKeepsItsType": {
+            "type": "integer"
+          },
+          "booleanKeepsItsType": {
+            "type": "boolean"
+          },
+          "pathInsideJson": {
+            "type": "integer"
+          },
+          "firstItemOfJsonList": {
+            "type": "string"
+          },
+          "propertyThatPointsToAnother": {
+            "type": "string"
+          },
+          "xpathFunction": {
+            "type": "string"
+          }
+        }
+      },
+      "transitions": [
+        {
+          "id": "Start-Read-Every-Way",
+          "source": "Start",
+          "target": "Read-Every-Way",
+          "type": "success"
+        },
+        {
+          "id": "Read-Every-Way-Log-Text-with-Properties",
+          "source": "Read-Every-Way",
+          "target": "Log-Text-with-Properties",
+          "type": "success"
+        },
+        {
+          "id": "Log-Text-with-Properties-End",
+          "source": "Log-Text-with-Properties",
+          "target": "End",
+          "type": "success"
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "type": "timer",
+          "name": "Start",
+          "position": {
+            "x": 50,
+            "y": 160
+          },
+          "config": {
+            "operation": "schedule",
+            "scheduleMode": "dateTime",
+            "scheduledDateTime": "2022-01-01T00:00:00Z",
+            "runOnceOnLocalStart": true,
+            "repeatEnabled": false
+          }
+        },
+        {
+          "id": "Read-Every-Way",
+          "type": "mapper",
+          "name": "Read-Every-Way",
+          "position": {
+            "x": 240,
+            "y": 160
+          },
+          "config": {
+            "targetSchema": {
+              "type": "object",
+              "properties": {
+                "byName": {
+                  "type": "string"
+                },
+                "connectionShortForm": {
+                  "type": "string"
+                },
+                "insideText": {
+                  "type": "string"
+                },
+                "inFunction": {
+                  "type": "string"
+                },
+                "numberKeepsItsType": {
+                  "type": "integer"
+                },
+                "booleanKeepsItsType": {
+                  "type": "boolean"
+                },
+                "pathInsideJson": {
+                  "type": "integer"
+                },
+                "firstItemOfJsonList": {
+                  "type": "string"
+                },
+                "propertyThatPointsToAnother": {
+                  "type": "string"
+                },
+                "xpathFunction": {
+                  "type": "string"
+                }
+              }
+            },
+            "mappings": [
+              {
+                "source": "${properties.shop.name}",
+                "target": "byName",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true
+              },
+              {
+                "source": "${connections.shop.host}",
+                "target": "connectionShortForm",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true
+              },
+              {
+                "source": "concat('Shop ', ${properties.shop.name}, ' in ', ${properties.shop.region})",
+                "target": "insideText",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true
+              },
+              {
+                "source": "upperCase(${properties.shop.name})",
+                "target": "inFunction",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true
+              },
+              {
+                "source": "${properties.shop.batches}",
+                "target": "numberKeepsItsType",
+                "targetType": "integer",
+                "functions": [],
+                "enabled": true
+              },
+              {
+                "source": "${properties.shop.expressEnabled}",
+                "target": "booleanKeepsItsType",
+                "targetType": "boolean",
+                "functions": [],
+                "enabled": true
+              },
+              {
+                "source": "${properties.shop.limits.maxLines}",
+                "target": "pathInsideJson",
+                "targetType": "integer",
+                "functions": [],
+                "enabled": true
+              },
+              {
+                "source": "${properties.shop.limits.currencies[1]}",
+                "target": "firstItemOfJsonList",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true
+              },
+              {
+                "source": "${properties.shop.displayName}",
+                "target": "propertyThatPointsToAnother",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true
+              },
+              {
+                "source": "xpath1(\"project:getMinaProperty('shop.region')\")",
+                "target": "xpathFunction",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "Log-Text-with-Properties",
+          "type": "log",
+          "name": "Log-Text-with-Properties",
+          "position": {
+            "x": 430,
+            "y": 160
+          },
+          "config": {
+            "operation": "log",
+            "level": "INFO",
+            "message": "Shop ${properties.shop.name} (${properties.shop.region}) uses ${connections.shop.host}"
+          }
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "name": "End",
+          "position": {
+            "x": 620,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "byName": "${Read-Every-Way.byName}",
+              "connectionShortForm": "${Read-Every-Way.connectionShortForm}",
+              "insideText": "${Read-Every-Way.insideText}",
+              "inFunction": "${Read-Every-Way.inFunction}",
+              "numberKeepsItsType": "${Read-Every-Way.numberKeepsItsType}",
+              "booleanKeepsItsType": "${Read-Every-Way.booleanKeepsItsType}",
+              "pathInsideJson": "${Read-Every-Way.pathInsideJson}",
+              "firstItemOfJsonList": "${Read-Every-Way.firstItemOfJsonList}",
+              "propertyThatPointsToAnother": "${Read-Every-Way.propertyThatPointsToAnother}",
+              "xpathFunction": "${Read-Every-Way.xpathFunction}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "Use-in-Task-Flow",
+      "name": "Use-in-Task-Flow",
+      "kind": "starter",
+      "package_path": "Reading-Properties",
+      "description": "Properties decide what runs: shop.expressEnabled chooses the branch, shop.batches sets how often the loop repeats, and shop.reportTask names the Subtask to call. Compare local with qa.",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "express": {
+            "type": "boolean"
+          },
+          "description": {
+            "type": "string"
+          }
+        }
+      },
+      "transitions": [
+        {
+          "id": "Start-Log-Express",
+          "source": "Start",
+          "target": "Log-Express",
+          "type": "success_condition",
+          "condition": "${properties.shop.expressEnabled} = true()"
+        },
+        {
+          "id": "Start-Log-Standard",
+          "source": "Start",
+          "target": "Log-Standard",
+          "type": "success_no_match"
+        },
+        {
+          "id": "Log-Express-Log-Batch",
+          "source": "Log-Express",
+          "target": "Log-Batch",
+          "type": "success"
+        },
+        {
+          "id": "Log-Standard-Log-Batch",
+          "source": "Log-Standard",
+          "target": "Log-Batch",
+          "type": "success"
+        },
+        {
+          "id": "Log-Batch-Call-Chosen-Subtask",
+          "source": "Log-Batch",
+          "target": "Call-Chosen-Subtask",
+          "type": "success"
+        },
+        {
+          "id": "Call-Chosen-Subtask-End",
+          "source": "Call-Chosen-Subtask",
+          "target": "End",
+          "type": "success"
+        }
+      ],
+      "groups": [
+        {
+          "id": "Every-Batch",
+          "name": "Every-Batch",
+          "type": "for_each",
+          "member_activity_ids": [
+            "Log-Batch"
+          ],
+          "config": {
+            "start": 1,
+            "end": "${properties.shop.batches}"
+          }
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "type": "timer",
+          "name": "Start",
+          "position": {
+            "x": 50,
+            "y": 160
+          },
+          "config": {
+            "operation": "schedule",
+            "scheduleMode": "dateTime",
+            "scheduledDateTime": "2022-01-01T00:00:00Z",
+            "runOnceOnLocalStart": true,
+            "repeatEnabled": false
+          }
+        },
+        {
+          "id": "Log-Express",
+          "type": "log",
+          "name": "Log-Express",
+          "position": {
+            "x": 240,
+            "y": 70
+          },
+          "config": {
+            "operation": "log",
+            "level": "INFO",
+            "message": "Express delivery is on for ${properties.shop.region}"
+          }
+        },
+        {
+          "id": "Log-Standard",
+          "type": "log",
+          "name": "Log-Standard",
+          "position": {
+            "x": 240,
+            "y": 250
+          },
+          "config": {
+            "operation": "log",
+            "level": "INFO",
+            "message": "Standard delivery only for ${properties.shop.region}"
+          }
+        },
+        {
+          "id": "Log-Batch",
+          "type": "log",
+          "name": "Log-Batch",
+          "position": {
+            "x": 506.0,
+            "y": 160
+          },
+          "config": {
+            "operation": "log",
+            "level": "INFO",
+            "message": "One of ${properties.shop.batches} batches"
+          }
+        },
+        {
+          "id": "Call-Chosen-Subtask",
+          "type": "call_task",
+          "name": "Call-Chosen-Subtask",
+          "position": {
+            "x": 772.0,
+            "y": 160
+          },
+          "config": {
+            "operation": "call",
+            "taskId": "Describe-Shop",
+            "dynamicTaskId": "${properties.shop.reportTask}",
+            "inputMappings": {
+              "prefix": "'Report for'"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "name": "End",
+          "position": {
+            "x": 962.0,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "express": "${properties.shop.expressEnabled}",
+              "description": "${Call-Chosen-Subtask.description}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "Describe-Shop",
+      "name": "Describe-Shop",
+      "kind": "subtask",
+      "package_path": "Reading-Properties",
+      "description": "A Subtask reads the same properties as its caller. They do not have to be passed in.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "prefix": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string"
+          }
+        }
+      },
+      "transitions": [
+        {
+          "id": "Start-End",
+          "source": "Start",
+          "target": "End",
+          "type": "success"
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "type": "start",
+          "name": "Start",
+          "position": {
+            "x": 50,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "name": "End",
+          "position": {
+            "x": 240,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "description": "concat(${Start.prefix}, ' ', ${properties.shop.displayName})"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

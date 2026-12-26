@@ -4,6 +4,7 @@
 // passwords and paths in a URL are left out, and a password property is never
 // read. An address that is only known while a task runs is reported as such.
 import { csvText } from "./csvDownload";
+import { propertyPath, propertyReference } from "./propertyNames";
 import { projectReferences, type SearchLocation, type SearchProject } from "./projectSearch";
 
 type Config = Record<string, unknown>;
@@ -64,11 +65,14 @@ function resolve(raw: unknown, values: Map<string, Property>): Resolved {
   let state: Resolved["state"] = "ok", detail = "";
   const mark = (next: Resolved["state"], text: string) => { if (state === "ok") { state = next; detail = text; } };
   let text = String(raw ?? "").trim();
+  const keys = new Set(values.keys());
   // A property may refer to another property; the bound keeps a circular one from looping.
   for (let depth = 0; depth < 5 && state === "ok" && text.includes("${"); depth++) {
     text = text.replace(/\$\{([^{}]*)\}/g, (_token, body: string) => {
       const name = body.trim().replace(/^properties\./, "");
-      const property = values.get(name) ?? values.get(body.trim());
+      const reference = propertyReference(body.trim(), keys), found = reference && values.get(reference.key);
+      // ${properties.api.hosts[1]} reads inside a JSON property.
+      const property = values.get(name) ?? (found && reference.suffix ? { ...found, value: propertyPath(found.value, reference.suffix) } : found);
       if (!property && !/^\s*(properties|connections)\./.test(body)) { mark("runtime", ""); return ""; }
       if (property?.data_type === "password") { mark("secret", name); return ""; }
       if (property === undefined || property.value === null || property.value === undefined || property.value === "") { mark("missing", name); return ""; }

@@ -1,17 +1,18 @@
 // Test every shared connection with the values of one environment.
+import { fillProperties, propertyReferences } from "./propertyNames";
+
 export type CheckedConnection = { id: string; name: string; type: string; package_path?: string; library_origin?: unknown; config: Record<string, any> };
 export type ConnectionCheck = { state: "waiting" | "testing" | "ok" | "failed" | "incomplete" | "stopped"; message: string };
 
-const binding = (value: unknown) => typeof value === "string" ? value.match(/^\$\{properties\.([^}]+)\}$/)?.[1] : undefined;
 
 /** The connection with its properties filled in, and the properties the environment lacks. */
 export function resolveConnection(resource: CheckedConnection, properties: { key: string; value: unknown }[]) {
-  const values = new Map(properties.map(item => [item.key, item.value])), missing: string[] = [];
+  const values = new Map(properties.map(item => [item.key, item.value])), missing: string[] = [], keys = new Set(values.keys());
   const config = Object.fromEntries(Object.entries(resource.config).map(([key, value]) => {
-    const name = binding(value);
-    if (!name) return [key, value];
-    if (!values.has(name)) missing.push(name);
-    return [key, values.get(name)];
+    const unset = propertyReferences(value, keys).filter(name => !values.has(name));
+    const short = typeof value === "string" && /^\$\{(connections\.[^{}]+)\}$/.exec(value.trim())?.[1];
+    missing.push(...unset.filter(name => !missing.includes(name)));
+    return [key, short && unset.length ? undefined : fillProperties(value, values)];
   }));
   // The same upgrades the connection dialog makes to a connection saved by an older Studio.
   if ("ems jms kafka pubsub amqp".split(" ").includes(resource.type)) delete config.mode;

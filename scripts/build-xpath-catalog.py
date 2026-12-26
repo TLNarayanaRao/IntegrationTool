@@ -27,7 +27,7 @@ def example_for(entry, version, root):
     expression = CONTEXT_EXPRESSIONS.get(name, call)
     context_item = not arity and name in CONTEXT_ITEM_FUNCTIONS
     source = '<p:item xmlns:p="urn:mina:example" xml:base="https://example.org/orders/">  12  </p:item>' if context_item else XML
-    properties = {'region': 'us-east'} if name == 'project:getModuleProperty' else {}
+    properties = {'region': 'us-east'} if name == 'project:getMinaProperty' else {}
     note = ''
     try:
         result = xpath_value(parse_xml(source) if context_item else root, expression, version, {}, properties=properties)

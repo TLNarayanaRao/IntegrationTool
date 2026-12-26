@@ -31,6 +31,8 @@ ARCHIVE_KEY_ENV = 'MINA_LIBRARY_ARCHIVE_KEY'
 IDENTITY = r'^[a-z][a-z0-9-]{0,47}$'
 VERSION = r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 PROPERTY = re.compile(r'\$\{properties\.([^}]+)\}')
+# The name in getMinaProperty('name'), also when the quotes are escaped.
+PROPERTY_CALL = re.compile(r'''(getMinaProperty\s*\(\s*\\*(?:"|'|&quot;|&apos;))([A-Za-z0-9_.-]+)''')
 REFERENCE = re.compile(r'\$\{([^}]+)\}')
 SECRET = re.compile(r'(?i)(password|passwd|secret|token|privatekey|credentials?|authorization|api[-_]?key|access[-_]?key|oauthcodeverifier|oauthauthorizationcode)$')
 CUSTOM_CALL = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?<![\w:-])custom:([\w:-]+)(?=\s*\()''')
@@ -140,7 +142,7 @@ class LibraryRelease(BaseModel):
                 if setting.data_type == 'password' or setting.key in sensitive or not safe_default(setting.key, value):
                     raise ValueError('Credentials cannot be published as library defaults.')
                 EnvironmentProperty(key=setting.key, value=value, data_type=setting.data_type)
-        if property_keys(self.tasks, self.resources, documents) - set(keys):
+        if property_keys(self.tasks, self.resources, documents, keys) - set(keys):
             raise ValueError('Library references undeclared properties.')
         return self
 
@@ -356,10 +358,22 @@ def asset_category(field: str | None) -> str | None:
     return None
 
 
-def property_keys(tasks, resources, documents=()):
+def property_keys(tasks, resources, documents=(), declared=()):
+    """The properties these assets use, in every form the runtime accepts:
+    ``${properties.key}``, a path inside a declared JSON property,
+    ``${connections.key}`` and ``getMinaProperty('key')``."""
     from itertools import chain
-    return {match for config in chain(configs(tasks, resources), documents)
-            for _, text in strings(config) for match in PROPERTY.findall(text)}
+    from .raw_python import property_keys as known, property_names
+    declared, found = set(declared), set()
+    for config in chain(configs(tasks, resources), documents):
+        for _, text in strings(config):
+            if '${' not in text and 'getMinaProperty' not in text:
+                continue
+            expressions, named = property_names(text)
+            found |= named | known(expressions, (), declared)
+            found |= {key for expression in expressions if expression.startswith('properties.')
+                      and not known((expression,), (), declared) and (key := expression.removeprefix('properties.'))}
+    return found
 
 
 def validate_credentials(config):
@@ -689,7 +703,7 @@ def publish(project: Project, identity: str, name: str, version: str, descriptio
     sensitive = set().union(*(validate_credentials(config) for config in [*configs(tasks, resources), *documents]))
     if set(extra_settings) - profile.keys():
         raise ValueError('Choose additional library settings from local properties.')
-    referenced = property_keys(tasks, resources, documents)
+    referenced = property_keys(tasks, resources, documents, profile)
     for key in sorted(referenced | set(extra_settings)):
         prop = profile.get(key)
         kind = prop.data_type if prop else 'string'
@@ -920,6 +934,7 @@ def materialize(project: Project) -> None:
                for category in ASSETS}
         schema_names = {schema.name: ids['schemas'][schema.id] for schema in release.schemas}
         scope = f'Libraries/{pin.alias}'
+        setting_names = {setting.key for setting in release.settings}
         function_names = {function.name: 'mina-lib-' + hashlib.sha256(
             f'{pin.alias}/{function.name}'.encode()).hexdigest()[:32] for function in release.custom_functions}
         if function_keys.intersection(function_names.values()):
@@ -950,6 +965,8 @@ def materialize(project: Project) -> None:
                 value = map_mcp_tools(value, lambda task_id: ids['tasks'].get(task_id, task_id))
             def reference(match):
                 parts = match[1].split('.')
+                if match[1] in setting_names and parts[0] == 'connections':
+                    return '${properties.' + setting_key(pin.alias, match[1]) + '}'
                 if parts[0] == 'properties':
                     return '${properties.' + setting_key(pin.alias, '.'.join(parts[1:])) + '}'
                 if parts[0] == 'tasks' and len(parts) >= 2:
@@ -962,6 +979,8 @@ def materialize(project: Project) -> None:
                     parts[0] = active.get(parts[0], parts[0])
                 return '${' + '.'.join(parts) + '}'
             value = REFERENCE.sub(reference, value)
+            if 'getMinaProperty' in value:
+                value = PROPERTY_CALL.sub(lambda match: match[1] + setting_key(pin.alias, match[2]) if match[2] in setting_names else match[0], value)
             if function_names:
                 def function_reference(match):
                     if not match[1]:
@@ -1098,7 +1117,8 @@ def unbound_settings(project: Project, environment: str, task_id: str | None = N
                 pending_configs.append(document)
     functions = custom_function_dependencies(configs(selected_tasks, used['resources'].values()), project.custom_functions)
     documents.extend(function.expression for function in functions)
-    refs = property_keys(selected_tasks, used['resources'].values(), documents)
+    declared = {setting_key(pin.alias, item['key']) for pin in project.libraries for item in pin.library.get('settings', [])}
+    refs = property_keys(selected_tasks, used['resources'].values(), documents, declared)
     return [key for pin in project.libraries for item in pin.library.get('settings', [])
             if item.get('required', True) and (key := setting_key(pin.alias, item['key'])) in refs
             and values.get(key) in (None, '')]

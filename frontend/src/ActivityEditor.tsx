@@ -17,6 +17,7 @@ import { bindSharedVariableConfig, isSharedVariableActivity, legacySharedVariabl
 import { CallTaskRoutingEditor, CatchAIEditor, SchedulerEditor, ScriptTransformScriptEditor, ScriptTransformTestEditor, TransformPoliciesEditor } from "./ActivityPanels";
 import React, { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from "react";
 const TransformMapTestEditor = lazy(() => import("./TransformMapTestEditor"));
+const WsdlPanel = lazy(() => import("./WsdlPanel"));
 const ActivityDocumentation = lazy(() => import("./ActivityDocumentationTab"));
 import { MappingAssistPanel, MappingAssistTrigger, mappingAssistSources, type AssistChange } from "./MappingAssistSlot";
 import { MappingHistoryButtons, useMappingHistory } from "./mappingHistory";
@@ -47,13 +48,17 @@ import { isEventActivity } from "./taskEntry";
 import { activityGuidance } from "./activityGuidance";
 import { integrationToolkitContracts } from "./activities/integrationToolkit";
 import { messageStoreContracts } from "./activities/messageStores";
+import { httpPagingFields, httpPagingOutputs, soapContract } from "./activities/httpContracts";
+import { fileContract, jdbcContract } from "./activities/dataContracts";
 import { activityCircuitDefaults, activityCircuitErrors, supportsActivityCircuit, supportsOutboundRetry } from "./activityResilience";
 import { mappingTreeRows, MappingTreeRow } from "./mappingTree";
 import { inheritedMapping, mappingOrigin, mappingReferences, mappingSteps, sourceCertainty, taskInputCallers } from "./mappingSourceTrace";
 import { ConnectedMappingItem, ExactSourceButton, MappingConnections, usePreciseDrops } from "./MappingConnections";
 import { markOpenPaths, openPathsOf, validateMapping } from "./mappingValidation";
 import { booleanFieldValue } from "./fieldDefaults";
+import { fillProperties, propertyDisplay } from "./propertyNames";
 import DataNodeIcon from "./DataNodeIcon";
+import PropertyField, { PropertyPicker } from "./PropertyField";
 import ActivityIcon from "./ActivityIcon";
 import { activityReferenceName, reservedReferenceNames, newStudioId, resolveWorkspaceSubtask } from "./studioObjectName";
 import { functionExpression, mapperFunctionCatalog, mapperFunctionCategories } from "./mapper-functions";
@@ -84,6 +89,7 @@ type Field = {
     | "taskVariable"
     | "task";
   options?: string[];
+  optionLabels?: Record<string, string>;
   resourceType?: string;
   resourceTypes?: string[];
   artifactType?: "java" | "python";
@@ -551,124 +557,7 @@ export function activityContract(n: any): Contract {
       configuration: [], input: [d("error", "Current caught exception", "object")], output: [],
       errors: [{ type: "RethrowException", description: "The current caught fault is propagated to the next available handler or calling task." }],
     };
-  if (n.type === "file") {
-    const path = f("path", "Filename / directory", "text", "Absolute paths and project-property expressions are supported.");
-    const common = [path, f("omitTimestamp", "Omit last-modified metadata", "boolean")];
-    if (op.startsWith("read_batch_")) {
-      const settings: Field[] = [];
-      if (op === "read_batch_delimited") {
-        settings.push(f("delimiter", "Delimiter character", "text", "Defaults to a comma. Enter Tab for tab-delimited files."),
-          f("hasHeader", "First row contains column names", "boolean", "Enable to return objects keyed by column name instead of arrays of column values."));
-      } else if (op === "read_batch_xml") {
-        settings.push(f("recordElement", "XML record element", "text", "A local name or {namespace}name. Blank selects each direct child of the document root."));
-      } else if (op === "read_batch_json") {
-        settings.push({ ...f("jsonLayout", "JSON file layout", "select"), options: ["Array", "JSON Lines"] });
-      }
-      return {
-        configuration: [path, ...settings, f("batchSize", "Maximum records per batch", "number"),
-          f("maxBatchBytes", "Maximum record bytes per batch", "number"), f("maxRecordBytes", "Maximum bytes per record", "number")],
-        input: [d("path", "Filename", "string", true), d("batchSize", "Maximum records per batch", "integer"),
-          d("maxBatchBytes", "Maximum record bytes per batch", "integer"),
-          d("maxRecordBytes", "Maximum bytes per record", "integer"), d("restartReader", "Restart from beginning", "boolean")],
-        output: [d("records", "Records in this batch", "array"), d("count", "Batch record count", "integer"),
-          d("startRecord", "Zero-based first record offset", "integer"), d("endOfFile", "End of file", "boolean"), d("path", "Filename")],
-        errors: [{ type: "FILE_BATCH_READ", description: "Invalid file content (the message names the failing record and, for delimited files, the line), non-UTF-8 text, a size limit exceeded, or an input file changed during the read." }],
-      };
-    }
-    if (op === "path_parts") return {
-      configuration: [path, { ...f("pathStyle", "Path style", "select"), options: ["Auto", "Windows", "POSIX"] }],
-      input: [d("path", "File path", "string", true)],
-      output: [d("path", "Input path"), d("parent", "Parent directory"), d("name", "Filename"), d("stem", "Filename without final extension"),
-        d("extension", "Final extension without a dot"), d("drive", "Windows drive or share"), d("absolute", "Absolute path", "boolean"), d("pathStyle", "Resolved path style")],
-      errors: [],
-    };
-    const requireChecksum = ["true", "1", "yes", "on"].includes(String(n.config.failOnChecksumMismatch).trim().toLowerCase());
-    const configs: Record<string, Field[]> = {
-      read: [...common, { ...f("readAs", "Read as", "select"), options: ["Text", "Binary"] }, f("excludeFileContent", "Exclude file content", "boolean"), f("encoding", "Text encoding", "text", "Defaults to UTF-8. Text keeps the file's CR/LF line endings; a leading byte-order mark is removed."),{...f("compression","Compression","select"),options:["None","GZip"]}],
-      write: [...common, { ...f("writeAs", "Write as", "select"), options: ["Text", "Binary"] }, f("encoding", "Text encoding"), f("append", "Append to existing file", "boolean"), f("overwrite", "Overwrite existing file", "boolean"), f("createDirectories", "Create non-existing directories", "boolean"), f("addLineSeparator", "Add line separator", "boolean"), { ...f("compression", "Compression", "select"), options: ["None", "GZip"] }],
-      list: [...common, f("pattern", "File name pattern / wildcard"), f("recursive", "Recursive", "boolean"), { ...f("listType", "List", "select"), options: ["Files and Directories", "Only Files", "Only Directories"] }, { ...f("sortBy", "Sort by", "select"), options: ["Name", "Size", "Last Modified"] }, { ...f("sortOrder", "Sort order", "select"), options: ["Ascending", "Descending"] }],
-      delete: [path, f("recursive", "Remove non-empty directory recursively", "boolean"), f("ignoreMissing", "Ignore missing file", "boolean")],
-      rename: [...common, f("destination", "To filename"), f("overwrite", "Overwrite existing file", "boolean"), f("createDirectories", "Create non-existing directories", "boolean")],
-      copy: [...common, f("destination", "Destination filename / directory"), f("overwrite", "Overwrite existing file", "boolean"), f("createDirectories", "Create non-existing directories", "boolean"), f("preserveAttributes", "Preserve file attributes", "boolean")],
-      compare_content: [path, f("comparisonPath", "Comparison file path")],
-      checksum: [path, { ...f("checksumAlgorithm", "Checksum algorithm", "select"), options: ["SHA-256", "SHA-384", "SHA-512"] },
-        f("failOnChecksumMismatch", "Fail on checksum mismatch", "boolean", "Requires an expected checksum on the Input tab. Routes mismatches through the error transition.")],
-      mkdir: [...common, f("createDirectories", "Create missing parent directories", "boolean"),
-        f("allowExisting", "Allow an existing directory", "boolean")],
-      exists: common,
-      poll: [...common, f("maxEntries","Maximum listed entries (0 = unlimited)","number"), f("pattern", "File name pattern / wildcard"), { ...f("eventType", "Change type", "select"), options: ["Created", "Modified", "Deleted", "Any"] }, f("pollInterval", "Poll interval (seconds)", "number"), f("includeExisting", "Include existing files", "boolean"), f("recursive", "Recursive", "boolean")],
-    };
-    const cfg = configs[op] || common;
-    const inputs: Record<string, DataField[]> = {
-      read: [d("path", "Filename", "string", true), d("encoding", "Text encoding"),d("maxReadBytes","Maximum decompressed read bytes (0 = unlimited)","integer")],
-      write: [d("path", "Filename", "string", true), d("textContent", "Text content", "string"), d("binaryContent", "Binary content", "base64"), d("encoding", "Text encoding"), d("addLineSeparator", "Add line separator", "boolean")],
-      list: [d("path", "Directory / wildcard", "string", true), d("recursive", "Recursive", "boolean"),d("maxEntries","Maximum listed entries (0 = unlimited)","integer")],
-      delete: [d("path", "Filename / directory", "string", true), d("recursive", "Recursive", "boolean")],
-      rename: [d("path", "From filename", "string", true), d("destination", "To filename", "string", true)],
-      copy: [d("path", "Source filename / directory", "string", true), d("destination", "Destination filename / directory", "string", true)],
-      compare_content: [d("path", "Source file path", "string", true), d("comparisonPath", "Comparison file path", "string", true)],
-      checksum: [d("path", "Filename", "string", true), d("maxReadBytes", "Maximum bytes to hash (0 = unlimited)", "integer"),
-        d("expectedChecksum", "Expected checksum (hexadecimal)", "string", requireChecksum)],
-      mkdir: [d("path", "Directory path", "string", true), d("createDirectories", "Create missing parent directories", "boolean"),
-        d("allowExisting", "Allow an existing directory", "boolean")],
-      exists: [d("path", "File or directory path", "string", true)],
-      poll: [],
-    };
-    const outputs =
-      op === "read"
-        ? [
-            d("textContent", "Text file content", "string"), d("binaryContent", "Binary file content", "base64"),
-            d("fileInfo.fullName", "Full filename"), d("fileInfo.fileName", "Filename"), d("fileInfo.location", "Location"), d("fileInfo.type", "File type"), d("fileInfo.readProtected", "Read protected", "boolean"), d("fileInfo.writeProtected", "Write protected", "boolean"), d("fileInfo.size", "Size", "integer"), d("fileInfo.lastModified", "Last modified", "dateTime"),
-          ]
-        : op === "compare_content"
-          ? [d("path", "Source file path"), d("comparisonPath", "Comparison file path"), d("identical", "File contents match", "boolean"),
-            d("sourceBytes", "Source file size in bytes", "integer"), d("comparisonBytes", "Comparison file size in bytes", "integer"),
-            d("firstDifferenceOffset", "First differing byte offset", "integer")]
-        : op === "checksum"
-          ? [d("path", "File path"), d("algorithm", "Checksum algorithm"), d("checksum", "Hexadecimal checksum"),
-            d("bytesRead", "Bytes hashed", "integer"), d("checksumMatched", "Matches expected checksum", "boolean")]
-          : op === "mkdir"
-            ? [d("path","Directory path"),d("created","Created a new directory","boolean"),d("success","Operation result","boolean"),
-              d("fileInfo","Directory metadata","object"),d("fileInfo.fullName","Full directory path")]
-          : op === "exists"
-            ? [d("path","Checked path"),d("exists","Path exists","boolean"),d("fileInfo","Metadata when present","object"),
-              d("fileInfo.fullName","Full path"),d("fileInfo.type","File or directory"),d("fileInfo.size","Size","integer"),
-              d("fileInfo.lastModified","Last modified","dateTime")]
-          : op === "list" || op === "poll"
-          ? [
-            d("files", "Matched file information", "array"),
-            d("count", "File count", "integer"),
-            d("files.fullName", "Full path"), d("files.fileName", "Filename"),
-            d("files.type", "File or directory"), d("files.size", "Size", "integer"),
-            d("files.lastModified", "Last modified", "dateTime"),
-            ...(op === "poll" ? [d("eventType", "Selected change filter"), d("files.eventType", "Change for this file")] : []),
-            ]
-          : [
-              d("path", "Affected path"),
-              d("success", "Operation result", "boolean"),
-              ...(["write", "copy", "rename"].includes(op) ? [
-                d("fileInfo", "File metadata", "object"), d("fileInfo.fullName", "Full path"),
-                d("fileInfo.type", "File or directory"), d("fileInfo.size", "Size", "integer"),
-                d("fileInfo.lastModified", "Last modified", "dateTime"),
-              ] : []),
-            ];
-    return {
-      configuration: cfg,
-      input: inputs[op] || [d("path", "Filename / directory", "string", true)],
-      output: outputs,
-      errors: [
-        ...(op === "checksum" ? [{
-          type: "FileChecksumMismatchError",
-          description: "The file digest differs from the expected checksum and Fail on checksum mismatch is enabled.",
-        }] : []),
-        { type: "FileNotFoundError", description: "The configured source path or destination folder does not exist." },
-        { type: "FileExistsError", description: "The destination exists and overwrite is disabled." },
-        { type: "PermissionError", description: "The runtime lacks filesystem permission." },
-        { type: "OSError", description: "The runtime cannot read, write, move, or delete the file." },
-        { type: "ValueError", description: "Invalid settings, a size limit exceeded, or text that does not match the selected encoding (the message gives the byte offset)." },
-      ],
-    };
-  }
+  if (n.type === "file" && typeof fileContract === "function") return fileContract(f, d, op, n.config);
   if (n.type === "ftp" || n.type === "sftp")
     return {
       configuration: [
@@ -796,6 +685,7 @@ export function activityContract(n: any): Contract {
           f("openApiBaseUrl", "OpenAPI base URL"),
           f("requestSchema", "Request schema", "schema"), f("validateRequest", "Validate request", "boolean"),
           f("responseSchema", "Response schema", "schema"), f("validateResponse", "Validate response", "boolean"),
+          ...(typeof httpPagingFields === "function" ? httpPagingFields(f) : []),
         ]),
       ],
       input: ["sse_read","websocket_exchange","write_precondition"].includes(op) ? [
@@ -809,7 +699,7 @@ export function activityContract(n: any): Contract {
       ] : httpRequestFields(),
       output: op === "write_precondition" ? [d("allowed","Write allowed","boolean"),d("statusCode","Suggested HTTP status","integer")]
         : ["sse_read","websocket_exchange"].includes(op) ? [d("events","Received events or messages","object[]"),d("eventCount","Number received","integer")]
-        : httpRequestFields(true),
+        : n.config?.pagination && n.config.pagination !== "none" && typeof httpPagingOutputs === "function" ? [...httpPagingOutputs(d), ...httpRequestFields(true)] : httpRequestFields(true),
       errors: [
         {
           type: "HTTP_CONNECTIVITY",
@@ -916,115 +806,8 @@ export function activityContract(n: any): Contract {
         },
       ],
     };
-  if (n.type === "soap")
-    return op === "service"
-      ? {
-          configuration: [
-            {
-              ...f("resourceId", "HTTP shared connection", "resource"),
-              resourceType: "http",
-            },
-            f("path", "Service path"),
-            f("serviceName", "Service name"),
-            f("operationName", "Operation name"),
-            f("wsdl", "WSDL resource"),
-          ],
-          input: [],
-          output: [
-            d("envelope", "SOAP envelope", "xml"),
-            d("headers", "SOAP/HTTP headers", "object"),
-            d("operation", "Resolved operation"),
-          ],
-          errors: [
-            {
-              type: "SOAP_FAULT",
-              description: "The request generated a SOAP fault.",
-            },
-            {
-              type: "WSDL_VALIDATION",
-              description: "The message does not conform to the WSDL.",
-            },
-          ],
-        }
-      : {
-          configuration: [
-            {
-              ...f("resourceId", "HTTP shared connection", "resource"),
-              resourceType: "http",
-            },
-            f("url", "Service endpoint"),
-            f("soapAction", "SOAP action"),
-            f("wsdl", "WSDL resource"),
-            f("timeout", "Timeout seconds", "number"),
-          ],
-          input: [
-            d("envelope", "SOAP envelope", "xml", true),
-            d("headers", "SOAP headers", "object"),
-          ],
-          output: [
-            d("statusCode", "HTTP status", "integer"),
-            d("body", "SOAP response envelope", "xml"),
-            d("headers", "Response headers", "object"),
-          ],
-          errors: [
-            {
-              type: "SOAP_FAULT",
-              description: "The remote service returned a SOAP fault.",
-            },
-            {
-              type: "WSDL_VALIDATION",
-              description: "The request or response violates the WSDL.",
-            },
-            ...commonErrors.slice(0, 2),
-          ],
-        };
-  if (n.type === "jdbc" && op === "health_check") return {
-    configuration: [{...f("resourceId", "JDBC shared connection", "resource"), resourceType:"jdbc", required:true}],
-    input: [],
-    output: [d("ok", "Probe succeeded", "boolean"), d("message", "Connection probe result")],
-    errors: [
-      {type:"JDBCConnectionNotFoundException", description:"The JDBC connection is unavailable or the login failed."},
-      {type:"JDBCSQLException", description:"The database rejected the connection probe."},
-      {type:"JDBCTransactionException", description:"JDBC Health Check requires its own connection outside a JDBC Transaction loop."},
-    ],
-  };
-  if (n.type === "jdbc" && op === "metadata") return {
-    configuration: [{...f("resourceId", "JDBC shared connection", "resource"), resourceType:"jdbc", required:true}, f("schema", "Schema override")],
-    input: [d("schema", "Schema override (defaults to the shared connection)")],
-    output: [d("driver","Database driver"),d("tables","Tables and views","array"),
-      d("tables.schema","Database schema"),d("tables.name","Table name"),d("tables.type","Object type"),
-      d("tables.columns","Column metadata","array"),d("tables.columns.name","Column name"),d("tables.columns.dataType","Database type")],
-    errors: [
-      {type:"JDBCConnectionNotFoundException", description:"The selected JDBC shared connection is unavailable."},
-      {type:"JDBCSQLException", description:"The database connection or catalog query failed."},
-      {type:"JDBCTransactionException", description:"JDBC Metadata requires its own connection outside a JDBC Transaction loop."},
-    ],
-  };
-  if (n.type === "jdbc")
-    return {
-      configuration: [
-        { ...f("resourceId", "JDBC shared connection", "resource"), resourceType: "jdbc", required: true },
-        ...(op === "call" ? [f("schema", "Procedure schema"), f("catalog", "Catalog or package"), f("procedure", "Procedure / function", "text", "Browse and refresh procedure metadata from the JDBC designer below.")] : []),
-        f("timeout", "Timeout (seconds)", "number"),
-        ...(["query", "dynamic", "call"].includes(op) ? [f("maxRows", "Maximum rows (0 retrieves all)", "number")] : []),
-        f("overrideTransactionBehavior", "Override transaction behavior", "boolean"),
-        f("overrideJdbcConnection", "Override JDBC connection", "boolean"),
-        ...(["query", "dynamic"].includes(op) ? [f("useNil", "Use nil for SQL NULL", "boolean"), f("interpretEmptyStringAsNull", "Interpret empty string as NULL", "boolean"), f("interpretInvalidXmlChars", "Interpret invalid XML characters", "boolean"), f("processInSubsets", "Process result in subsets", "boolean"), f("subsetSize", "Subset size", "number"), f("overrideSqlStatement", "Allow mapped SQL override", "boolean")] : []),
-        ...(op === "update" ? [f("insertIfRecordDoesNotExist", "Insert if record does not exist", "boolean")] : []),
-        ...(["insert", "update", "delete"].includes(op) ? [f("interpretEmptyStringAsNull", "Interpret empty string as NULL", "boolean"), f("batchUpdate", "Batch update", "boolean"), f("overrideSqlStatement", "Allow mapped SQL override", "boolean")] : []),
-      ],
-      input: [d("ServerTimeZone", "Database server time zone", "string"), d("timeout", "Dynamic timeout", "number"), ...(["query", "dynamic"].includes(op) ? [d("maxRows", "Dynamic maximum rows", "number"), d("SqlStatement", "Dynamic SQL override", "string"), d("parameters", "Prepared statement parameters", "object"), d("rowOffset", "Row offset when processing subsets", "integer")] : op === "call" ? [d("parameters", "IN and IN/OUT procedure parameters", "object")] : [d("parameters", "Prepared statement parameters", "object"), d("records", "Batch parameter records", "array"), d("SqlUpdateStatement", "Dynamic update SQL", "string"), ...(op === "update" ? [d("InsertStatement", "Insert-if-missing SQL", "string")] : [])])],
-      output: ["query", "dynamic"].includes(op) ? [d("resultSet", "JDBC result set", "object"), d("resultSet.Record", "Result records", "array"), d("rows", "Result records", "array"), d("rowCount", "Rows returned", "integer"), d("lastSubset", "Last result subset", "boolean"), d("nextRowOffset", "Offset for the next subset, when available", "integer")] : op === "call" ? [d("resultSets", "Procedure result sets", "array"), d("outParameters", "OUT and IN/OUT parameters", "object"), ...(Array.isArray(n.config.preparedParameters) ? n.config.preparedParameters : []).filter((parameter:any)=>["OUT","INOUT"].includes(parameter.direction)).map((parameter:any)=>d(`outParameters.${parameter.name}`,parameter.name,parameter.type||"string")), d("UnresolvedResultSets", "Unresolved result sets", "array")] : [d("noOfUpdates", "Number of updates", "integer"), d("rowCount", "Affected rows", "integer"), d("lastInsertId", "Generated key", "integer|string")],
-      errors: [
-        { type: "JDBCConnectionNotFoundException", description: "The selected JDBC shared connection is unavailable." },
-        { type: "InvalidTimeZoneException", description: "The database server time zone is invalid." },
-        { type: "JDBCSQLException", description: "The database rejected the SQL or procedure call." },
-        { type: "LoginTimedOutException", description: "The database login timed out." },
-        { type: "InvalidSQLTypeException", description: "A prepared parameter type does not match its database column." },
-        { type: "DuplicatedFieldNameException", description: "The query result contains an unsupported duplicate field name." },
-        { type: "ActivityTimedOutException", description: "The configured activity timeout was reached." },
-      ],
-    };
+  if (n.type === "soap" && typeof soapContract === "function") return soapContract(f, d, op === "service");
+  if (n.type === "jdbc" && typeof jdbcContract === "function") return jdbcContract(f, d, op, n.config);
   if (n.type === "amqp") {
     const resource = { ...f("resourceId", "AMQP connection", "resource"), resourceType: "amqp", required: true };
     const destination = [f("queueName", "Queue name"), { ...f("entityType", "Entity type", "select"), options: ["Queue", "Topic"] }, f("entityName", "Entity name"), f("subscriptionName", "Subscription name"), f("durableSubscription", "Durable subscription", "boolean"), f("sharedSubscription", "Shared subscription", "boolean")];
@@ -2707,7 +2490,7 @@ const runtimeFaultCatalog: Record<string, {drop?: string[]; add?: string[]; only
   log: {only: []},
   // SAP raises the SAP_* types documented per operation; listener faults occur before a job starts.
   "sap:idoc_listener": {only: []}, "sap:rfc_bapi_listener": {only: []},
-  jdbc: {drop: ["InvalidSQLTypeException", "InvalidTimeZoneException", "LoginTimedOutException"], add: ["JDBCConnectionException"]},
+  jdbc: {add: ["JDBCConnectionException"]},
   jms: {drop: ["ActivityTimedOutException", "JMSInvalidInputException", "JMSSessionCreateException"]},
   ems: {drop: ["ActivityTimedOutException", "JMSInvalidInputException", "JMSSessionCreateException"]},
   // Email, GraphQL, LDAP and Excel write raise exactly these types (email_connectors.py, graphql_connector.py, directory_connectors.py).
@@ -3201,7 +2984,6 @@ export default function ActivityEditor({
               set={set}
               resources={resources}
               tasks={tasks}
-              properties={properties}
               selectedResourceId={cfg.resourceId}
               navigateTask={navigateTask}
               createConnection={createConnection}
@@ -3210,7 +2992,8 @@ export default function ActivityEditor({
           ));
   const setupEditors = (
     <>
-        {node.type === "jdbc" && !["metadata", "health_check"].includes(cfg.operation) && <JdbcDesigner config={cfg} resource={resources.find((resource: any) => resource.id === cfg.resourceId)} properties={properties} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}
+        {node.type === "jdbc" && !["metadata", "health_check"].includes(cfg.operation) && <JdbcDesigner key={node.id} config={cfg} resource={resources.find((resource: any) => resource.id === cfg.resourceId)} properties={properties} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}
+        {node.type === "soap" && <Suspense fallback={null}><WsdlPanel key={node.id} config={cfg} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/></Suspense>}
         {node.type === "timer" && <SchedulerEditor config={cfg} set={set}/>}
         {node.type === "call_task" && <CallTaskRoutingEditor config={cfg} tasks={tasks} properties={properties} set={set}/>}
         {node.type === "catch" && <CatchAIEditor nodeId={`${task?.id}:${node.id}`} exceptionTypes={exceptionTypes} handleExceptions={handleExceptions}/>}
@@ -3266,10 +3049,10 @@ export default function ActivityEditor({
         {node.type === "basic" && cfg.operation === "cloudevent_encode" && (
           <div className="contract-grid">
             {["source", "type", "subject", "datacontenttype"].map(key => <label key={key}>CloudEvent {key}
-              <input value={cfg.eventAttributes?.[key] ?? ""} disabled={!!cfg.inputMappings?.eventAttributes || typeof cfg.eventAttributes === "string"}
-                onChange={event => {
+              <PropertyField label={`CloudEvent ${key}`} name={key} value={cfg.eventAttributes?.[key]} disabled={!!cfg.inputMappings?.eventAttributes || typeof cfg.eventAttributes === "string"}
+                onChange={next => {
                   const attributes = {...cfg.eventAttributes};
-                  if (event.target.value) attributes[key] = event.target.value;
+                  if (next) attributes[key] = next;
                   else delete attributes[key];
                   set("eventAttributes", attributes);
                 }}/>
@@ -3584,8 +3367,8 @@ function SchemaHierarchyPreview({ text, schemaPath, schemaDocuments }: { text: s
 
 function JdbcDesigner({ config, resource, properties, setConfig }: any) {
   const [metadata, setMetadata] = useState<any>(null), [preview, setPreview] = useState<any>(null), [status, setStatus] = useState(""), [busy, setBusy] = useState(false);
-  const propertyValues = Object.fromEntries((properties || []).map((item: any) => [item.key, item.value]));
-  const runtimeResource = resource ? { ...resource, config: Object.fromEntries(Object.entries(resource.config || {}).map(([key, value]) => { const match = typeof value === "string" ? value.match(/^\$\{properties\.([^}]+)\}$/) : null; return [key, match ? propertyValues[match[1]] : value]; })) } : null;
+  const propertyValues = new Map<string, unknown>((properties || []).map((item: any) => [item.key, item.value]));
+  const runtimeResource = resource ? { ...resource, config: Object.fromEntries(Object.entries(resource.config || {}).map(([key, value]) => [key, fillProperties(value, propertyValues)])) } as any : null;
   const parameterTypes = ["string", "integer", "number", "decimal", "boolean", "date", "time", "timestamp", "binary", "json",
     ...(["postgresql", "postgres"].includes(String(runtimeResource?.config?.driver).toLowerCase()) ? ["jsonb"] : [])];
   const samples: Record<string, string> = {
@@ -3595,6 +3378,7 @@ function JdbcDesigner({ config, resource, properties, setConfig }: any) {
     delete: "DELETE FROM orders\nWHERE id = :orderId",
     dynamic: "SELECT * FROM orders WHERE customer_id = :customerId",
   };
+  const sqlBox = useRef<HTMLTextAreaElement>(null);
   const configuredParameters = Array.isArray(config.preparedParameters) ? config.preparedParameters : [];
   const sqlTokens = /--[^\r\n]*|\/\*[\s\S]*?\*\/|\$(?<tag>[A-Za-z_][A-Za-z0-9_]*|)\$[\s\S]*?\$\k<tag>\$|\bq'\[[\s\S]*?\]'|\bq'\{[\s\S]*?\}'|\bq'\([\s\S]*?\)'|\bq'<[\s\S]*?>'|\bq'(?<delimiter>[^\s'])[\s\S]*?\k<delimiter>'|'(?:''|\\[\s\S]|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|(?<!:):(?<name>[A-Za-z_][A-Za-z0-9_]*)|(?<position>(?<!\?)\?(?![|&?]))/gi;
   const updateSql = (sql: string) => {
@@ -3622,24 +3406,18 @@ function JdbcDesigner({ config, resource, properties, setConfig }: any) {
     const identifier = (value: string) => quote + value.split(quote).join(quote + quote) + quote;
     return "SELECT * FROM " + (table.schema ? identifier(table.schema) + "." : "") + identifier(table.name);
   };
-  const run = async () => { const output = await request("/api/jdbc/test-query", { resource: runtimeResource, operation: config.operation, config: { ...config, parameters: Object.fromEntries((config.preparedParameterNames || []).map((name: string) => [name, null])) } }); if (output) { setPreview(output); const columns = output.columns || Object.keys(output.rows?.[0] || {}).map((name) => ({ name, dataType: typeof output.rows[0][name] })); setConfig({ outputColumns: columns }); setStatus(`${output.rowCount ?? output.noOfUpdates ?? 0} rows returned/affected. Output schema refreshed.`); } };
-  return <section className="jdbc-designer"><header><span><Database/><b>JDBC SQL DESIGNER</b></span><span>{config.operation === "call" && <button type="button" onClick={addCallParameter}>Add procedure parameter</button>}<button type="button" onClick={fetchMetadata} disabled={busy || !resource}><RefreshCw/> Fetch metadata</button><button type="button" onClick={run} disabled={busy || !resource || !!procedureParameterError || (!String(config.sql || "").trim() && config.operation !== "call")}><FlaskConical/> Run &amp; fetch</button></span></header>{config.operation !== "call" && <><div className="jdbc-editor-toolbar"><span><b>SQL statement</b></span><button type="button" onClick={() => updateSql(samples[config.operation] || samples.query)}>Insert sample {config.operation || "query"}</button></div><div className="jdbc-code-editor"><span aria-hidden="true">SQL</span><textarea aria-label="JDBC SQL statement" value={config.sql || ""} onChange={(event) => updateSql(event.target.value)} placeholder={samples[config.operation] || samples.query} spellCheck={false}/></div></>} {!!configuredParameters.length && <div className="jdbc-parameters"><header><b>Derived input parameters</b></header>{configuredParameters.map((parameter: any, index: number) => <label key={`${parameter.name}-${index}`}><code>{index + 1}</code><span>{config.operation === "call" ? <input aria-label={`Name for procedure parameter ${index+1}`} value={parameter.name} onChange={event=>updateCallParameter(index,{name:event.target.value.replace(/\s+/g,"-")})}/> : <b>:{parameter.name}</b>}<small>parameters.{parameter.name}</small></span>{config.operation === "call" && <select aria-label={`Direction for ${parameter.name}`} value={parameter.direction||"IN"} onChange={event=>updateCallParameter(index,{direction:event.target.value})}><option>IN</option><option>OUT</option><option>INOUT</option></select>}<select aria-label={`Datatype for ${parameter.name}`} value={parameter.type || "string"} onChange={(event) => setParameterType(parameter.name, event.target.value)}>{parameterTypes.map((type) => <option key={type}>{type}</option>)}</select>{config.operation === "call" && <button type="button" className="jdbc-remove-parameter" aria-label={`Remove parameter ${parameter.name}`} onClick={()=>{const entries=configuredParameters.filter((_:any,current:number)=>current!==index);setConfig({preparedParameters:entries,preparedParameterNames:entries.map((item:any)=>item.name)});}}>Remove parameter</button>}</label>)}</div>} {metadata && <div className="jdbc-schema-browser">{metadata.tables?.map((table: any) => <button type="button" key={`${table.schema}.${table.name}`} onClick={["query", "dynamic"].includes(config.operation) ? () => updateSql(tableSelect(table)) : undefined}><span><b>{table.name}</b><small>{table.schema} · {table.type}</small></span><code>{table.columns?.length || 0} columns</code></button>)}</div>} {preview && <pre>{JSON.stringify(preview, null, 2)}</pre>} {procedureParameterError && <p role="alert" className="mapping-validation-error">{procedureParameterError}</p>} {status && <p>{status}</p>}</section>;
+  const run = async () => {
+    // Insert, update and delete are rolled back by the server. These are not.
+    const lasting = ["truncate", "call"].includes(config.operation) || ["dynamic", "direct"].includes(config.operation) && !/^\s*(select|with)\b/i.test(String(fillProperties(config.sql || "", propertyValues) ?? ""));
+    if (lasting && !confirm("This runs on the selected database and its changes are kept. Continue?")) return;
+    const output = await request("/api/jdbc/test-query", { resource: runtimeResource, operation: config.operation, config: { ...Object.fromEntries(Object.entries(config).map(([key, value]) => [key, fillProperties(value, propertyValues)])), parameters: Object.fromEntries((config.preparedParameterNames || []).map((name: string) => [name, null])) } }); if (output) { setPreview(output); const columns = output.columns || Object.keys(output.rows?.[0] || {}).map((name) => ({ name, dataType: typeof output.rows[0][name] })); if (!output.rolledBack || columns.length) setConfig({ outputColumns: columns }); setStatus(`${output.rowCount ?? output.noOfUpdates ?? 0} rows returned/affected. ${output.rolledBack ? "The change was undone; this was only a test." : "Output schema refreshed."}`); } };
+  return <section className="jdbc-designer"><header><span><Database/><b>JDBC SQL DESIGNER</b></span><span>{config.operation === "call" && <button type="button" onClick={addCallParameter}>Add procedure parameter</button>}<button type="button" onClick={fetchMetadata} disabled={busy || !resource}><RefreshCw/> Fetch metadata</button><button type="button" onClick={run} disabled={busy || !resource || !!procedureParameterError || (!String(config.sql || "").trim() && config.operation !== "call")}><FlaskConical/> Run &amp; fetch</button></span></header>{config.operation !== "call" && <><div className="jdbc-editor-toolbar"><span><b>SQL statement</b></span><button type="button" onClick={() => updateSql(samples[config.operation] || samples.query)}>Insert sample {config.operation || "query"}</button><PropertyPicker label="SQL statement" name="sql" type="textarea" insertFirst text={String(config.sql || "")} onChange={updateSql} box={sqlBox}/></div><div className="jdbc-code-editor"><span aria-hidden="true">SQL</span><textarea ref={sqlBox} aria-label="JDBC SQL statement" value={config.sql || ""} onChange={(event) => updateSql(event.target.value)} placeholder={samples[config.operation] || samples.query} spellCheck={false}/></div></>} {!!configuredParameters.length && <div className="jdbc-parameters"><header><b>Derived input parameters</b></header>{configuredParameters.map((parameter: any, index: number) => <label key={`${parameter.name}-${index}`}><code>{index + 1}</code><span>{config.operation === "call" ? <input aria-label={`Name for procedure parameter ${index+1}`} value={parameter.name} onChange={event=>updateCallParameter(index,{name:event.target.value.replace(/\s+/g,"-")})}/> : <b>:{parameter.name}</b>}<small>parameters.{parameter.name}</small></span>{config.operation === "call" && <select aria-label={`Direction for ${parameter.name}`} value={parameter.direction||"IN"} onChange={event=>updateCallParameter(index,{direction:event.target.value})}><option>IN</option><option>OUT</option><option>INOUT</option></select>}<select aria-label={`Datatype for ${parameter.name}`} value={parameter.type || "string"} onChange={(event) => setParameterType(parameter.name, event.target.value)}>{parameterTypes.map((type) => <option key={type}>{type}</option>)}</select>{config.operation === "call" && <button type="button" className="jdbc-remove-parameter" aria-label={`Remove parameter ${parameter.name}`} onClick={()=>{const entries=configuredParameters.filter((_:any,current:number)=>current!==index);setConfig({preparedParameters:entries,preparedParameterNames:entries.map((item:any)=>item.name)});}}>Remove parameter</button>}</label>)}</div>} {metadata && <div className="jdbc-schema-browser">{metadata.tables?.map((table: any) => <button type="button" key={`${table.schema}.${table.name}`} onClick={["query", "dynamic"].includes(config.operation) ? () => updateSql(tableSelect(table)) : undefined}><span><b>{table.name}</b><small>{table.schema} · {table.type}</small></span><code>{table.columns?.length || 0} columns</code></button>)}</div>} {preview && <pre>{JSON.stringify(preview, null, 2)}</pre>} {procedureParameterError && <p role="alert" className="mapping-validation-error">{procedureParameterError}</p>} {status && <p>{status}</p>}</section>;
 }
 
-function FieldEditor({ field, value, set, resources, tasks, properties = [], selectedResourceId, navigateTask, createConnection, httpRole }: any) {
+function FieldEditor({ field, value, set, resources, tasks, selectedResourceId, navigateTask, createConnection, httpRole }: any) {
   const change = (v: any) => set(field.key, v);
   const taskReference = field.type === "task" && value ? resolveWorkspaceSubtask<any>(tasks, String(value)) : undefined;
   const openTask = taskReference && !taskReference.library_origin && navigateTask ? () => navigateTask(taskReference.id) : undefined;
-  const propertyPanel = useRef<HTMLDetailsElement>(null);
-  const [propertySearch, setPropertySearch] = useState("");
-  const mappedKey = typeof value === "string" ? value.match(/^\$\{properties\.([^}]+)\}$/)?.[1] : "";
-  const mappedProperty = mappedKey ? properties.find((property: any) => property.key === mappedKey) : null;
-  const propertyText = (property: any) => field.secret || property.data_type === "password" ? (String(property.value ?? "") ? "••••••" : "empty") : String(property.value ?? "") || "empty";
-  const compatibleProperties = properties.filter((property: any) => {
-    if (field.secret) return ["password", "string"].includes(property.data_type);
-    if (field.type === "number") return ["integer", "long", "number"].includes(property.data_type);
-    return ["string", "dateTime", "integer", "long", "number"].includes(property.data_type);
-  }).filter((property: any) => !propertySearch || property.key.toLowerCase().includes(propertySearch.toLowerCase()));
   return (
     <label
       className={field.type === "textarea" ? "wide" : ""}
@@ -3647,11 +3425,7 @@ function FieldEditor({ field, value, set, resources, tasks, properties = [], sel
       {field.label}
       {field.required && <b>*</b>}
       {field.type === "textarea" ? (
-        <textarea
-          value={typeof value === "object" && value !== null ? JSON.stringify(value, null, 2) : value || ""}
-          readOnly={field.readOnly}
-          onChange={(e) => change(e.target.value)}
-        />
+        <PropertyField label={field.label} name={field.key} type="textarea" value={value || ""} readOnly={field.readOnly} onChange={change}/>
       ) : field.type === "boolean" ? (
         <span className="switch-row">
           <input
@@ -3700,7 +3474,7 @@ function FieldEditor({ field, value, set, resources, tasks, properties = [], sel
           {value != null && !field.options?.includes(String(value)) && <option value={value}>{value || "Default"}</option>}
           {(field.options || []).map((x: string) => (
             <option key={x} value={x}>
-              {x}
+              {field.optionLabels?.[x] ?? x}
             </option>
           ))}
         </select>
@@ -3713,7 +3487,7 @@ function FieldEditor({ field, value, set, resources, tasks, properties = [], sel
           onCreate={createConnection}
         />
       ) : field.type === "artifact" ? (
-        <span className="artifact-picker"><input value={value || ""} placeholder={`Select a ${field.artifactType} artifact…`} onChange={(e) => change(e.target.value)}/><button type="button" onClick={async () => { const selected = await window.minaDesktop?.selectCodeArtifact(field.artifactType || "java"); if (selected?.path) change(selected.path); }}>Browse…</button></span>
+        <span className="artifact-picker"><PropertyField label={field.label} name={field.key} value={value} placeholder={`Select a ${field.artifactType} artifact…`} onChange={change}/><button type="button" onClick={async () => { const selected = await window.minaDesktop?.selectCodeArtifact(field.artifactType || "java"); if (selected?.path) change(selected.path); }}>Browse…</button></span>
       ) : field.type === "idoc" ? (
         <select value={value || resources.find((resource: any) => resource.id === selectedResourceId)?.config?.selectedIdoc?.idocType || ""} onChange={(e) => change(e.target.value)}>
           <option value="">Select an IDoc fetched by the SAP connection…</option>
@@ -3742,27 +3516,8 @@ function FieldEditor({ field, value, set, resources, tasks, properties = [], sel
             {tasks.filter((t: any) => t.kind === "subtask").map((t: any) => <option value={t.id} key={t.id}>{`${t.package_path || "Default"}/${t.name}`}</option>)}
           </select>{openTask && <button type="button" title="Open selected Sub Task" aria-label="Open selected Sub Task" onClick={openTask}><ExternalLink/></button>}</span>
       ) : (
-        field.propertyBrowse ? <span className="configuration-property-field">
-          <input
-            type={field.type === "number" && !mappedKey ? "number" : field.secret && !String(value ?? "").startsWith("${") ? "password" : "text"}
-            autoComplete={field.secret ? "off" : undefined}
-            value={value ?? ""}
-            readOnly={field.readOnly}
-            onChange={(e) => change(field.type === "number" && !e.target.value.startsWith("${") ? (e.target.value === "" ? "" : Number(e.target.value)) : e.target.value)}
-          />
-          <details ref={propertyPanel} className="configuration-property-picker" onToggle={(event) => { const panel = event.currentTarget; if (panel.open) { setPropertySearch(""); window.setTimeout(() => panel.querySelector<HTMLInputElement>("input")?.focus(), 0); } }}>
-            <summary aria-label={`Browse environment properties for ${field.label}`} title={`Browse environment properties for ${field.label}`}><DataNodeIcon/></summary>
-            <div><header><PropertiesIcon aria-hidden="true" size={16}/><span><b>ENVIRONMENT PROPERTY</b><small>Map {field.label}</small></span></header><input aria-label={`Search properties for ${field.label}`} value={propertySearch} onChange={(event) => setPropertySearch(event.target.value)} placeholder="Search active environment…"/>
-              <section>{compatibleProperties.map((property: any) => <button type="button" key={property.key} onClick={() => { change(`\${properties.${property.key}}`); if (propertyPanel.current) propertyPanel.current.open = false; }}><PropertiesIcon aria-hidden="true" size={14}/><span><b>{property.key}</b><small>{property.data_type} · {propertyText(property)}</small></span></button>)}{!compatibleProperties.length && <p>No compatible properties match.</p>}</section>
-            </div>
-          </details>
-          {mappedProperty && <small className="configuration-property-resolution">{mappedProperty.key} = {propertyText(mappedProperty)}</small>}
-        </span> : <input
-        type={field.type === "number" ? "number" : "text"}
-        value={value ?? ""}
-        readOnly={field.readOnly}
-        onChange={(e) => change(field.type === "number" ? (e.target.value === "" ? undefined : Number(e.target.value)) : e.target.value)}
-        />
+        <PropertyField label={field.label} name={field.key} type={field.type === "number" ? "number" : "text"} secret={field.secret}
+          value={value} readOnly={field.readOnly} empty={field.propertyBrowse ? "" : undefined} onChange={change}/>
       )}{" "}
 
     </label>
@@ -5449,8 +5204,6 @@ function OutputEditor({ fields, config, set, before }: any) {
   );
 }
 function AdvancedEditor({ node, value, properties, set }: any) {
-  const [logPropertySearch, setLogPropertySearch] = useState("");
-  const logPropertyPanel = useRef<HTMLDetailsElement>(null);
   const propertyRows = dataTreeRows(properties.filter((p: any) => p.key.startsWith("advanced.")).map((p: any) => d(p.key, p.key.split(".").pop() || p.key, p.data_type)));
   const propertyTree = useTreeCollapse();
   const operation = node.config?.operation || "";
@@ -5472,13 +5225,7 @@ function AdvancedEditor({ node, value, properties, set }: any) {
       ...(supportsCircuit ? activityCircuitDefaults : {}),
     },
     advanced = { ...defaults, ...value },
-    change = (key: string, next: any) => set({ ...value, [key]: next }),
-    mappedLogPropertyKey = String(advanced.logPayload).match(/^\$\{properties\.([^}]+)\}$/)?.[1] || "",
-    mappedLogProperty = properties.find((property: any) => property.key === mappedLogPropertyKey),
-    visibleLogProperties = properties.filter((property: any) => {
-      const query = logPropertySearch.trim().toLowerCase();
-      return !query || property.key.toLowerCase().includes(query) || String(property.value ?? "").toLowerCase().includes(query);
-    });
+    change = (key: string, next: any) => set({ ...value, [key]: next });
   const suggestions = [
     "true",
     "false",
@@ -5510,22 +5257,7 @@ function AdvancedEditor({ node, value, properties, set }: any) {
           </header>
           <label className="advanced-tree-field">
             Log Payload{" "}
-            <span className="configuration-property-field advanced-property-input">
-              <input
-                list="advanced-property-values"
-                value={advanced.logPayload}
-                onChange={(e) => change("logPayload", e.target.value)}
-              />
-              <details ref={logPropertyPanel} className="configuration-property-picker" onToggle={(event) => { const panel = event.currentTarget; if (panel.open) { setLogPropertySearch(""); window.setTimeout(() => panel.querySelector<HTMLInputElement>("input")?.focus(), 0); } }}>
-                <summary aria-label="Browse environment properties for Log Payload" title="Browse environment properties for Log Payload"><DataNodeIcon/></summary>
-                <div>
-                  <header><DataNodeIcon/><span><b>ENVIRONMENT PROPERTY</b></span></header>
-                  <input aria-label="Search properties for Log Payload" value={logPropertySearch} onChange={(event) => setLogPropertySearch(event.target.value)} placeholder="Search active environment…"/>
-                  <section>{visibleLogProperties.map((property: any) => <button type="button" key={property.key} onClick={() => { change("logPayload", `\${properties.${property.key}}`); if (logPropertyPanel.current) logPropertyPanel.current.open = false; }}><PropertiesIcon aria-hidden="true" size={14}/><span><b>{property.key}</b><small>{property.data_type} · {String(property.value ?? "") || "empty"}</small></span></button>)}{!visibleLogProperties.length && <p>No matching environment properties.</p>}</section>
-                </div>
-              </details>
-              {mappedLogProperty && <small className="configuration-property-resolution">{mappedLogProperty.key} = {String(mappedLogProperty.value ?? "") || "empty"}</small>}
-            </span>
+            <PropertyField label="Log Payload" name="logPayload" value={advanced.logPayload} onChange={next => change("logPayload", next)} list="advanced-property-values"/>
 
           </label>
         </article>
@@ -5541,34 +5273,24 @@ function AdvancedEditor({ node, value, properties, set }: any) {
           <div className="advanced-grid">
             <label className="advanced-tree-field">
               Retry enabled{" "}
-              <input
-                list="advanced-property-values"
-                value={advanced.retryEnabled}
-                onChange={(e) => change("retryEnabled", e.target.value)}
-              />
+              <PropertyField label="Retry enabled" name="retryEnabled" value={advanced.retryEnabled} onChange={next => change("retryEnabled", next)} list="advanced-property-values"/>
 
             </label>
             <label className="advanced-tree-field">
               Retry count{" "}
-              <input
-                value={advanced.retryCount}
-                onChange={(e) => change("retryCount", e.target.value)}
-              />
+              <PropertyField label="Retry count" name="retryCount" value={advanced.retryCount} onChange={next => change("retryCount", next)}/>
 
             </label>
             <label className="advanced-tree-field">
               Retry interval (seconds){" "}
-              <input
-                value={advanced.retryIntervalSeconds}
-                onChange={(e) => change("retryIntervalSeconds", e.target.value)}
-              />
+              <PropertyField label="Retry interval" name="retryIntervalSeconds" value={advanced.retryIntervalSeconds} onChange={next => change("retryIntervalSeconds", next)}/>
 
             </label>
             <label className="advanced-tree-field">Retry backoff<select value={advanced.retryBackoff} onChange={e => change("retryBackoff", e.target.value)}><option value="fixed">Fixed interval</option><option value="exponential">Exponential backoff</option></select></label>
-            <label className="advanced-tree-field">Maximum retry interval (seconds)<input value={advanced.retryMaxIntervalSeconds} placeholder="300 or the base interval, whichever is greater" onChange={e => change("retryMaxIntervalSeconds", e.target.value)}/></label>
-            <label className="advanced-tree-field">Retry time budget (seconds, 0 unlimited)<input value={advanced.retryMaxElapsedSeconds} onChange={e => change("retryMaxElapsedSeconds", e.target.value)}/></label>
+            <label className="advanced-tree-field">Maximum retry interval (seconds)<PropertyField label="Maximum retry interval" name="retryMaxIntervalSeconds" value={advanced.retryMaxIntervalSeconds} onChange={next => change("retryMaxIntervalSeconds", next)} placeholder="300 or the base interval, whichever is greater"/></label>
+            <label className="advanced-tree-field">Retry time budget (seconds, 0 unlimited)<PropertyField label="Retry time budget" name="retryMaxElapsedSeconds" value={advanced.retryMaxElapsedSeconds} onChange={next => change("retryMaxElapsedSeconds", next)}/></label>
             <label className="advanced-tree-field">Randomize retry delay<input type="checkbox" checked={advanced.retryJitter === true || String(advanced.retryJitter).toLowerCase() === "true"} onChange={e => change("retryJitter", e.target.checked)}/></label>
-            <label className="advanced-tree-field">Retry fault types or codes<input value={advanced.retryFaultTypes} placeholder="All faults, or e.g. 429, 503" onChange={e => change("retryFaultTypes", e.target.value)}/></label>
+            <label className="advanced-tree-field">Retry fault types or codes<PropertyField label="Retry fault types" name="retryFaultTypes" value={advanced.retryFaultTypes} onChange={next => change("retryFaultTypes", next)} placeholder="All faults, or e.g. 429, 503"/></label>
           </div>
           {["http", "rest", "soap"].includes(node.type) && <label className="advanced-tree-field">Honor Retry-After from the server<input type="checkbox" checked={["true", "1", "yes", "on"].includes(String(advanced.retryRespectRetryAfter).trim().toLowerCase())} onChange={e => change("retryRespectRetryAfter", e.target.checked)}/></label>}
           <p>Up to 100 additional attempts. The retry budget prevents starting another attempt after its limit; it does not interrupt an in-flight request. Enable retries for writes only when the destination can safely handle duplicates.</p>
@@ -5580,13 +5302,13 @@ function AdvancedEditor({ node, value, properties, set }: any) {
               <input type="checkbox" checked={circuitEnabled} onChange={e => change("circuitEnabled", e.target.checked)}/>
             </label>
             <label className="advanced-tree-field">Failures before opening
-              <input type="number" min={1} max={1000} step={1} disabled={!circuitEnabled} value={advanced.circuitFailureThreshold} onChange={e => change("circuitFailureThreshold", e.target.value)}/>
+              <PropertyField label="Failures before opening" name="circuitFailureThreshold" value={advanced.circuitFailureThreshold} onChange={next => change("circuitFailureThreshold", next)} type="number" asText min={1} max={1000} step={1} disabled={!circuitEnabled}/>
             </label>
             <label className="advanced-tree-field">Recovery delay (seconds)
-              <input type="number" min={1} max={86400} step="any" disabled={!circuitEnabled} value={advanced.circuitCooldownSeconds} onChange={e => change("circuitCooldownSeconds", e.target.value)}/>
+              <PropertyField label="Recovery delay" name="circuitCooldownSeconds" value={advanced.circuitCooldownSeconds} onChange={next => change("circuitCooldownSeconds", next)} type="number" asText min={1} max={86400} step="any" disabled={!circuitEnabled}/>
             </label>
             <label className="advanced-tree-field">Fault types or codes to count
-              <input disabled={!circuitEnabled} value={advanced.circuitFaultTypes} placeholder="All faults, or comma-separated names" onChange={e => change("circuitFaultTypes", e.target.value)}/>
+              <PropertyField label="Circuit fault types" name="circuitFaultTypes" value={advanced.circuitFaultTypes} onChange={next => change("circuitFaultTypes", next)} disabled={!circuitEnabled} placeholder="All faults, or comma-separated names"/>
             </label>
           </div>
           <p>An open circuit raises CircuitOpen so the flow can take an error transition. After the recovery delay, one connector attempt checks whether the activity can resume.</p>
@@ -5597,7 +5319,7 @@ function AdvancedEditor({ node, value, properties, set }: any) {
 
         <div>
           {propertyRows.map((row) => { if (!propertyTree.visible(row.path)) return null; return row.explicit ? (
-            <button key={row.path} className="advanced-property-leaf" style={{ "--tree-depth": row.depth } as React.CSSProperties} onClick={() => navigator.clipboard?.writeText("${properties." + row.path + "}")}><i className="tree-elbow"/><PropertiesIcon aria-hidden="true"/><span>{row.label}<small>{row.type} · {String(properties.find((property: any) => property.key === row.path)?.value)}</small></span></button>
+            <button key={row.path} className="advanced-property-leaf" style={{ "--tree-depth": row.depth } as React.CSSProperties} onClick={() => navigator.clipboard?.writeText("${properties." + row.path + "}")}><i className="tree-elbow"/><PropertiesIcon aria-hidden="true"/><span>{row.label}<small>{row.type} · {propertyDisplay(properties.find((property: any) => property.key === row.path))}</small></span></button>
           ) : <div key={row.path} className="advanced-property-group" style={{ "--tree-depth": row.depth } as React.CSSProperties}><TreeToggle path={row.path} label={row.label} collapsed={propertyTree.collapsed.has(row.path)} toggle={propertyTree.toggle}/><Braces/><span><b>{row.label}</b></span></div>; })}
         </div>
       </aside>

@@ -4,10 +4,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { entrySource } from "./starter-source.mjs";
 import ts from "typescript";
+import { linkPropertyNames, propertyNamesUrl } from "./property-names-source.mjs";
 
 const read = name => readFileSync(new URL(`../src/${name}`, import.meta.url), "utf8");
 const encode = code => `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`;
-const compile = name => ts.transpileModule(read(name), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+const { fillProperties, propertyDisplay, propertyReferences } = await import(propertyNamesUrl);
+const compile = name => ts.transpileModule(linkPropertyNames(read(name)), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
 const { callMap } = await import(encode(compile("callMap.ts").replace('"./taskEntry"', JSON.stringify(encode(ts.transpileModule(entrySource, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText))).replace('"./debugTaskTree"', JSON.stringify(encode(compile("debugTaskTree.ts"))))));
 const { checkConnections, connectionTimeout, resolveConnection } = await import(encode(compile("connectionChecks.ts")));
 
@@ -38,6 +40,27 @@ test("properties are filled in and undefined ones are named", () => {
   assert.deepEqual([resource.config, missing], [{ host: "h", port: 5, user: undefined }, ["db.user"]]);
   assert.deepEqual(resolveConnection({ id: "1", name: "P", type: "pubsub", config: { mode: "memory" } }, []).resource.config, { authenticationType: "Service Account JSON" });
   assert.deepEqual([connectionTimeout({}), connectionTimeout({ connectionTimeoutSeconds: 1 }), connectionTimeout({ connectionTimeoutSeconds: "x" }), connectionTimeout({ connectionTimeoutSeconds: 900 })], [33000, 5000, 33000, 65000]);
+});
+
+test("a connection reads its properties in every form the runtime accepts", () => {
+  const properties = [{ key: "connections.db.host", value: "h" }, { key: "db.name", value: "${connections.db.host}-orders" }, { key: "db.pool", value: { size: 7, hosts: ["a", "b"] } }];
+  const { resource, missing } = resolveConnection({ id: "1", name: "Db", type: "jdbc", config: { host: "${connections.db.host}", name: "${properties.db.name}", size: "${properties.db.pool.size}",
+    second: "${properties.db.pool.hosts[2]}", url: "jdbc:postgresql://${connections.db.host}/${properties.db.name}", gone: "${connections.db.gone}", part: "x-${properties.db.none}" } }, properties);
+  assert.deepEqual(resource.config, { host: "h", name: "h-orders", size: 7, second: "b", url: "jdbc:postgresql://h/h-orders", gone: undefined, part: "x-" });
+  assert.deepEqual(missing, ["connections.db.gone", "db.none"]);
+  assert.deepEqual(propertyReferences(["${connections.db.host}", "${connections.db.gone}", "${Step.x}"], new Set(["connections.db.host"])), ["connections.db.host", "connections.db.gone"]);
+  // A property that refers to itself ends instead of hanging Studio.
+  assert.equal(typeof fillProperties("${properties.a}", new Map([["a", "${properties.a}"]])), "string");
+  assert.equal(fillProperties("${input.id}", new Map()), "${input.id}");
+});
+
+test("property lists hide passwords and show JSON as JSON", () => {
+  assert.deepEqual([{ value: "s3", data_type: "password" }, { value: "", data_type: "password" }, { value: { a: 1 }, data_type: "json" }, { value: false, data_type: "boolean" }, undefined].map(item => propertyDisplay(item)),
+    ["••••••", "empty", '{"a":1}', "false", "empty"]);
+  assert.equal(propertyDisplay({ value: "x", data_type: "string" }, true), "••••••");
+  assert.equal(fillProperties("a=${properties.a}", new Map([["a", { b: 1 }]])), 'a={"b":1}');
+  // No list in Studio prints a property's value itself.
+  for (const name of ["ActivityEditor.tsx", "SharedConnectionDialog.tsx"]) assert.doesNotMatch(read(name), /String\((?:item|property)\.value/, name);
 });
 
 test("every connection gets one final result, four at a time, and Stop ends the rest", async t => {

@@ -1,3 +1,4 @@
+import { declaredProperties, fillProperties, propertyReferences } from "./propertyNames";
 import { mcpToolTasks, starterMode, taskEntryActivities } from "./taskEntry";
 
 export type LaunchMode = "run" | "debug" | "subtask";
@@ -73,11 +74,8 @@ export function launchEntry(task: LaunchTask) {
   return { kind: "once" as const, name: entry.name };
 }
 
-export const propertyReferences = (value: unknown) =>
-  Array.from((JSON.stringify(value) ?? "").matchAll(/\$\{properties\.([^}]+)\}/g), match => match[1]);
-
 const normalizedName = (name: string) => name.split("/").map(part => part.normalize("NFKC").trim().replace(/\s+/g, "-").toLowerCase()).join("/");
-const propertyReference = /^\$\{properties\.([^}]+)\}$/;
+const boundProperty = /^\$\{(?:properties\.)?([^}]+)\}$/;
 
 export function executionReadiness(project: LaunchProject, selection: LaunchTask | LaunchTask[], environment: string) {
   const properties = new Map((project.properties[environment] || []).map(item => [item.key, item.value]));
@@ -88,11 +86,11 @@ export function executionReadiness(project: LaunchProject, selection: LaunchTask
   const visited = new Set<string>();
   const pending = Array.isArray(selection) ? [...selection].reverse() : [selection];
   let runtimeDependencies = false;
-  const gatherProperties = (config: unknown) => propertyReferences(config).forEach(key => usedProperties.add(key));
+  const declared = declaredProperties(project.properties);
+  const gatherProperties = (config: unknown) => propertyReferences(config, declared).forEach(key => usedProperties.add(key));
   const staticReference = (value: unknown) => {
     if (typeof value !== "string" || !value.trim()) return undefined;
-    const binding = value.match(propertyReference);
-    if (binding && typeof properties.get(binding[1]) === "string") value = properties.get(binding[1]);
+    value = fillProperties(value, properties);
     if (typeof value !== "string" || value.includes("${")) {
       runtimeDependencies = true;
       return undefined;
@@ -104,7 +102,7 @@ export function executionReadiness(project: LaunchProject, selection: LaunchTask
     if (!id) return;
     const resource = resources.get(id);
     if (resource?.library_origin) { runtimeDependencies = true; return; }
-    const binding = typeof value === "string" ? value.match(propertyReference)?.[1] : undefined;
+    const binding = typeof value === "string" ? value.match(boundProperty)?.[1] : undefined;
     const key = resource ? id : binding ? `properties.${binding}` : id;
     let row = connections.get(key);
     if (!row) {

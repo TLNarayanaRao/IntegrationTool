@@ -1,4 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
+import PropertyField from './PropertyField';
 import XsdStructurePicker from './XsdStructurePicker';
 import {selectedSchemaText} from './xsdSelection';
 
@@ -6,19 +7,19 @@ export function TransformStreamEditor({config, setConfig}: any) {
   return <details className="mapper-xpath-builder"><summary>Streaming record transformation</summary>
     <label><input type="checkbox" checked={!!config.streamEnabled} onChange={event=>setConfig({streamEnabled:event.target.checked})}/> Transform a file one record at a time</label>
     {config.streamEnabled && <div className="transform-policy-grid">
-      <label>Input file (path or expression)<input value={config.streamInputFile || ''} onChange={event=>setConfig({streamInputFile:event.target.value})}/></label>
-      <label>Output file (path or expression)<input value={config.streamOutputFile || ''} onChange={event=>setConfig({streamOutputFile:event.target.value})}/></label>
+      <label>Input file (path or expression)<PropertyField label="Input file" name="streamInputFile" value={config.streamInputFile} onChange={streamInputFile=>setConfig({streamInputFile})}/></label>
+      <label>Output file (path or expression)<PropertyField label="Output file" name="streamOutputFile" value={config.streamOutputFile} onChange={streamOutputFile=>setConfig({streamOutputFile})}/></label>
       <label>Input format<select value={config.streamInputFormat || 'jsonl'} onChange={event=>setConfig({streamInputFormat:event.target.value})}><option value="jsonl">JSON Lines</option><option value="json">JSON array</option><option value="csv">CSV</option><option value="xml">XML records</option></select></label>
-      {config.streamInputFormat === 'xml' && <label>Record element<input value={config.streamRecordElement || ''} placeholder="{namespace}name or name" onChange={event=>setConfig({streamRecordElement:event.target.value})}/><small>Leave blank to use each direct child of the document root.</small></label>}
+      {config.streamInputFormat === 'xml' && <label>Record element<PropertyField label="Record element" name="streamRecordElement" value={config.streamRecordElement} onChange={streamRecordElement=>setConfig({streamRecordElement})} placeholder="{namespace}name or name"/><small>Leave blank to use each direct child of the document root.</small></label>}
       <label><input type="checkbox" checked={!!config.streamFreezeInput} onChange={event=>setConfig({streamFreezeInput:event.target.checked})}/> Stage a private input snapshot on disk</label>
       <label>Output format<select value={config.streamOutputFormat || 'jsonl'} onChange={event=>setConfig({streamOutputFormat:event.target.value})}><option value="jsonl">JSON Lines</option><option value="json">JSON array</option><option value="csv">CSV</option><option value="xml">XML records</option></select></label>
       {config.streamOutputFormat === 'xml' && <>
-        <label>Output document element<input value={config.streamOutputRoot || ''} placeholder="records" onChange={event=>setConfig({streamOutputRoot:event.target.value})}/></label>
-        <label>Output record element<input value={config.streamOutputRecord || ''} placeholder="record" onChange={event=>setConfig({streamOutputRecord:event.target.value})}/></label>
+        <label>Output document element<PropertyField label="Output document element" name="streamOutputRoot" value={config.streamOutputRoot} onChange={streamOutputRoot=>setConfig({streamOutputRoot})} placeholder="records"/></label>
+        <label>Output record element<PropertyField label="Output record element" name="streamOutputRecord" value={config.streamOutputRecord} onChange={streamOutputRecord=>setConfig({streamOutputRecord})} placeholder="record"/></label>
       </>}
-      <label>Maximum record bytes<input type="number" min="256" max="8388608" value={config.streamMaxRecordBytes || 1048576} onChange={event=>setConfig({streamMaxRecordBytes:Number(event.target.value)})}/></label>
-      <label>Maximum records<input type="number" min="1" value={config.streamMaxRecords || 1000000} onChange={event=>setConfig({streamMaxRecords:Number(event.target.value)})}/></label>
-      <label>Deadline seconds<input type="number" min="1" value={config.streamTimeoutSeconds || 600} onChange={event=>setConfig({streamTimeoutSeconds:Number(event.target.value)})}/></label>
+      <label>Maximum record bytes<PropertyField label="Maximum record bytes" name="streamMaxRecordBytes" type="number" min={256} max={8388608} value={config.streamMaxRecordBytes || 1048576} onChange={streamMaxRecordBytes=>setConfig({streamMaxRecordBytes})}/></label>
+      <label>Maximum records<PropertyField label="Maximum records" name="streamMaxRecords" type="number" min={1} value={config.streamMaxRecords || 1000000} onChange={streamMaxRecords=>setConfig({streamMaxRecords})}/></label>
+      <label>Deadline seconds<PropertyField label="Deadline seconds" name="streamTimeoutSeconds" type="number" min={1} value={config.streamTimeoutSeconds || 600} onChange={streamTimeoutSeconds=>setConfig({streamTimeoutSeconds})}/></label>
       <p>Mappings and schemas describe one record. Run returns file metadata. Multiple targets write a JSON envelope per record. A failed transformation preserves the previous output file.</p>
     </div>}
   </details>;

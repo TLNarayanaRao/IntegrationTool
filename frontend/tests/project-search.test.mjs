@@ -2,19 +2,18 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
+import { linkPropertyNames } from "./property-names-source.mjs";
 
 const scriptUrl = source => 'data:text/javascript;base64,' + Buffer.from(
-  ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.ESNext}}).outputText,
+  ts.transpileModule(linkPropertyNames(source), {compilerOptions: {module: ts.ModuleKind.ESNext}}).outputText,
 ).toString('base64');
 const names = scriptUrl(await readFile(new URL('../src/studioObjectName.ts', import.meta.url), 'utf8'));
 const mapperRules = scriptUrl(await readFile(new URL('../src/mapperLoopMappings.ts', import.meta.url), 'utf8'));
 const lookups = scriptUrl(await readFile(new URL('../src/lookupReferences.ts', import.meta.url), 'utf8'));
 const sharedVariables = scriptUrl(await readFile(new URL('../src/sharedVariableResources.ts', import.meta.url), 'utf8'));
-const refactor = scriptUrl(await readFile(new URL('../src/studioRefactor.ts', import.meta.url), 'utf8'));
 const source = await readFile(new URL('../src/projectSearch.ts', import.meta.url), 'utf8');
 const {projectSearchIndex, searchProject, projectReferences} = await import(scriptUrl(source
   .replace('"./studioObjectName"', JSON.stringify(names))
-  .replace('"./studioRefactor"', JSON.stringify(refactor))
   .replace('"./lookupReferences"', JSON.stringify(lookups))
   .replace('"./sharedVariableResources"', JSON.stringify(sharedVariables))
   .replace('"./mapperLoopMappings"', JSON.stringify(mapperRules))));

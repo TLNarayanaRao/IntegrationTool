@@ -1,0 +1,36 @@
+/* The property picker beside a setting. Its panel opens inside the form, so it is never cut off. */
+.configuration-property-field.property-text-field { align-items: start; }
+.configuration-property-field > textarea { min-width: 0; width: 100%; box-sizing: border-box; }
+.configuration-property-field > input { width: 100%; box-sizing: border-box; }
+.configuration-property-resolution.property-missing,
+.property-create .property-missing { color: var(--danger, #e87982) !important; white-space: normal; }
+details.configuration-property-picker[open] > div { max-height: none; }
+details.configuration-property-picker[open] > div > section { max-height: 200px; }
+.configuration-property-picker .property-insert-mode { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 7px; }
+.configuration-property-picker .property-insert-mode button,
+.configuration-property-picker .property-create button {
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.configuration-property-picker .property-insert-mode button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.configuration-property-picker .property-create {
+  display: grid;
+  gap: 5px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.configuration-property-picker .property-create > span { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.configuration-property-picker .property-create input { flex: 1 1 140px; min-width: 0; margin: 0; }
+/* The SQL designer has its picker in the toolbar, with the panel below the buttons. */
+.jdbc-editor-toolbar { flex-wrap: wrap; }
+.jdbc-editor-toolbar .configuration-property-picker > summary { min-width: 38px; }
+.jdbc-editor-toolbar .configuration-property-picker[open] { flex: 1 0 100%; }

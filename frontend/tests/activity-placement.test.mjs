@@ -47,3 +47,18 @@ test('renaming and pasting update activities, transitions, groups and tracked fi
   assert.match(main, /condition: rewriteReferences\(item\.condition, idMap\)/);
   assert.match(main, /name: uniqueActivityName\(group\.name, usedGroupNames, "Loop"\), config: rewriteReferences\(group\.config, idMap\)/);
 });
+
+test('pasted activities follow every way to name a copied activity, and only those', () => {
+  const ids = { Read: 'Read-Copy', 'Read-All': 'Read', B: 'C', C: 'B' };
+  const forms = {
+    '${ Read.id }': '${ Read-Copy.id }', '${Read-All.id}': '${Read.id}', '${activities.Read}': '${activities.Read-Copy}',
+    '${activities["Read"].output.id}': '${activities["Read-Copy"].output.id}', "concat(activities['Read'].output.a, 'x')": "concat(activities['Read-Copy'].output.a, 'x')",
+    'activities.B.output.x + activities.C.output.x': 'activities.C.output.x + activities.B.output.x', '${B.x} ${C.x}': '${C.x} ${B.x}',
+    '${tasks.Other.activities.Read.output.id}': '${tasks.Other.activities.Read.output.id}', '${tasks["Other"].activities["Read"].output}': '${tasks["Other"].activities["Read"].output}',
+    'Read the file': 'Read the file', '${Reader.id} ${Read-Me.id}': '${Reader.id} ${Read-Me.id}', '__mina_constant__:${Read.id}': '__mina_constant__:${Read.id}',
+  };
+  for (const [from, to] of Object.entries(forms)) assert.equal(rewriteReferences(from, ids), to);
+  // A DataCompose source can be a plain path. The same text elsewhere is a value.
+  assert.deepEqual(rewriteReferences({ mappings: [{ source: 'Read.id', target: 'Read.id' }, { source: 'Read' }], message: 'Read.id' }, ids),
+    { mappings: [{ source: 'Read-Copy.id', target: 'Read.id' }, { source: 'Read-Copy' }], message: 'Read.id' });
+});

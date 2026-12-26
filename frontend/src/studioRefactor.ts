@@ -3,9 +3,10 @@
 //
 // Everything here is pure: it reads a project snapshot and returns rows or a
 // rewritten copy. References are parsed token by token (`${properties.key}`,
-// `${connections.key}`, `${vars.name}`, getModuleProperty('key')) instead of
+// `${connections.key}`, `${vars.name}`, getMinaProperty('key')) instead of
 // replacing text, so a rename never touches similar names, constants or
 // unrelated data. A rename refuses anything it cannot rewrite with certainty.
+import { propertyReference } from "./propertyNames";
 import type { SearchLocation } from "./projectSearch";
 import type { TaskVariable } from "./TaskVariablesDialog";
 
@@ -393,27 +394,11 @@ export function propertyKeys(project: RefactorProject) {
   return [...new Set(Object.values(project.properties || {}).flatMap(items => items.map(item => item.key)))].sort();
 }
 
-/** Which property key a `${...}` body refers to, and the path after it. */
-export function propertyReference(body: string, keys: Set<string>): { key: string; suffix: string; prefix: string } | undefined {
-  if (body.startsWith("properties.")) {
-    const rest = body.slice("properties.".length);
-    if (keys.has(rest)) return { key: rest, suffix: "", prefix: "properties." };
-    // A JSON property read with a path (${properties.limits.max}) belongs to the
-    // longest declared key it starts with.
-    let best = "";
-    for (const key of keys) if (key.length > best.length && (rest.startsWith(key + ".") || rest.startsWith(key + "["))) best = key;
-    return best ? { key: best, suffix: rest.slice(best.length), prefix: "properties." } : { key: rest, suffix: "", prefix: "properties." };
-  }
-  // ${connections.amqp.host} reads the property named connections.amqp.host.
-  if (body.startsWith("connections.") && keys.has(body)) return { key: body, suffix: "", prefix: "" };
-  return undefined;
-}
-
 export function rewritePropertyText(text: string, from: string, to: string, keys: Set<string>) {
   return text.replace(TOKEN, (token, body: string) => {
     const reference = propertyReference(body, keys);
     return reference && reference.key === from ? `\${${reference.prefix}${to}${reference.suffix}}` : token;
-  }).replace(new RegExp(`(getModuleProperty\\(\\s*)(['"])${escapeRegExp(from)}\\2(\\s*\\))`, "g"),
+  }).replace(new RegExp(`(getMinaProperty\\(\\s*)(['"])${escapeRegExp(from)}\\2(\\s*\\))`, "g"),
     (_match, open: string, quote: string, close: string) => `${open}${quote}${to}${quote}${close}`);
 }
 

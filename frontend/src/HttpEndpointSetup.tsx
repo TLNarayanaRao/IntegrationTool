@@ -128,9 +128,8 @@ export default function HttpEndpointSetup({ label, onClose, onCreate, connection
         <header><b id="endpoint-setup-title">Set up {label}</b><button aria-label="Close endpoint setup" onClick={onClose}>×</button></header>
         <main>
           <HttpEndpointFields {...options} draft={draft} onChange={value => { setDraft(value); setError(""); }}/>
-          {error && <p className="endpoint-setup-error" role="alert">{error}</p>}
         </main>
-        <footer><button onClick={onClose}>Cancel</button><button className="primary" onClick={create}>Create activity</button></footer>
+        <footer>{error && <p className="endpoint-setup-error" role="alert">{error}</p>}<button onClick={onClose}>Cancel</button><button className="primary" onClick={create}>Create activity</button></footer>
       </div>
     </ModalLayer>
   );

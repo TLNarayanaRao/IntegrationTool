@@ -88,8 +88,8 @@ class SecretSelectionTests(unittest.TestCase):
     def test_only_secrets_the_application_reads_are_required(self):
         keys = ['db.password', 'resources.r.config.password', 'unused.password']
         self.assertEqual(referenced_secret_keys(self.project('${properties.alias}'), keys), keys[:2])
-        self.assertEqual(referenced_secret_keys(self.project("tib:getModuleProperty('unused.password')"), keys), keys)
-        for computed in ('${properties}', 'properties[input.key]', 'bw:getModuleProperty($name)', "properties.get('x' + name)"):
+        self.assertEqual(referenced_secret_keys(self.project("tib:getMinaProperty('unused.password')"), keys), keys)
+        for computed in ('${properties}', 'properties[input.key]', 'bw:getMinaProperty($name)', "properties.get('x' + name)"):
             self.assertEqual(referenced_secret_keys(self.project(computed), keys), keys, computed)
 
     def test_the_archive_asks_for_no_unused_secret(self):

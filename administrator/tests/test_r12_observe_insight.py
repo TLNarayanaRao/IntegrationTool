@@ -386,6 +386,15 @@ class TopologyTests(InsightTestCase):
         self.assertTrue(deploy_time)
         found, _ = insight_topology.endpoints_of({"type": "smtp", "config": {"host": "%%SMTP_HOST%%"}}, {"SMTP_HOST": "mail.internal"})
         self.assertEqual([(value["host"], value["port"]) for value in found], [("mail.internal", 25)])
+        # The forms Studio writes: a property, the short form for a connection, and one that refers to another.
+        properties = {"connections.api.host": "api.internal", "alias": "${properties.connections.api.host}", "circle": "${properties.circle}"}
+        for reference in ("${properties.connections.api.host}", "${connections.api.host}", "${properties.alias}"):
+            found, missing = insight_topology.endpoints_of({"type": "http", "config": {"baseUrl": f"https://{reference}/v1"}}, properties)
+            self.assertEqual([(value["host"], value["port"]) for value in found], [("api.internal", 443)], reference)
+            self.assertFalse(missing, reference)
+        found, missing = insight_topology.endpoints_of({"type": "smtp", "config": {"host": "${properties.gone}"}}, properties)
+        self.assertEqual((found, bool(missing)), ([], True))
+        insight_topology.endpoints_of({"type": "smtp", "config": {"host": "${properties.circle}"}}, properties)
         model = insight_topology.parse_python_project("import os\nos.system('x')\n" + PROJECT_PY + "\nSharedResource(id=open('x'))\n")
         self.assertEqual([resource["id"] for resource in model["resources"]], ["db", "vault"])
         self.assertEqual(model["properties"]["dev"][0]["key"], "DB_HOST")
@@ -448,6 +457,27 @@ class ReportTests(InsightTestCase):
         self.assertEqual(insight_reports.next_run({"hourUtc": 6, "frequency": "weekly", "weekday": 0}, base),
                          datetime(2026, 12, 21, 6, tzinfo=timezone.utc))
 
+
+class ProfileDescriptorTests(unittest.TestCase):
+    def test_an_updated_profile_keeps_json_and_boolean_values_readable_for_the_worker(self):
+        import json, tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from administrator.app import main
+        values = [{"key": "limits", "value": {"max": 5}, "data_type": "json"}, {"key": "on", "value": True, "data_type": "boolean"},
+                  {"key": "name", "value": "it's", "data_type": "string"}, {"key": "none", "value": None, "data_type": "string"}]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            files = {"cloud": root / "deployment/cloud/configmap.yaml", "on-prem": root / "deployment/on-prem/environment.properties"}
+            for path in (*files.values(), root / "environments/qa.json", root / "manifest.json"):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("kind: ConfigMap\ndata:\n  old: \"1\"\n" if path.suffix == ".yaml" else "{}", encoding="utf-8")
+            with patch.object(main, "stored_package_path", return_value=root):
+                for target in files:
+                    main.update_stored_profile({"target": target}, "qa", values)
+            self.assertEqual(files["on-prem"].read_text(encoding="utf-8").splitlines(), ['limits={"max": 5}', "on=true", "name=it's", "none="])
+            lines = files["cloud"].read_text(encoding="utf-8").splitlines()
+            self.assertEqual(lines[2:], ["  limits: " + json.dumps('{"max": 5}'), '  on: "true"', '  name: "it\'s"', '  none: ""'])
 
 if __name__ == "__main__":
     unittest.main()

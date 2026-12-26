@@ -8,6 +8,7 @@ exact JSON number it represents.
 """
 from __future__ import annotations
 
+import base64
 import json
 import math
 import re
@@ -25,6 +26,8 @@ def decimal_text(value: Decimal) -> str:
 def dumps_exact(value: Any, *, default: Callable[[Any], Any] | None = None, **kwargs) -> str:
     """``json.dumps`` that writes ``Decimal`` values as exact JSON numbers.
 
+    Binary values, such as a database BLOB, are written as Base64 text.
+
     ``default`` is still honoured for any other non-JSON type.
     """
     tokens: dict[str, str] = {}
@@ -37,6 +40,8 @@ def dumps_exact(value: Any, *, default: Callable[[Any], Any] | None = None, **kw
             token = f'@@mina-decimal-{nonce[0]}-{len(tokens)}@@'
             tokens[token] = decimal_text(item)
             return token
+        if isinstance(item, (bytes, bytearray, memoryview)) and default in (None, str):
+            return base64.b64encode(item).decode('ascii')
         if default is not None:
             return default(item)
         raise TypeError(f'Object of type {type(item).__name__} is not JSON serializable')

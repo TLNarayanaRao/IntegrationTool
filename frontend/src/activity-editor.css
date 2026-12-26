@@ -1,3 +1,22 @@
+/* Buttons no other rule styles would show the browser's own grey look.
+   :where() has no weight, so every existing rule and theme still wins. */
+:where(.config) :where(button) {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--surface);
+}
+
+/* The Studio's own header is dark; section headings in a panel follow the theme. */
+:where(.config) :is(section, div, article, fieldset) header {
+  background: color-mix(in srgb, var(--surface) 92%, var(--accent));
+}
+
+/* Text buttons only: a small icon button would lose the room for its icon. */
+:where(.transition-condition-summary, .jdbc-designer > header, .artifact-picker, .contract-grid label, .transform-policy-grid, .mapper-xpath-builder, .mapper-input-tool-actions) :where(button:not(:has(svg))) {
+  padding: 6px 10px;
+}
+
 .config {
   min-height: 225px;
   container-type: inline-size;
@@ -436,6 +455,7 @@ details:not([open])>summary>.tree-disclosure:after {
 }
 .advanced-editor {
   display: grid;
+  align-content: start;
   grid-template-columns: minmax(0, 1fr) 280px;
   gap: 16px;
   padding: 18px;
@@ -454,13 +474,14 @@ details:not([open])>summary>.tree-disclosure:after {
 .advanced-editor article > header { display: flex; align-items: center; gap: 10px; margin-bottom: 15px; }
 .advanced-editor article > header svg { color: #56d5ff; }
 .advanced-editor article > header span { display: flex; min-width: 0; flex: 1; flex-direction: column; }
+.advanced-editor article > header > .mina-data-icon { flex: none; }
 .advanced-editor article > header small, .advanced-editor label small { color: #829fb3; }
 .advanced-editor article > header i {
   margin-left: auto;
   padding: 4px 7px;
   border: 1px solid #39c98e66;
   border-radius: 5px;
-  color: #56e4a7;
+  color:color-mix(in srgb,#56e4a7 40%,var(--text));
   font-size: 10px;
   font-style: normal;
 }
@@ -720,3 +741,4 @@ details:not([open])>summary>.tree-disclosure:after {
   border: 1px solid var(--line);
   padding: 8px;
 }
+.advanced-editor article input[type="checkbox"] { display: block; width: 16px; height: 16px; margin: 6px 0; justify-self: start; align-self: flex-start; }

@@ -41,3 +41,35 @@ export function activityWireGeometry(source: Placed, target: Placed, lane = 0) {
   };
   return { start, end, label: at(0.5), d: `M${start.x},${start.y} C${c1.x},${c1.y} ${c2.x},${c2.y} ${end.x},${end.y}` };
 }
+
+type Link = { id: string; source: string; target: string; type?: string };
+const terminal = (activity?: { type: string }) => activity?.type === "end" || activity?.type === "http_response";
+
+/** Transitions that the runtime never follows, by id, with the reason. Mirrors WorkflowRuntime.eligible_success_transitions. */
+export function idleTransitions(transitions: readonly Link[], activities: readonly { id: string; name: string; type: string }[]): Map<string, string> {
+  const found = new Map<string, string>(), byId = new Map(activities.map(item => [item.id, item]));
+  const bySource = new Map<string, Link[]>();
+  for (const item of transitions) bySource.set(item.source, [...(bySource.get(item.source) || []), item]);
+  for (const [source, outgoing] of bySource) {
+    const activity = byId.get(source), name = activity?.name || source, of = (type: string) => outgoing.filter(item => (item.type || "success") === type);
+    for (const item of of("error").slice(1)) found.set(item.id, `${name} has more than one Error transition. Only the first one runs.`);
+    if (terminal(activity)) for (const item of outgoing) if (item.type !== "error" && byId.get(item.target)?.type !== "end") found.set(item.id, `The task ends at ${name}, so this transition never runs.`);
+    if (of("success").length && !of("success_condition").length) for (const item of of("success_no_match")) if (!found.has(item.id)) {
+      found.set(item.id, `This Otherwise transition never runs: ${name} has a plain Success transition and no condition.`);
+    }
+  }
+  return found;
+}
+
+/** Why this end of a transition cannot move to an activity; empty when it can. */
+export function transitionEndProblem(transitions: readonly Link[], activities: readonly { id: string; name: string; type: string }[],
+  id: string, endpoint: "source" | "target", activityId: string): string {
+  const moved = transitions.find(item => item.id === id), activity = activities.find(item => item.id === activityId);
+  if (!moved || !activity || moved[endpoint] === activityId) return "";
+  const source = endpoint === "source" ? activityId : moved.source, target = endpoint === "target" ? activityId : moved.target;
+  if (source === target) return "An arrow must join two different activities.";
+  if (endpoint === "source" && terminal(activity) && moved.type !== "error" && activities.find(item => item.id === moved.target)?.type !== "end") return `The task ends at ${activity.name}, so only an Error transition can start there.`;
+  if (endpoint === "target" && activity.type === "catch") return `${activity.name} is a Catch activity. It starts by itself when an exception is not handled, so no arrow can point at it.`;
+  if (transitions.some(item => item.id !== id && item.source === source && item.target === target)) return "These two activities are already connected.";
+  return "";
+}

@@ -1,6 +1,6 @@
 """Protocol handling for dedicated listeners; shared by Studio and archives."""
 from __future__ import annotations
-import asyncio, base64, hashlib, ipaddress, json, os, re, stat, tempfile, urllib.parse
+import asyncio, base64, gzip, hashlib, ipaddress, json, os, re, stat, tempfile, urllib.parse
 from decimal import Decimal
 from pathlib import Path
 from http import HTTPStatus
@@ -8,7 +8,8 @@ from xml.etree import ElementTree
 from .http_contracts import (response_schema, schema_errors, request_schema, media_schema, response_content,
                              parse_json, hosted_response_content, media_family, media_name, negotiate_media,
                              negotiates_hosted_response, text_response_encoding)
-from .http_messages import multi_values
+from .http_messages import multi_values, soap_fault_envelope, soap_multipart, xml_encoding
+from .http_security import api_key
 from .json_exact import dumps_exact
 from .http_policy import client_address, cors_headers, rate_limit, read_precondition_status, trace_context, trace_headers
 from .openapi_xml import mapped_response_xml
@@ -25,7 +26,91 @@ def _response_json(value):
     return dumps_exact(value, ensure_ascii=False, allow_nan=False).encode()
 
 
-def error_response(cfg, status, message):
+def decompressed(cfg, headers, raw):
+    """Undo gzip or deflate Content-Encoding, within the body size limit."""
+    import zlib
+    from .http_transport import HTTPFault, number
+    codings = [item.strip().lower() for item in str(headers.get('content-encoding') or '').split(',') if item.strip().lower() not in ('', 'identity')]
+    if not codings or not raw:
+        return raw
+    if len(codings) > 1 or codings[0] not in ('gzip', 'x-gzip', 'deflate'):
+        error = HTTPFault('Unsupported request content encoding', 'REST_UNSUPPORTED_MEDIA', 415)
+        error.headers = {'Accept-Encoding': 'gzip, deflate'}
+        raise error
+    limit = int(number(cfg, 'maxRequestBodyBytes', 64 * 1024 ** 2, 1))
+    result, data = b'', raw
+    try:
+        while data:  # gzip allows several members
+            decoder = zlib.decompressobj(31 if codings[0] != 'deflate' else 15 if data[0] & 15 == 8 and (data[0] * 256 + (data[1] if len(data) > 1 else 0)) % 31 == 0 else -15)
+            result += decoder.decompress(data, limit + 1 - len(result))
+            if len(result) > limit:
+                raise HTTPFault('Request body too large', 'HTTP_BAD_REQUEST', 413)
+            if not decoder.eof:
+                raise zlib.error('incomplete')
+            data = decoder.unused_data.lstrip(b'\0')
+    except zlib.error:
+        raise HTTPFault('Invalid compressed request body', 'HTTP_BAD_REQUEST', 400) from None
+    return result
+
+
+def accepts_gzip(value):
+    """Whether Accept-Encoding allows gzip."""
+    weights = {}
+    for item in (', '.join(value) if isinstance(value, list) else str(value or '')).lower().split(','):
+        name, *parameters = [part.strip() for part in item.split(';')]
+        try:
+            weights[name] = float(next((part[2:] for part in parameters if part.startswith('q=')), 1))
+        except ValueError:
+            weights[name] = 0
+    return weights.get('gzip', weights.get('x-gzip', weights.get('*', 0))) > 0
+
+
+COMPRESSIBLE = re.compile(r'text/|application/(?:.*\+)?(?:json|xml)$|application/(?:javascript|x-ndjson|graphql|yaml)$|image/svg\+xml$')
+
+
+def soap_input(cfg, headers, raw, text):
+    """Documented SOAP Service outputs: the envelope, the called operation and MTOM attachments."""
+    from .http_security import check_ws_security
+    from .soap_contract import inbound
+    from .http_transport import HTTPFault
+    media = str(headers.get('content-type') or '')
+    result = {'envelope': text}
+    if media.split(';', 1)[0].strip().lower() == 'multipart/related' and raw:
+        try:
+            result['envelope'], result['attachments'] = soap_multipart(media, raw)
+        except ValueError as error:
+            raise HTTPFault(str(error), 'HTTP_BAD_REQUEST', 400) from None
+    result['envelope'], user = check_ws_security(cfg, result['envelope'])
+    result['operation'] = inbound(cfg, result['envelope'], headers)
+    if user is not None:  # never hand the password to the flow
+        result.update(body=result['envelope'], auth={'subject': user})
+    return result
+
+
+def wsdl_requested(method, query_string):
+    return method in ('GET', 'HEAD') and any(name.lower() == 'wsdl' for name, _ in urllib.parse.parse_qsl(query_string, keep_blank_values=True))
+
+
+def wsdl_document(cfg):
+    """WSDL bytes and media type of a SOAP service, from its text or its file."""
+    from .http_transport import HTTPFault
+    source = str(cfg.get('wsdl') or '').strip()
+    text = cfg.get('wsdlContent') or (source if source.startswith('<') else '')
+    if text:
+        return str(text).encode(), 'text/xml; charset=utf-8'
+    try:
+        if source:
+            return Path(source).expanduser().read_bytes(), 'text/xml'
+    except (OSError, ValueError):
+        pass
+    raise HTTPFault('WSDL is not configured for this SOAP service', 'HTTP_NOT_FOUND', 404)
+
+
+def error_response(cfg, status, message, request_media=''):
+    if cfg.get('operation') == 'service':
+        soap12 = str(request_media).split(';', 1)[0].strip().lower() == 'application/soap+xml'
+        return (soap_fault_envelope(message, soap12, status < 500),
+                'application/soap+xml; charset=utf-8' if soap12 else 'text/xml; charset=utf-8')
     if cfg.get('httpErrorFormat') != 'problem':
         return json.dumps({'error': message}).encode(), 'application/json'
     title = HTTPStatus(status).phrase if status in HTTPStatus._value2member_map_ else 'HTTP error'
@@ -148,6 +233,10 @@ async def _handle_request(app,scope,receive,send,state):
         selected=next((item for item in matches if (requested or method) in item[3]),None)
         if (requested or method)=='HEAD' and selected is None:
             selected=next((item for item in matches if 'GET' in item[3]),None)
+        wsdl=None
+        if wsdl_requested(method,scope.get('query_string',b'').decode('latin1')):
+            wsdl=next((item for item in matches if item[1].get('operation')=='service'),None)
+            selected=wsdl or selected
         if selected is None and method!='OPTIONS':
             extra['Allow']=', '.join(sorted(allowed_methods));raise HTTPFault('Method not allowed','HTTP_METHOD_NOT_ALLOWED',405)
         metadata,cfg,parameters,methods=selected or matches[0]
@@ -196,7 +285,19 @@ async def _handle_request(app,scope,receive,send,state):
             claims=await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(app.executor,lambda:authorize(cfg,method,target,headers,HashedBody(digest.hexdigest()) if upload else raw,app.verified_mtls)),number(cfg,'activityTimeoutSeconds',180,1))
         query=multi_values(urllib.parse.parse_qsl(scope.get('query_string',b'').decode('utf-8'),keep_blank_values=True))
         authorize_contract(cfg, headers, query, claims, app.verified_mtls)
+        if wsdl:
+            document,media=await asyncio.to_thread(wsdl_document,cfg)
+            response_headers={'content-type':media,'content-length':str(len(document)),**cors}
+            if api_grant is not None:api_grant.apply(response_headers)
+            await send({'type':'http.response.start','status':200,'headers':encoded_headers(response_headers)})
+            await send({'type':'http.response.body','body':b'' if method=='HEAD' else document})
+            if api_grant is not None:api_grant.finish(200)
+            return
         actual_media = str(headers.get('content-type', ''))
+        if raw and headers.get('content-encoding') and (media_family(media_name(actual_media)) in ('json','xml') or re.match(r'\s*(?:text/|multipart/|application/(?:x-www-form-urlencoded|[\w.-]*\+?(?:json|xml))\s*(?:;|$)|$)',actual_media,re.I)):
+            # Text is read for the flow. Other content keeps its bytes and its Content-Encoding header.
+            raw=await asyncio.to_thread(decompressed,cfg,headers,raw);size=len(raw)
+            headers.pop('content-encoding');pairs=[pair for pair in pairs if pair[0]!='content-encoding']
         content_type=actual_media.split(';',1)[0].strip().lower();expected=str(cfg.get('contentType') or '').split(';')[0].strip().lower()
         formats=cfg.get('_restRequestSchemas') or {}
         if size and (media_schema(formats,actual_media)[0] is None if formats else expected and content_type!=expected):raise HTTPFault('Unsupported content type','REST_UNSUPPORTED_MEDIA',415)
@@ -205,11 +306,11 @@ async def _handle_request(app,scope,receive,send,state):
         if textual and not upload:
             from email.message import Message
             mime=Message();mime['content-type']=str(headers.get('content-type',''))
-            try:text=raw.decode(mime.get_content_charset() or str(cfg.get('encoding') or 'utf-8'))
+            try:text=raw.decode(mime.get_content_charset() or xml_encoding(raw,content_type) or str(cfg.get('encoding') or 'utf-8'))
             except (UnicodeError,LookupError):raise HTTPFault('Invalid body encoding','HTTP_BAD_REQUEST',400)
         if upload:body_value={'fileName':upload.name,'size':size}
         elif content_type.endswith(('/json','+json')) and raw:
-            try:body_value=parse_json(text)
+            try:body_value=parse_json(text.removeprefix('\ufeff'))
             except ValueError:raise HTTPFault('Invalid JSON body','HTTP_BAD_REQUEST',400)
         elif content_type=='application/x-www-form-urlencoded':body_value=multi_values(urllib.parse.parse_qsl(text,keep_blank_values=True))
         else:body_value=text if textual else raw
@@ -244,6 +345,10 @@ async def _handle_request(app,scope,receive,send,state):
                     payload['query'].pop(field, None)
                 else:
                     secret_headers.add('cookie')
+        if str(cfg.get('authentication') or '').lower()=='api key':
+            location,name,_=api_key(cfg)
+            if location=='query':payload['query'].pop(name,None)
+            else:secret_headers.add(name.lower() if location=='header' else 'cookie')
         for key in secret_headers:
             payload['headers'].pop(key, None)
         if secret_headers:
@@ -263,7 +368,12 @@ async def _handle_request(app,scope,receive,send,state):
         if upload:payload.update(fileName=upload.name,size=size)
         if mime is not None:
             payload['mimeEnvelopeElement'] = mime
-        if cfg.get('operation')=='service':payload['envelope']=text
+        if cfg.get('operation')=='service':
+            soap=await asyncio.to_thread(soap_input,cfg,headers,raw,text)
+            if 'auth' in soap:
+                soap['auth']={**claims,**soap['auth']}
+                for key in ('binaryContent','mimeEnvelopeElement','xmlBody','rawBody'):payload.pop(key,None)
+            payload.update(soap)
         trace_token = None
         if boolean(cfg.get('propagateTraceContext')):
             trace = trace_headers(headers)
@@ -373,6 +483,13 @@ async def _handle_request(app,scope,receive,send,state):
                 try:body=('' if value is None else str(value)).encode(text_response_encoding(response_media))
                 except (LookupError, UnicodeError):
                     raise HTTPFault('HTTP response text cannot be represented in the selected charset','HTTP_RESPONSE',500) from None
+            if cfg.get('operation')=='service' and boolean(cfg.get('validateSoap')) and body:
+                from .soap_contract import check_reply
+                problems=await asyncio.to_thread(check_reply,cfg,body)
+                if problems:
+                    import logging
+                    logging.getLogger('mina.http').error('SOAP reply rejected: %s','; '.join(problems[:5]))
+                    raise HTTPFault('The service reply does not conform to its WSDL','HTTP_RESPONSE',500)
             if schema is not None and validate_response and schema_errors(validation_value,schema):raise HTTPFault('Response schema validation failed','REST_VALIDATION',500)
             size=len(body)
         response_headers={str(k).lower():v for k,v in (response.get('headers') or {}).items() if str(k).lower() not in ('content-length','transfer-encoding','connection')}
@@ -411,6 +528,16 @@ async def _handle_request(app,scope,receive,send,state):
             and isinstance(value, str) and value.lstrip().startswith('<')
         )
         response_headers.setdefault('content-type', 'application/xml' if xml_response and not (negotiated or explicit_media or cfg.get('responseType')) else response_media)
+        media=media_name(str(response_headers['content-type'][0] if isinstance(response_headers['content-type'],list) else response_headers['content-type']))
+        if boolean(cfg.get('compressResponses')) and status not in (204,206,304) and not stream_path and 'content-encoding' not in response_headers and COMPRESSIBLE.match(media):
+            vary=', '.join(map(str,response_headers['vary'])) if isinstance(response_headers.get('vary'),list) else str(response_headers.get('vary') or '')
+            if not {'accept-encoding','*'}.intersection(item.strip().lower() for item in vary.split(',')):
+                response_headers['vary']=', '.join(filter(None,(vary,'Accept-Encoding')))
+            if len(body)>=1024 and accepts_gzip(headers.get('accept-encoding')):
+                body=await asyncio.to_thread(gzip.compress,body,6,mtime=0);size=len(body)
+                response_headers['content-encoding']='gzip'
+                tag=response_headers.get('etag')
+                if isinstance(tag,str) and tag.startswith('"'):response_headers['etag']='W/'+tag  # other bytes, same meaning
         if not boolean(cfg.get('usePersistentConnections'),True) and scope.get('http_version')!='2':response_headers['connection']='close'
         response_headers['content-length']=str(size)
         if wire_line.get('httpVersion')=='HTTP/1.0':response_headers['connection']='close'
@@ -421,16 +548,16 @@ async def _handle_request(app,scope,receive,send,state):
         if error.fault_type=='HTTP_RESPONSE':
             import logging
             logging.getLogger('mina.http').error('HTTP response rejected: %s',error)
-        status=error.status;body,media=error_response(locals().get('cfg') or app.connection,status,str(error));stream_path=None;response_headers={'content-type':media,**extra,**getattr(error,'headers',{})}
-        if status==401:response_headers['WWW-Authenticate']='Basic realm="MINA"' if str((locals().get('cfg') or app.connection).get('authentication') or '').lower() in ('basic','ldap') else 'Bearer'
+        status=error.status;body,media=error_response(locals().get('cfg') or app.connection,status,str(error),headers.get('content-type',''));stream_path=None;response_headers={'content-type':media,**extra,**getattr(error,'headers',{})}
+        if status==401:response_headers['WWW-Authenticate']='Basic realm="MINA"' if str((locals().get('cfg') or app.connection).get('authentication') or '').lower() in ('basic','ldap') else 'ApiKey' if str((locals().get('cfg') or app.connection).get('authentication') or '').lower()=='api key' else 'Bearer'
     except asyncio.TimeoutError:
         wire_line={}
-        status=504;body,media=error_response(locals().get('cfg') or app.connection,status,'HTTP execution or read timeout');stream_path=None;response_headers={'content-type':media}
+        status=504;body,media=error_response(locals().get('cfg') or app.connection,status,'HTTP execution or read timeout',headers.get('content-type',''));stream_path=None;response_headers={'content-type':media}
     except Exception:
         wire_line={}
         import logging
         logging.getLogger('mina.http').exception('HTTP listener request failed')
-        status=500;body,media=error_response(locals().get('cfg') or app.connection,status,'HTTP request failed');stream_path=None;response_headers={'content-type':media}
+        status=500;body,media=error_response(locals().get('cfg') or app.connection,status,'HTTP request failed',headers.get('content-type',''));stream_path=None;response_headers={'content-type':media}
     if 'Vary' in cors and any(key.lower() == 'vary' for key in response_headers):
         key = next(key for key in response_headers if key.lower() == 'vary')
         response_headers[key] = str(response_headers[key]) + ', ' + cors.pop('Vary')

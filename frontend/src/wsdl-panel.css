@@ -1,0 +1,17 @@
+.wsdl-panel { margin: 16px; border: 1px solid var(--border, #27445d); border-radius: 8px; background: var(--panel, #0e2030); color: var(--text, #e9f5ff); }
+.wsdl-panel > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border, #27445d); }
+.wsdl-panel > header > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted, #8fa7ba); }
+.wsdl-panel button { display: inline-flex; align-items: center; gap: 6px; }
+.wsdl-panel button svg { width: 14px; height: 14px; flex: none; }
+.wsdl-panel > label { display: flex; flex-direction: column; gap: 6px; padding: 12px 12px 0; }
+.wsdl-panel input[hidden] { display: none; }
+.wsdl-panel select { width: 100%; box-sizing: border-box; }
+.wsdl-panel p { margin: 10px 12px; overflow-wrap: anywhere; }
+.wsdl-panel p[role="alert"] { color: var(--danger, #ff8b8b); }
+.wsdl-panel dl { display: grid; gap: 4px; margin: 10px 12px; }
+.wsdl-panel dl > div { display: flex; gap: 8px; }
+.wsdl-panel dt { flex: 0 0 90px; color: var(--muted, #8fa7ba); }
+.wsdl-panel dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.wsdl-panel details { margin: 10px 12px; }
+.wsdl-panel summary { cursor: pointer; margin-bottom: 6px; }
+.wsdl-panel pre { max-height: 240px; overflow: auto; margin: 6px 0 0; padding: 10px; border: 1px solid var(--border, #27445d); border-radius: 6px; background: var(--input, transparent); color: inherit; font-size: 12px; }

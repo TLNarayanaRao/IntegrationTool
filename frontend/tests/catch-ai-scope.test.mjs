@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
+import {dataContractsCode} from './data-contracts-source.mjs';
 const source=await readFile(new URL('../src/ActivityEditor.tsx',import.meta.url),'utf8');
 const main=await readFile(new URL('../src/main.tsx',import.meta.url),'utf8');
 const panels=await readFile(new URL('../src/ActivityPanels.tsx',import.meta.url),'utf8');
@@ -10,6 +11,7 @@ const ast=ts.createSourceFile('editor.tsx',source,ts.ScriptTarget.Latest,true,ts
 const names=['f','d','commonErrors','HTTP_METHODS','isMapperActivity','activityContract','httpRequestFields','possibleTaskExceptions','runtimeFaultCatalog','unraisedFaultNames','runtimeActivityFaults','calledSubtaskFor','taskExceptionCache','emptyCacheKey','analyseTaskExceptions'];
 const statements=ast.statements.filter(statement=>names.includes(statement.name?.text)||statement.declarationList?.declarations.some(item=>names.includes(item.name.text)));
 const context=vm.createContext({});
+vm.runInContext(await dataContractsCode(),context);
 vm.runInContext(ts.transpileModule(statements.map(statement=>statement.getText(ast).replace('export ','')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,context);
 context.resolvedActivityContract=activity=>context.activityContract(activity);
 const task=(id,activities)=>({id,name:id,activities});

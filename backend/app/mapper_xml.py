@@ -98,8 +98,10 @@ _BW_FUNCTIONS = {
 
 
 def _module_property(properties):
+    from .mapper import property_value
+
     def lookup(name):
-        value = properties.get(_xpath_string(name), '')
+        value = property_value(properties, _xpath_string(name))
         return value if isinstance(value, (str, bool, int, float)) else ''
     return lookup
 
@@ -143,7 +145,7 @@ def _bw_lxml_extensions(properties, namespaces):
               for name, (operation, _, _, _) in _BW_FUNCTIONS.items()}
     lookup = _module_property(properties)
     for uri in _property_namespaces(namespaces):
-        result[uri, 'getModuleProperty'] = lambda _context, name: lookup(name)
+        result[uri, 'getMinaProperty'] = lambda _context, name: lookup(name)
     return result
 
 
@@ -166,18 +168,20 @@ def _bw_xslt_functions(binding, properties, parameters):
         for name, (_, arguments, expression, _) in _BW_FUNCTIONS.items():
             if (uri, name, len(arguments)) not in declared:
                 function(uri, name, arguments, expression)
-    missing = [uri for uri in _property_namespaces(namespaces) if (uri, 'getModuleProperty', 1) not in declared]
+    missing = [uri for uri in _property_namespaces(namespaces) if (uri, 'getMinaProperty', 1) not in declared]
     if missing:
         if BW_PROPERTIES in parameters or any(node.get('name') == BW_PROPERTIES for node in binding):
             raise ValueError('XSLT uses a reserved project property parameter')
         document = etree.Element('properties')
-        for key, value in properties.items():
+        from .mapper import property_value
+        for key in properties:
+            value = property_value(properties, key)
             if isinstance(value, (str, bool, int, float)):
                 etree.SubElement(document, 'property', name=key).text = str(value).lower() if isinstance(value, bool) else str(value)
         parameters[BW_PROPERTIES] = ('xml', etree.tostring(document, encoding='unicode'))
         etree.SubElement(binding, XSL + 'param', name=BW_PROPERTIES)
         for uri in missing:
-            function(uri, 'getModuleProperty', ('value',), f'string(${BW_PROPERTIES}/properties/property[@name = string($value)])')
+            function(uri, 'getMinaProperty', ('value',), f'string(${BW_PROPERTIES}/properties/property[@name = string($value)])')
 
 
 class ProjectResolver(etree.Resolver):
@@ -410,7 +414,7 @@ def xpath_function_palette(version):
     palette.extend({'name': 'ext:' + name, 'args': list(args), 'category': 'Extension functions', 'signature': '',
                     'description':'Apply the '+name+' text, encoding or timestamp extension.'}
                    for name, (_, args, _, _) in _BW_FUNCTIONS.items())
-    palette.append({'name': 'project:getModuleProperty', 'args': ['property name'], 'category': 'Extension functions', 'signature': '',
+    palette.append({'name': 'project:getMinaProperty', 'args': ['property name'], 'category': 'Extension functions', 'signature': '',
                     'description':'Read a configured project property by name.'})
     return sorted(palette, key=lambda entry: (entry['category'], entry['name'], len(entry['args'])))
 
@@ -459,7 +463,7 @@ def xpath_value(root, expression, version, namespace_text, variables=None, prope
                     for name, (operation, _, _, types) in _BW_FUNCTIONS.items():
                         parser.external_function(operation, name=name, prefix=prefixes[uri], sequence_types=types)
                 for uri in property_namespaces:
-                    parser.external_function(_module_property(properties), name='getModuleProperty',
+                    parser.external_function(_module_property(properties), name='getMinaProperty',
                                              prefix=prefixes[uri], sequence_types=('xs:string', 'item()'))
                 result = parser.parse(expression).get_results(XPathContext(root, namespaces=namespaces, variables=bindings))
             else:

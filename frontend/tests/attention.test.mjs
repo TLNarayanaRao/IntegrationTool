@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
+import { linkPropertyNames } from "./property-names-source.mjs";
 
 const read = path => readFile(new URL(`../src/${path}`, import.meta.url), 'utf8');
 const url = async (path, imports = {}) => {
-  let code = ts.transpileModule(await read(path), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+  let code = ts.transpileModule(linkPropertyNames(await read(path)), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
   for (const [from, to] of Object.entries(imports)) code = code.replaceAll(`"${from}"`, `"${to}"`);
   return 'data:text/javascript;base64,' + Buffer.from(code).toString('base64');
 };

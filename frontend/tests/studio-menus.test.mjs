@@ -6,7 +6,7 @@ const main = (await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8'
 const commands = name => main.slice(main.indexOf(`const ${name}: StudioCommand[]`)).split('\n  ];')[0];
 
 test('Insights is its own menu between View and Run, and is not repeated in File or View', async () => {
-  assert.match(commands('insightCommands'), /label: "Call Map"[\s\S]*label: "Design Document"[\s\S]*label: "Compare Environments"[\s\S]*label: "Unused Items"[\s\S]*label: "Arrange Task"[\s\S]*label: "Version History"[\s\S]*label: "Activity Snippets"/);
+  assert.match(commands('insightCommands'), /label: "MINA Review"[\s\S]*label: "Call Map"[\s\S]*label: "Design Document"[\s\S]*label: "Compare Environments"[\s\S]*label: "Unused Items"[\s\S]*label: "Arrange Task"[\s\S]*label: "Version History"[\s\S]*label: "Activity Snippets"/);
   const bar = main.slice(main.indexOf('{([["Edit", "edit"'), main.indexOf('as const).map(([label, id, commands])'));
   assert.deepEqual([...bar.matchAll(/\["(\w+)", "\w+", \w+\]/g)].map(match => match[1]), ['Edit', 'View', 'Insights', 'Run', 'Tools', 'Window', 'Help']);
   assert.match(bar, /\["Insights", "insights", insightCommands\]/);
@@ -86,6 +86,6 @@ test('long menus are split in two, at a section heading near the middle', async 
 
 test('every Edit and Insights item has its own icon', () => {
   const icons = ['editCommands', 'insightCommands'].flatMap(name => [...commands(name).matchAll(/icon: (\w+)/g)].map(match => match[1]));
-  assert.equal(icons.length, 16);
+  assert.equal(icons.length, 19);
   assert.equal(new Set(icons).size, icons.length, icons.join(', '));
 });

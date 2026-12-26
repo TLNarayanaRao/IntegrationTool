@@ -210,7 +210,7 @@ def _profile(model: dict[str, Any], environment: str | None) -> dict[str, str]:
     return output
 
 
-def _resolve(value: Any, properties: dict[str, str]) -> tuple[str | None, bool]:
+def _resolve(value: Any, properties: dict[str, str], depth: int = 0) -> tuple[str | None, bool]:
     """(resolved text, needs deploy-time value)."""
     if isinstance(value, bool) or value is None:
         return None, False
@@ -222,8 +222,12 @@ def _resolve(value: Any, properties: dict[str, str]) -> tuple[str | None, bool]:
 
     def replace(match: re.Match) -> str:
         nonlocal missing
-        name = (match.group(1) or match.group(2) or "").strip()
+        # Studio writes ${properties.name}; ${connections.name} is short for a property of that name.
+        name = (match.group(1) or match.group(2) or "").strip().removeprefix("properties.")
         resolved = properties.get(name)
+        if resolved and depth < 5 and _REFERENCE.search(resolved):
+            resolved, nested = _resolve(resolved, properties, depth + 1)
+            missing = missing or nested
         if resolved in (None, ""):
             missing = True
             return ""

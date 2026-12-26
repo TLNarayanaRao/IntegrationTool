@@ -6,10 +6,11 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
+import { linkPropertyNames } from "./property-names-source.mjs";
 
 const load = async path => {
   const source = await readFile(new URL(path, import.meta.url), "utf8");
-  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const code = ts.transpileModule(linkPropertyNames(source), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
   return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
 };
 const r = await load("../src/studioRefactor.ts");
@@ -110,13 +111,13 @@ test("property rename rewrites every environment and reference precisely", () =>
   assert.deepEqual(r.planPropertyRename(next, "orders.queue", "orders.topic").project, project);
 });
 
-test("property rename follows JSON paths, ${connections.*} and getModuleProperty", () => {
+test("property rename follows JSON paths, ${connections.*} and getMinaProperty", () => {
   const project = fixture();
-  project.tasks[0].activities.push({ id: "X", name: "X", type: "xml", config: { expression: "project:getModuleProperty('limits')" } });
+  project.tasks[0].activities.push({ id: "X", name: "X", type: "xml", config: { expression: "project:getMinaProperty('limits')" } });
   const plan = r.planPropertyRename(project, "limits", "quotas");
   assert.equal(plan.error, "");
   assert.equal(plan.project.tasks[0].activities[0].config.headers["x-key"], "${properties.quotas.max}");
-  assert.equal(plan.project.tasks[0].activities[5].config.expression, "project:getModuleProperty('quotas')");
+  assert.equal(plan.project.tasks[0].activities[5].config.expression, "project:getMinaProperty('quotas')");
   const host = r.planPropertyRename(project, "connections.kafka.host", "connections.kafka.server");
   assert.equal(host.project.resources[0].config.bootstrap, "${connections.kafka.server}");
   assert.match(r.planPropertyRename(project, "connections.kafka.host", "kafka.server").error, /connections\./);

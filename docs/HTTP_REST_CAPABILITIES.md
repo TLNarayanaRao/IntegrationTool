@@ -163,6 +163,61 @@ The folder accepts `.pem`, `.crt`, `.cer` and `.der` files, including PEM bundle
 
 New outbound calls detect certificate file additions, removals and file modification times and create a fresh TLS client when needed. Existing requests finish with their original TLS context. Inbound servers load folder trust at startup; restart them after changing client CA certificates. Configure an environment-specific property value and provision the folder on each deployment host. Studio and both Python archive formats resolve the same property and use the same folder-loading implementation; the folder itself remains an external deployment requirement.
 
+## SOAP services and requests
+
+**SOAP Service** receives the message as `envelope` and names the called operation in `operation`. The operation is the first element of the SOAP Body; for an empty Body it is the SOAP action. Attachments of an MTOM or SOAP-with-attachments message (`multipart/related`) are listed in `attachments` with `contentId`, `contentType`, `fileName` and base64 `binaryContent`. **SOAP Request Reply** returns the attachments of a reply the same way, and `body` holds the envelope.
+
+### Load a WSDL and choose an operation
+
+Open the **Configuration** tab of a SOAP activity and select **Load WSDL file**. The WSDL is kept in the project, so nothing has to be copied to the deployment host. For a WSDL that imports other files, enter **WSDL file path** instead: imported schemas and WSDL files are read from the folder of that file and never from the network. MINA reads WSDL 1.1 with SOAP 1.1 and SOAP 1.2 ports. WSDL 2.0 is not supported.
+
+Choose an **Operation** to see its address, SOAP action and sample messages. For **SOAP Request Reply** the operation supplies:
+
+- the SOAP action and the SOAP version;
+- the address, when the activity has neither a service endpoint nor a shared connection;
+- the element of the SOAP Body, when `envelope` is mapped from an object or from XML without an envelope. MINA then adds the envelope and the namespace.
+
+Turn on **Validate messages with the WSDL** to check messages against the operations and schemas of the WSDL. A request that does not conform is not sent and raises `REST_VALIDATION`. A reply that does not conform raises the same fault. A SOAP Fault is always accepted as a reply. A SOAP Service answers a wrong request with a SOAP Fault and status 400, and never sends a wrong reply: the caller receives status 500 and the log names the problem. Bodies of `rpc` operations are checked by the name of the operation only.
+
+### Send attachments
+
+Map `attachments` of **SOAP Request Reply** to a list. Each entry has `binaryContent` in Base64 and, optionally, `contentId`, `contentType` and `fileName`. The request is sent as `multipart/related`. When the envelope contains an `xop:Include` element that refers to `cid:<contentId>`, it is sent as MTOM; otherwise as SOAP with attachments.
+
+### WS-Security
+
+Set **WS-Security** to `PasswordText` or `PasswordDigest` to add a UsernameToken, a nonce and a Timestamp to each request. A SOAP Service with the same setting accepts only messages with a valid token and returns a SOAP Fault with status 403 for all others. A digest works once: a repeated message is refused. With several replicas, select policy storage `redis` on the connection so that they share this check. The token is removed from `envelope` before the flow and its log receive it, and `auth.subject` holds the user name. `PasswordText` sends the password itself, so use HTTPS. XML signatures, XML encryption and SAML tokens are not implemented.
+
+### Serve the WSDL
+
+`GET <service path>?wsdl` returns the WSDL text or WSDL file of the service. It needs the same credentials as the service itself. Provide a WSDL file on every deployment host. Imported schemas and WSDL files are not served, so publish a WSDL that contains its schemas.
+
+A call that cannot be answered returns a SOAP Fault with its HTTP status: SOAP 1.2 for a request sent as `application/soap+xml`, otherwise SOAP 1.1. Client faults (4xx) name the problem. Server faults (5xx) contain a general message; the cause is in the log.
+
+## Text, encodings and TLS settings
+
+- A mapped `null` header is left out. Boolean headers and form fields are sent as `true` and `false`; a `null` form field is sent empty.
+- XML without a `charset` parameter is read in the encoding its XML declaration names. JSON may start with a byte-order mark.
+- **Compress request bodies (gzip)** on a client connection sends bodies with `Content-Encoding: gzip`. Streamed files and streamed MIME cannot be compressed.
+- A listener reads text, JSON, XML and form requests that arrive with `Content-Encoding: gzip` or `deflate`. The body size limit applies to the decompressed content. Other encodings return 415. Binary content keeps its bytes and its `Content-Encoding` header.
+- **Compress responses (gzip)** on a server connection compresses text, JSON and XML responses of 1 KB or more for callers that accept gzip.
+- A missing certificate file, a private key that does not belong to its certificate, a wrong store password or an unknown cipher raises `HTTP_CONFIGURATION`.
+
+## Read all pages of a collection
+
+**HTTP Request** and **REST API Invoke** can read a whole GET collection in one step. Set **Read all pages** to the way the endpoint names the next page:
+
+| Setting | Next page |
+| --- | --- |
+| Link header | The `Link` response header with `rel="next"` |
+| Next URL in the response | A URL at **Next page field**, such as `next` or `paging.next` |
+| Cursor or token in the response | The value at **Next page field**, sent in the **Page query parameter** |
+| Page number | **First page or offset**, increased by one until a page is empty |
+| Record offset | **First page or offset**, increased by the number of records received until a page is empty |
+
+**Items field** names the list in each response, such as `data.items`. The output `body` is one list with the records of all pages. `itemCount` and `pageCount` count them, and `truncated` is true when **Maximum pages** (100) or **Maximum records** (100000) stopped the reading. The other output fields describe the last response.
+
+Set **Page size** for page numbers and offsets: a shorter page then ends the reading without one more request. The activity timeout covers all pages. A next page on another server is refused, so credentials never leave the configured server. A page that repeats the previous one raises `HTTP_BAD_RESPONSE`.
+
 ## Authentication
 
 | Scheme | Client | Server |
@@ -170,9 +225,11 @@ New outbound calls detect certificate file additions, removals and file modifica
 | Basic | Preemptive or challenge-based username/password | Constant-time credential comparison; empty credentials rejected |
 | Digest / NTLM | HTTP challenge authentication | Not implemented |
 | Bearer | Supplied access token | Supplied token comparison |
-| OAuth2 | Client credentials, supplied authorization code with optional PKCE verifier, refresh token; cached token exchange | HTTPS token introspection; active/expiry checks and required scopes |
-| JWT | Supplied JWT, or generate a signed token with claims, issuer, audience and lifetime | Verify configured algorithm/key, expiration, issuer/audience when configured, clock skew |
+| OAuth2 | Client credentials, supplied authorization code with optional PKCE verifier, refresh token, resource owner password; audience and resource; cached token exchange | HTTPS token introspection; active/expiry checks and required scopes |
+| JWT | Supplied JWT, or generate a signed token with claims, issuer, audience and lifetime | Verify configured algorithm/key, expiration, issuer/audience and required scopes when configured, clock skew |
 | HMAC | Sign method, exact request path/query, timestamp, nonce and SHA256 body digest | Signature, timestamp and nonce replay checks |
+| API Key | Send the key in a header, query parameter or cookie | Constant-time comparison; the key is removed before the flow receives the request |
+| AWS Signature V4 | Sign each request with an access key and optional session token for a region and service | Not implemented |
 | LDAP | Not an outbound REST authentication scheme | Basic credentials authenticated by verified LDAPS or StartTLS, service search/user DN template, optional required group |
 | Certificate | TLS client identity | Required and verified mutual TLS |
 
@@ -180,7 +237,7 @@ JWT algorithms are explicitly limited to HS256/384/512, RS256/384/512 and ES256/
 
 OAuth token and introspection endpoints require HTTPS. Authorization-code acquisition/consent is performed outside MINA; provide the returned code, redirect URI and verifier when applicable. Token refresh is automatic when the provider supplies a refresh token. LDAP search escapes usernames, rejects anonymous binds and always verifies its TLS connection. LDAP group checking uses `memberOf` and depends on directory support.
 
-HMAC uses MINA's explicit signing format, not AWS SigV4 or a vendor-specific HMAC policy. Send `X-MINA-Key-Id`, `X-MINA-Timestamp`, `X-MINA-Nonce`, and `Authorization: HMAC <base64 signature>`. The signed text is five newline-separated values: uppercase method, exact encoded path/query, Unix timestamp, nonce, and hexadecimal SHA256 body digest. Select SHA256/384/512 for the keyed signature. Signed requests cannot follow redirects. Select policy storage `redis` and bind **Redis policy connection URL** to a protected property for atomic nonce claims across replicas; `memory` is local to one runtime. Redis failures reject protected requests with 503 rather than silently disabling replay protection. Use `rediss://` for encrypted Redis connections.
+HMAC uses MINA's explicit signing format, not a vendor-specific HMAC policy; select **AWS Signature V4** for AWS services. AWS signed requests cannot follow redirects. Send `X-MINA-Key-Id`, `X-MINA-Timestamp`, `X-MINA-Nonce`, and `Authorization: HMAC <base64 signature>`. The signed text is five newline-separated values: uppercase method, exact encoded path/query, Unix timestamp, nonce, and hexadecimal SHA256 body digest. Select SHA256/384/512 for the keyed signature. Signed requests cannot follow redirects. Select policy storage `redis` and bind **Redis policy connection URL** to a protected property for atomic nonce claims across replicas; `memory` is local to one runtime. Redis failures reject protected requests with 503 rather than silently disabling replay protection. Use `rediss://` for encrypted Redis connections.
 
 ### Browser access, key rotation and throttling
 

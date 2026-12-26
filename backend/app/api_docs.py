@@ -74,6 +74,8 @@ def _security(cfg):
     if scheme in ('basic','ldap'):return {'MINA_Basic':{'type':'http','scheme':'basic','description':'Supply your API credentials; no saved credentials are included.'}},[{'MINA_Basic':[]}]
     if scheme in ('bearer','jwt','oauth2'):return {'MINA_Bearer':{'type':'http','scheme':'bearer','description':'Supply an access token for this API.','bearerFormat':'JWT' if scheme=='jwt' else 'token'}},[{'MINA_Bearer':[]}]
     if scheme=='certificate':return {'MINA_Certificate':{'type':'mutualTLS','description':'Configure a client certificate in your browser or API client.'}},[{'MINA_Certificate':[]}]
+    if scheme=='api key':
+        return {'MINA_ApiKey':{'type':'apiKey','in':str(cfg.get('apiKeyLocation') or 'header').lower(),'name':str(cfg.get('apiKeyName') or 'X-API-Key'),'description':'Supply your API key; no saved key is included.'}},[{'MINA_ApiKey':[]}]
     if scheme=='hmac':
         names=['Authorization','X-MINA-Key-Id','X-MINA-Timestamp','X-MINA-Nonce']
         definitions={'MINA_'+name.replace('-','_'):{'type':'apiKey','in':'header','name':name,'description':'MINA HMAC signature headers; the documentation access panel can sign raw requests.'} for name in names}
@@ -343,6 +345,10 @@ def postman_collection(spec,base_url):
                 variables.update(username='',password='');request['auth']={'type':'basic','basic':[{'key':'username','value':'{{username}}','type':'string'},{'key':'password','value':'{{password}}','type':'string'}]}
             elif scheme in ('bearer','jwt','oauth2'):
                 variables['accessToken']='';request['auth']={'type':'bearer','bearer':[{'key':'token','value':'{{accessToken}}','type':'string'}]}
+            elif scheme=='api key':
+                variables['apiKey']='';key=spec['components']['securitySchemes'].get('MINA_ApiKey') or {'in':'header','name':'X-API-Key'}
+                if key['in']=='cookie':headers.append({'key':'Cookie','value':key['name']+'={{apiKey}}'})
+                else:request['auth']={'type':'apikey','apikey':[{'key':'key','value':key['name'],'type':'string'},{'key':'value','value':'{{apiKey}}','type':'string'},{'key':'in','value':key['in'],'type':'string'}]}
             elif scheme=='hmac':
                 from .api_docs_ui import postman_hmac_script
                 variables.update(hmacSecret='',hmacKeyId='default')
@@ -416,7 +422,7 @@ class HostedAPIDocs:
             elif path.rstrip('/')==DOCS_PATH:
                 from .api_docs_ui import swagger_html
                 prefix=urllib.parse.urlsplit(str(self.connection.get('apiPublicBaseUrl') or '')).path.rstrip('/')
-                body,nonce=swagger_html(str(self.connection.get('authentication') or 'None'),str(self.connection.get('hmacAlgorithm') or 'SHA256'),prefix+DOC_PREFIX+'/assets')
+                body,nonce=swagger_html(str(self.connection.get('authentication') or 'None'),str(self.connection.get('hmacAlgorithm') or 'SHA256'),prefix+DOC_PREFIX+'/assets',(str(self.connection.get('apiKeyLocation') or 'header').lower(),str(self.connection.get('apiKeyName') or 'X-API-Key')))
                 content_type='text/html; charset=utf-8'
                 headers.append((b'content-security-policy',f"default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'".encode()))
             else:

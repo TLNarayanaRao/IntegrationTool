@@ -1,0 +1,17 @@
+/* The controls scroll with the findings, so a short window still shows both. */
+.project-review > main > .environment-compare-controls { max-height: none; padding: 10px 0; }
+.project-review select { max-width: 18rem; }
+.project-review-verdict { font-size: 1.1em; font-weight: 600; margin: 10px 0; }
+.project-review-levels { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.project-review-levels button[aria-pressed="true"] { border-color: var(--accent, #54d7fa); box-shadow: inset 0 0 0 1px var(--accent, #54d7fa); }
+.project-review details { --level: var(--muted, #94adbd); margin: 8px 0; border: 1px solid var(--line, #42617b); border-left: 4px solid var(--level); border-radius: 4px; }
+.project-review details[data-level="fix"] { --level: var(--danger, #ff8c8c); }
+.project-review details[data-level="check"] { --level: var(--warning, #f0b64c); }
+.project-review summary { padding: 8px 10px; cursor: pointer; }
+.project-review small { color: var(--muted, #94adbd); }
+.project-review ul { margin: 0; padding: 0; list-style: none; }
+.project-review li { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 8px 10px; border-top: 1px solid var(--line, #42617b); }
+.project-review li > div { min-width: 0; overflow-wrap: anywhere; }
+.project-review li p { margin: 0 0 2px; }
+.project-review li p:first-child { font-weight: 600; }
+.project-review li button { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }

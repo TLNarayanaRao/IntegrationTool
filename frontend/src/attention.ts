@@ -1,5 +1,6 @@
 import { resolveConnection, type CheckedConnection } from "./connectionChecks";
-import { executionReadiness, propertyReferences, type LaunchProject, type LaunchTask } from "./executionSetup";
+import { executionReadiness, type LaunchProject, type LaunchTask } from "./executionSetup";
+import { declaredProperties, propertyReferences } from "./propertyNames";
 import type { ValidationIssue } from "./ValidationReview";
 
 /** Something the developer still has to set up. `blocking` items make a run fail. */
@@ -85,7 +86,7 @@ export function scanAttention<P extends AttentionProject>(project: P, environmen
   }
 
   const empty = new Set(properties.filter(item => blank(item.value)).map(item => item.key));
-  for (const key of new Set(propertyReferences(tasks.map(task => task.activities.map(item => item.config))))) {
+  for (const key of new Set(propertyReferences(tasks.map(task => task.activities.map(item => item.config)), declaredProperties(project.properties)))) {
     if (empty.has(key)) items.push({ id: `empty-${environment}-${key}`, severity: "warning", category: "Property", blocking: false, area: "Environment values",
       message: `${key} is empty in ${environment}.properties.`, remedy: "Enter a value, or leave it if an empty value is intended.", target: { kind: "properties", id: environment } });
   }

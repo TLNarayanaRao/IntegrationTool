@@ -73,6 +73,18 @@
   word-break: break-word;
 }
 
+.utility-workbench :is(.utility-search input, .utility-pager select) {
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.utility-workbench .utility-pager select option {
+  background: var(--panel2);
+  color: var(--text);
+}
+
 .utility-workbench :is(button, input, select, textarea):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;

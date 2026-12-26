@@ -3,9 +3,9 @@
 // reported when Find References finds no configured reference AND its id (or
 // property key) is not mentioned anywhere else in the project, so dynamic or
 // expression-built references are not reported as unused.
-import { projectReferences, type ProjectSearchRow, type SearchProject } from "./projectSearch";
+import { locationTask, projectReferences, type ProjectSearchRow, type SearchProject } from "./projectSearch";
 
-const RUNTIME_SETTINGS = /^(runtime|advanced)\./;
+export const RUNTIME_SETTINGS = /^(runtime|advanced)\./;
 
 export type UnusedRow = ProjectSearchRow & { reason: string };
 type Owned = { id: string; name: string; package_path?: string; library_origin?: unknown; kind?: string };
@@ -46,7 +46,7 @@ export function unusedItems(project: SearchProject): UnusedRow[] {
   for (const task of tasks.filter(item => !item.library_origin && item.kind === "subtask")) {
     const owner = `task:${task.id}`;
     const external = projectReferences(project, { kind: "task", id: task.id }).filter(row =>
-      !("id" in row.location) || row.location.kind !== "task" || row.location.id !== task.id);
+      locationTask(row.location) !== task.id);
     if (external.length || mentioned(quoted(task.id), owner) || mentioned(quoted(path(task)), owner)) continue;
     rows.push({ key: owner, name: task.name, kind: "Task", detail: `${task.package_path || "Default"} · Subtask`,
       location: { kind: "task", id: task.id }, target: { kind: "task", id: task.id }, reason: "No Call Task activity calls it." });
@@ -59,7 +59,7 @@ export function unusedItems(project: SearchProject): UnusedRow[] {
     // runtime.* and advanced.* are environment settings the runtime reads itself (log folder, retry and group defaults).
     if (RUNTIME_SETTINGS.test(key)) continue;
     if (projectReferences(project, { kind: "property", id: key }).length) continue;
-    // Any mention outside the properties files (getModuleProperty('key'), scripts, built expressions) counts as used.
+    // Any mention outside the properties files (getMinaProperty('key'), scripts, built expressions) counts as used.
     if (texts.some(entry => entry.owner !== "properties" && entry.text.includes(key))) continue;
     rows.push({ key: `property:${key}`, name: key, kind: "Property", detail: environments.map(name => `${name}.properties`).join(", "),
       location: { kind: "property", key, environment: environments[0] }, target: { kind: "property", id: key }, reason: "No setting, mapping or expression reads it." });

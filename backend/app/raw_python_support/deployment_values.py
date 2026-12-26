@@ -71,6 +71,13 @@ def environment_overrides(environ=None) -> dict[str, Any]:
     return values
 
 
+def property_text(value: Any) -> str:
+    """A property value as a deployment descriptor writes it; ``typed_override`` reads it back."""
+    if value is None:
+        return ''
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
 def typed_override(kind: str, value: Any) -> Any:
     """Validate explicit profile overrides without loading optional engine dependencies."""
     if kind in ('integer', 'long'):

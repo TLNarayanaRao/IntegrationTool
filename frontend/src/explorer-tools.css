@@ -1,0 +1,70 @@
+.explorer-filter {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  padding: 6px 7px;
+}
+.explorer-filter > input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+}
+.explorer-filter > button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 27px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.explorer-filter > button svg { width: 14px; height: 14px; }
+.explorer-filter-empty { margin: 0; padding: 10px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.project-tree .tree-row:focus-visible,
+.explorer-filter :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.project-tree .explorer-package.drop-target {
+  border-radius: 5px;
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+/* The ends of a selected arrow sit above the activities, so either one can be held. */
+.wire-ends {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 14;
+  overflow: visible;
+  pointer-events: none;
+}
+.wire-ends > circle { pointer-events: all; touch-action: none; }
+.wire-ends > circle:active { cursor: grabbing; }
+.canvas.edge-moving .node:hover { outline: 2px dashed var(--accent); outline-offset: 2px; border-radius: 8px !important; }
+.canvas.edge-moving .node:hover > :is(.connect-handle, .quick-add-handle) { opacity: 0; pointer-events: none; }
+
+.environment-compare.task-details > main { display: flex !important; flex-direction: column; gap: 12px; padding: 12px; }
+.task-details > main > * { flex: none; }
+.task-details dl { display: grid; grid-template-columns: minmax(7rem, auto) minmax(0, 1fr); gap: 6px 14px; margin: 0; }
+.task-details dt { color: var(--muted); }
+.task-details dd { margin: 0; overflow-wrap: anywhere; }
+.task-details label { display: grid; gap: 5px; }
+.task-details textarea {
+  min-height: 84px;
+  padding: 8px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+.task-details ul { display: grid; gap: 4px; margin: 4px 0 0; padding: 0; list-style: none; }
+
+.wires g.transition-edge.selected .edge-line { stroke-width: 3; }

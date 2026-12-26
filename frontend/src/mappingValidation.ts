@@ -65,7 +65,8 @@ export function validateMapping(value: unknown, fieldType: string, paths: string
     // Unicode names, #text, @attributes and Q~namespace~name keys are valid backend fields; [-1] is the last item.
     if (!/^[\p{L}\p{N}_@#%~:-]+(?:\.[\p{L}\p{N}_@#%~:-]+|\[-?\d+\])*$/u.test(path)) return "Enter a valid source field path inside ${…}.";
     const root = path.split(/[.[]/)[0];
-    if (["properties", "vars", "context", "tasks"].includes(root)) continue;
+    // ${connections.name} is the short form of a property. Validate Project names the ones no environment has.
+    if (["properties", "connections", "vars", "context", "tasks"].includes(root)) continue;
     // A known path equals the field or descends from it exactly when the field is one of the dotted prefixes.
     const index = pathIndex(paths);
     if (root === "activities") {

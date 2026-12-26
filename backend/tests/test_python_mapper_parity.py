@@ -175,8 +175,8 @@ class PythonMapperParityTests(unittest.TestCase):
 
     def test_named_xpath_properties_survive_profile_filtering(self):
         from app.raw_python import _profile_closure
-        project = self.project([{'target':'one', 'source': """xpath1("project:getModuleProperty('region')")"""}],
-            {'result.first':'${last.one}', 'result.second':r'xpath2("project:getModuleProperty(\"region\")")'})
+        project = self.project([{'target':'one', 'source': """xpath1("project:getMinaProperty('region')")"""}],
+            {'result.first':'${last.one}', 'result.second':r'xpath2("project:getMinaProperty(\"region\")")'})
         profile = [{'key':'region', 'value':'us-east', 'data_type':'string'},
                    {'key':'unused', 'value':'unrelated', 'data_type':'string'}]
         self.assertEqual(_profile_closure(project, {'local':profile})['local'], profile[:1])
@@ -1665,7 +1665,7 @@ asyncio.run(main())
         from app.mapper_binding import generate_binding, reopen_binding
         from app.mapper_xml import BW_FUNCTIONS, BW_RUNTIME_FUNCTIONS, bw_transition_condition, parse_xml, transform_xml
 
-        formula = '''xpath2("concat(ext:upper-case('mina'), project:getModuleProperty('suffix'))")'''
+        formula = '''xpath2("concat(ext:upper-case('mina'), project:getMinaProperty('suffix'))")'''
         rules = [{'target':'result', 'operator':'choose',
                   'whens':[{'condition':'true()', 'source':formula}], 'otherwise':'"no match"'}]
         properties = {'suffix':'!'}
@@ -1955,7 +1955,7 @@ asyncio.run(main())
 
         root = parse_xml('<person><name> Ada </name></person>')
         formula = '''concat(vendor:upper-case(vendor:trim(vendor:concat-sequence(/person/name))),
-                            vendor:left("!x", 1), vendor:right("x?", 1), bw:getModuleProperty("suffix"))'''
+                            vendor:left("!x", 1), vendor:right("x?", 1), bw:getMinaProperty("suffix"))'''
         for text_uri, property_uri in (
             (BW_FUNCTIONS, BW_RUNTIME_FUNCTIONS),
             ('https://legacy.example.test/bw/xslt/custom-functions',

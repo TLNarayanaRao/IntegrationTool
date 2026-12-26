@@ -19,6 +19,25 @@ const IGNORED_PROJECT_KEYS = new Set(["tasks", "resources", "schemas", "properti
 const canonical = (value: unknown): string => JSON.stringify(value ?? null, (_key, item) =>
   item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : item);
 const own = <T extends Item>(items: T[] | undefined) => (items || []).filter(item => !item.library_origin);
+const SECRET = /pass(word|phrase|wd)|secret|token|credential|private.?key|api.?key/i;
+const HIDDEN = "••••••";
+
+/** A value for the screen: typed-in secrets are hidden, and `old` tells whether they changed.
+ * References such as ${properties.db.password} are no secret and stay readable. */
+function hideSecrets(value: unknown, old: unknown, key = "", secret = SECRET.test(key)): unknown {
+  if (Array.isArray(value)) return value.map(item => hideSecrets(item, undefined, key, secret));
+  if (value && typeof value === "object") {
+    const previous = (old && typeof old === "object" ? old : {}) as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, hideSecrets(item, previous[name], name)]));
+  }
+  if (!secret || typeof value !== "string" || !value || value.includes("${")) return value;
+  return typeof old === "string" && old && old !== value ? `${HIDDEN} (new value)` : HIDDEN;
+}
+
+/** The two sides of a change as text for the line-by-line view. */
+export const changeTexts = (change: VersionChange): [string, string] =>
+  [prettyJson(hideSecrets(change.before, undefined)), prettyJson(hideSecrets(change.after, change.before))];
+
 const label = (item?: Item) => String(item?.name || item?.id || "");
 
 function compareById<T extends Item>(before: T[], after: T[], visit: (key: string, change: VersionChange["change"], old?: T, next?: T) => void) {
@@ -53,9 +72,11 @@ export function diffProjects(version: VersionProject, current: VersionProject): 
   const environments = new Set([...Object.keys(version.properties || {}), ...Object.keys(current.properties || {})]);
   for (const environment of [...environments].sort()) {
     const toItems = (items: { key: string; value: unknown; data_type?: string }[] = []) =>
-      items.map(item => ({ ...item, id: item.key, name: item.key, ...(item.data_type === "password" ? { value: "••••••" } : {}) }));
+      items.map(item => ({ ...item, id: item.key, name: item.key }));
+    const shown = (item?: Item, old?: Item) => !item ? undefined : item.data_type === "password" || old?.data_type === "password" || SECRET.test(item.name || "")
+      ? { ...item, value: hideSecrets(typeof item.value === "string" ? item.value : JSON.stringify(item.value ?? ""), typeof old?.value === "string" ? old.value : undefined, "", true) } : item;
     compareById(toItems(version.properties?.[environment]), toItems(current.properties?.[environment]), (key, change, old, next) => add({
-      key: `property:${environment}:${key}`, kind: "Property", name: key, where: `${environment}.properties`, change, before: old, after: next }));
+      key: `property:${environment}:${key}`, kind: "Property", name: key, where: `${environment}.properties`, change, before: shown(old, next?.data_type === "password" ? { ...next, value: undefined } : undefined), after: shown(next, old) }));
   }
   const keys = new Set([...Object.keys(version), ...Object.keys(current)].filter(key => !IGNORED_PROJECT_KEYS.has(key)));
   for (const key of [...keys].sort()) {

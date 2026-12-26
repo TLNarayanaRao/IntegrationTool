@@ -3,10 +3,14 @@ import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
+import {propertyNamesUrl} from './property-names-source.mjs';
+import {dataContractsCode} from './data-contracts-source.mjs';
 const source=await readFile(new URL('../src/ActivityEditor.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('editor.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-const context=vm.createContext({React:{createElement:(type,props,...children)=>({type,props,children:children.flat(Infinity)})},
+const {fillProperties}=await import(propertyNamesUrl);
+const context=vm.createContext({fillProperties,React:{createElement:(type,props,...children)=>({type,props,children:children.flat(Infinity)})},
  f:(key,label,type='text',help='')=>({key,label,type,help}),d:(key,label,type='string',required=false)=>({key,label,type,required}),commonErrors:[],useState:value=>[value,()=>{}],useRef:value=>({current:value}),HTTP_METHODS:JSON.parse(source.match(/export const HTTP_METHODS = (\[[^;]+);/)[1]),Database:'icon',RefreshCw:'icon',FlaskConical:'icon'});
+vm.runInContext(await dataContractsCode(),context);
 for(const name of ['activityContract','runtimeMappableInputs','JdbcDesigner','FieldEditor']){
  const node=ast.statements.find(item=>item.name?.text===name);
  vm.runInContext(ts.transpileModule(node.getText(ast).replace(/^export /,''),{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText,context);

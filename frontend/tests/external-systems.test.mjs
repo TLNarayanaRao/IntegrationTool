@@ -73,3 +73,13 @@ test("the CSV has one line per address and cannot start a formula", () => {
   assert.equal(lines.length, 3);
   assert.equal(lines[1], `"dev","amqp","mq.shared","5671","'=HYPERLINK(""x"")","amqp","Host Port","","prod uses the same address as dev"`);
 });
+
+test("addresses inside a JSON property and in the short form are found", () => {
+  const entries = [{ key: "api", value: { hosts: ["a.example", "b.example"], port: 8443 }, data_type: "json" }, { key: "connections.api.host", value: "c.example" }];
+  const resource = (id, config) => ({ id, name: id, type: "http", config: { connectorMode: "client", ...config } });
+  const rows = externalSystems({ ...project, tasks: [], properties: { prod: entries }, resources: [
+    resource("json", { baseUrl: "https://${properties.api.hosts[2]}:${properties.api.port}/x" }), resource("short", { baseUrl: "https://${connections.api.host}/x" }),
+    resource("gone", { baseUrl: "https://${properties.api.none}/x" })] }, ["prod"]);
+  assert.deepEqual(rows.map(row => [row.name, row.cells.prod.state, row.cells.prod.addresses.map(addressText).join()]),
+    [["json", "ok", "b.example:8443"], ["short", "ok", "c.example:443"], ["gone", "missing", ""]]);
+});

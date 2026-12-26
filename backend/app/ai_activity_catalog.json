@@ -18,6 +18,7 @@
   {"type":"file","operation":"mkdir","label":"Create Directory","category":"File","required":{"path":"Directory path"}},
   {"type":"file","operation":"exists","label":"File Exists","category":"File","required":{"path":"File or directory path"}},
   {"type":"file","operation":"path_parts","label":"File Path Parts","category":"File","required":{"path":"File path"}},
+  {"type":"file","operation":"wait","label":"Wait for File","category":"File","required":{"path":"Filename / wildcard"}},
   {"type":"file","operation":"poll","label":"File Poller","category":"File","required":{}},
   {"type":"ftp","operation":"get","label":"FTP Get","category":"FTP","resource":"ftp","required":{"remotePath":"Remote path"}},
   {"type":"ftp","operation":"put","label":"FTP Put","category":"FTP","resource":"ftp","required":{"remotePath":"Remote path"}},

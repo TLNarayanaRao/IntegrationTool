@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import zipfile
 from pathlib import PurePosixPath
 from uuid import uuid4
@@ -161,6 +162,8 @@ def bw_project(files: dict[str, bytes], filename: str) -> bytes:
     schema_declarations = {}
     for name, content in sorted(files.items()):
         path = PurePosixPath(name.replace('\\', '/'))
+        # The function that reads a property has its own name in MINA.
+        content = re.sub(rb'\bgetModuleProperty\b', b'getMinaProperty', content)
         if path.is_absolute() or '..' in path.parts or ':' in path.as_posix() or path.as_posix() in paths:
             raise ValueError('Process archive contains an invalid asset path')
         paths.add(path.as_posix())

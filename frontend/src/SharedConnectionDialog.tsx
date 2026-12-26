@@ -7,11 +7,12 @@ import EditorNavigation from "./EditorNavigation";
 import ResourceVendorIcon from "./ResourceVendorIcon";
 import { PropertiesIcon } from "./VariableIcons";
 import { connectionMessage, resolveConnection, testConnection } from "./connectionChecks";
+import { fillProperties, propertyDisplay } from "./propertyNames";
 import { applyJmsProvider } from "./jbossMq";
 import { studioObjectName } from "./studioObjectName";
 
 const propertyBindingKey = (value: unknown) => typeof value === "string"
-  ? value.match(/^\$\{properties\.([^}]+)\}$/)?.[1] : undefined;
+  ? value.match(/^\$\{(?:properties\.([^}]+)|(connections\.[^}]+))\}$/)?.slice(1).find(Boolean) : undefined;
 const propertyExpression = (key: string) => `\${properties.${key}}`;
 
 export default function SharedConnectionDialog({ type, fields, defaults, propertyPrefix, newProperties, initial, initialRole, initialProvider, requireInitialRole, validateName, properties, onClose, onCreate, onSapSchemaFetched, navigation, reviewEnvironment }: any) {
@@ -57,7 +58,7 @@ export default function SharedConnectionDialog({ type, fields, defaults, propert
       }
     }
     if (type === "http" && key === "connectorMode") {
-      if ((value === "client" && config.authentication === "LDAP") || (value === "server" && ["Digest", "NTLM"].includes(config.authentication))) config.authentication = "None";
+      if ((value === "client" && config.authentication === "LDAP") || (value === "server" && ["Digest", "NTLM", "AWS Signature V4"].includes(config.authentication))) config.authentication = "None";
     }
     if (type === "jms" && key === "provider") return { ...current, config: applyJmsProvider(config, value) };
     if (type === "kafka" && key === "authenticationType") {
@@ -92,8 +93,7 @@ export default function SharedConnectionDialog({ type, fields, defaults, propert
     return resolveConnection(draft, availableProperties).resource as any;
   };
   const displayedValue = (value: any) => {
-    const key = propertyBindingKey(value);
-    return key ? availableProperties.find((item) => item.key === key)?.value ?? "" : value ?? "";
+    return propertyBindingKey(value) ? fillProperties(value, new Map(availableProperties.map((item) => [item.key, item.value]))) ?? "" : value ?? "";
   };
   const fieldIsRequired = (field: any, config = draft.config) => typeof field.required === "function" ? !!field.required(config) : !!field.required;
   const missingRequiredFields = (resource: any) => fields.filter((field: any) => (!field.when || field.when(resource.config)) && fieldIsRequired(field, resource.config) && String(resource.config[field.key] ?? "").trim() === "").map((field: any) => field.label);
@@ -225,7 +225,7 @@ export default function SharedConnectionDialog({ type, fields, defaults, propert
       {target && <section className="connection-property-picker">
         <header><span><b className="resource-icon-label"><PropertiesIcon aria-hidden="true"/>SELECT PROPERTY</b><small>Map to {fields.find((field: any) => field.key === target)?.label}</small></span><button type="button" aria-label="Close property picker" onClick={() => setTarget(null)}>×</button></header>
         <div className="property-picker-search"><Search/><input autoFocus aria-label="Find connection property" value={propertySearch} onChange={(event) => setPropertySearch(event.target.value)} placeholder="Search connector properties…"/></div>
-        <div className="property-browser-list">{visibleProperties.map((item) => <button key={item.key} onClick={() => { set(target, propertyExpression(item.key)); setTarget(null); setPropertySearch(""); }}><span><b>{item.key}</b><small>{item.data_type}</small></span><code>{item.data_type === "password" ? "••••••" : String(item.value)}</code></button>)}{!visibleProperties.length && <p>No matching connector properties.</p>}</div>
+        <div className="property-browser-list">{visibleProperties.map((item) => <button key={item.key} onClick={() => { set(target, propertyExpression(item.key)); setTarget(null); setPropertySearch(""); }}><span><b>{item.key}</b><small>{item.data_type}</small></span><code>{propertyDisplay(item)}</code></button>)}{!visibleProperties.length && <p>No matching connector properties.</p>}</div>
       </section>}
       {fields.filter((field: any) => !field.when || field.when(resolvedConfig)).map((field: any) => {
         const required = fieldIsRequired(field, resolvedConfig), binding = propertyBindingKey(draft.config[field.key]), value = displayedValue(draft.config[field.key]);
@@ -237,7 +237,7 @@ export default function SharedConnectionDialog({ type, fields, defaults, propert
         const help = typeof field.help === "function" ? field.help(resolvedConfig) : field.help;
         const textValue = typeof value === "string" ? value : JSON.stringify(value, null, 2);
         const propertyPicker = <button type="button" title={`Browse properties for ${field.label}`} aria-label={`Browse properties for ${field.label}`} onClick={() => { setTarget(field.key); setPropertySearch(""); }}><PropertiesIcon aria-hidden="true"/></button>;
-        const options: string[] | undefined = field.options?.filter((option: string) => type !== "http" || field.key !== "authentication" || resolvedConfig.connectorMode === "both" || (resolvedConfig.connectorMode === "server" ? ["None","Basic","Bearer","OAuth2","JWT","HMAC","LDAP","Certificate"] : ["None","Basic","Digest","NTLM","Bearer","OAuth2","JWT","HMAC","Certificate"]).includes(option));
+        const options: string[] | undefined = field.options?.filter((option: string) => type !== "http" || field.key !== "authentication" || resolvedConfig.connectorMode === "both" || (resolvedConfig.connectorMode === "server" ? ["None","Basic","Bearer","OAuth2","JWT","HMAC","API Key","LDAP","Certificate"] : ["None","Basic","Digest","NTLM","Bearer","OAuth2","JWT","HMAC","API Key","AWS Signature V4","Certificate"]).includes(option));
         const selectValue = binding ? String(draft.config[field.key]) : String(value);
         return <label className={required ? "connection-field-required" : "connection-field-optional"} key={`${field.key}-${field.label}`}>
           {title}<span className={`property-field-wrap${options ? " has-options" : ""}${field.multiline ? " multiline" : ""}`}>

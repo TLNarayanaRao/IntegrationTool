@@ -1,0 +1,41 @@
+.studio-status-bar .status-notice { display: block; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.studio-notice {
+  position: fixed;
+  bottom: 34px;
+  left: 50%;
+  z-index: 1250;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: max-content;
+  max-width: min(560px, calc(100vw - 24px));
+  max-height: 40vh;
+  overflow: auto;
+  padding: 9px 10px 9px 12px;
+  transform: translateX(-50%);
+  border: 1px solid var(--line);
+  border-left: 4px solid #d99a2b;
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 8px 28px #0005;
+  font-size: 12px;
+}
+.studio-notice.error { border-left-color: #d9485a; }
+.studio-notice > svg { flex: none; width: 15px; height: 15px; margin-top: 1px; color: #d99a2b; }
+.studio-notice.error > svg { color: #d9485a; }
+.studio-notice > p { flex: 1; min-width: 0; margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+.studio-notice > button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.studio-notice > button svg { width: 13px; height: 13px; }
+.studio-notice > button:focus-visible { outline: 2px solid var(--accent); }

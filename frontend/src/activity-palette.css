@@ -1,0 +1,37 @@
+.palette > .palette-search {
+  display: block;
+  width: calc(100% - 14px);
+  margin: 7px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.palette-note {
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.palette .activity-grid > button {
+  position: relative;
+}
+
+.palette .activity-grid > button[aria-disabled="true"] {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+.palette .activity-grid > button > .palette-star {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
+  width: 11px;
+  height: 11px;
+  color: var(--accent);
+  fill: currentColor;
+}

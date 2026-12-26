@@ -5,7 +5,9 @@ import base64
 import json
 import re
 import sqlite3
+import sys
 import time
+from datetime import datetime, time as clock_time, timedelta, timezone
 from decimal import Decimal
 
 # SQLite cannot bind Decimal: store its exact text (numeric affinity columns
@@ -15,6 +17,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .java_bridge import JavaBridgeError, invoke as invoke_java, start_jdbc_worker
+from .jdbc_pool import PoolExhausted, pool as session_pool, reusable as session_reusable
 from .sql_bindings import SQL_BIND_TOKENS as _SQL_BIND_TOKENS, replace_positional as _positional_sql
 
 _POSTGRES = {"postgresql", "postgres"}
@@ -89,6 +92,9 @@ def _connect_postgresql(config: dict):
         options.update(host=config.get("host") or "localhost", port=int(config.get("port") or 5432))
         if config.get("database"):
             options["dbname"] = config["database"]
+    # Named options take precedence over the same settings in the URL.
+    options.update({{"database": "dbname"}.get(key, key): replacement
+                    for key, replacement in (config.get("connectionOverride") or {}).items() if key in ("host", "port", "database")})
     connection = psycopg.connect(value, **options)
     try:
         if config.get("schema"):
@@ -285,6 +291,21 @@ def _validate_operation(config):
     _seconds(config.get('timeout'))
 
 
+def _qualified_procedure(config, driver):
+    """Apply the Procedure schema and Catalog / package settings to a plain name."""
+    name = str(config.get('procedure') or '').strip()
+    if driver in _POSTGRES or not name or '.' in name:
+        return name
+    schema, catalog = (str(config.get(key) or '').strip() for key in ('schema', 'catalog'))
+    if driver in ('sqlserver', 'mssql'):
+        parts = [catalog, schema or 'dbo', name] if catalog else [schema, name]
+    elif driver in ('mysql', 'mariadb'):
+        parts = [schema or catalog, name]
+    else:
+        parts = [schema, catalog, name]  # Oracle and DB2: schema.package.procedure
+    return '.'.join(part for part in parts if part)
+
+
 def _procedure_name(name):
     identifier=r'(?:[A-Za-z_][\w$#]*|"(?:[^"]|"")+"|\[(?:[^\]]|\]\])+\])'
     if not re.fullmatch(rf'{identifier}(?:\.{identifier}){{0,2}}',name):
@@ -325,7 +346,8 @@ def _java_jdbc_url(config: dict) -> str:
         port = int(config.get("port") or 1433)
         database = str(config.get("database") or "").strip()
         values = [f"jdbc:sqlserver://{host}:{port}"]
-        if database: values.append(f"databaseName={database}")
+        if database: values.append("databaseName=" + (_odbc_value(database) if re.search(r"[;{}\s]", database) else database))
+        if str(config.get("authentication") or "").lower().startswith("windows"): values.append("integratedSecurity=true")
         values.extend((f"encrypt={str(_as_bool(config.get('encrypt'), True)).lower()}", f"trustServerCertificate={str(_as_bool(config.get('trustServerCertificate'))).lower()}"))
         return ";".join(values)
     if driver == "oracle":
@@ -423,8 +445,9 @@ def _java_parameter_type(value: Any, declared_type: str = "") -> str:
 def _java_parameter_value(value: Any, data_type: str) -> Any:
     if value is None: return ""
     if isinstance(value, Decimal): return format(value, "f") if value.is_finite() else str(value)
+    if data_type == "time" and re.fullmatch(r"\d{2}:\d{2}", str(value)): return f"{value}:00"
     if data_type == "binary" and isinstance(value, bytes): return base64.b64encode(value).decode("ascii")
-    if data_type == "json" and isinstance(value, (dict, list)): return dumps_exact(value, separators=(",", ":"))
+    if isinstance(value, (dict, list)): return dumps_exact(value, separators=(",", ":"))
     return value
 
 
@@ -445,12 +468,12 @@ def _java_metadata(config: dict) -> dict:
 def _java_execute(connection_config: dict, config: dict, worker=None) -> dict:
     _validate_operation(config)
     operation = str(config.get("operation") or "query")
-    sql = str(config.get("SqlStatement") or config.get("SqlUpdateStatement") or config.get("statement") or config.get("sql") or "").strip()
+    sql = _statement_text(config)
     parameters = _parameters(config,'java')
     call_definitions=[]
     if operation=='call':parameters,call_definitions=_call_parameters(config,'java')
     if operation == "call" and not sql:
-        procedure = str(config.get("procedure") or "").strip()
+        procedure = _qualified_procedure(config, str(connection_config.get('driver') or '').lower())
         _procedure_name(procedure)
         sql = "{call " + procedure + "(" + ",".join("?" for _ in parameters) + ")}"
     if not sql: raise JdbcAdapterError("An SQL statement is required", "InvalidInputException")
@@ -493,7 +516,8 @@ def _java_execute(connection_config: dict, config: dict, worker=None) -> dict:
         if worker is not None: return worker.request("execute", values, timeout=float(config.get("timeout") or connection_config.get("timeoutSeconds") or 30) + 5)
         return invoke_java("jdbc.execute", connection_config, values, family=_java_family(connection_config), timeout=float(config.get("timeout") or connection_config.get("timeoutSeconds") or 30) + 5)
     except JavaBridgeError as exc:
-        fault = 'DuplicatedFieldNameException' if str(exc) == _DUPLICATE_RESULT else 'JDBCSQLException'
+        fault = ('DuplicatedFieldNameException' if str(exc) == _DUPLICATE_RESULT else
+                 'ActivityTimedOutException' if _seconds(config.get('timeout')) and _timed_out(exc) else 'JDBCSQLException')
         raise JdbcAdapterError(str(exc), fault) from exc
 
 
@@ -507,6 +531,15 @@ class JavaJdbcTransaction:
     def execute(self, config: dict) -> dict:
         if self.closed or self.completed: raise JdbcAdapterError("JDBC transaction session is closed", "JDBCTransactionException")
         return _java_execute(self.config, config, self.worker)
+
+    def begin(self):
+        """Open the next transaction of a pooled session."""
+        if self.completed:
+            self.worker.request("begin"); self.completed = False
+
+    def pool_ping(self, ask_server: bool) -> bool:
+        if self.closed or self.worker.process.poll() is not None: return False
+        return not ask_server or bool(self.worker.request("ping", timeout=10).get("healthy"))
 
     def commit(self):
         if not self.closed and not self.completed:
@@ -658,7 +691,91 @@ def _connect_native(config: dict):
 
 def connect(config: dict):
     connection=_connect_native(config)
-    return connection if isinstance(connection,JavaJdbcTransaction) else JdbcConnection(connection)
+    connection=connection if isinstance(connection,JavaJdbcTransaction) else JdbcConnection(connection)
+    if config.get('transactionIsolation'):
+        try: _set_isolation(connection, config)
+        except BaseException:
+            connection.close()
+            raise
+    return connection
+
+
+_ISOLATION_LEVELS = ('READ UNCOMMITTED', 'READ COMMITTED', 'REPEATABLE READ', 'SERIALIZABLE')
+
+
+def _set_isolation(connection, config):
+    level = re.sub(r'[\s_-]+', ' ', str(config['transactionIsolation'])).strip().upper()
+    driver = str(config.get('driver') or 'sqlite').lower()
+    if level not in _ISOLATION_LEVELS or driver not in (*_POSTGRES, 'mysql', 'mariadb', 'sqlserver', 'mssql', 'oracle') \
+            or driver == 'oracle' and level not in ('READ COMMITTED', 'SERIALIZABLE'):
+        raise JdbcAdapterError(f'{driver} does not support transaction isolation level {level}', 'InvalidInputException')
+    if driver in _POSTGRES:
+        import psycopg
+        connection._mina_connection.isolation_level = psycopg.IsolationLevel[level.replace(' ', '_')]
+        return
+    statement = (f"ALTER SESSION SET ISOLATION_LEVEL = {level}" if driver == 'oracle' else
+                 f"SET {'SESSION ' if driver in ('mysql', 'mariadb') else ''}TRANSACTION ISOLATION LEVEL {level}")
+    if isinstance(connection, JavaJdbcTransaction):
+        connection.execute({'operation': 'direct', 'sql': statement})
+        return
+    cursor = connection.cursor()
+    try: cursor.execute(statement)
+    finally: cursor.close()
+    connection.commit()
+
+
+def _pool_for(config):
+    """The session pool of a shared connection, or None when it does not use one."""
+    maximum = _seconds(config.get('maximumPoolSize'))
+    if not maximum or str(config.get('driver') or 'sqlite').lower() == 'sqlite':
+        return None  # opening a SQLite file is cheap, and an idle handle would lock it
+    return session_pool(config, _seconds(config.get('minimumPoolSize')), maximum)
+
+
+def _borrow(pool, config):
+    try: return pool.borrow(lambda: connect(config), float(config.get('timeoutSeconds') or 30))
+    except PoolExhausted as exc:
+        raise JdbcAdapterError(f'{exc}. Increase Maximum pool size on the shared connection', 'JDBCConnectionNotFoundException') from exc
+
+
+def _java_session_execute(connection_config, config):
+    """Run one committed activity on a persistent (usually pooled) Java session."""
+    pool = _pool_for(connection_config)
+    session, reused = _borrow(pool, connection_config) if pool else (connect(connection_config), False)
+    keep = False
+    try:
+        if reused: session.begin()
+        try:
+            result = session.execute(config)
+            session.commit()
+            keep = session_reusable(str(config.get('operation') or 'query'), *_statements(config))
+        except JdbcAdapterError as exc:
+            # The Java side answered, so its session is healthy; undo and keep it.
+            if getattr(exc.__cause__, 'response', None) is not None:
+                session.rollback()
+                keep = True
+            raise
+        return {key: value for key, value in result.items() if key not in ('requestId', 'transactionOpen')}
+    except JavaBridgeError as exc:
+        keep = False
+        raise JdbcAdapterError(str(exc), 'JDBCSQLException') from exc
+    finally:
+        if pool: pool.give_back(session, keep)
+        else: session.close()
+
+
+def _statements(config):
+    return (_statement_text(config),
+            config.get('InsertStatement') or '')
+
+
+def _timed_out(exc):
+    """Whether a database error reports that the statement ran out of time."""
+    reply = getattr(exc, 'response', None) or {}
+    text = str(exc)
+    return bool(getattr(exc, 'timed_out', False) or type(exc).__name__ == 'QueryCanceled' and 'statement timeout' in text
+                or 'SQLTimeoutException' in str(reply.get('errorType') or '') or str((exc.args or ('',))[0]) in ('HYT00', 'HYT01')
+                or re.search(r'DPY-4024|DPI-1067|ORA-01013|ORA-03156|query has timed out', text))
 
 
 def test_connection(config: dict) -> dict:
@@ -686,18 +803,18 @@ def _metadata_queries(driver: str, schema: str) -> tuple[str, str, Any]:
     if driver == "oracle":
         return (
             "SELECT owner, table_name, 'TABLE' FROM all_tables WHERE owner = :1 ORDER BY table_name",
-            "SELECT column_name, data_type, nullable, column_id FROM all_tab_columns WHERE owner=:1 AND table_name=:2 ORDER BY column_id",
+            "SELECT table_name, column_name, data_type, nullable, column_id FROM all_tab_columns WHERE owner=:1 ORDER BY table_name, column_id",
             schema.upper(),
         )
     if driver == "db2":
         return (
             "SELECT tabschema, tabname, type FROM syscat.tables WHERE tabschema = ? ORDER BY tabname",
-            "SELECT colname, typename, nulls, colno FROM syscat.columns WHERE tabschema=? AND tabname=? ORDER BY colno",
+            "SELECT tabname, colname, typename, nulls, colno FROM syscat.columns WHERE tabschema=? ORDER BY tabname, colno",
             schema.upper(),
         )
     return (
         f"SELECT table_schema, table_name, table_type FROM information_schema.tables WHERE table_schema = {marker} ORDER BY table_name",
-        f"SELECT column_name, data_type, is_nullable, ordinal_position FROM information_schema.columns WHERE table_schema={marker} AND table_name={marker} ORDER BY ordinal_position",
+        f"SELECT table_name, column_name, data_type, is_nullable, ordinal_position FROM information_schema.columns WHERE table_schema={marker} ORDER BY table_name, ordinal_position",
         schema,
     )
 
@@ -728,10 +845,24 @@ def metadata(config: dict) -> dict:
             schema = config.get("schema") or (config.get('database') or _parsed_url(config,'jdbc:').path.lstrip('/') if driver in ('mysql','mariadb') else "PUBLIC" if driver == "snowflake" else "dbo" if driver in ("sqlserver", "mssql") else "default" if driver == "databricks" else config.get("username") if driver in ('oracle','db2') else "public")
             table_sql, column_sql, schema_value = _metadata_queries(driver, str(schema or ""))
             cursor.execute(table_sql, (schema_value,))
-            for table_schema, name, kind in cursor.fetchall():
-                cursor.execute(column_sql, (table_schema, name))
-                columns = [{"name": row[0], "dataType": row[1], "notNull": str(row[2]).upper() in ("NO", "N"), "ordinal": row[3]} for row in cursor.fetchall()]
-                tables.append({"schema": table_schema, "name": name, "type": kind, "columns": columns})
+            found = cursor.fetchall()
+            # One query for the whole schema: a query per table made large schemas very slow.
+            columns: dict[str, list[dict]] = {}
+            if found:
+                cursor.execute(column_sql, (schema_value,))
+                for row in cursor.fetchall():
+                    columns.setdefault(row[0], []).append({"name": row[1], "dataType": row[2], "notNull": str(row[3]).upper() in ("NO", "N"), "ordinal": row[4]})
+                if driver in (*_POSTGRES, "mysql", "mariadb", "sqlserver", "mssql"):
+                    marker = "?" if driver in ("sqlserver", "mssql") else "%s"
+                    cursor.execute("SELECT k.table_name, k.column_name FROM information_schema.table_constraints c "
+                                   "JOIN information_schema.key_column_usage k ON k.constraint_name = c.constraint_name "
+                                   "AND k.table_schema = c.table_schema AND k.table_name = c.table_name "
+                                   f"WHERE c.constraint_type = 'PRIMARY KEY' AND c.table_schema = {marker}", (schema_value,))
+                    keys = {(row[0], row[1]) for row in cursor.fetchall()}
+                    for table, items in columns.items():
+                        for column in items: column["primaryKey"] = (table, column["name"]) in keys
+            for table_schema, name, kind in found:
+                tables.append({"schema": table_schema, "name": name, "type": kind, "columns": columns.get(name, [])})
         return {"driver": driver, "tables": tables}
     finally:
         try:
@@ -762,6 +893,16 @@ def _parameter_types(config: dict) -> dict[str, str]:
 
 
 def _coerce_parameter(value: Any, data_type: str, driver: str = "") -> Any:
+    try:
+        return _typed_value(value, data_type, driver)
+    except JdbcAdapterError:
+        raise
+    except (ValueError, ArithmeticError, TypeError) as exc:
+        shown = 'text' if isinstance(value, str) else type(value).__name__
+        raise JdbcAdapterError(f'A parameter declared as {data_type} received {shown} that is not a valid {data_type}', 'InvalidSQLTypeException') from exc
+
+
+def _typed_value(value: Any, data_type: str, driver: str = "") -> Any:
     if value is None: return None
     kind = str(data_type or "string").lower()
     if kind=='decimal' and driver in ('java','oracle','mysql','mariadb','sqlserver','mssql'):
@@ -779,6 +920,7 @@ def _coerce_parameter(value: Any, data_type: str, driver: str = "") -> Any:
         if kind in ("json", "jsonb"):
             parsed = json.loads(value) if isinstance(value, str) else value
             return (Json if kind == "json" else Jsonb)(parsed)
+    if kind == "string" and isinstance(value, (dict, list)): return dumps_exact(value, ensure_ascii=False, separators=(",", ":"))
     if kind in ("string", "date", "time", "timestamp", "datetime"): return str(value)
     if kind in ("integer", "long"):
         from decimal import Decimal, InvalidOperation
@@ -794,7 +936,12 @@ def _coerce_parameter(value: Any, data_type: str, driver: str = "") -> Any:
         if text not in ('1','true','yes','on','0','false','no','off'):
             raise JdbcAdapterError('Boolean parameters require true or false', 'InvalidInputException')
         return text in ('1','true','yes','on')
-    if kind == "json": return value if isinstance(value, (dict, list)) else json.loads(str(value))
+    if kind in ("json", "jsonb"):
+        if driver == "java": return value if isinstance(value, (dict, list)) else json.loads(str(value))
+        # These drivers have no JSON type; send checked JSON text.
+        if isinstance(value, (dict, list)): return dumps_exact(value, ensure_ascii=False, separators=(",", ":"))
+        json.loads(str(value))
+        return str(value)
     if kind == "binary": return value if isinstance(value, bytes) else base64.b64decode(str(value),validate=True)
     return value
 
@@ -844,7 +991,49 @@ def _query_window(config):
     return maximum, subset, offset
 
 
+def _json_text(values, driver):
+    """Bind an undeclared object as JSON text. PostgreSQL adapts lists to arrays."""
+    def text(value):
+        if isinstance(value, dict) or isinstance(value, list) and driver not in _POSTGRES:
+            return dumps_exact(value, ensure_ascii=False, separators=(",", ":"), default=str)
+        return value
+    if isinstance(values, dict): return {name: text(value) for name, value in values.items()}
+    if isinstance(values, (list, tuple)): return [text(value) for value in values]
+    return values
+
+
+_FORMAT_DRIVERS = ("mysql", "mariadb", "snowflake")
+
+
+def _code_only(sql):
+    """The statement without its literals, quoted names and comments."""
+    return _SQL_BIND_TOKENS.sub(lambda token: token.group() if token.group('name') or token.group('position') else ' ', sql)
+
+
+def _statement_text(config):
+    """The statement to run. A mapped statement replaces the written one, except
+    when Allow mapped SQL override was switched off."""
+    mapped = config.get("SqlStatement") or config.get("SqlUpdateStatement")
+    written = config.get("statement") or config.get("sql")
+    if written and config.get("overrideSqlStatement") not in (None, "") and not _as_bool(config["overrideSqlStatement"]): mapped = None
+    return str(mapped or written or "").strip()
+
+
+def _doubled_percent(sql):
+    """Whether a statement already doubles every percent sign for these drivers."""
+    return "%" in sql and all(len(run) % 2 == 0 for run in re.findall(r"%+", sql))
+
+
 def _normalize_sql(sql: str, parameters: Any, driver: str):
+    if driver in _FORMAT_DRIVERS:
+        if not parameters:
+            _named_bindings(sql, parameters if isinstance(parameters, dict) else {}, None)
+            return sql.replace("%%", "%") if _doubled_percent(sql) else sql, None
+        native = isinstance(parameters, dict) and re.search(r"%\([A-Za-z_]\w*\)s", _code_only(sql)) \
+            or not isinstance(parameters, dict) and re.search(r"(?<!%)%s", _code_only(sql))
+        # The driver formats the statement text, so a literal percent sign (LIKE
+        # '%x%', DATE_FORMAT) must be doubled.
+        if not native and not _doubled_percent(sql): sql = sql.replace("%", "%%")
     if driver in _POSTGRES:
         return _postgres_bindings(sql, parameters)
     if isinstance(parameters, dict):
@@ -873,12 +1062,23 @@ def _postgres_bindings(sql, parameters):
         if re.search(r"%\([A-Za-z_][A-Za-z0-9_]*\)[sbt]", sql):
             return sql, parameters
         parameters = list(parameters.values())
-    if parameters and not re.search(r"(?<!%)%[sbt]", sql):
+    if parameters and not re.search(r"(?<!%)%[sbt]", _code_only(sql)):
         sql = _positional_sql(sql.replace("%", "%%"), lambda: "%s")
     return sql, parameters
 
 
-def _postgres_call(cursor, procedure, parameters, schema=None):
+def _mysql_call(cursor, procedure, parameters):
+    """Call a procedure. PyMySQL's callproc quotes schema.procedure as one name."""
+    parts = re.findall(r'"(?:[^"]|"")+"|\[(?:[^\]]|\]\])+\]|[^.]+', procedure)
+    name = '.'.join('`' + part.strip('"[]').replace('`', '``') + '`' for part in parts)
+    variables = [f'@_mina_{index}' for index in range(len(parameters))]
+    if parameters:
+        cursor.execute('SET ' + ','.join(f'{variable}=%s' for variable in variables), parameters)
+    cursor.execute(f"CALL {name}({','.join(variables)})")
+    return parameters
+
+
+def _postgres_call(cursor, procedure, parameters, schema=None, directions=()):
     from psycopg import sql
 
     identifier = r'(?:[A-Za-z_][\w$]*|"(?:[^"]|"")+")'
@@ -888,6 +1088,16 @@ def _postgres_call(cursor, procedure, parameters, schema=None):
              for part in re.findall(identifier, procedure)]
     if schema and len(parts) == 1:
         parts.insert(0, str(schema))
+    # CALL accepts only procedures. A function is selected from instead, and
+    # takes no arguments for its OUT parameters.
+    cursor.execute("SELECT DISTINCT p.prokind::text FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
+                   "WHERE p.proname = %s AND (n.nspname = %s::text OR %s::text IS NULL AND pg_catalog.pg_function_is_visible(p.oid))",
+                   (parts[-1], *([parts[0] if len(parts) > 1 else None] * 2)))
+    if {row[0] for row in cursor.fetchall()} == {"f"}:
+        values = [value for index, value in enumerate(parameters) if index >= len(directions) or directions[index] != 'OUT']
+        cursor.execute(sql.SQL("SELECT * FROM {}({})").format(sql.Identifier(*parts), sql.SQL(", ").join(sql.Placeholder() for _ in values)), values)
+        names = _result_column_names(cursor.description)
+        return [dict(zip(names, row)) for row in cursor.fetchall()]
     cursor.execute(sql.SQL("CALL {}({})").format(sql.Identifier(*parts),
                    sql.SQL(", ").join(sql.Placeholder() for _ in parameters)), parameters)
     if cursor.description:
@@ -897,8 +1107,120 @@ def _postgres_call(cursor, procedure, parameters, schema=None):
     return {}
 
 
+_OVERRIDES = {'overrideUrl': 'url', 'overrideHost': 'host', 'overridePort': 'port', 'overrideDatabase': 'database',
+              'overrideSchema': 'schema', 'overrideUsername': 'username', 'overridePassword': 'password'}
+
+
+def _overridden_connection(connection_config, config, connection):
+    """Apply mapped connection values when Override JDBC connection is selected."""
+    if not _as_bool(config.get('overrideJdbcConnection')):
+        return connection_config
+    values = {name: config[key] for key, name in _OVERRIDES.items() if config.get(key) not in (None, '')}
+    if not values:
+        return connection_config
+    if connection is not None:
+        raise JdbcAdapterError('Override JDBC connection cannot be used inside a JDBC Transaction loop', 'JDBCTransactionException')
+    driver = str(connection_config.get('driver') or 'sqlite').lower()
+    result = {**connection_config, **values}
+    if 'url' in values:
+        result.pop('connectionString', None)
+    elif {'host', 'port', 'database'} & values.keys():
+        if str(connection_config.get('connectionString') or connection_config.get('url') or '').strip():
+            if driver not in (*_POSTGRES, 'mysql', 'mariadb'):
+                raise JdbcAdapterError('The shared connection uses a URL, so override the JDBC URL instead of its host, port or database', 'InvalidInputException')
+            result['connectionOverride'] = {name: values[name] for name in ('host', 'port', 'database') if name in values}
+    return result
+
+
+def _server_zone(config):
+    name = str(config.get('ServerTimeZone') or '').strip()
+    if not name:
+        return None
+    offset = re.fullmatch(r'(?:UTC|GMT)?([+-])(\d{1,2}):?(\d{2})', name, re.IGNORECASE)
+    try:
+        if offset:
+            return timezone((1 if offset[1] == '+' else -1) * timedelta(hours=int(offset[2]), minutes=int(offset[3])))
+        if name.upper() in ('UTC', 'Z', 'GMT'):
+            return timezone.utc
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name)
+    except Exception as exc:
+        raise JdbcAdapterError(f'Unknown database server time zone {name}. Use a name such as Europe/Paris or an offset such as +02:00', 'InvalidTimeZoneException') from exc
+
+
+def _zoned_parameters(connection_config, config, zone):
+    """Send timestamps that carry an offset in the form this database accepts."""
+    definitions = _parameter_types(config)
+    kinds = list(definitions.values())
+    if not any(kind in ('timestamp', 'datetime') for kind in kinds):
+        return config
+    driver = str(connection_config.get('driver') or 'sqlite').lower()
+    java = _uses_java(connection_config)
+    if driver in _POSTGRES or not (zone or java or driver in ('mysql', 'mariadb')):
+        return config
+
+    def convert(value, kind):
+        if kind not in ('timestamp', 'datetime') or not isinstance(value, (str, datetime)) or value == '':
+            return value
+        try: moment = value if isinstance(value, datetime) else datetime.fromisoformat(value.strip())
+        except ValueError: return value  # the typed conversion or the database reports it
+        if moment.tzinfo is None: return value
+        if zone: moment = moment.astimezone(zone).replace(tzinfo=None)
+        elif java: moment = moment.astimezone().replace(tzinfo=None)  # java.sql.Timestamp is local time
+        return moment.isoformat()
+
+    def record(values):
+        if isinstance(values, dict): return {name: convert(value, definitions.get(name)) for name, value in values.items()}
+        if isinstance(values, (list, tuple)):
+            return [{**value, 'value': convert(value['value'], value.get('type') or (kinds[index] if index < len(kinds) else ''))}
+                    if isinstance(value, dict) and 'value' in value else convert(value, kinds[index] if index < len(kinds) else '')
+                    for index, value in enumerate(values)]
+        return values
+
+    records = config.get('records')
+    return {**config, 'parameters': record(config.get('parameters')),
+            **({'records': [record(row) for row in records]} if isinstance(records, list) else {})}
+
+
+# Characters XML 1.0 cannot carry, not even as a character reference.
+_INVALID_XML = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')
+
+
+def _shaped(result, config, zone):
+    """Apply the result settings, and return TIME values as times."""
+    clean, omit = _as_bool(config.get('interpretInvalidXmlChars')), _as_bool(config.get('omitNullColumns'))
+    stamps = {item['name'] for item in result.get('columns') or [] if re.search('datetime|timestamp', str(item.get('dataType')), re.IGNORECASE)} if zone else set()
+
+    def shaped(name, value):
+        if isinstance(value, timedelta):  # MySQL TIME can be negative or exceed one day
+            if timedelta(0) <= value < timedelta(days=1): return (datetime.min + value).time()
+            total = abs(value)
+            text = f'{total.days * 24 + total.seconds // 3600:02}:{total.seconds // 60 % 60:02}:{total.seconds % 60:02}'
+            return ('-' if value < timedelta(0) else '') + text
+        if zone and isinstance(value, datetime) and value.tzinfo is None: return value.replace(tzinfo=zone)
+        if isinstance(value, str):
+            if name in stamps:
+                try: moment = datetime.fromisoformat(value)
+                except ValueError: return value
+                return value if moment.tzinfo else moment.replace(tzinfo=zone).isoformat()
+            if clean: return _INVALID_XML.sub('', value)
+        return value
+
+    sets = [result['rows']] if isinstance(result.get('rows'), list) else result.get('resultSets') or []
+    for rows in sets:
+        for row in rows:
+            for name, value in list(row.items()):
+                if value is None:
+                    if omit: del row[name]
+                else: row[name] = shaped(name, value)
+    if isinstance(result.get('outParameters'), dict):
+        result['outParameters'] = {name: shaped(name, value) for name, value in result['outParameters'].items()}
+    return result
+
+
 def execute(connection_config: dict, config: dict, connection=None, manage_transaction: bool = True) -> dict:
     operation = config.get('operation')
+    connection_config = _overridden_connection(connection_config, config, connection)
     if operation in ('metadata', 'health_check'):
         if connection is not None or not manage_transaction or _as_bool(config.get('overrideTransactionBehavior')):
             label = 'JDBC Metadata' if operation == 'metadata' else 'JDBC Health Check'
@@ -909,9 +1231,13 @@ def execute(connection_config: dict, config: dict, connection=None, manage_trans
         if schema and not _uses_java(connection_config) and str(connection_config.get('driver') or 'sqlite').lower() == 'sqlite' and str(schema).lower() != 'main':
             raise JdbcAdapterError('SQLite JDBC Metadata supports the main schema', 'InvalidInputException')
         return metadata({**connection_config, 'schema': schema} if schema else connection_config)
+    zone = _server_zone(config)
+    config = _zoned_parameters(connection_config, config, zone)
     if isinstance(connection,JdbcConnection):
-        with connection._mina_lock:return _execute(connection_config,config,connection,manage_transaction)
-    return _execute(connection_config,config,connection,manage_transaction)
+        with connection._mina_lock:result = _execute(connection_config,config,connection,manage_transaction)
+    else:
+        result = _execute(connection_config,config,connection,manage_transaction)
+    return _shaped(result, config, zone)
 
 
 def _execute(connection_config: dict, config: dict, connection=None, manage_transaction: bool = True) -> dict:
@@ -921,11 +1247,13 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
     if _uses_java(connection_config):
         if isinstance(connection, JavaJdbcTransaction): return connection.execute(config)
         if connection is not None or not manage_transaction: raise JdbcAdapterError("Invalid Java JDBC transaction session", "JDBCTransactionException")
+        if _seconds(connection_config.get('maximumPoolSize')) or connection_config.get('transactionIsolation'):
+            return _java_session_execute(connection_config, config)
         return _java_execute(connection_config, config)
     operation = str(config.get("operation") or "query")
     if operation not in ('query','insert','update','delete','direct','dynamic','call','truncate'):
         raise JdbcAdapterError('Unsupported database operation '+operation, 'InvalidInputException')
-    sql = str(config.get("SqlStatement") or config.get("SqlUpdateStatement") or config.get("statement") or config.get("sql") or "").strip()
+    sql = _statement_text(config)
     if operation == "truncate" and re.match(r"truncate\b", sql, re.IGNORECASE) and str(connection_config.get("driver") or "sqlite").lower() == "sqlite":
         identifier = r'(?:[A-Za-z_][\w$]*|"(?:[^"]|"")+"|`(?:[^`]|``)+`|\[[^\]]+\])'
         match = re.fullmatch(rf'truncate\s+(?:table\s+)?({identifier}(?:\s*\.\s*{identifier})?)\s*;?', sql, re.IGNORECASE)
@@ -933,7 +1261,9 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
             raise JdbcAdapterError('SQLite truncate requires one table identifier, optionally qualified with a schema', 'InvalidInputException')
         sql = "DELETE FROM " + match[1]
     owns_connection = connection is None
-    connection = connection or connect(connection_config)
+    pool = _pool_for(connection_config) if owns_connection else None
+    if owns_connection:
+        connection = _borrow(pool, connection_config)[0] if pool else connect(connection_config)
     driver = str(connection_config.get("driver") or "sqlite").lower()
     cursor = None
     previous_timeout = None
@@ -975,8 +1305,11 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
                 cursor.execute("SHOW statement_timeout")
                 previous_timeout = cursor.fetchone()[0]
             cursor.execute("SELECT set_config('statement_timeout', %s, true)", (str(timeout * 1000),))
+        if driver in _POSTGRES and manage_transaction and config.get('ServerTimeZone'):
+            # PostgreSQL converts timestamptz to and from columns without a zone itself.
+            cursor.execute("SELECT set_config('TimeZone', %s, true)", (str(config['ServerTimeZone']).strip(),))
         if operation == "call":
-            procedure = str(config.get("procedure") or "").strip()
+            procedure = _qualified_procedure(config, driver)
             if not procedure:
                 raise JdbcAdapterError("A stored procedure or function is required", "InvalidInputException")
             _procedure_name(procedure)
@@ -988,10 +1321,13 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
                 declared_names = set(ordered_names)
                 ordered_names.extend(name for name in parameters if name not in declared_names)
                 parameters = [parameters[name] for name in ordered_names]
+            parameters = _json_text(parameters, driver)
             if driver in _POSTGRES:
-                result = _postgres_call(cursor, procedure, list(parameters or []), config.get("schema"))
+                result = _postgres_call(cursor, procedure, list(parameters or []), config.get("schema"), [item['direction'] for item in call_definitions])
                 if manage_transaction and not _as_bool(config.get("overrideTransactionBehavior")):
                     connection.commit()
+                if isinstance(result, list):  # a function's rows
+                    return {"resultSets": [result], "outParameters": dict(result[0]) if len(result) == 1 else {}, "UnresolvedResultSets": []}
                 return {"resultSets": [[result]] if result else [], "outParameters": result, "UnresolvedResultSets": []}
             if driver=='oracle' and any(item['direction']!='IN' for item in call_definitions):
                 import oracledb
@@ -1001,7 +1337,7 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
                         variable=cursor.var(types.get(item.get('type','string'),str))
                         if item['direction']=='INOUT':variable.setvalue(0,parameters[index])
                         parameters[index]=variable
-            result = cursor.callproc(procedure, list(parameters or []))
+            result = _mysql_call(cursor, procedure, list(parameters or [])) if driver in ('mysql', 'mariadb') and '.' in procedure else cursor.callproc(procedure, list(parameters or []))
             result_sets = []
             while True:
                 if cursor.description:
@@ -1011,7 +1347,7 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
                     break
             if driver in ('mysql','mariadb') and any(item['direction']!='IN' for item in call_definitions):
                 # PyMySQL returns original IN arguments; OUT values live in server variables.
-                variables=['@`'+f'_{procedure}_{index}'.replace('`','``')+'`' for index,item in enumerate(call_definitions) if item['direction']!='IN']
+                variables=[f'@_mina_{index}' if '.' in procedure else '@`'+f'_{procedure}_{index}'.replace('`','``')+'`' for index,item in enumerate(call_definitions) if item['direction']!='IN']
                 cursor.execute('SELECT '+','.join(variables))
                 row=cursor.fetchone()
                 result={item['name']:value for item,value in zip([item for item in call_definitions if item['direction']!='IN'],row or [])}
@@ -1027,7 +1363,7 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
         positions_by_sql = {}
 
         def bind(statement, values, legacy_batch=False):
-            values = _empty_as_null(values, config)
+            values = _json_text(_empty_as_null(values, config), driver)
             if isinstance(values, dict) and (declared or (driver == 'sqlite' and legacy_batch)):
                 if statement not in positions_by_sql:
                     positions_by_sql[statement] = _position_markers(statement)
@@ -1061,7 +1397,7 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
             cursor.executemany(statement, [bindings for _, bindings in bound])
         else:
             sql, parameters = bind(sql, _parameters(config, driver))
-            if driver in _POSTGRES and not parameters:
+            if (driver in _POSTGRES or driver in _FORMAT_DRIVERS) and not parameters:
                 cursor.execute(sql)
             else:
                 cursor.execute(sql, parameters or ())
@@ -1088,8 +1424,12 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
             cursor = None
             if manage_transaction:
                 connection.commit()
-            return {"resultSet": {"Record": output}, "rows": output, "rowCount": len(output), "lastSubset": not has_next,
-                    "nextRowOffset": offset + len(output) if has_next else None, "columns": columns}
+            result = {"resultSet": {"Record": output}, "rows": output, "rowCount": len(output), "lastSubset": not has_next,
+                      "nextRowOffset": offset + len(output) if has_next else None, "columns": columns}
+            if operation in ('insert', 'update', 'delete'):  # RETURNING or OUTPUT
+                result["noOfUpdates"] = len(output)
+                result["lastInsertId"] = next(iter(output[0].values())) if len(output) == 1 and len(names) == 1 else None
+            return result
         if manage_transaction: connection.commit()
         count = int(cursor.rowcount or 0)
         return {"noOfUpdates": count, "rowCount": count, "lastInsertId": getattr(cursor, "lastrowid", None)}
@@ -1108,6 +1448,8 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
         if mysql_timed and (isinstance(exc, TimeoutError) or isinstance(exc.__context__, TimeoutError)
                             or isinstance(exc.__cause__, TimeoutError)):
             raise JdbcAdapterError(f'{driver} statement exceeded the configured timeout of {timeout} s', 'ActivityTimedOutException') from exc
+        if _seconds(config.get('timeout')) and _timed_out(exc):
+            raise JdbcAdapterError(f"{driver} statement exceeded the configured timeout of {config['timeout']} s", 'ActivityTimedOutException') from exc
         raise JdbcAdapterError(str(exc), "JDBCSQLException") from exc
     finally:
         try:
@@ -1122,7 +1464,12 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
                 with connection.cursor() as restore:
                     restore.execute("SELECT set_config('statement_timeout', %s, true)", (previous_timeout,))
         finally:
-            if owns_connection:
+            if pool:
+                clean = sys.exc_info()[0] is None and session_reusable(operation, *_statements(config))
+                if clean and driver in _POSTGRES:
+                    clean = connection.info.transaction_status == 0  # idle, no open transaction
+                pool.give_back(connection, clean)
+            elif owns_connection:
                 connection.close()
 
 

@@ -34,10 +34,10 @@ const signed = await minaSign({method:pm.request.method,url:target,body},pm.vari
 Object.entries(signed).forEach(([key,value])=>pm.request.headers.upsert({key,value}));
 '''.replace('ALGORITHM',json.dumps(algorithm))
 
-def swagger_html(authentication='None',algorithm='SHA256',asset_base='/_mina/assets'):
+def swagger_html(authentication='None',algorithm='SHA256',asset_base='/_mina/assets',api_key=('header','X-API-Key')):
     from .swagger_assets import VERSION
     nonce=secrets.token_urlsafe(24)
-    mode='basic' if authentication.lower() in ('basic','ldap') else 'hmac' if authentication.lower()=='hmac' else 'bearer' if authentication.lower() in ('jwt','oauth2','bearer') else 'none'
+    mode='apikey' if authentication.lower()=='api key' else 'basic' if authentication.lower() in ('basic','ldap') else 'hmac' if authentication.lower()=='hmac' else 'bearer' if authentication.lower() in ('jwt','oauth2','bearer') else 'none'
     script=SIGNER+r'''
 let ui;
 const status=document.getElementById('access-status');
@@ -50,14 +50,21 @@ async function accessHeaders(request){
   const mode=document.getElementById('access-mode').value;
   if(mode==='basic')return {Authorization:'Basic '+btoa(unescape(encodeURIComponent(document.getElementById('username').value+':'+document.getElementById('password').value)))};
   if(mode==='bearer'){const token=document.getElementById('token').value;return token?{Authorization:'Bearer '+token}:{};}
+  if(mode==='apikey'){
+    const [place,name]=API_KEY,value=document.getElementById('token').value;
+    if(!value)return {};
+    if(place==='query'){const url=new URL(request.url,location.href);url.searchParams.set(name,value);request.url=url.href;return {};}
+    if(place==='cookie'){document.cookie=name+'='+value+'; path=/; SameSite=Strict';return {};}
+    return {[name]:value};
+  }
   if(mode==='hmac')return minaSign(request,document.getElementById('password').value,document.getElementById('username').value||'default',ALGORITHM);
   return {};
 }
 async function loadDocs(event){
   if(event)event.preventDefault();status.textContent='Loading API documentation…';
   try{
-    const headers=await accessHeaders({method:'GET',url:specUrl,body:''});
-    const response=await fetch(specUrl,{headers,credentials:'same-origin',cache:'no-store'});
+    const access={method:'GET',url:specUrl,body:''},headers=await accessHeaders(access);
+    const response=await fetch(access.url,{headers,credentials:'same-origin',cache:'no-store'});
     if(!response.ok)throw new Error(response.status===401?'Enter API credentials above and select Load API docs.':'Documentation request failed: HTTP '+response.status);
     const spec=await response.json();
     ui=SwaggerUIBundle({spec,dom_id:'#swagger-ui',deepLinking:true,displayRequestDuration:true,validatorUrl:null,persistAuthorization:false,queryConfigEnabled:false,useUnsafeMarkdown:false,
@@ -75,18 +82,18 @@ async function loadDocs(event){
 document.getElementById('api-access').addEventListener('submit',loadDocs);
 document.getElementById('download-postman').addEventListener('click',async()=>{
   try{
-    const headers=await accessHeaders({method:'GET',url:collectionUrl,body:''});const response=await fetch(collectionUrl,{headers,credentials:'same-origin',cache:'no-store'});
+    const access={method:'GET',url:collectionUrl,body:''},headers=await accessHeaders(access);const response=await fetch(access.url,{headers,credentials:'same-origin',cache:'no-store'});
     if(!response.ok)throw new Error('Collection download failed: HTTP '+response.status);
     const url=URL.createObjectURL(await response.blob());const anchor=document.createElement('a');anchor.href=url;anchor.download='MINA-API.postman_collection.json';anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }catch(error){status.textContent=error.message;}
 });
 void loadDocs();
-'''.replace('DEFAULT_MODE',json.dumps(mode)).replace('ALGORITHM',json.dumps(algorithm))
+'''.replace('DEFAULT_MODE',json.dumps(mode)).replace('ALGORITHM',json.dumps(algorithm)).replace('API_KEY',json.dumps(list(api_key)).replace('<','\\u003c'))
     html='''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>MINA API Explorer · Swagger UI</title>
 <link rel="stylesheet" href="ASSETS/swagger-ui.css?v=VERSION"><style>body{margin:0;background:#fafafa;font:14px system-ui}header{padding:18px;background:#10283b;color:#f1f8ff}h1{margin:0 0 12px;font-size:22px}form{display:flex;flex-wrap:wrap;gap:8px;align-items:end}label{display:flex;flex-direction:column;gap:4px}input,select,button{padding:8px;font:inherit;border:1px solid #789;border-radius:4px}button{cursor:pointer}#access-status{margin:12px 0 0;overflow-wrap:anywhere}#swagger-ui{max-width:1500px;margin:auto}.notes{font-size:12px;line-height:1.5}.swagger-ui .topbar{display:none}</style></head><body>
 <header><h1>MINA API Explorer · Swagger UI</h1><form id="api-access">
-<label>Documentation access<select id="access-mode"><option value="none">No credentials</option><option value="basic">Basic / LDAP</option><option value="bearer">Bearer / JWT / OAuth2 token</option><option value="hmac">MINA HMAC</option></select></label>
-<label>Username / HMAC key ID<input id="username" autocomplete="off"></label><label>Password / HMAC secret<input id="password" type="password" autocomplete="off"></label><label>Access token<input id="token" type="password" autocomplete="off"></label>
+<label>Documentation access<select id="access-mode"><option value="none">No credentials</option><option value="basic">Basic / LDAP</option><option value="bearer">Bearer / JWT / OAuth2 token</option><option value="apikey">API key</option><option value="hmac">MINA HMAC</option></select></label>
+<label>Username / HMAC key ID<input id="username" autocomplete="off"></label><label>Password / HMAC secret<input id="password" type="password" autocomplete="off"></label><label>Access token / API key<input id="token" type="password" autocomplete="off"></label>
 <button type="submit">Load API docs</button><button type="button" id="download-postman">Download Postman collection</button></form><p id="access-status" role="status"></p><p class="notes">Credentials stay in this tab and are never included in the downloaded collection. Configure browser client certificates separately for mutual TLS. <a href="ASSETS/LICENSE" style="color:inherit">Swagger UI license</a> · <a href="ASSETS/NOTICE" style="color:inherit">Notices</a></p></header><main id="swagger-ui"></main>
 <script src="ASSETS/swagger-ui-bundle.js?v=VERSION"></script><script nonce="NONCE">SCRIPT</script></body></html>'''
     # Relative paths work with a gateway prefix as well as a direct listener URL.

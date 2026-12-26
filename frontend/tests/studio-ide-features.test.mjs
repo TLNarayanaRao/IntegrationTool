@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
+import { linkPropertyNames } from "./property-names-source.mjs";
 import { entrySource } from "./starter-source.mjs";
 
-const compile = source => ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+const compile = source => ts.transpileModule(linkPropertyNames(source), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
 const moduleUrl = source => `data:text/javascript;base64,${Buffer.from(compile(source)).toString("base64")}`;
 const read = name => readFile(new URL(`../src/${name}`, import.meta.url), "utf8");
 const load = async (name, replacements = {}) => {
@@ -29,7 +30,6 @@ const lookupReferences = moduleUrl(await read("lookupReferences.ts"));
 const sharedVariableResources = moduleUrl(await read("sharedVariableResources.ts"));
 const projectSearch = moduleUrl((await read("projectSearch.ts"))
   .replace('"./lookupReferences"', JSON.stringify(lookupReferences)).replace('"./sharedVariableResources"', JSON.stringify(sharedVariableResources)).replace('"./studioObjectName"', JSON.stringify(studioObjectName))
-  .replace('"./studioRefactor"', JSON.stringify(moduleUrl(await read("studioRefactor.ts"))))
   .replace('"./mapperLoopMappings"', JSON.stringify(mapperLoopMappings)));
 const unused = await load("unusedItems.ts", { "./projectSearch": projectSearch, "./studioObjectName": studioObjectName });
 
@@ -134,7 +134,7 @@ test("version diff lists task, activity, connection and property changes and a l
   current.description = "added";
   const changes = versions.diffProjects(base, current).map(change => `${change.kind}:${change.name}:${change.change}`);
   assert.deepEqual(changes, ["Activity:A:changed", "Activity:B:removed", "Flow:Transitions and loops:changed", "Task:New:added",
-    "Connection:HTTP:removed", "Property:k:changed", "Project setting:description:added"]);
+    "Connection:HTTP:removed", "Property:k:changed", "Property:pw:changed", "Project setting:description:added"]);
   const lines = versions.lineDiff("a\nb\nc\nd", "a\nB\nc\nd\ne");
   assert.deepEqual(lines.filter(line => line.type !== "same").map(line => `${line.type}:${line.text}`), ["remove:b", "add:B", "add:e"]);
   const collapsed = versions.collapseDiff(versions.lineDiff(Array.from({ length: 20 }, (_, i) => `l${i}`).join("\n"), Array.from({ length: 20 }, (_, i) => i === 10 ? "X" : `l${i}`).join("\n")), 2);
@@ -182,7 +182,7 @@ test("unused items report only objects nothing references or mentions", () => {
     tasks: [
       { id: "main", name: "Main", kind: "starter", activities: [
         { id: "call", name: "Call", type: "call_task", config: { taskId: "used-sub", resourceId: "http-used", body: "${properties.usedKey}" } },
-        { id: "script", name: "Script", type: "script", config: { script: "getModuleProperty('scriptKey')", schemaId: "schema-used" } }], transitions: [] },
+        { id: "script", name: "Script", type: "script", config: { script: "getMinaProperty('scriptKey')", schemaId: "schema-used" } }], transitions: [] },
       { id: "used-sub", name: "Used", kind: "subtask", activities: [], transitions: [] },
       { id: "lonely-sub", name: "Lonely", kind: "subtask", activities: [], transitions: [] },
     ],

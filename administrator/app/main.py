@@ -3421,6 +3421,12 @@ def profile_secret_keys(values: list[dict]) -> list[str]:
     return sorted(keys)
 
 
+def _property_text(value) -> str:
+    """As Studio's export writes it: the worker reads JSON, numbers and booleans back from this text."""
+    if value is None: return ""
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
 def update_stored_profile(package: dict, environment: str, values: list[dict]) -> None:
     root = stored_package_path(package)
     profile = root / "environments" / f"{safe(environment)}.json"
@@ -3441,12 +3447,12 @@ def update_stored_profile(package: dict, environment: str, values: list[dict]) -
         if descriptor:
             text = descriptor.read_text(encoding="utf-8")
             prefix = text.split("\ndata:\n", 1)[0]
-            data = "\n".join(f'  {value["key"]}: {json.dumps(str(value.get("value", "")))}' for value in public) or "  {}"
+            data = "\n".join(f'  {value["key"]}: {json.dumps(_property_text(value.get("value")))}' for value in public) or "  {}"
             descriptor.write_text(prefix + "\ndata:\n" + data + "\n", encoding="utf-8")
     else:
         candidates = [root / "deployment" / "on-prem" / "profiles" / environment / "environment.properties", root / "deployment" / "on-prem" / "environment.properties"]
         descriptor = next((path for path in candidates if path.exists()), None)
-        if descriptor: descriptor.write_text("\n".join(f'{value["key"]}={value.get("value", "")}' for value in public) + "\n", encoding="utf-8")
+        if descriptor: descriptor.write_text("\n".join(f'{value["key"]}={_property_text(value.get("value"))}' for value in public) + "\n", encoding="utf-8")
 
 @app.get("/api/packages/{artifact}/{version}/tasks")
 def get_package_tasks(artifact: str, version: str, request: Request, teamId: str | None = None):

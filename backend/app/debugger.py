@@ -15,7 +15,7 @@ from .mapping_literals import mapped_boundary
 from .faults import MinaFault
 from .mypyunit import Probes, mock_fault, mock_outcome
 from .retry_policy import CircuitPlan, RetryPlan, resolve_advanced_settings
-from .runtime import ParallelBranchFault, WorkflowRuntime, application_identity, correlation_for
+from .runtime import ParallelBranchFault, WorkflowRuntime, application_identity, check_nested_calls, correlation_for
 from .runtime_lookups import snapshot as lookup_snapshot
 from .observability import instrument, messaging_carrier
 from .sap import idoc_delivery_details
@@ -1143,6 +1143,7 @@ class DebugManager:
                 target = find_subtask(project.tasks, target_id, caller_id=task.id)
                 if (target and target.kind == 'subtask' and not target.library_origin
                         and not self.runtime.as_bool(config.get('spawn')) and self._steppable_call(activity, ctx)):
+                    check_nested_calls(len(state['frames']), target)
                     incoming = {edge.target for edge in target.transitions}
                     starter = next((item for item in target.activities if item.type == 'start'), None)
                     if starter is None:

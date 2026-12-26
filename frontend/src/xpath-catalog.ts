@@ -287,7 +287,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       }
     },
     {
-      "name": "project:getModuleProperty",
+      "name": "project:getMinaProperty",
       "args": [
         "property name"
       ],
@@ -298,7 +298,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "args": [
           "'region'"
         ],
-        "expression": "project:getModuleProperty('region')",
+        "expression": "project:getMinaProperty('region')",
         "result": "\"us-east\"",
         "properties": {
           "region": "us-east"
@@ -1581,7 +1581,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       }
     },
     {
-      "name": "project:getModuleProperty",
+      "name": "project:getMinaProperty",
       "args": [
         "property name"
       ],
@@ -1592,7 +1592,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "args": [
           "'region'"
         ],
-        "expression": "project:getModuleProperty('region')",
+        "expression": "project:getMinaProperty('region')",
         "result": "[\"us-east\"]",
         "properties": {
           "region": "us-east"

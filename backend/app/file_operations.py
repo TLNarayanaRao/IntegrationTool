@@ -9,6 +9,10 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 
+class FileWaitTimeoutError(TimeoutError):
+    """The awaited file change did not happen in time."""
+
+
 class FileChecksumMismatchError(ValueError):
     """The file's digest differed from the expected digest."""
 
@@ -111,6 +115,60 @@ def staged_file(destination, overwrite=False, cancel=None):
             temporary.unlink(missing_ok=True)
 
 
+def _number(value, default, label):
+    try:
+        number = float(default if value in (None, '') else value)
+        if number >= 0 and number != float('inf'): return number
+    except (TypeError, ValueError): pass
+    raise ValueError(f'{label} must be a number of seconds, zero or greater')
+
+
+def _move(source, destination, overwrite, cancel=None):
+    """Move one file, also between drives or mounted volumes."""
+    try:
+        if overwrite: os.replace(source, destination)
+        elif os.name == 'nt': os.rename(source, destination)
+        else: os.link(source, destination); source.unlink()
+        return
+    except OSError as error:
+        # Windows reports ERROR_NOT_SAME_DEVICE (17). Some shares refuse hard links.
+        other_device = error.errno == errno.EXDEV or getattr(error, 'winerror', None) == 17
+        no_links = os.name != 'nt' and not overwrite and error.errno in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK)
+        if not (other_device or no_links): raise
+    # The source is removed only after the complete copy has been published.
+    if no_links and not other_device:
+        if destination.exists(): raise FileExistsError(f'{destination} already exists')
+        os.rename(source, destination)
+        return
+    if source.is_symlink():
+        if overwrite: destination.unlink(missing_ok=True)
+        os.symlink(os.readlink(source), destination)
+    else:
+        with staged_file(destination, overwrite, cancel) as stage:
+            _copy_file(source, stage, cancel)
+            shutil.copystat(source, stage)
+    source.unlink()
+
+
+def _move_tree(source, destination, overwrite, cancel=None):
+    try:
+        return _publish_tree(source, destination, overwrite, cancel)
+    except OSError as error:
+        if error.errno != errno.EXDEV and getattr(error, 'winerror', None) != 17: raise
+    with tempfile.TemporaryDirectory(prefix='.mina-copy-', dir=destination.parent) as workspace:
+        stage = Path(workspace) / 'tree'
+        def copy_entry(item, target):
+            _copy_file(item, target, cancel)
+            shutil.copystat(item, target)
+            return target
+        shutil.copytree(source, stage, symlinks=True, copy_function=copy_entry)
+        extra = _publish_tree(stage, destination, overwrite, cancel)
+    try: shutil.rmtree(source)
+    except OSError as error:
+        extra = {**extra, 'cleanupWarning': f'The folder was copied, but the original could not be removed completely: {error}'}
+    return extra
+
+
 def _publish_tree(source,destination,overwrite,cancel=None):
     check_cancel(cancel)
     backup=None
@@ -176,8 +234,16 @@ def _file_info(item: Path, configured: Path, details=None, *, include_timestamp=
             **({'lastModified': datetime.fromtimestamp(details.st_mtime, timezone.utc).isoformat()} if include_timestamp else {})}
 
 
+def _settling(record, quiet_seconds):
+    """Whether a file changed too recently to be complete."""
+    if not quiet_seconds or not record.get('lastModified'): return False
+    age = datetime.now(timezone.utc).timestamp() - datetime.fromisoformat(record['lastModified']).timestamp()
+    return -quiet_seconds < age < quiet_seconds  # a time far in the future is a clock difference
+
+
 def file_poll_events(output: dict, config: dict, previous: dict[str, tuple] | None) -> tuple[dict, dict[str, tuple]]:
     """Compare two successful polls without emitting events for unchanged paths."""
+    quiet_seconds = _number(config.get('stableSeconds'), 0, 'Wait until unchanged')
     event_type = config.get('eventType') or 'Created'
     mode = str(event_type).lower()
     include_existing = _boolean(config.get('includeExisting'))
@@ -189,6 +255,14 @@ def file_poll_events(output: dict, config: dict, previous: dict[str, tuple] | No
             continue
         name = str(record['fullName'])
         signature = (record.get('lastModified'), record.get('size'))
+        if _settling(record, quiet_seconds):
+            # Still being written. Keep what was known, so that a later poll
+            # reports the file once it has stopped changing.
+            if previous is None:
+                if not include_existing: current[name] = (None, None) if mode in {'modified', 'any', 'all'} else signature
+            elif name in previous:
+                current[name] = previous[name]
+            continue
         current[name] = signature
         if previous is None:
             if include_existing:
@@ -232,6 +306,125 @@ def file_poll_redeliver(event: dict, config: dict, seen: dict[str, tuple] | None
     return retained
 
 
+def file_poll_finish(event: dict, config: dict, succeeded: bool) -> list[str]:
+    """Delete or move the files of a finished job. Returns problems to log.
+
+    ``postAction`` runs after success. ``failedMoveTo`` moves the files of a
+    failed job aside; without it they stay in place and are reported again.
+    """
+    action = str(config.get('postAction') or 'None').strip().lower() if succeeded else 'move'
+    target = str(config.get('moveTo' if succeeded else 'failedMoveTo') or '').strip()
+    if action not in {'delete', 'move'} or not succeeded and not target:
+        return []
+    if action == 'move' and not target:
+        return ['The File Poller has no folder to move processed files to']
+    problems = []
+    for record in (event or {}).get('files', []) if isinstance(event, dict) else []:
+        name = record.get('fullName') if isinstance(record, dict) else None
+        if not name or record.get('eventType') == 'Deleted': continue
+        source = Path(name)
+        try:
+            if not source.is_file(): continue  # a folder, or already handled by the flow
+            if action == 'delete':
+                source.unlink()
+                continue
+            folder = Path(target).expanduser()
+            folder.mkdir(parents=True, exist_ok=True)
+            destination = folder / source.name
+            for attempt in range(100):
+                try:
+                    _move(source, destination, False)
+                    break
+                except FileExistsError:
+                    # Keep both files when the same name arrives again.
+                    stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+                    destination = folder / f"{source.stem}-{stamp}{f'-{attempt}' if attempt else ''}{source.suffix}"
+            else:
+                raise FileExistsError(str(destination))
+        except OSError as error:
+            problems.append(f'{name} was processed but could not be {"deleted" if action == "delete" else "moved"}: {error}')
+    return problems
+
+
+def _wildcard(path):
+    """The files a wildcard path selects, or None for an ordinary path."""
+    if not any(token in path.name for token in '*?['): return None
+    if os.name != 'nt' and os.path.lexists(path): return None
+    if not path.parent.is_dir(): return []
+    return sorted((item for item in path.parent.iterdir() if fnmatch.fnmatch(item.name, path.name)), key=lambda item: item.name.lower())
+
+
+def _each_match(operation, cfg, path, matches, cancel):
+    """Delete, copy or move every file that a wildcard selects."""
+    if not matches and not (operation == 'delete' and _boolean(cfg.get('ignoreMissing'))):
+        raise FileNotFoundError(errno.ENOENT, 'No file matches', str(path))
+    matches = [item for item in matches if not item.is_dir() or item.is_symlink()]
+    options = {**cfg}
+    if operation != 'delete':
+        folder = Path(str(cfg.get('destination') or '').strip() or '.').expanduser()
+        if not str(cfg.get('destination') or '').strip(): raise ValueError('Destination path is required')
+        if not folder.is_dir():
+            if not _boolean(cfg.get('createDirectories')) or folder.exists():
+                raise NotADirectoryError(errno.ENOTDIR, 'Several files need an existing destination directory', str(folder))
+            folder.mkdir(parents=True, exist_ok=True)
+        if not _boolean(cfg.get('overwrite')):
+            # Check first, so that a name conflict does not stop the work half way.
+            for item in matches:
+                if (folder / item.name).exists(): raise FileExistsError(f'{folder / item.name} already exists')
+    files = []
+    for item in matches:
+        result = file_activity(operation, {**options, 'path': str(item)}, None, cancel=cancel)
+        files.append(result['fileInfo'] if operation != 'delete' else {'fullName': str(item), 'fileName': item.name})
+    return {'path': str(path), 'success': True, 'files': files, 'count': len(files),
+            **({'deleted': bool(files)} if operation == 'delete' else {'source': str(path), 'destination': str(folder), 'operation': operation})}
+
+
+def _wait_for_file(path, cfg, include_timestamp, cancel):
+    """Wait until a file is there and complete, has changed, or is gone."""
+    import time
+    wanted = str(cfg.get('waitFor') or 'Exists').strip().lower()
+    if wanted not in {'exists', 'changed', 'deleted'}: raise ValueError('Wait for must be Exists, Changed, or Deleted')
+    timeout = _number(cfg.get('timeoutSeconds'), 60, 'Timeout')
+    interval = max(.1, _number(cfg.get('pollInterval'), 1, 'Poll interval'))
+    quiet = _number(cfg.get('stableSeconds'), 0, 'Wait until unchanged')
+
+    def look():
+        matches = _wildcard(path)
+        found = path if matches is None else next((item for item in matches if item.is_file()), None)
+        try: details = found.stat() if found is not None else None
+        except (FileNotFoundError, NotADirectoryError): details = None
+        return (found, (details.st_mtime_ns, details.st_size)) if details is not None else (None, None)
+
+    started = time.monotonic()
+    _, first = look()
+    last, since = first, started
+    while True:
+        check_cancel(cancel)
+        found, state = look()
+        now = time.monotonic()
+        if state != last: last, since = state, now
+        done = state is None if wanted == 'deleted' else state is not None and (wanted == 'exists' or state != first)
+        if done and (wanted == 'deleted' or now - since >= quiet):
+            return {'path': str(found or path), 'completed': True, 'exists': state is not None, 'waitedSeconds': round(now - started, 3),
+                    'fileInfo': _file_info(found, path, include_timestamp=include_timestamp) if found is not None else None}
+        remaining = timeout - (now - started)
+        if remaining <= 0:
+            if _boolean(cfg.get('failOnTimeout'), True):
+                raise FileWaitTimeoutError(f'{path}: not {"found complete" if wanted == "exists" else wanted} within {timeout:g} seconds')
+            return {'path': str(path), 'completed': False, 'exists': state is not None, 'waitedSeconds': round(now - started, 3),
+                    'fileInfo': _file_info(found, path, include_timestamp=include_timestamp) if found is not None else None}
+        pause = min(interval, remaining)
+        if cancel is not None: cancel.wait(pause)
+        else: time.sleep(pause)
+
+
+def _moment(value, label):
+    if value in (None, ''): return None
+    try: moment = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).strip())
+    except ValueError: raise ValueError(f'{label} must be an ISO date and time, such as 2026-01-31T08:00:00Z') from None
+    return moment.timestamp()  # without an offset: the time of this computer
+
+
 def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> dict:
     check_cancel(cancel)
     raw_path = str(cfg.get('path') or cfg.get('filePath') or '').strip()
@@ -247,7 +440,7 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
         return {'path': raw_path, 'parent': str(parsed.parent), 'name': parsed.name, 'stem': parsed.stem,
                 'extension': parsed.suffix.removeprefix('.'), 'drive': parsed.drive,
                 'absolute': parsed.is_absolute(), 'pathStyle': style}
-    if operation not in {'read','write','list','poll','delete','rename','copy','checksum','mkdir','exists','compare_content'}: raise ValueError('Unsupported File operation '+str(operation))
+    if operation not in {'read','write','list','poll','delete','rename','copy','checksum','mkdir','exists','compare_content','wait'}: raise ValueError('Unsupported File operation '+str(operation))
     path = Path(raw_path).expanduser()
     if operation == 'compare_content':
         comparison = cfg.get('comparisonPath')
@@ -255,6 +448,12 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
             raise ValueError('Comparison file path is required')
         return compare_file_content(path, Path(comparison).expanduser(), cancel)
     include_timestamp = not _boolean(cfg.get('omitTimestamp'))
+    if operation == 'wait':
+        return _wait_for_file(path, cfg, include_timestamp, cancel)
+    if operation in {'delete', 'copy', 'rename'}:
+        matches = _wildcard(path)
+        if matches is not None:
+            return _each_match(operation, cfg, path, matches, cancel)
     if operation == 'exists':
         try:
             details = path.stat()
@@ -342,8 +541,12 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
             content = cfg.get('textContent', cfg.get('content', payload))
             text = content if isinstance(content, str) else dumps_exact(content, indent=2, default=str)
             if _boolean(cfg.get('addLineSeparator')): text += os.linesep
-            if os.linesep!='\n': text=text.replace('\r\n','\n').replace('\n',os.linesep)
-            raw=text.encode(cfg.get('encoding') or 'utf-8')
+            endings = str(cfg.get('lineEndings') or 'Platform').strip().lower()
+            if endings not in {'platform', 'lf', 'crlf', 'as mapped'}: raise ValueError('Line endings must be Platform, LF, CRLF, or As mapped')
+            ending = {'lf': '\n', 'crlf': '\r\n'}.get(endings, os.linesep)
+            if endings in {'lf', 'crlf'} or endings == 'platform' and ending != '\n':
+                text = text.replace('\r\n', '\n').replace('\n', ending)
+            raw = encode_text(text, cfg.get('encoding'), continued=append and path.exists() and path.stat().st_size > 0)
         if str(cfg.get('compression') or 'None').lower()=='gzip':raw=gzip.compress(raw)
         check_cancel(cancel)
         if _boolean(cfg.get('createDirectories'), True): path.parent.mkdir(parents=True, exist_ok=True)
@@ -352,9 +555,10 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
         else:
             with staged_file(path,overwrite,cancel) as stage:
                 with stage.open('wb') as stream:stream.write(raw);stream.flush();os.fsync(stream.fileno())
-        return {'path': str(path), 'written': True, 'success': True, 'fileInfo': _file_info(path, path, include_timestamp=include_timestamp)}
+        return {'path': str(path), 'written': True, 'success': True, 'bytesWritten': len(raw), 'fileInfo': _file_info(path, path, include_timestamp=include_timestamp)}
     if operation in {'list', 'poll'}:
         limit=byte_limit(cfg.get('maxEntries'));matches=[]
+        after, before = _moment(cfg.get('modifiedAfter'), 'Modified after'), _moment(cfg.get('modifiedBefore'), 'Modified before')
         list_type = str(cfg.get('listType') or 'Files and Directories').lower()
         directory,name_filter=path,None
         if not path.exists() and any(token in path.name for token in '*?['):
@@ -368,7 +572,11 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
             check_cancel(cancel)
             if name_filter and not fnmatch.fnmatch(item.name,name_filter):continue
             if list_type=='only files' and not item.is_file() or list_type=='only directories' and not item.is_dir():continue
-            try:info=_file_info(item,path)
+            try:
+                if after is not None or before is not None:
+                    modified = item.stat().st_mtime
+                    if after is not None and modified < after or before is not None and modified >= before: continue
+                info=_file_info(item,path)
             except FileNotFoundError:continue  # Poll/list snapshots can race other writers.
             if limit and len(matches)>=limit:raise ValueError('Directory listing exceeds maximum entries')
             matches.append(info)
@@ -390,6 +598,8 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
         raw_destination = str(cfg.get('destination') or '').strip()
         if not raw_destination: raise ValueError('Destination path is required')
         destination = Path(raw_destination).expanduser()
+        if destination.is_dir() and path.exists() and not path.is_dir():
+            destination = destination / path.name  # a file goes into the directory
         source_path, target_path = path.resolve(), destination.resolve()
         if (operation == 'rename' and path.name != destination.name and path.exists()
                 and os.path.normcase(str(path.absolute())) == os.path.normcase(str(destination.absolute()))):
@@ -408,7 +618,7 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
         check_cancel(cancel)
         extra={};overwrite=_boolean(cfg.get('overwrite'))
         if path.is_dir():
-            if operation=='rename':extra=_publish_tree(path,destination,overwrite,cancel)
+            if operation=='rename':extra=_move_tree(path,destination,overwrite,cancel)
             else:
                 with tempfile.TemporaryDirectory(prefix='.mina-copy-',dir=destination.parent) as workspace:
                     stage=Path(workspace)/'tree'
@@ -419,9 +629,7 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
                     shutil.copytree(path,stage,symlinks=True,copy_function=copy_entry)
                     extra=_publish_tree(stage,destination,overwrite,cancel)
         elif operation=='rename':
-            if overwrite:os.replace(path,destination)
-            elif os.name == 'nt':os.rename(path,destination)
-            else:os.link(path,destination);path.unlink()
+            _move(path,destination,overwrite,cancel)
         else:
             with staged_file(destination,overwrite,cancel) as stage:
                 _copy_file(path,stage,cancel)
@@ -437,6 +645,20 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
         return {'path': str(path), 'binaryContent': base64.b64encode(raw).decode(), 'textContent': None, 'content':None, 'fileInfo': info, **info}
     text = decode_text(raw, cfg.get('encoding'))
     return {'path': str(path), 'content': text, 'textContent': text, 'fileInfo': info, **info}
+
+
+def encode_text(text, encoding=None, *, continued=False):
+    """Encode file text; appended text does not repeat the byte-order mark."""
+    name = str(encoding or 'utf-8').strip() or 'utf-8'
+    try: codec = codecs.lookup(name).name
+    except LookupError: raise ValueError(f'Unsupported text encoding: {name}') from None
+    if continued:
+        import sys
+        native = 'le' if sys.byteorder == 'little' else 'be'
+        codec = {'utf-16': f'utf-16-{native}', 'utf-32': f'utf-32-{native}', 'utf-8-sig': 'utf-8'}.get(codec, codec)
+    try: return text.encode(codec)
+    except UnicodeEncodeError as error:
+        raise ValueError(f'The text has a character at position {error.start} that {name} cannot write; choose another encoding such as UTF-8') from None
 
 
 def decode_text(raw, encoding=None):
