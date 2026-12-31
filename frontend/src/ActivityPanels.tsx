@@ -19,9 +19,9 @@ export function CallTaskRoutingEditor({ config, tasks, set }: any) {
   const expression = String(config.dynamicTaskId || ""), literal = expression && !expression.startsWith("${");
   const resolvedDesignTime = resolveWorkspaceSubtask(subtasks, literal ? expression : config.taskId || "");
   return <section className="call-task-routing">
-    <header><Workflow/><span><b>DYNAMIC SUB TASK ROUTING</b></span><i>{expression ? "OVERRIDE ACTIVE" : "STATIC FALLBACK"}</i></header>
+    <header><Workflow/><span><b>DYNAMIC SUB TASK ROUTING</b></span><i>{expression ? "EXPRESSION DECIDES" : "SELECTED SUB TASK"}</i></header>
     <div><label>Dynamic ID/name expression<PropertyField label="Dynamic ID/name expression" name="dynamicTaskId" value={expression} onChange={value => set("dynamicTaskId", value)} placeholder="${properties.routing.targetTask}"/></label></div>
-    <footer><span><b>Design-time interface</b>{resolvedDesignTime ? `${resolvedDesignTime.name} (${resolvedDesignTime.id})` : "No valid fallback Sub Task selected"}</span><span><b>Runtime precedence</b>dynamic override → selected fallback → TASK_NOT_FOUND</span></footer>
+    <footer><span><b>Design-time interface</b>{resolvedDesignTime ? `${resolvedDesignTime.name} (${resolvedDesignTime.id})` : "No valid Sub Task selected"}</span><span><b>Runtime precedence</b>expression, or the selected Sub Task when it is empty · unknown name: TASK_NOT_FOUND</span></footer>
   </section>;
 }
 

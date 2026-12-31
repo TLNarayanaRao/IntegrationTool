@@ -38,7 +38,7 @@ def csv_response(name: str, headers: Iterable[str], rows: Iterable[Iterable[Any]
     writer = csv.writer(buffer)
     writer.writerow(headers)
     writer.writerows([spreadsheet_safe(value) for value in row] for row in rows)
-    return Response(buffer.getvalue(), media_type="text/csv; charset=utf-8",
+    return Response(buffer.getvalue().encode("utf-8", "replace"), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
 

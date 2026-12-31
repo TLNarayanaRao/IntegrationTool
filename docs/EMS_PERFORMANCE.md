@@ -1,6 +1,6 @@
 # EMS/JMS send timing under load
 
-EMS/JMS sends in the Studio/engine runtime use a dedicated four-thread executor,
+EMS/JMS sends in the Studio/engine runtime use eight threads of their own, one for each bridge session,
 separate from blocking receivers, database calls, and other default-executor work.
 This removes shared-executor starvation; it does not bypass broker confirmation,
 change persistent delivery, or automatically retry a possibly delivered message.

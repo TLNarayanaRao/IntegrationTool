@@ -1,0 +1,2834 @@
+{
+  "version": "1.0.3",
+  "fingerprint": "892a25163320bfbb832c059a0fc926e4af8558a16c4e54418f26bf26788bf747",
+  "counts": {
+    "activities": 215,
+    "groups": 15,
+    "functions": 162,
+    "connections": 16,
+    "pages": 10
+  },
+  "pages": [
+    {
+      "id": "guide-architecture",
+      "title": "MINA at a glance",
+      "category": "MINA Architecture",
+      "sections": [
+        {
+          "title": "Overview",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "MINA (Mediation, Integration and Automation) is a platform to design, test, deliver and operate integrations between business systems, message brokers, APIs, files and trading partners. This chapter is the short version for decision makers. The other chapters of **MINA Architecture** go into each product."
+            },
+            {
+              "kind": "diagram",
+              "src": "diagrams/context.svg",
+              "pdf": "diagrams/context.png",
+              "title": "System context: who and what MINA works with",
+              "text": "Developers design in MINA Studio, operators use the Control Plane, pipelines deliver packages. Integration applications run on Python engines and connect business systems, partners, message brokers and databases.",
+              "width": 940,
+              "height": 517
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "Product",
+                "What it is for",
+                "Who uses it"
+              ],
+              "rows": [
+                [
+                  "**MINA Studio**",
+                  "Design integrations on a canvas, map data, run, debug, test, review and package them. Runs as a desktop app or in a browser",
+                  "Integration developers, technical leads"
+                ],
+                [
+                  "**MINA Python engine**",
+                  "Executes integrations. It is part of Studio and is exported with every application",
+                  "Runs unattended"
+                ],
+                [
+                  "**MINA Control Plane**",
+                  "Catalog, deployment, approvals, monitoring, alerts and recovery for all applications in all environments",
+                  "Operators, support, release approvers"
+                ],
+                [
+                  "**CI/CD pipeline**",
+                  "Builds packages from Git and delivers them to DEV, QA, PRE and PROD",
+                  "Release engineers"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Products and artifacts",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/products.svg",
+              "pdf": "diagrams/products.png",
+              "title": "Products and the artifacts that connect them",
+              "text": "Studio produces projects, libraries and packages. The pipeline and the Control Plane distribute packages. The same Python engine executes in Studio, in an exported application and in a Control Plane worker.",
+              "width": 940,
+              "height": 564
+            },
+            {
+              "kind": "list",
+              "text": "A **project** is the source. It is plain JSON, so it can be compared, reviewed and kept in Git."
+            },
+            {
+              "kind": "list",
+              "text": "An **engine archive** (`.pympkg`) is a complete application: the project, the engine modules it needs and a start program. It runs without Studio."
+            },
+            {
+              "kind": "list",
+              "text": "A **library** (`.mlib`) carries reusable tasks and resources. A project keeps its own copy and the SHA-256 checksum of the release it uses."
+            },
+            {
+              "kind": "list",
+              "text": "The Control Plane is optional. An application can also run as a normal process, service, container or Kubernetes pod."
+            }
+          ]
+        },
+        {
+          "title": "From requirement to operation",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/lifecycle.svg",
+              "pdf": "diagrams/lifecycle.png",
+              "title": "From requirement to operation",
+              "text": "An integration moves from design to test, review, packaging, delivery through environments, operation and back to design with what operations learned.",
+              "width": 940,
+              "height": 295
+            }
+          ]
+        },
+        {
+          "title": "Design principles",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Principle",
+                "What it means in practice"
+              ],
+              "rows": [
+                [
+                  "One engine",
+                  "Studio Run, Studio Debug, the export and the Control Plane workers use the same source files. There is no second implementation of an activity that could behave differently"
+                ],
+                [
+                  "Applications do not depend on the tools",
+                  "A running application needs neither Studio nor the Control Plane. If the Control Plane stops, integrations continue"
+                ],
+                [
+                  "Connections go outwards",
+                  "Data Plane agents call the Control Plane. No inbound port is opened on the machines that run integrations"
+                ],
+                [
+                  "Nothing is lost silently",
+                  "A message is acknowledged after its job succeeded, when that mode is selected. Failed messages return to the source or can be replayed"
+                ],
+                [
+                  "Secrets stay out of packages",
+                  "A package names the secrets it needs. The values are given at deployment"
+                ],
+                [
+                  "Open formats and standard technology",
+                  "JSON, XML, Python, Java and SQL. No proprietary database is needed"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Decisions and their consequences",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Decision",
+                "Benefit",
+                "Consequence to plan for"
+              ],
+              "rows": [
+                [
+                  "Python engine based on `asyncio`",
+                  "Readable, easy to extend, one language for engine, export and Control Plane",
+                  "CPU-heavy work scales with more instances, not with more threads"
+                ],
+                [
+                  "Vendor Java clients in a separate process",
+                  "SAP, EMS and JDBC vendor libraries cannot crash the engine",
+                  "Java 17 is needed on machines that use them; the customer supplies the vendor files"
+                ],
+                [
+                  "Files and SQLite as the default storage",
+                  "No database to install or operate",
+                  "Several instances of one application need PostgreSQL, Redis or a shared folder for common state"
+                ],
+                [
+                  "Control Plane as one active process",
+                  "Simple to install, back up and understand",
+                  "Recovery on another machine is a planned manual step, not an automatic failover"
+                ],
+                [
+                  "At-least-once delivery",
+                  "No message is lost when a process stops",
+                  "Use Deduplicate or Message Receipt where a repeated message would do harm"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Reading guide",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "You are",
+                "Read"
+              ],
+              "rows": [
+                [
+                  "Director, product owner",
+                  "This chapter, then [Deployment architecture](ARCHITECTURE_DEPLOYMENT.md) and [Technology stack](TECHNOLOGY_STACK.md)"
+                ],
+                [
+                  "Enterprise or solution architect",
+                  "[Deployment](ARCHITECTURE_DEPLOYMENT.md), [Security](ARCHITECTURE_SECURITY.md), [Operations and reliability](ARCHITECTURE_OPERATIONS.md)"
+                ],
+                [
+                  "Integration architect",
+                  "[Studio](ARCHITECTURE_STUDIO.md), [Engine](ARCHITECTURE_RUNTIME.md), [Exported application](ARCHITECTURE_PYTHON_ENGINE.md)"
+                ],
+                [
+                  "Platform and operations team",
+                  "[Control Plane](ARCHITECTURE_CONTROL_PLANE.md), [Delivery](ARCHITECTURE_DELIVERY.md)"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "source": "docs/ARCHITECTURE.md",
+      "manual": "architecture"
+    },
+    {
+      "id": "guide-architecture-deployment",
+      "title": "Deployment architecture",
+      "category": "MINA Architecture",
+      "sections": [
+        {
+          "title": "Overview",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "MINA can start as one desktop installation and grow to many environments. All forms use the same packages."
+            },
+            {
+              "kind": "diagram",
+              "src": "diagrams/topology.svg",
+              "pdf": "diagrams/topology.png",
+              "title": "Reference deployment",
+              "text": "Developer computers hold Studio. A Git server and runners build and deliver. One Control Plane server manages Linux and Windows hosts and Kubernetes clusters through agents that connect outwards.",
+              "width": 940,
+              "height": 485
+            }
+          ]
+        },
+        {
+          "title": "Where each part runs",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Part",
+                "Runs on",
+                "Installed as"
+              ],
+              "rows": [
+                [
+                  "Studio desktop",
+                  "Windows; macOS and Linux builds can be made from the same source",
+                  "Installer; the Python runtime is included"
+                ],
+                [
+                  "Studio on a shared Windows host",
+                  "One installation for many Windows users",
+                  "Each user gets a private runtime, port, token and data folder"
+                ],
+                [
+                  "Studio in a browser",
+                  "Any computer that runs the runtime, or a container",
+                  "`Dockerfile`, port 8787. Studio has no user accounts of its own: put an access layer in front when others can reach it"
+                ],
+                [
+                  "Control Plane",
+                  "Linux or Windows server, or a container",
+                  "Setup scripts, with or without root rights; `Dockerfile.administrator`"
+                ],
+                [
+                  "Data Plane agent",
+                  "Linux, Windows, or inside a Kubernetes cluster",
+                  "Service, plain script, or `Dockerfile.python-agent`"
+                ],
+                [
+                  "Application",
+                  "Linux, Windows, container, Kubernetes pod",
+                  "Engine archive (`.pympkg`)"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Forms of operation",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Form",
+                "When it fits",
+                "What you get",
+                "What you do yourself"
+              ],
+              "rows": [
+                [
+                  "Standalone",
+                  "One or a few applications",
+                  "A process with health and metrics endpoints",
+                  "Service manager, logs, updates"
+                ],
+                [
+                  "CI/CD to Linux",
+                  "Existing server teams, no central console wanted",
+                  "systemd service, release folders, automatic rollback",
+                  "Monitoring"
+                ],
+                [
+                  "CI/CD to Kubernetes",
+                  "A cluster exists",
+                  "Rolling update, probes, rollback",
+                  "Persistent state, ingress, monitoring"
+                ],
+                [
+                  "Control Plane with agents",
+                  "Several teams, environments or many applications",
+                  "Catalog, approvals, rollouts, alerts, replay, schedules, audit",
+                  "Operate one Control Plane server"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "The forms can be mixed. The CI/CD pipeline selects the target for each environment."
+            }
+          ]
+        },
+        {
+          "title": "Network connections",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/network.svg",
+              "pdf": "diagrams/network.png",
+              "title": "Network connections and who opens them",
+              "text": "Agents, browsers and pipelines connect to the Control Plane. The Control Plane never connects to an agent.",
+              "width": 940,
+              "height": 434
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "From",
+                "To",
+                "Default port",
+                "Protection"
+              ],
+              "rows": [
+                [
+                  "Studio page",
+                  "Studio runtime",
+                  "assigned by the operating system (desktop), 8787 (browser)",
+                  "loopback, token of the start (desktop), same-origin check"
+                ],
+                [
+                  "Console user, pipeline, Studio",
+                  "Control Plane",
+                  "9443 with the setup scripts, 9080 without TLS",
+                  "HTTPS, session or key"
+                ],
+                [
+                  "Agent",
+                  "Control Plane",
+                  "the same port",
+                  "HTTPS, agent key"
+                ],
+                [
+                  "Control Plane",
+                  "Directory",
+                  "389 with StartTLS, or 636",
+                  "certificate always verified; plain LDAP only when it is allowed for a test directory"
+                ],
+                [
+                  "Control Plane",
+                  "Alert and audit targets",
+                  "443, SMTP, syslog",
+                  "signed webhooks, TLS"
+                ],
+                [
+                  "Control Plane",
+                  "Endpoints that applications use",
+                  "set in each connection",
+                  "reachability and TLS check only, no credentials; automatic checks are off by default"
+                ],
+                [
+                  "Application",
+                  "Brokers, databases, APIs, SAP",
+                  "set in each connection",
+                  "set in each connection"
+                ],
+                [
+                  "Callers",
+                  "Application",
+                  "the ports that its HTTP or MLLP starters open",
+                  "set in the listener connection"
+                ],
+                [
+                  "Service manager, Prometheus",
+                  "Application operations port",
+                  "`MINA_HEALTH_PORT`, loopback by default",
+                  "keep it inside the machine or cluster"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "The Control Plane never opens a connection to an agent. This makes it possible to place Data Planes in a DMZ, in another company network or in a cloud."
+            }
+          ]
+        },
+        {
+          "title": "Environments",
+          "blocks": [
+            {
+              "kind": "list",
+              "text": "A project holds one set of properties for each environment. The same package starts with another set of values."
+            },
+            {
+              "kind": "list",
+              "text": "**Local** values are for Run and Debug in Studio. Production values can be edited in Studio but cannot be used there to run or debug."
+            },
+            {
+              "kind": "list",
+              "text": "Secrets are never part of a package. They come from the Control Plane, from GitHub Environments, or from the machine."
+            }
+          ]
+        },
+        {
+          "title": "Sizing starting points",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "These are starting points for a first installation, not guarantees. Measure with your own flows."
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "Part",
+                "Starting point",
+                "What drives the need"
+              ],
+              "rows": [
+                [
+                  "Control Plane",
+                  "2 CPU, 4 GB memory, 50 GB disk",
+                  "number of packages, log tails, days of activity timings"
+                ],
+                [
+                  "Agent",
+                  "small; it mainly starts processes",
+                  "number of applications on the machine"
+                ],
+                [
+                  "Application",
+                  "1 CPU and 1 GB memory for each instance (the limit the Kubernetes agent sets)",
+                  "payload size: a job keeps the outputs of its activities in memory"
+                ],
+                [
+                  "Java bridge",
+                  "64 MB to 512 MB for each connection process",
+                  "SAP, JMS or Java JDBC connections"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Availability and disaster recovery",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Failure",
+                "Effect",
+                "Recovery"
+              ],
+              "rows": [
+                [
+                  "An application process ends",
+                  "Its messages stay in the source or arrive again",
+                  "The agent, systemd or Kubernetes starts it again"
+                ],
+                [
+                  "A Data Plane machine fails",
+                  "Its applications stop",
+                  "Deploy the application to more than one machine; brokers deliver to the others"
+                ],
+                [
+                  "The Control Plane stops",
+                  "Applications continue. No deployment, alerts or reports meanwhile",
+                  "The service manager restarts it. Agents reconnect by themselves"
+                ],
+                [
+                  "The Control Plane machine is lost",
+                  "As above",
+                  "Install on another machine, restore the backup, use the same secret key, point agents to the new address"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "The Control Plane is one active process. It has no clustering, replication or automatic failover. Keep backups and the secret key on another machine, in two different places."
+            }
+          ]
+        }
+      ],
+      "source": "docs/ARCHITECTURE_DEPLOYMENT.md",
+      "manual": "architecture"
+    },
+    {
+      "id": "guide-architecture-studio",
+      "title": "Studio architecture",
+      "category": "MINA Architecture",
+      "sections": [
+        {
+          "title": "Overview",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "Studio is a web application with a local Python server. The desktop app puts both into one program."
+            },
+            {
+              "kind": "diagram",
+              "src": "diagrams/studio-process.svg",
+              "pdf": "diagrams/studio-process.png",
+              "title": "Studio desktop: processes on one computer",
+              "text": "The Electron main process starts the local Python runtime on a private loopback port, gives each start a new token, checks its health and restarts it. The page runs in a sandbox and talks only to that runtime.",
+              "width": 940,
+              "height": 449
+            }
+          ]
+        },
+        {
+          "title": "Desktop shell",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Component",
+                "Task"
+              ],
+              "rows": [
+                [
+                  "Main process",
+                  "Starts the runtime, owns windows, file dialogs and project locks"
+                ],
+                [
+                  "Preload bridge",
+                  "The only way from the page to the operating system. It offers named functions and checks the sender"
+                ],
+                [
+                  "Studio page",
+                  "Runs in the Chromium sandbox with context isolation, without Node.js"
+                ],
+                [
+                  "Health guard",
+                  "Checks the runtime every 5 seconds. After 5 failed checks in at least 25 seconds, or a crash, it restarts the runtime on the same port. Open projects and unsaved changes stay. At most 3 restarts in 10 minutes"
+                ],
+                [
+                  "Project lock",
+                  "A small lock file beside a shared project. One Studio at a time can have it open, also across computers"
+                ],
+                [
+                  "Life line",
+                  "When Studio closes or crashes, the runtime and its child processes end"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Designer",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/studio-frontend.svg",
+              "pdf": "diagrams/studio-frontend.png",
+              "title": "Studio designer: modules",
+              "text": "The React designer consists of a workspace shell, canvas, activity editor, mapping studio, schema studio, insight tools and AI Build on shared project services.",
+              "width": 940,
+              "height": 582
+            },
+            {
+              "kind": "list",
+              "text": "The designer is written in TypeScript with React. The canvas, the mapping lines, the schema editor and the charts are its own code. There is no diagram or state library."
+            },
+            {
+              "kind": "list",
+              "text": "Large tools are loaded when they are opened. The build stops if one JavaScript file grows over 450 kB."
+            },
+            {
+              "kind": "list",
+              "text": "**Activity contracts** describe the fields, defaults, outputs and faults of each activity. The editor, the validation, AI Build and this documentation read the same contracts."
+            },
+            {
+              "kind": "list",
+              "text": "**The reference index** finds every use of a task, activity, connection, schema, property or variable. Rename changes all of them; delete shows them first."
+            },
+            {
+              "kind": "list",
+              "text": "Every full-screen window uses one common layer, so it fits the screen and can be closed at any size and font setting."
+            }
+          ]
+        },
+        {
+          "title": "Editing, saving and running",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/studio-edit.svg",
+              "pdf": "diagrams/studio-edit.png",
+              "title": "Editing, saving and running a project",
+              "text": "An edit is checked in the page and written after a short pause with the revision it was based on. The server refuses to overwrite a newer revision. Run executes the project with the same engine as an exported application.",
+              "width": 940,
+              "height": 657
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "Mechanism",
+                "How it works"
+              ],
+              "rows": [
+                [
+                  "Autosave",
+                  "Starts after a short pause in the edits. Writes go one after the other, each with the revision that the earlier one returned"
+                ],
+                [
+                  "Revision check",
+                  "The server compares the revision with the files on disk. If somebody else saved, nothing is overwritten and Studio asks"
+                ],
+                [
+                  "Version history",
+                  "Compressed versions in SQLite: 200 are kept, automatic versions within 30 seconds are merged, named versions stay separate"
+                ],
+                [
+                  "Run history",
+                  "The last 50 runs of a project with path, timings and limited outputs"
+                ],
+                [
+                  "Undo",
+                  "In the page, for each project"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Project format",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/project-model.svg",
+              "pdf": "diagrams/project-model.png",
+              "title": "What a project contains",
+              "text": "A project holds tasks, shared resources, schemas, properties per environment, custom functions, libraries and test suites. A task holds activities, transitions, loops, variables and notes.",
+              "width": 940,
+              "height": 437
+            },
+            {
+              "kind": "p",
+              "text": "On disk, a workspace project is a folder:"
+            },
+            {
+              "kind": "code",
+              "text": "projects/<project>/project.json          name, properties, schemas, functions, order\nprojects/<project>/tasks/<task>.json     one file for each task\nprojects/<project>/resources/<id>.json   one file for each connection"
+            },
+            {
+              "kind": "list",
+              "text": "A save writes temporary files and replaces the old ones. `project.json` is written last. If a save fails, the earlier files are put back."
+            },
+            {
+              "kind": "list",
+              "text": "The last 10 backups of a project are kept."
+            },
+            {
+              "kind": "list",
+              "text": "Password properties are encrypted in these files. The key is kept separately on the computer, or comes from `MINA_PROPERTY_ENCRYPTION_KEY`."
+            }
+          ]
+        },
+        {
+          "title": "Studio server",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "The server is one FastAPI process. It serves the page and the REST API."
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "API group",
+                "Purpose"
+              ],
+              "rows": [
+                [
+                  "`/api/projects`",
+                  "Projects, versions, run, stop, tests, logs, export, packages"
+                ],
+                [
+                  "`/api/debug`",
+                  "Debug sessions, trace and actions"
+                ],
+                [
+                  "`/api/mapper`, `/api/transform-script`, `/api/conditions`",
+                  "Mapping suggestions, tests and evaluation"
+                ],
+                [
+                  "`/api/schemas`, `/api/wsdl`, `/api/api-blueprint`, `/api/event-contracts`",
+                  "Schemas and contracts"
+                ],
+                [
+                  "`/api/connections`, `/api/jdbc`, `/api/snowflake`, `/api/sap`",
+                  "Connection tests and metadata"
+                ],
+                [
+                  "`/api/libraries`, `/api/lookups`",
+                  "Library catalog, lookup tables"
+                ],
+                [
+                  "`/api/ai`",
+                  "AI Build"
+                ],
+                [
+                  "`/api/control-plane`",
+                  "Sign-in, inventory and deployment to the Sandbox"
+                ],
+                [
+                  "`/api/listeners`, `/api/listener-tasks`",
+                  "Test endpoints of the project; they apply the security of the project, not of Studio"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "AI Build",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/ai-build.svg",
+              "pdf": "diagrams/ai-build.png",
+              "title": "AI Build: from text to a tested draft",
+              "text": "The requirement is masked, interpreted locally, optionally refined by a model provider, compiled into activities, checked, tested in isolation and offered for review. Nothing is deployed.",
+              "width": 940,
+              "height": 300
+            },
+            {
+              "kind": "list",
+              "text": "AI Build works without a model provider. Local rules read the requirement, ask questions and compile a draft."
+            },
+            {
+              "kind": "list",
+              "text": "With an API key (`OPENAI_API_KEY`) a model can refine the design. Secrets in the text are masked before it is sent, and the answer passes the same validation."
+            },
+            {
+              "kind": "list",
+              "text": "Every draft is tested with generated MYPYUnit suites. Connectors are replaced by probes, so no real system is called."
+            },
+            {
+              "kind": "list",
+              "text": "AI Build never deploys. The developer reviews the draft and applies it; **Undo** takes it back."
+            }
+          ]
+        }
+      ],
+      "source": "docs/ARCHITECTURE_STUDIO.md",
+      "manual": "architecture"
+    },
+    {
+      "id": "guide-architecture-runtime",
+      "title": "Engine architecture",
+      "category": "MINA Architecture",
+      "sections": [
+        {
+          "title": "Overview",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "The engine executes tasks. The same Python files run in Studio, in an exported application and in a Control Plane worker."
+            },
+            {
+              "kind": "diagram",
+              "src": "diagrams/engine-layers.svg",
+              "pdf": "diagrams/engine-layers.png",
+              "title": "Engine: layers of one process",
+              "text": "Hosts start the engine. Starters create jobs. The scheduler runs the task graph with mapping, scopes, faults and transactions. Connectors run in Python, in worker threads or in child processes.",
+              "width": 940,
+              "height": 616
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "Module",
+                "Responsibility"
+              ],
+              "rows": [
+                [
+                  "`runtime.py`",
+                  "Jobs, activities, loops, sub task calls, connectors"
+                ],
+                [
+                  "`flow_graph.py`",
+                  "Transitions, parallel branches, joins"
+                ],
+                [
+                  "`mapper.py`, `mapper_binding.py`, `mapper_library.py`, `mapper_xml.py`",
+                  "Mapping, functions, XPath, XSLT"
+                ],
+                [
+                  "`retry_policy.py`, `faults.py`",
+                  "Retry, circuit breaker, fault documents"
+                ],
+                [
+                  "`message_state.py`, `integration_stores.py`, `watermark_state.py`, `delivery_recovery.py`",
+                  "Durable state"
+                ],
+                [
+                  "`java_bridge.py` with `MinaJavaBridge.java`",
+                  "SAP, JMS and vendor JDBC"
+                ],
+                [
+                  "`observability.py`, `project_logging.py`, `tracked_fields.py`",
+                  "Logs, traces, business keys"
+                ],
+                [
+                  "`debugger.py`",
+                  "Debug sessions around the engine"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Life of a message",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/message-lifecycle.svg",
+              "pdf": "diagrams/message-lifecycle.png",
+              "title": "Life of one message",
+              "text": "A starter receives a message and creates a job. The engine maps, executes and routes activities. The source is acknowledged after success and released for redelivery after a failure.",
+              "width": 940,
+              "height": 744
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "Acknowledge mode",
+                "When the source is told",
+                "Use it for"
+              ],
+              "rows": [
+                [
+                  "Auto",
+                  "JMS, EMS and MQTT: on receipt. Kafka and Pub/Sub starters: after the job succeeded. See the page of each activity",
+                  "Data that may be lost or repeated"
+                ],
+                [
+                  "After job succeeds",
+                  "After the whole task ended without a fault",
+                  "Most integrations"
+                ],
+                [
+                  "Client",
+                  "When the flow reaches **Confirm Message**",
+                  "Early confirmation at a defined point"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "When a job fails, an unconfirmed message is released and arrives again. The starter waits 1 to 30 seconds between failed jobs. Kafka reads the partition again from the failed record, so the records behind it wait. Handle data errors in the flow, for example with a Catch that writes to a dead-letter topic."
+            },
+            {
+              "kind": "p",
+              "text": "Work that crosses systems is not one distributed transaction. A **JDBC Transaction** covers one database connection. For the rest, use at-least-once delivery with **Deduplicate** or **Message Receipt**."
+            }
+          ]
+        },
+        {
+          "title": "Scheduling",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/scheduler.svg",
+              "pdf": "diagrams/scheduler.png",
+              "title": "How the scheduler chooses the next activity",
+              "text": "After an activity the scheduler evaluates its transitions. One match continues, several matches run as parallel branches that join, no match ends the branch, and a fault takes the error route.",
+              "width": 940,
+              "height": 414
+            },
+            {
+              "kind": "list",
+              "text": "All conditional transitions that are true run, and a plain **Success** runs too. It is not an either/or choice. **Success if no condition matched** runs only when no condition was true."
+            },
+            {
+              "kind": "list",
+              "text": "Parallel branches meet at the nearest common activity. If one branch fails, the others finish first; then the fault is handled once."
+            },
+            {
+              "kind": "list",
+              "text": "If two branches write the same variable, the writes are applied in the order of the activities and a warning is logged."
+            },
+            {
+              "kind": "list",
+              "text": "A guard stops a job after 100,000 steps without a finished loop iteration."
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "Loop type",
+                "Behaviour"
+              ],
+              "rows": [
+                [
+                  "If, While, Repeat, For Each, Iterate",
+                  "Conditions and loops; at most 10,000 iterations unless changed"
+                ],
+                [
+                  "Parallel For Each, Scatter-Gather, First Successful",
+                  "Routes at the same time; 4 by default, up to 64"
+                ],
+                [
+                  "Repeat on Error",
+                  "Runs the loop again after a fault"
+                ],
+                [
+                  "Scope",
+                  "Local variables and fault handlers"
+                ],
+                [
+                  "JDBC Transaction",
+                  "One database connection; commit at the end, rollback on a fault"
+                ],
+                [
+                  "Critical Section",
+                  "One job at a time in this process. It is not a lock between servers"
+                ],
+                [
+                  "Pick First, Background Scope, None",
+                  "First event wins; independent work; visual grouping"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Data scopes",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/scopes.svg",
+              "pdf": "diagrams/scopes.png",
+              "title": "Data scopes: who can see what, and for how long",
+              "text": "Application variables are shared by all jobs of a process. Job variables are shared with called sub tasks. Task variables, activity outputs, input and properties belong to one task run. Loop variables belong to one iteration.",
+              "width": 940,
+              "height": 565
+            },
+            {
+              "kind": "list",
+              "text": "A **sub task** receives its input structure and, next to it, optional name/value properties. It shares the job variables, the transaction and the acknowledgement of its caller. **Spawn** starts it as independent work."
+            },
+            {
+              "kind": "list",
+              "text": "Sub tasks can be nested up to 100 deep."
+            },
+            {
+              "kind": "list",
+              "text": "Application variables live in memory of one process. Use a database, Redis or a store activity for data that must survive a restart or be shared by instances."
+            }
+          ]
+        },
+        {
+          "title": "Mapping",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Language",
+                "Implementation",
+                "Where it runs"
+              ],
+              "rows": [
+                [
+                  "MINA functions and expressions",
+                  "own code",
+                  "in the process"
+                ],
+                [
+                  "XPath 1.0 and 2.0",
+                  "lxml, elementpath",
+                  "in the process"
+                ],
+                [
+                  "XSLT 1.0",
+                  "lxml",
+                  "in the process"
+                ],
+                [
+                  "XSLT 2.0 and 3.0",
+                  "Saxon",
+                  "separate process: 2 at a time, 30 seconds, no network"
+                ],
+                [
+                  "Large files",
+                  "record streaming with spool files",
+                  "constant memory"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "A normal job keeps the outputs of its activities in memory until it ends. Use the streaming activities for very large files."
+            }
+          ]
+        },
+        {
+          "title": "Faults",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/fault-route.svg",
+              "pdf": "diagrams/fault-route.png",
+              "title": "Where a fault goes",
+              "text": "A fault first meets the retry policy, then the error transition, the enclosing loop or scope handler, the task Catch, and finally fails the job. A handled fault continues the flow.",
+              "width": 940,
+              "height": 280
+            }
+          ]
+        },
+        {
+          "title": "Connectors",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/connectors.svg",
+              "pdf": "diagrams/connectors.png",
+              "title": "Connector families and how they run",
+              "text": "HTTP listeners run on asyncio. HTTP calls, message broker, database, file and cloud drivers run in worker threads. SAP, JMS and vendor drivers run in the Java bridge.",
+              "width": 940,
+              "height": 606
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "Family",
+                "Library",
+                "Connection handling"
+              ],
+              "rows": [
+                [
+                  "HTTP client",
+                  "HTTPX, h2, aioquic",
+                  "Worker threads with shared pools: 200 connections, 20 for each host, closed after 30 s idle. Repeats a request by itself only for GET, HEAD and OPTIONS"
+                ],
+                [
+                  "HTTP listener",
+                  "Uvicorn, Hypercorn",
+                  "75 workers and a queue of 100 by default; 503 while stopping"
+                ],
+                [
+                  "Kafka",
+                  "confluent-kafka",
+                  "Long-lived consumers, cached producers, own reconnect"
+                ],
+                [
+                  "Google Pub/Sub",
+                  "google-cloud-pubsub",
+                  "Streaming pull, cached publisher"
+                ],
+                [
+                  "JMS, EMS, JBoss MQ",
+                  "vendor client in the Java bridge",
+                  "Reused sender, closed after 60 s idle; receivers reconnect"
+                ],
+                [
+                  "SAP",
+                  "SAP JCo in the Java bridge",
+                  "Pool of 8; the program ID is registered again after a loss"
+                ],
+                [
+                  "Databases",
+                  "DB-API drivers; Java JDBC where needed",
+                  "Optional pool with an idle check"
+                ],
+                [
+                  "FTP, FTPS, SFTP",
+                  "standard library, Paramiko",
+                  "One connection for each operation"
+                ],
+                [
+                  "AMQP, MQTT, Service Bus",
+                  "pika, Qpid Proton, Azure SDK, own MQTT client",
+                  "Keep-alive, reconnect in receivers"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Java bridge",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/java-bridge.svg",
+              "pdf": "diagrams/java-bridge.png",
+              "title": "Java bridge: an SAP IDoc from receipt to commit",
+              "text": "The engine starts a child JVM and hands over settings in a protected file. The JVM registers at the SAP gateway, writes one JSON line for each event and waits for the engine before it commits the transaction.",
+              "width": 940,
+              "height": 644
+            },
+            {
+              "kind": "list",
+              "text": "The bridge is one Java program. A connection or listener has its own Java process, so vendor libraries never load into Python."
+            },
+            {
+              "kind": "list",
+              "text": "Requests go in on standard input, answers and events come back as one JSON object for each line. Vendor log output uses the error stream and cannot disturb the protocol."
+            },
+            {
+              "kind": "list",
+              "text": "SAP JCo, EMS and JDBC files belong to their vendors. They are placed in the driver folders and are never packed by MINA."
+            }
+          ]
+        },
+        {
+          "title": "State",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/state-stores.svg",
+              "pdf": "diagrams/state-stores.png",
+              "title": "Durable state and what happens with several instances",
+              "text": "By default state is kept in SQLite files of one server. PostgreSQL, Redis or a shared folder make it common to several instances.",
+              "width": 940,
+              "height": 421
+            }
+          ]
+        },
+        {
+          "title": "Debugger",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/debugger.svg",
+              "pdf": "diagrams/debugger.png",
+              "title": "Debugger: a controller around the same engine",
+              "text": "The debug tools send commands to a session. The session decides when the next activity starts and records trace, values and logs. The activities run with the normal engine code.",
+              "width": 940,
+              "height": 259
+            },
+            {
+              "kind": "p",
+              "text": "The debugger runs activities with the normal engine code. It only decides when the next one starts. In Debug, receivers acknowledge on receipt, so a paused session does not block a queue."
+            }
+          ]
+        },
+        {
+          "title": "Limits and defaults",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Area",
+                "Default",
+                "Setting"
+              ],
+              "rows": [
+                [
+                  "Worker threads for blocking calls: databases, brokers, files, HTTP calls",
+                  "the larger of 32 and the CPU count plus 4",
+                  "`MINA_WORKER_THREADS`"
+                ],
+                [
+                  "Time limit for a job",
+                  "none",
+                  "`MINA_JOB_TIMEOUT_SECONDS`"
+                ],
+                [
+                  "Log entries for each job",
+                  "5,000",
+                  "fixed"
+                ],
+                [
+                  "Logged payload",
+                  "65,536 characters",
+                  "**Payload size limit** of the activity"
+                ],
+                [
+                  "SAP listener jobs at the same time",
+                  "8, up to 64",
+                  "activity"
+                ],
+                [
+                  "Java heap",
+                  "64 MB to 512 MB",
+                  "connection"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "source": "docs/ARCHITECTURE_RUNTIME.md",
+      "manual": "architecture"
+    },
+    {
+      "id": "guide-architecture-python-engine",
+      "title": "Exported application",
+      "category": "MINA Architecture",
+      "sections": [
+        {
+          "title": "Overview",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "**Engine Python** turns a project into an application that runs with Python alone. It is the form that CI/CD and the Control Plane deploy."
+            },
+            {
+              "kind": "diagram",
+              "src": "diagrams/archive.svg",
+              "pdf": "diagrams/archive.png",
+              "title": "Inside an engine archive (.pympkg)",
+              "text": "The archive is a ZIP with a start program, the manifest, the application, only the engine modules and libraries it needs, service files and legal notices.",
+              "width": 940,
+              "height": 418
+            }
+          ]
+        },
+        {
+          "title": "Artifacts",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Artifact",
+                "Content",
+                "Runs by itself"
+              ],
+              "rows": [
+                [
+                  "Engine Python (`.pympkg`)",
+                  "project, engine modules, start program, delivery files",
+                  "Yes: `python application.pympkg`"
+                ],
+                [
+                  "`.mpkg`, ZIP, tar.gz, EAR",
+                  "project and deployment files for servers or Kubernetes",
+                  "No, needs a MINA runtime"
+                ],
+                [
+                  "Library (`.mlib`)",
+                  "tasks and resources to reuse in projects",
+                  "No"
+                ]
+              ]
+            },
+            {
+              "kind": "code",
+              "text": "application.pympkg\n  run.py, __main__.py          start program\n  manifest.json                application, version, tasks, names of required secrets\n  application/main.py          command line, starters, shutdown\n  application/project.py       project definition\n  application/engine/          the engine modules this project needs\n  application/health_port.py   operations port\n  requirements.txt             the libraries this project needs\n  constraints.txt              the versions it was built with\n  Dockerfile, service.sh       container and service\n  legal/                       SBOM and licence notices"
+            }
+          ]
+        },
+        {
+          "title": "Why Studio and the export behave the same",
+          "blocks": [
+            {
+              "kind": "list",
+              "text": "The exporter copies the source files of the engine that Studio itself uses. It does not generate a second version of the logic."
+            },
+            {
+              "kind": "list",
+              "text": "It copies only the modules a project needs, and lists only the libraries of these modules."
+            },
+            {
+              "kind": "list",
+              "text": "Only the host is different: start, command line, health port and shutdown."
+            },
+            {
+              "kind": "list",
+              "text": "Studio, the command line exporter and the pipeline call the same export function."
+            }
+          ]
+        },
+        {
+          "title": "Start, run and stop",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/app-start.svg",
+              "pdf": "diagrams/app-start.png",
+              "title": "Application start and shutdown",
+              "text": "The application resolves settings and secrets, checks everything, starts receivers and reports ready. On stop it closes the intake, waits for running jobs and closes connections.",
+              "width": 940,
+              "height": 679
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "Topic",
+                "Detail"
+              ],
+              "rows": [
+                [
+                  "Order of settings, strongest first",
+                  "`--set`, secrets, `MINA_PROP_<name>`, the profile chosen with `MINA_ENVIRONMENT`"
+                ],
+                [
+                  "Checks without starting",
+                  "`--check` for the package and settings, `--check-connections` for the systems"
+                ],
+                [
+                  "Other commands",
+                  "run one task, batch file with resume, replay a failed job, list tasks, show settings with masked secrets"
+                ],
+                [
+                  "Operations port",
+                  "`/live`, `/ready`, `/metrics`, and `/jobs` for local calls only"
+                ],
+                [
+                  "Shutdown",
+                  "intake stops, running jobs get 30 seconds (`MINA_SHUTDOWN_GRACE_SECONDS`), connections close. A second signal ends at once"
+                ],
+                [
+                  "Exit codes",
+                  "0 good, 1 failed, 2 configuration, 3 qualification gate, 4 replay failed"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Control while it runs",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "When the application runs on the Control Plane host or under a Python agent on a server, the Control Plane can pause and resume starters, limit their rate, and replay failed jobs. The application reads these controls every second from a local file. It needs no connection to the Control Plane. Applications on Kubernetes and under the standalone Linux agent do not have these controls yet."
+            }
+          ]
+        },
+        {
+          "title": "Several instances",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Starter",
+                "Two or more instances"
+              ],
+              "rows": [
+                [
+                  "Queue, Kafka, Pub/Sub, SQS",
+                  "The broker shares the messages between them. In Kafka, at most one instance for each partition works"
+                ],
+                [
+                  "Timer, file and mailbox polling",
+                  "Each instance runs it. Use one instance, or a distributed lock or claim in the source"
+                ],
+                [
+                  "HTTP",
+                  "Put a load balancer or a Kubernetes Service in front"
+                ],
+                [
+                  "SAP IDoc",
+                  "Set `MINA_SAP_SHARED_PROGRAM_ID=1` and the same `MINA_DATA_DIR` in every instance, so that they share the program ID and the transaction store. Without it, a second instance on the same machine is refused"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "State that instances must share belongs in PostgreSQL, Redis or a shared folder. See **State** in [Engine architecture](ARCHITECTURE_RUNTIME.md)."
+            }
+          ]
+        }
+      ],
+      "source": "docs/ARCHITECTURE_PYTHON_ENGINE.md",
+      "manual": "architecture"
+    },
+    {
+      "id": "guide-architecture-control-plane",
+      "title": "Control Plane architecture",
+      "category": "MINA Architecture",
+      "sections": [
+        {
+          "title": "Overview",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "The Control Plane is the place to deploy, watch and recover applications. It is one server process with a web console and a REST API."
+            },
+            {
+              "kind": "diagram",
+              "src": "diagrams/control-plane.svg",
+              "pdf": "diagrams/control-plane.png",
+              "title": "Control Plane: components",
+              "text": "The console and REST API sit on feature modules with hooks into a core. State is kept in files and SQLite. Background jobs evaluate alerts, rollouts, schedules and recovery.",
+              "width": 940,
+              "height": 660
+            }
+          ]
+        },
+        {
+          "title": "Modules",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Area",
+                "What it does"
+              ],
+              "rows": [
+                [
+                  "Core",
+                  "Packages, deployments, machines, delivery teams, workers on the same machine"
+                ],
+                [
+                  "Identity and access",
+                  "One Admin account, LDAP and Active Directory realms, delivery-team keys, access by area"
+                ],
+                [
+                  "Governance",
+                  "Service accounts with scopes, quotas, secret versions, configuration export and import, security posture"
+                ],
+                [
+                  "Change and delivery",
+                  "Change requests, freeze windows, promotions, staged rollouts, releases, DORA metrics"
+                ],
+                [
+                  "Runtime operations",
+                  "Run now, replay, failed jobs, intake controls, schedules, runbooks, capacity"
+                ],
+                [
+                  "Insight",
+                  "Logs, topology, activity timings, business keys, reports"
+                ],
+                [
+                  "Reliability",
+                  "SLO, scorecards, impact analysis, on-call, status pages, API management"
+                ],
+                [
+                  "Operations desk",
+                  "Automatic recovery, operating hours, unusual behaviour, known errors, logbook, announcements"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "Feature modules register themselves on the core through hooks. A feature can observe a deployment, block it or add settings to a worker without changes in the core."
+            }
+          ]
+        },
+        {
+          "title": "Agents and Data Planes",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/agent-protocol.svg",
+              "pdf": "diagrams/agent-protocol.png",
+              "title": "Data Plane agent: enrolment and one cycle",
+              "text": "The agent key is created once. The agent polls every five seconds: it sends a heartbeat, reads the desired state, installs new packages after checking their hash, aligns the workers and reports.",
+              "width": 940,
+              "height": 742
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "Agent",
+                "Runs applications as",
+                "Cycle"
+              ],
+              "rows": [
+                [
+                  "Python agent, `local`",
+                  "processes on the machine",
+                  "5 seconds"
+                ],
+                [
+                  "Python agent, `kubernetes`",
+                  "a Deployment, Service and Secret for each application. No failed-job list, replay, run-now or intake controls",
+                  "5 seconds"
+                ],
+                [
+                  "Standalone Linux agent",
+                  "processes; needs only the Python standard library. No replay, run-now or intake controls",
+                  "30 seconds"
+                ],
+                [
+                  "No agent (localhost)",
+                  "child processes of the Control Plane",
+                  "direct"
+                ]
+              ]
+            },
+            {
+              "kind": "list",
+              "text": "The agent receives the **desired state** and makes the machine match it. A lost message or a restart therefore heals itself in the next cycle."
+            },
+            {
+              "kind": "list",
+              "text": "Each start has a generation id. A late report from an earlier start is ignored."
+            },
+            {
+              "kind": "list",
+              "text": "A command, for example a replay, is written to a journal before it starts, so it runs at most once."
+            }
+          ]
+        },
+        {
+          "title": "Life of a deployment",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/deployment-states.svg",
+              "pdf": "diagrams/deployment-states.png",
+              "title": "Deployment states",
+              "text": "A deployment is created as DEPLOYED, starts to RUNNING, can be STOPPED or FAILED and ends as UNDEPLOYED.",
+              "width": 940,
+              "height": 296
+            },
+            {
+              "kind": "p",
+              "text": "Every change writes a revision and an audit entry. **Revert** restores the package version and the configuration of a revision."
+            }
+          ]
+        },
+        {
+          "title": "Guarded changes",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/rollout.svg",
+              "pdf": "diagrams/rollout.png",
+              "title": "Guarded production change",
+              "text": "A promotion or release passes policy, freeze and approval, then rolls out in waves. Each wave must stay healthy; otherwise the rollout stops and, if chosen, goes back.",
+              "width": 940,
+              "height": 414
+            }
+          ]
+        },
+        {
+          "title": "Background work",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Work",
+                "Interval"
+              ],
+              "rows": [
+                [
+                  "Rollouts and promotions",
+                  "2 s"
+                ],
+                [
+                  "Runtime commands, failed jobs, runbooks",
+                  "5 s"
+                ],
+                [
+                  "Automatic recovery, on-call escalation",
+                  "15 s"
+                ],
+                [
+                  "Scheduled changes",
+                  "20 s"
+                ],
+                [
+                  "Worker supervision, alert rules, operating hours",
+                  "30 s"
+                ],
+                [
+                  "Drift, expiry, status pages, reports",
+                  "60 s"
+                ],
+                [
+                  "Unusual behaviour",
+                  "5 min"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "Alert messages are tried 4 times. After that they wait up to 72 hours and are sent when the channel works again, also after a restart."
+            }
+          ]
+        },
+        {
+          "title": "Storage",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Data",
+                "Form"
+              ],
+              "rows": [
+                [
+                  "Inventory and feature state",
+                  "JSON files; a write goes to a temporary file, is flushed and replaces the old file; the earlier version is kept as `.bak`"
+                ],
+                [
+                  "Activity timings, business keys, API usage",
+                  "SQLite"
+                ],
+                [
+                  "Packages and libraries",
+                  "unpacked files, checked for size, paths and links"
+                ],
+                [
+                  "Audit",
+                  "append-only ledger, each entry signed over the one before"
+                ]
+              ]
+            },
+            {
+              "kind": "list",
+              "text": "There is no external database. One lock in the process protects all changes. Two servers must never use the same folder."
+            },
+            {
+              "kind": "list",
+              "text": "A backup contains the state, and the packages on request. It does not contain the secret key, activity timings or logs."
+            }
+          ]
+        },
+        {
+          "title": "Limits",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Limit",
+                "Value"
+              ],
+              "rows": [
+                [
+                  "Package",
+                  "250 MB, expanded 1,024 MB, 10,000 files (all adjustable)"
+                ],
+                [
+                  "Instances of a deployment",
+                  "1 to 100"
+                ],
+                [
+                  "Rollout",
+                  "100 deployments"
+                ],
+                [
+                  "Bulk action",
+                  "500 deployments"
+                ],
+                [
+                  "Failed jobs kept",
+                  "2,000 for each deployment, 30 days"
+                ],
+                [
+                  "Activity timings",
+                  "30 days"
+                ],
+                [
+                  "Machine shown as OFFLINE",
+                  "90 seconds without a heartbeat"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "The user guides are [Control Plane guide](CONTROL_PLANE_GUIDE.md), [setup](CONTROL_PLANE_SETUP.md), [access](CONTROL_PLANE_ACCESS.md) and [operations](CONTROL_PLANE_OPERATIONS.md)."
+            }
+          ]
+        }
+      ],
+      "source": "docs/ARCHITECTURE_CONTROL_PLANE.md",
+      "manual": "architecture"
+    },
+    {
+      "id": "guide-architecture-delivery",
+      "title": "Delivery architecture (CI/CD)",
+      "category": "MINA Architecture",
+      "sections": [
+        {
+          "title": "Overview",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "The pipeline builds one archive for each application. It holds the settings profiles of all environments, so the same file can run in each of them."
+            },
+            {
+              "kind": "diagram",
+              "src": "diagrams/pipeline.svg",
+              "pdf": "diagrams/pipeline.png",
+              "title": "CI/CD pipeline",
+              "text": "A pull request is checked. A push to main builds once and deploys to DEV and QA. A release builds the released commit once and deploys it to PRE and PROD after approval. Each environment has one target.",
+              "width": 940,
+              "height": 445
+            }
+          ]
+        },
+        {
+          "title": "Workflows",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Workflow",
+                "Starts",
+                "Does"
+              ],
+              "rows": [
+                [
+                  "`mina-apps-ci`",
+                  "pull request",
+                  "Checks scripts and overlays, exports every project for all environments, runs the preflight check of each archive"
+                ],
+                [
+                  "`mina-apps-deploy`",
+                  "push to `main`, release, or by hand",
+                  "Push: builds once, then DEV and QA. Release: builds once with the version of the release, then PRE and PROD. By hand: builds, or takes the archive of an earlier run"
+                ],
+                [
+                  "`mina-apps-deploy-environment`",
+                  "called by the one above",
+                  "Deploys the archives to one environment"
+                ],
+                [
+                  "`mina-apps-operate`",
+                  "by hand",
+                  "Status, logs, start, stop, restart, scale, rollback, replay, compare and more"
+                ],
+                [
+                  "`mina-apps-undeploy`",
+                  "by hand",
+                  "Removes applications from Linux hosts. The operate workflow does it for the other targets"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Rules built into the pipeline",
+          "blocks": [
+            {
+              "kind": "list",
+              "text": "**Build once.** The archives and their SHA-256 checksums are stored with the run. Each environment checks them before use. A release is a new build of the released commit. To bring the exact file that QA tested to PRE and PROD, start the workflow by hand with `from_run_id`, or use the operation `promote` with the Control Plane."
+            },
+            {
+              "kind": "list",
+              "text": "**Approvals belong to GitHub Environments.** PROD waits for the reviewers of that environment."
+            },
+            {
+              "kind": "list",
+              "text": "**Secrets belong to one environment.** The pipeline stops before it changes anything when a required secret is missing."
+            },
+            {
+              "kind": "list",
+              "text": "**One deployment at a time** for each environment."
+            },
+            {
+              "kind": "list",
+              "text": "**Failure goes back.** Every target has a health check and returns to the earlier version."
+            }
+          ]
+        },
+        {
+          "title": "Targets",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Target",
+                "How it deploys",
+                "How it goes back"
+              ],
+              "rows": [
+                [
+                  "Control Plane",
+                  "Uploads the package, deploys into the space of a delivery team with a service account; canary, staged or all at once",
+                  "Gates of the rollout"
+                ],
+                [
+                  "Linux",
+                  "Copies over SSH; release folders and systemd",
+                  "The `current` link returns to the earlier release"
+                ],
+                [
+                  "Kubernetes",
+                  "Image for each application, pinned by digest; Kustomize overlay for each environment",
+                  "`kubectl rollout undo`"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Linux installation in detail",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/linux-install.svg",
+              "pdf": "diagrams/linux-install.png",
+              "title": "Installing a version on a Linux host",
+              "text": "The runner copies the archive over SSH. The installer unpacks a new release folder, checks it, switches a link, starts it and goes back when the application does not become healthy.",
+              "width": 940,
+              "height": 447
+            },
+            {
+              "kind": "code",
+              "text": "/opt/mina-apps/<application>/releases/<version>-<hash>/   unpacked archive and virtual environment\n/opt/mina-apps/<application>/current                      link to the active release\nmina-app@<application>.service                            hardened systemd unit"
+            }
+          ]
+        },
+        {
+          "title": "Kubernetes objects",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Object",
+                "Purpose"
+              ],
+              "rows": [
+                [
+                  "Deployment",
+                  "Pods as user 10001 with a read-only root file system; a preflight container checks the application first; no pod is removed before a new one is ready"
+                ],
+                [
+                  "Service",
+                  "Ports of the listeners"
+                ],
+                [
+                  "ConfigMap and Secret",
+                  "Settings; the name contains a hash of the content, so a change starts a rollout"
+                ],
+                [
+                  "Probes",
+                  "startup, readiness and liveness. They use the operations port when `MINA_HEALTH_PORT` is set, otherwise a route or port of the application, or the process itself"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "The default state volume is `emptyDir`. It is lost with the pod. Use a persistent volume, PostgreSQL or Redis when the application keeps durable state."
+            }
+          ]
+        },
+        {
+          "title": "Container images",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "File",
+                "Image",
+                "Base"
+              ],
+              "rows": [
+                [
+                  "`Dockerfile`",
+                  "Studio in a browser",
+                  "Python 3.12 slim, built with Node 24"
+                ],
+                [
+                  "`Dockerfile.administrator`",
+                  "Control Plane",
+                  "Python 3.12 slim"
+                ],
+                [
+                  "`Dockerfile.python-agent`",
+                  "Agent and runtime with Java bridge",
+                  "Python 3.12 slim, Java 17"
+                ],
+                [
+                  "`CICD/kubernetes/Dockerfile`",
+                  "One application",
+                  "Python 3.11 slim"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "All images run as user 10001, not as root. The step-by-step guide is [CI/CD pipeline](CICD_PIPELINE.md)."
+            }
+          ]
+        }
+      ],
+      "source": "docs/ARCHITECTURE_DELIVERY.md",
+      "manual": "architecture"
+    },
+    {
+      "id": "guide-architecture-security",
+      "title": "Security architecture",
+      "category": "MINA Architecture",
+      "sections": [
+        {
+          "title": "Overview",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "This chapter shows the trust boundaries, how secrets move, and also what MINA does **not** isolate. Read it before a production decision."
+            },
+            {
+              "kind": "diagram",
+              "src": "diagrams/security-zones.svg",
+              "pdf": "diagrams/security-zones.png",
+              "title": "Trust boundaries",
+              "text": "Each boundary has its own check: Studio accepts only its own page, the Control Plane checks every credential, agents verify the server and the package, applications authenticate their callers.",
+              "width": 940,
+              "height": 480
+            }
+          ]
+        },
+        {
+          "title": "Identity and access",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Where",
+                "Who signs in",
+                "How"
+              ],
+              "rows": [
+                [
+                  "Studio desktop",
+                  "the Windows, macOS or Linux user",
+                  "No extra sign-in. The runtime accepts only the page of this start"
+                ],
+                [
+                  "Studio in a browser",
+                  "nobody",
+                  "No user accounts. It accepts requests only for trusted host names and from its own page. Put an access layer in front of a shared server"
+                ],
+                [
+                  "Control Plane console",
+                  "Admin, directory users, delivery teams",
+                  "Password with scrypt hash, LDAP bind, or team key; password sign-ins last 8 hours"
+                ],
+                [
+                  "Pipelines and scripts",
+                  "service accounts",
+                  "Token with scopes and expiry; can be limited to networks and environments"
+                ],
+                [
+                  "Agents",
+                  "the machine",
+                  "Agent key; it opens only the routes of that machine"
+                ],
+                [
+                  "Applications",
+                  "callers of their APIs",
+                  "Set in the HTTP connection: Basic, API key, OAuth 2.0, JWT, client certificate, webhook signature"
+                ]
+              ]
+            },
+            {
+              "kind": "list",
+              "text": "Rights in the Control Plane come from scopes, 12 areas with none, view or manage, the role in the delivery team, and the team's own packages. Objects of another team answer \"not found\"."
+            },
+            {
+              "kind": "list",
+              "text": "Wrong credentials are limited: 30 different ones from one address in 5 minutes block the address."
+            },
+            {
+              "kind": "list",
+              "text": "The Control Plane has no SAML or OpenID Connect sign-in, and agents do not use client certificates."
+            }
+          ]
+        },
+        {
+          "title": "Secrets",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/secret-flow.svg",
+              "pdf": "diagrams/secret-flow.png",
+              "title": "The way of a secret",
+              "text": "Passwords stay encrypted in the Studio workspace and are left out of packages. Operators enter environment secrets in the Control Plane or in GitHub, which hand them to the application at start.",
+              "width": 940,
+              "height": 403
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "Place",
+                "Protection"
+              ],
+              "rows": [
+                [
+                  "Studio workspace",
+                  "Password properties encrypted with Fernet (AES-128-CBC and HMAC-SHA256)"
+                ],
+                [
+                  "Packages, exports and logs",
+                  "No values. Logs, traces and history are masked"
+                ],
+                [
+                  "Control Plane",
+                  "Deployment secrets, directory passwords and channel secrets encrypted with Fernet. The key is `MINA_ADMIN_SECRET_KEY` or a key file"
+                ],
+                [
+                  "Data Plane",
+                  "File with mode 600 for the worker, or a Kubernetes Secret. The host must be trusted"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "Other state, packages and logs of the Control Plane are not encrypted. Use disk encryption and file permissions."
+            }
+          ]
+        },
+        {
+          "title": "Data in transit and input",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Topic",
+                "What the product does"
+              ],
+              "rows": [
+                [
+                  "TLS",
+                  "1.2 and 1.3; private CA, client certificates and revocation lists in connections"
+                ],
+                [
+                  "XML",
+                  "External entities and network access are off"
+                ],
+                [
+                  "Archives",
+                  "Paths, links, duplicate names, number of files and expanded size are checked before unpacking"
+                ],
+                [
+                  "Webhooks of the Control Plane",
+                  "Cloud metadata and link-local addresses are refused"
+                ],
+                [
+                  "Browser",
+                  "Content-Security-Policy, no framing, no content sniffing"
+                ],
+                [
+                  "Cross-site requests",
+                  "Studio refuses changing requests that do not come from its own page"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Audit",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "Every change in the Control Plane is written to a ledger. Each entry carries a signature over the entry before it, so **Verify** finds changed, removed or reordered entries. A person who has the secret key could write a new ledger; forward the audit to a SIEM to have an independent copy."
+            }
+          ]
+        },
+        {
+          "title": "What is not isolated",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Feature",
+                "Fact"
+              ],
+              "rows": [
+                [
+                  "Python Invoke",
+                  "Runs inside the engine with the rights of the application's account. It is not a sandbox"
+                ],
+                [
+                  "Java Invoke, External Command",
+                  "Run as separate processes with the same operating system rights"
+                ],
+                [
+                  "Applications",
+                  "Separated by process, and by container or account if you deploy them so. The engine itself does not separate tenants"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "Treat integration developers as trusted developers. Use code review, change approval and a separate operating system account or container for each application with different trust."
+            }
+          ]
+        },
+        {
+          "title": "Supply chain",
+          "blocks": [
+            {
+              "kind": "list",
+              "text": "JavaScript and Python dependencies are scanned in CI (`frontend-dependency-audit`, `python-dependency-audit`)."
+            },
+            {
+              "kind": "list",
+              "text": "An engine archive contains a CycloneDX SBOM and the licence notices."
+            },
+            {
+              "kind": "list",
+              "text": "Libraries and packages are pinned by SHA-256."
+            }
+          ]
+        }
+      ],
+      "source": "docs/ARCHITECTURE_SECURITY.md",
+      "manual": "architecture"
+    },
+    {
+      "id": "guide-architecture-operations",
+      "title": "Operations, reliability and performance",
+      "category": "MINA Architecture",
+      "sections": [
+        {
+          "title": "Observability",
+          "blocks": [
+            {
+              "kind": "diagram",
+              "src": "diagrams/observability.svg",
+              "pdf": "diagrams/observability.png",
+              "title": "What can be observed, and where",
+              "text": "The application writes logs, metrics, traces and health. The agent forwards log tails, timings and business keys to the Control Plane, which raises alerts. Traces go to an OpenTelemetry collector.",
+              "width": 940,
+              "height": 388
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "Signal",
+                "Where to find it"
+              ],
+              "rows": [
+                [
+                  "Logs",
+                  "Text or JSON (`MINA_LOG_FORMAT`), 10 MB for each file, 5 files; log search in the Control Plane"
+                ],
+                [
+                  "Health",
+                  "`/live`, `/ready`; a heartbeat file every 5 seconds for the supervisor"
+                ],
+                [
+                  "Metrics",
+                  "`/metrics` of the application and `/api/metrics/prometheus` of the Control Plane"
+                ],
+                [
+                  "Traces",
+                  "OpenTelemetry over OTLP/HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. The trace context travels in HTTP and message headers"
+                ],
+                [
+                  "Business keys",
+                  "Tracked fields, for example an order number, found across applications in the Control Plane"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "Every log line of a job has its run id and correlation id."
+            }
+          ]
+        },
+        {
+          "title": "Reliability",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Situation",
+                "Behaviour"
+              ],
+              "rows": [
+                [
+                  "A target does not answer",
+                  "Retry with growing pauses; the circuit breaker stops calls to a target that keeps failing"
+                ],
+                [
+                  "A broker or SAP connection is lost",
+                  "The receiver connects again by itself. Unconfirmed messages arrive again"
+                ],
+                [
+                  "The process is stopped",
+                  "Intake stops, running jobs finish, then connections close"
+                ],
+                [
+                  "The process crashes",
+                  "The supervisor starts it again: pauses of 2, 4, 8 seconds and more, FAILED after 5 crashes in a row (agent)"
+                ],
+                [
+                  "A job fails for good",
+                  "With **After job succeeds**, the message returns to its source, which can move it to a dead-letter queue. The Control Plane keeps the input of failed jobs on its host and on Python agents in `local` mode for replay"
+                ],
+                [
+                  "Load is higher than capacity",
+                  "Bounded queues slow the source down; the HTTP listener answers 503 when its queue is full"
+                ],
+                [
+                  "The disk is full or a state file is damaged",
+                  "The Control Plane uses the earlier copy of the file and keeps the damaged one for analysis"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Scaling",
+          "blocks": [
+            {
+              "kind": "list",
+              "text": "Raise the parallel jobs of the starter: consumers, sessions, listener workers."
+            },
+            {
+              "kind": "list",
+              "text": "Add instances. Queue starters share the work; HTTP needs a load balancer."
+            },
+            {
+              "kind": "list",
+              "text": "Move shared state to PostgreSQL or Redis."
+            },
+            {
+              "kind": "list",
+              "text": "Use record streaming for large files, so that memory stays constant."
+            },
+            {
+              "kind": "list",
+              "text": "Split a flow that uses much CPU into its own application."
+            }
+          ]
+        },
+        {
+          "title": "Measured results",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "These numbers come from tests on one development computer with local brokers. They show what the engine can do in that setting. They are not promises for your systems."
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "Test",
+                "Result",
+                "Source"
+              ],
+              "rows": [
+                [
+                  "Mapping only, 100,000 records",
+                  "exported application 22.5 s, Studio Run 58.0 s",
+                  "[Complete flow throughput](COMPLETE_FLOW_THROUGHPUT.md)"
+                ],
+                [
+                  "Kafka and mapping, 100,000 records, 4 workers",
+                  "exported application 66.6 s, Studio Run 144.1 s",
+                  "[Complete flow throughput](COMPLETE_FLOW_THROUGHPUT.md)"
+                ],
+                [
+                  "Mapping without a break for 600 s",
+                  "4,995,087 records, no memory growth",
+                  "[Messaging throughput](MESSAGING_THROUGHPUT.md)"
+                ],
+                [
+                  "Pub/Sub emulator, 100,000 messages",
+                  "exported application 333.1 s",
+                  "[Pub/Sub throughput](PUBSUB_THROUGHPUT.md)"
+                ],
+                [
+                  "Files, FTP, SFTP and databases for 30 minutes",
+                  "211,389 operations, no error",
+                  "[Connector soak results](CONNECTOR_SOAK_RESULTS.md)"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "A hosted Pub/Sub service, a vendor EMS server and a productive SAP system were not part of these tests. Studio Run is slower because it records details for the designer."
+            }
+          ]
+        },
+        {
+          "title": "Quality assurance of the product",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Level",
+                "What is covered"
+              ],
+              "rows": [
+                [
+                  "Unit and component tests",
+                  "Engine, connectors, Control Plane and designer, with Python `unittest` and the Node.js test runner"
+                ],
+                [
+                  "Parity tests",
+                  "The same flow in Studio Run, in Debug and as an exported application"
+                ],
+                [
+                  "Protocol tests",
+                  "Local servers for HTTP, SFTP, FTP, MLLP, MQTT, Kafka, databases and others"
+                ],
+                [
+                  "Pipeline tests",
+                  "Export, installer and workflow scripts on Windows and Linux"
+                ],
+                [
+                  "Documentation tests",
+                  "Every activity field must be described; diagrams are checked for overlaps; versions in the technology chapter are compared with the product"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "source": "docs/ARCHITECTURE_OPERATIONS.md",
+      "manual": "architecture"
+    },
+    {
+      "id": "guide-technology-stack",
+      "title": "Technology stack",
+      "category": "MINA Architecture",
+      "sections": [
+        {
+          "title": "Overview",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "What each part of MINA is built with. Versions are the ones the product allows: an exact version, or a range that the build may choose from. They are the values of `backend/requirements.txt`, `administrator/requirements.txt` and `frontend/package.json`."
+            },
+            {
+              "kind": "diagram",
+              "src": "diagrams/stack.svg",
+              "pdf": "diagrams/stack.png",
+              "title": "Technology by product",
+              "text": "TypeScript and React for the designer, Electron for the desktop, Python and FastAPI for the engine and the Control Plane, Java for vendor drivers, GitHub Actions and containers for delivery.",
+              "width": 940,
+              "height": 346
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "Area",
+                "Language",
+                "Main technology"
+              ],
+              "rows": [
+                [
+                  "Studio designer",
+                  "TypeScript, CSS",
+                  "React, Vite"
+                ],
+                [
+                  "Studio desktop",
+                  "JavaScript (CommonJS)",
+                  "Electron, electron-builder, NSIS"
+                ],
+                [
+                  "Studio server and engine",
+                  "Python 3.11 or later",
+                  "asyncio, FastAPI, Uvicorn, Pydantic"
+                ],
+                [
+                  "Vendor connectors",
+                  "Java 17",
+                  "SAP JCo, JMS, JDBC"
+                ],
+                [
+                  "Exported application",
+                  "Python 3.11 or later",
+                  "the engine modules it needs"
+                ],
+                [
+                  "Control Plane server",
+                  "Python 3.11 or later; the Linux setup asks for 3.12",
+                  "FastAPI, JSON files, SQLite"
+                ],
+                [
+                  "Control Plane console",
+                  "HTML, CSS, JavaScript",
+                  "no framework, no build step"
+                ],
+                [
+                  "Data Plane agent",
+                  "Python",
+                  "HTTPX, Kubernetes client"
+                ],
+                [
+                  "CI/CD",
+                  "YAML, Bash, Python",
+                  "GitHub Actions, Docker, Kustomize, systemd"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Studio designer and desktop",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Package",
+                "Version",
+                "Use"
+              ],
+              "rows": [
+                [
+                  "`react`",
+                  "^19.2.8",
+                  "User interface"
+                ],
+                [
+                  "`react-dom`",
+                  "^19.2.8",
+                  "Browser rendering"
+                ],
+                [
+                  "`lucide-react`",
+                  "^1.34.0",
+                  "Icons"
+                ],
+                [
+                  "`typescript`",
+                  "^6.0.3",
+                  "Static types"
+                ],
+                [
+                  "`vite`",
+                  "^8.3.7",
+                  "Development server and production build"
+                ],
+                [
+                  "`electron`",
+                  "^44.10.2",
+                  "Desktop shell"
+                ],
+                [
+                  "`electron-builder`",
+                  "^26.18.0",
+                  "Installers for Windows, macOS and Linux"
+                ],
+                [
+                  "`eslint`",
+                  "^10.9.1",
+                  "Code checks"
+                ],
+                [
+                  "`swagger-ui-dist`",
+                  "5.34.1",
+                  "API page of HTTP listeners"
+                ],
+                [
+                  "`@resvg/resvg-js`",
+                  "^2.6.2",
+                  "Pictures for the PDF documentation"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "The canvas, the mapping lines, the XSD studio and the charts are written for MINA. They use SVG and HTML, without a diagram library."
+            }
+          ]
+        },
+        {
+          "title": "Server and engine",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Package",
+                "Version",
+                "Use"
+              ],
+              "rows": [
+                [
+                  "`fastapi`",
+                  "==0.141.1",
+                  "REST API of Studio"
+                ],
+                [
+                  "`starlette`",
+                  "==1.6.0",
+                  "Web foundation of FastAPI"
+                ],
+                [
+                  "`uvicorn`",
+                  "==0.34.0",
+                  "HTTP/1.1 server for Studio and listeners"
+                ],
+                [
+                  "`hypercorn`",
+                  ">=0.17.3, <0.19",
+                  "HTTP/2 and HTTP/3 listeners"
+                ],
+                [
+                  "`pydantic`",
+                  ">=2.12, <3",
+                  "Project model and validation"
+                ],
+                [
+                  "`jsonschema`",
+                  ">=4.23, <5",
+                  "JSON Schema validation"
+                ],
+                [
+                  "`lxml`",
+                  ">=6, <7",
+                  "XML, XSD, XPath 1.0, XSLT 1.0"
+                ],
+                [
+                  "`elementpath`",
+                  ">=5.1.4, <6",
+                  "XPath 2.0"
+                ],
+                [
+                  "`saxonche`",
+                  ">=13.1.1, <14",
+                  "XSLT 2.0 and 3.0"
+                ],
+                [
+                  "`PyYAML`",
+                  ">=6.0.2, <7",
+                  "YAML"
+                ],
+                [
+                  "`cryptography`",
+                  ">=50",
+                  "Encryption, certificates, signatures"
+                ],
+                [
+                  "`PyJWT`",
+                  ">=2.15, <3",
+                  "JWT"
+                ],
+                [
+                  "`opentelemetry-sdk`",
+                  ">=1.45.2, <2",
+                  "Traces and metrics"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Connectors",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Package",
+                "Version",
+                "Use"
+              ],
+              "rows": [
+                [
+                  "`httpx`",
+                  "==0.28.1",
+                  "HTTP client"
+                ],
+                [
+                  "`h2`",
+                  ">=4.2, <5",
+                  "HTTP/2"
+                ],
+                [
+                  "`aioquic`",
+                  ">=1.2, <2",
+                  "HTTP/3"
+                ],
+                [
+                  "`websockets`",
+                  ">=15, <18",
+                  "WebSocket"
+                ],
+                [
+                  "`confluent-kafka`",
+                  ">=2.6, <3",
+                  "Kafka"
+                ],
+                [
+                  "`fastavro`",
+                  ">=1.9, <2",
+                  "Avro"
+                ],
+                [
+                  "`google-cloud-pubsub`",
+                  ">=2.25, <3",
+                  "Google Pub/Sub"
+                ],
+                [
+                  "`pika`",
+                  ">=1.3.2",
+                  "RabbitMQ, AMQP 0.9.1"
+                ],
+                [
+                  "`azure-servicebus`",
+                  ">=7.14",
+                  "Azure Service Bus"
+                ],
+                [
+                  "`python-qpid-proton-wheel`",
+                  "==0.39.0",
+                  "AMQP 1.0 on Windows"
+                ],
+                [
+                  "`boto3`",
+                  ">=1.36, <2",
+                  "AWS S3 and SQS"
+                ],
+                [
+                  "`paramiko`",
+                  ">=5.1, <6",
+                  "SFTP"
+                ],
+                [
+                  "`ldap3`",
+                  ">=2.9.1, <3",
+                  "LDAP"
+                ],
+                [
+                  "`psycopg`",
+                  ">=3.2",
+                  "PostgreSQL"
+                ],
+                [
+                  "`PyMySQL`",
+                  ">=1.1",
+                  "MySQL and MariaDB"
+                ],
+                [
+                  "`oracledb`",
+                  ">=2.5",
+                  "Oracle"
+                ],
+                [
+                  "`pyodbc`",
+                  ">=5.2",
+                  "SQL Server and ODBC"
+                ],
+                [
+                  "`ibm-db`",
+                  ">=3.2.8",
+                  "IBM Db2"
+                ],
+                [
+                  "`snowflake-connector-python`",
+                  ">=4.7.3, <5",
+                  "Snowflake"
+                ],
+                [
+                  "`databricks-sql-connector`",
+                  ">=4, <5",
+                  "Databricks"
+                ],
+                [
+                  "`redis`",
+                  ">=5.2, <7",
+                  "Shared cache, rate limit, claim check"
+                ],
+                [
+                  "`openpyxl`",
+                  ">=3.1.5",
+                  "Excel files"
+                ],
+                [
+                  "`xlrd`",
+                  ">=2.0.1",
+                  "Old Excel files"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "SAP, TIBCO EMS, JMS, JBoss MQ and Java JDBC drivers run in the **Java bridge** (Java 17). SAP JCo and vendor drivers are supplied by the customer. MQTT, HL7 MLLP, EDI X12 and EDIFACT, AS2 and copybook are MINA's own code."
+            }
+          ]
+        },
+        {
+          "title": "Control Plane and agent",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Package",
+                "Version",
+                "Use"
+              ],
+              "rows": [
+                [
+                  "`fastapi`",
+                  "==0.141.1",
+                  "REST API"
+                ],
+                [
+                  "`uvicorn`",
+                  "==0.34.0",
+                  "Server"
+                ],
+                [
+                  "`ldap3`",
+                  ">=2.9.1, <3",
+                  "LDAP and Active Directory sign-in"
+                ],
+                [
+                  "`cryptography`",
+                  ">=50",
+                  "Encryption of secrets"
+                ],
+                [
+                  "`psutil`",
+                  ">=6, <8",
+                  "Process and machine data"
+                ],
+                [
+                  "`python-multipart`",
+                  "==0.0.32",
+                  "Package upload"
+                ]
+              ]
+            },
+            {
+              "kind": "list",
+              "text": "State: JSON files and SQLite from the Python standard library. No external database."
+            },
+            {
+              "kind": "list",
+              "text": "Console: HTML, CSS and JavaScript served by the same process. It loads nothing from the internet."
+            },
+            {
+              "kind": "list",
+              "text": "Agent: HTTPX; the Kubernetes client only in Kubernetes mode. The standalone Linux agent uses only the Python standard library."
+            }
+          ]
+        },
+        {
+          "title": "Build, delivery and test",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Area",
+                "Technology"
+              ],
+              "rows": [
+                [
+                  "Python programs for the desktop",
+                  "PyInstaller"
+                ],
+                [
+                  "Java bridge",
+                  "`javac` and `jlink` of Java 17"
+                ],
+                [
+                  "Windows installer",
+                  "NSIS through electron-builder"
+                ],
+                [
+                  "Containers",
+                  "Docker files based on `python:3.12-slim`, `python:3.11-slim`, `node:24` and `eclipse-temurin:17`"
+                ],
+                [
+                  "Kubernetes",
+                  "Kustomize base with an overlay for each environment"
+                ],
+                [
+                  "Linux services",
+                  "systemd units, or plain scripts without root rights"
+                ],
+                [
+                  "Pipelines",
+                  "GitHub Actions"
+                ],
+                [
+                  "Tests",
+                  "Python `unittest`, Node.js test runner, Java test programs"
+                ],
+                [
+                  "Documentation",
+                  "Built from the product's own definitions; web pages and PDF (ReportLab)"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Platforms",
+          "blocks": [
+            {
+              "kind": "table",
+              "columns": [
+                "Platform",
+                "Studio",
+                "Control Plane",
+                "Applications"
+              ],
+              "rows": [
+                [
+                  "Windows",
+                  "Desktop app, shared host",
+                  "Server or desktop package",
+                  "Yes"
+                ],
+                [
+                  "Linux",
+                  "Desktop build, container",
+                  "Server, with or without root; container",
+                  "Yes, systemd or agent"
+                ],
+                [
+                  "macOS",
+                  "Desktop build",
+                  "For trials",
+                  "For trials"
+                ],
+                [
+                  "Kubernetes",
+                  "Container",
+                  "Container with a persistent volume",
+                  "Yes, agent or pipeline"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "source": "docs/TECHNOLOGY_STACK.md",
+      "manual": "architecture"
+    }
+  ],
+  "manual": "architecture",
+  "title": "Architecture"
+}

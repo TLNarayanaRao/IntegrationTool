@@ -1499,7 +1499,7 @@ def register(router: APIRouter) -> None:
         document = export_configuration()
         pc.audit("governance.config.export", "control-plane", "configuration exported without secret values", identity=identity)
         name = f"mina-control-plane-config-{pc.utcnow().strftime('%Y%m%dT%H%M%SZ')}.json"
-        return JSONResponse(document, headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+        return pc.core().ConsoleJSON(document, headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
     @router.post("/config/import")
     async def import_config(request: Request):

@@ -16,8 +16,8 @@ const moveFocus = (key: string, controls: HTMLButtonElement[]) => {
 export function MenuCommands({ commands, dismiss }: { commands: readonly StudioCommand[]; dismiss: () => void }) {
   const list = (items: readonly StudioCommand[]) => items.map(command => <Fragment key={command.label}>
     {command.section && <b>{command.section}</b>}
-    <button type="button" disabled={command.disabled} onClick={() => { dismiss(); command.action(); }}>
-      <command.icon/><span><b>{command.label}</b><small>{command.detail}</small></span>{command.shortcut && <kbd>{command.shortcut}</kbd>}
+    <button type="button" disabled={!!command.disabled} title={typeof command.disabled === "string" ? command.detail : undefined} onClick={() => { dismiss(); command.action(); }}>
+      <command.icon/><span><b>{command.label}</b><small>{typeof command.disabled === "string" ? command.disabled : command.detail}</small></span>{command.shortcut && <kbd>{command.shortcut}</kbd>}
     </button></Fragment>);
   const columns = menuColumns(commands);
   return columns.length === 1 ? <>{list(commands)}</>

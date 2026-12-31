@@ -10,7 +10,8 @@ export type StudioCommand = {
   detail: string;
   icon: ComponentType<{className?: string; "aria-hidden"?: boolean}>;
   shortcut?: string;
-  disabled?: boolean;
+  /** A text says why the command is not available now. */
+  disabled?: boolean | string;
   action: () => void;
 };
 
@@ -97,7 +98,7 @@ export default function StudioCommands({ groups, onClose }: {
             role="option" aria-selected={activeId === optionId(position)} aria-disabled={!!command.disabled}
             onMouseDown={event => event.preventDefault()} onClick={() => run(command)}>
             <command.icon aria-hidden={true}/>
-            <span><strong>{command.label}</strong><small>{group} · {command.detail}</small></span>
+            <span><strong>{command.label}</strong><small>{group} · {typeof command.disabled === "string" ? command.disabled : command.detail}</small></span>
             {command.disabled ? <small>Unavailable</small> : command.shortcut && <kbd>{command.shortcut}</kbd>}
           </li>)}
         </ul>

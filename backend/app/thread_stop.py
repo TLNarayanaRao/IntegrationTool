@@ -1,0 +1,60 @@
+"""Stop custom Python code that runs in a worker thread after nobody waits for it.
+
+Python cannot end a thread from outside. It can raise an exception in it, which
+takes effect at the next Python instruction: an endless loop ends at once, a
+blocking call (a socket without a timeout, ``time.sleep``) ends when it returns.
+Code that catches ``BaseException`` can ignore it.
+"""
+from __future__ import annotations
+
+import ctypes
+import threading
+
+
+class CodeStopped(BaseException):
+    """Raised inside the custom code. Not an ``Exception``, so ``except Exception`` does not catch it."""
+
+
+def _raise_in(thread_id: int, exception) -> None:
+    ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread_id),
+                                               None if exception is None else ctypes.py_object(exception))
+
+
+class StoppableCall:
+    """``call()`` runs the function; ``stop()`` from another thread ends it if it still runs."""
+
+    def __init__(self, function):
+        self._function = function
+        self._lock = threading.RLock()  # the exception may arrive inside _leave, which then starts again
+        self._thread = None
+        self._stopped = False
+
+    def __call__(self):
+        with self._lock:
+            if self._stopped:
+                return None
+            self._thread = threading.get_ident()
+        try:
+            return self._function()
+        except CodeStopped:
+            return None  # nobody waits for the result
+        finally:
+            self._leave()
+
+    def _leave(self):
+        # The worker thread goes on to other work: an exception that was sent but
+        # not raised yet must not reach it.
+        while True:
+            try:
+                with self._lock:
+                    self._thread = None
+                _raise_in(threading.get_ident(), None)
+                return
+            except CodeStopped:
+                continue
+
+    def stop(self):
+        with self._lock:
+            self._stopped = True
+            if self._thread is not None:
+                _raise_in(self._thread, CodeStopped)

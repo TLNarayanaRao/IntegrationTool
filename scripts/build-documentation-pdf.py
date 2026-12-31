@@ -7,13 +7,29 @@ from xml.sax.saxutils import escape
 from reportlab.lib import colors
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.enums import TA_LEFT
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, LongTable, TableStyle, PageBreak, Image, Table
+from reportlab.platypus import CondPageBreak, SimpleDocTemplate, Paragraph, Spacer, LongTable, TableStyle, PageBreak, Image, Table
 from reportlab.platypus.tableofcontents import TableOfContents
 
 
 def text(value):
-    value = re.sub(r'\*\*(.*?)\*\*', r'\1', str(value))
-    return escape(value.translate(str.maketrans({'→': ' -> ', '—': '-', '–': '-', '…': '...', '−': '-', '’': "'", '“': '"', '”': '"'}))).replace('\n', '<br/>')
+    # **bold** and `code` as in the web guide; nothing else is interpreted.
+    return ''.join(
+        f'<b>{plain(part[2:-2].replace("`", ""))}</b>' if len(part) > 4 and part.startswith('**') and part.endswith('**')
+        else f'<font name="Courier">{plain(part[1:-1])}</font>' if len(part) > 2 and part[0] == part[-1] == '`'
+        else linked(part)
+        for part in re.split(r'(\*\*[^*]+\*\*|`[^`\n]+`)', str(value)))
+
+
+def linked(value):
+    # A web address stays a link; a link to another guide becomes its name, as that file is not next to the PDF.
+    def target(match):
+        name, address = match.groups()
+        return f'<link href="{address}" color="#006b8c">{name}</link>' if address.startswith('https://') else name
+    return re.sub(r'\[([^\[\]]+)\]\((https://[^\s()]+|#[\w-]+|[\w./-]*[./][\w./#-]+)\)', target, plain(value))
+
+
+def plain(value):
+    return escape(str(value).translate(str.maketrans({'→': ' -> ', '—': '-', '–': '-', '…': '...', '−': '-', '’': "'", '“': '"', '”': '"'}))).replace('\n', '<br/>')
 
 
 def build(source, destination):
@@ -46,13 +62,25 @@ def build(source, destination):
         canvas.drawRightString(553, 24, str(doc.page))
         canvas.restoreState()
     doc = Manual(str(destination), pagesize=(595,842), rightMargin=42,leftMargin=42,topMargin=42,bottomMargin=44, title='MINA ' + model.get('title', 'Product Documentation'),author='MINA')
-    story=[Paragraph('MINA',styles['Title']),Paragraph('Product documentation',styles['Heading1']),Paragraph('Mediation, Integration and Automation',styles['Heading2']),Spacer(1,20),Paragraph(text(f"Version {model['version']} - {model['counts']['activities']} activities, {model['counts']['groups']} groups, {model['counts']['functions']} functions and {model['counts']['connections']} shared connection types."),styles['Body']),Paragraph('This manual and the searchable web guide share the same content. Activity tables reflect base editor contracts; selected schemas and provider modes can add fields or requirements. Read the Security section before shared or production deployment.',styles['Body']),Paragraph('Use the PDF bookmarks or the linked table of contents to navigate. Content does not certify external providers, guarantee performance, or establish production security readiness.',styles['Body']),PageBreak(),Paragraph('Contents',styles['Title'])]
+    story=[Paragraph('MINA',styles['Title']),Paragraph('Product documentation',styles['Heading1']),Paragraph('Mediation, Integration and Automation',styles['Heading2']),Spacer(1,20),Paragraph(text(f"Version {model['version']} - {model['counts']['activities']} activities, {model['counts']['groups']} loops, {model['counts']['functions']} functions and {model['counts']['connections']} shared connection types."),styles['Body']),Paragraph('This manual and the searchable web guide share the same content. Activity tables reflect base editor contracts; selected schemas and provider modes can add fields or requirements. Read the Security section before shared or production deployment.',styles['Body']),Paragraph('Use the PDF bookmarks or the linked table of contents to navigate. Content does not certify external providers, guarantee performance, or establish production security readiness.',styles['Body']),PageBreak(),Paragraph('Contents',styles['Title'])]
     if model.get('manual') == 'developer':
         story[1] = Paragraph('Developer guide and source map', styles['Heading1'])
         story[5] = Paragraph('Repository navigation for every palette activity and core development feature. Source locations include verified search anchors and build-specific line numbers. Frontend, Python engine, native bridge and direct-export code paths are distinguished.', styles['Body'])
         story[6] = Paragraph('Use the linked contents or PDF bookmarks. Paths are relative to the repository root, not the installation directory. Edit maintained sources, add regression tests, rebuild and redistribute; do not patch generated archives as the permanent fix.', styles['Body'])
+    if model.get('manual') == 'architecture':
+        story[1] = Paragraph('Architecture', styles['Heading1'])
+        story[4] = Paragraph(text(f"Version {model['version']}. For architects, technical leads and decision makers."), styles['Body'])
+        story[5] = Paragraph('The first chapters explain the products, how they are deployed and what they depend on. The later chapters go into each product: components, data flows, protocols, state, limits and the technology used.', styles['Body'])
+        story[6] = Paragraph('The same chapters are in the installed web documentation under MINA Architecture. The diagrams are images; zoom in to read the details.', styles['Body'])
     toc=TableOfContents();toc.levelStyles=[ParagraphStyle(name='ContentsEntry',fontName='Helvetica',fontSize=9,leading=12,spaceBefore=3,leftIndent=0,rightIndent=30)]
     story.extend([toc,PageBreak()])
+    def diagram_scale(block):
+        # Fit the text width, and leave room on the page for the heading above it.
+        return min(511 / block['width'], 640 / block['height'])
+    def keep_heading(following):
+        # A heading starts a new page rather than standing alone at the end of one.
+        block = following[0] if following else {}
+        return CondPageBreak(block['height'] * diagram_scale(block) + 50 if block.get('kind') == 'diagram' else 90)
     for page in model['pages']:
         heading=Paragraph(text(page['title']),styles['Heading1']);heading.topic_key=page['id']
         if page.get('iconPdf'):
@@ -65,10 +93,16 @@ def build(source, destination):
             heading.topic_key=page['id']; heading.topic_title=page['title']
         story.extend([heading,Paragraph(text(page['category']),styles['Body'])])
         for section in page['sections']:
-            story.append(Paragraph(text(section['title']),styles['Heading2']))
-            for block in section['blocks']:
+            story.extend([keep_heading(section['blocks']),Paragraph(text(section['title']),styles['Heading2'])])
+            for position, block in enumerate(section['blocks']):
                 kind=block['kind']
-                if kind=='table':
+                if kind=='diagram':
+                    picture = (Path(source).parent / block['pdf']).resolve()
+                    if not picture.is_relative_to(Path(source).parent.resolve()) or not picture.is_file():
+                        raise RuntimeError(f"Invalid diagram: {page['id']}")
+                    scale = diagram_scale(block)
+                    story.extend([Spacer(1, 4), Image(str(picture), width=block['width'] * scale, height=block['height'] * scale), Spacer(1, 8)])
+                elif kind=='table':
                     columns=block['columns']; rows=block['rows']
                     if not rows:
                         story.append(Paragraph('No additional fields declared for this section.',styles['Body']));continue
@@ -80,7 +114,8 @@ def build(source, destination):
                     story.extend([table,Spacer(1,9)])
                 else:
                     style=styles['CodeBlock'] if kind=='code' else styles['Heading3'] if kind=='heading' else styles['Body']
-                    story.append(Paragraph(('- ' if kind=='list' else '')+text(block['text']),style))
+                    if kind=='heading':story.append(keep_heading(section['blocks'][position+1:]))
+                    story.append(Paragraph(plain(block['text']) if kind=='code' else ('- ' if kind=='list' else '')+text(block['text']),style))
         if page.get('source'):story.append(Paragraph(text('Reference source: '+page['source']),styles['Body']))
         story.append(PageBreak())
     doc.multiBuild(story,onFirstPage=footer,onLaterPages=footer)

@@ -108,6 +108,15 @@ def permits(team_levels: dict[str, str], names: tuple[str, ...], read: bool) -> 
     return any(team_levels[name] == "manage" or (read and team_levels[name] == "view") for name in names)
 
 
+
+def without_hidden(items: list[dict[str, Any]], identity: dict[str, Any], teams: list[dict[str, Any]], *names: str) -> list[dict[str, Any]]:
+    """The items whose team may view at least one of these areas, for a route that every team may call."""
+    if identity.get("teamKind") != "delivery":
+        return items
+    shown = {team.get("id") for team in teams if permits(levels(team), names, True)}
+    return [item for item in items if item.get("teamId") in shown]
+
+
 def effective(identity: dict[str, Any], teams: list[dict[str, Any]]) -> dict[str, str]:
     """Levels the console uses to build its menu: the best level over the teams in view."""
     if identity.get("teamKind") != "delivery":

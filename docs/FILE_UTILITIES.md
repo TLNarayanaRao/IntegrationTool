@@ -4,7 +4,7 @@ Open **Tools** next to **Run** on the menu bar or use the ribbon's **Tools** sec
 
 To try a tool with sample data, open **Samples → Tools** from the welcome screen or an open project and choose **Try Example**. Studio opens the corresponding tool with its fields or example files loaded. Use the tool's action button to run the example. Files opened this way are editable copies that you can save under a name you choose. The [Studio tools and runnable examples](../frontend/public/help/index.html#tool-sample-catalog) reference lists the steps and expected result for each tool.
 
-For everyday format, timing, payload and connectivity tools, see the [Studio tools reference](DOCUMENTATION.md). Use **Samples → Tools → TCP Port Check → Try Example** to load a loopback address, then select a port that you are running locally to verify successful reachability. The check runs from the Studio runtime host, which can differ from the machine running the browser.
+For everyday format, timing, payload and connectivity tools, see the [developer tools guide](STUDIO_TOOLS.md). Use **Samples → Tools → TCP Port Check → Try Example** to load a loopback address, then select a port that you are running locally to verify successful reachability. The check runs from the Studio runtime host, which can differ from the machine running the browser.
 
 ## Large-file behavior
 

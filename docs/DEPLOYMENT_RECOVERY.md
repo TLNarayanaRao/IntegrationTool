@@ -11,6 +11,21 @@ Rolling redeploy requires healthy workers, health checks enabled and no pending 
 
 Control Plane reports missed heartbeats as unresponsive and leaves those processes in place for operator review. An exited worker can be restarted on the same host. Cross-host takeover and recovery of arbitrary in-flight activity state require durable handoff and workload-specific recovery. For replayable work, use broker redelivery or a persisted application cursor. Save a watermark after downstream writes succeed and make those writes idempotent. [Shared recovery and event contracts](PLATFORM_INTEGRATION.md)
 
+## What happens to running work
+
+| Situation | Result |
+| --- | --- |
+| Stop, rolling redeploy, SIGTERM | No new work is accepted. Running jobs get 30 seconds (`MINA_SHUTDOWN_GRACE_SECONDS`) to finish, then they are cancelled |
+| HTTP request during the stop | Status 503 with `Retry-After` |
+| Message that is not acknowledged yet | The broker delivers it again. Use **Message Receipt** or **Deduplicate** when it must not take effect twice |
+| Open JDBC transaction | Rolled back |
+| Job, application and cache variables in memory | Lost |
+| Receipts, watermarks, message stores, SAP transaction IDs | Kept in the data folder of the application |
+
+A job does not continue in the middle after a restart. It starts again from its message.
+
+For applications on Linux or Kubernetes without a Control Plane, the [CI/CD pipeline](CICD_PIPELINE.md) installs new versions, checks their health and returns to the version before.
+
 ## Run the sample
 
 1. Open **Samples → Deployment Recovery**. The starter logs a synthetic startup message and completes without binding a port or using a connector.

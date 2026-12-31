@@ -11,6 +11,9 @@ import { developerPages, developerSources } from './developer-documentation.mjs'
 import { fieldDescription, missingFieldDescriptions } from './field-documentation.mjs';
 import { documentationPython } from './documentation-python.mjs';
 import { sampleReference } from './sample-documentation.mjs';
+import { advancedFields, conditionText, conditionalHelp, connectionGuide, emptyTab, exampleBlocks, functionSections, loopNote, loops, loopStructure, menuPages, operationSummary, studioCommands, tabNote, tabNoteKeys, xpathPages } from './studio-documentation.mjs';
+import { activityExample, exampleKeys, exampleProblems } from './activity-examples-documentation.mjs';
+import { architectureDiagrams } from './architecture-diagrams.mjs';
 import { Resvg } from '@resvg/resvg-js';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const out = path.join(root, 'frontend/public/help');
@@ -23,7 +26,15 @@ const readHelpAsset = async (directory, name) => {
  const bytes = await fs.readFile(path.join(directory, name));
  return /\.(json|js|svg)$/.test(name) ? Buffer.from(normalizeLineEndings(bytes.toString('utf8'))) : bytes;
 };
+const ARCHITECTURE = 'MINA Architecture';
+// Shown right after the introduction, one tab for each "##" heading.
+const architectureGuides = [
+ 'ARCHITECTURE.md', 'ARCHITECTURE_DEPLOYMENT.md', 'ARCHITECTURE_STUDIO.md', 'ARCHITECTURE_RUNTIME.md', 'ARCHITECTURE_PYTHON_ENGINE.md',
+ 'ARCHITECTURE_CONTROL_PLANE.md', 'ARCHITECTURE_DELIVERY.md', 'ARCHITECTURE_SECURITY.md', 'ARCHITECTURE_OPERATIONS.md', 'TECHNOLOGY_STACK.md',
+];
 const guides = [
+ ['Control Plane', 'CONTROL_PLANE_GUIDE.md'], ['Control Plane', 'CONTROL_PLANE_SETUP.md'], ['Control Plane', 'CONTROL_PLANE_ACCESS.md'], ['Control Plane', 'CONTROL_PLANE_OPERATIONS.md'],
+ ['Deployment', 'CICD_PIPELINE.md'], ['Deployment', 'LINUX_NO_SUDO.md'], ['Studio', 'STUDIO_SELF_HEALING.md'],
  ['Operations', 'Runtime-Lookups.md'],
  ['Operations', 'RECENT_ACTIVITY_REGRESSION_2026-11-17.md'],
  ['Transformations', 'MAPPER_DOCUMENT_OPERATIONS.md'],
@@ -46,6 +57,10 @@ const guides = [
  ['Connectors', 'CONNECTOR_SOAK_RESULTS.md'],
  ['Connectors', 'FILE_TRANSFER_DATABASE_READINESS.md'],
  ['Getting started', 'DOCUMENTATION.md'],
+ // A third entry keeps the established topic address of a guide.
+ ['Studio', 'STUDIO_WORKSPACE.md', 'workspace'], ['Studio', 'STUDIO_TASKS_AND_PROPERTIES.md', 'tasks'], ['Studio', 'STUDIO_MAPPING.md', 'mapping'],
+ ['Studio', 'STUDIO_SCHEMAS.md'], ['Studio', 'STUDIO_RUN_AND_PACKAGE.md'], ['Studio', 'STUDIO_AI_BUILD.md', 'ai-development'],
+ ['Studio', 'STUDIO_DATA_PATTERNS.md'], ['Studio', 'STUDIO_MESSAGING_RECOVERY.md'], ['Studio', 'STUDIO_TOOLS.md'],
  ['Studio', 'INTEGRATION_LIBRARIES.md'],
  ['Studio', 'PLATFORM_INTEGRATION.md'],
  ['Studio', 'MYPYUNIT.md'],
@@ -79,13 +94,16 @@ const routingSuitePath = 'frontend/public/samples/mypyunit-order-routing-suite.j
 const workbenchSuitePath = 'frontend/public/samples/mypyunit-test-workbench-suite.json';
 const workbenchPath = 'frontend/public/samples/mypyunit-test-workbench.json';
 sourceFiles.push(...new Set([
- 'frontend/scripts/sample-documentation.mjs', catalogPath, toolSampleSource, testCardSource,
+ 'frontend/scripts/sample-documentation.mjs', 'frontend/scripts/studio-documentation.mjs', 'frontend/scripts/field-details-documentation.mjs', 'frontend/scripts/activity-examples-documentation.mjs',
+ 'frontend/src/activityDefaults.ts', 'frontend/src/jbossMq.ts', 'frontend/src/securityActivities.ts', 'frontend/src/themeOptions.ts', 'frontend/src/function-help.json', 'frontend/src/mapper-function-examples.json',
+ catalogPath, toolSampleSource, testCardSource,
  workbenchSuitePath, workbenchPath, routingSuitePath, routingProjectPath,
  ...sampleCatalog.map(sample => samplePath(sample.file)),
 ]));
 const sources = new Map(await Promise.all(sourceFiles.filter(name => !updatingAiCatalog || name !== aiCatalogPath)
  .map(async name => [name, await read(name)])));
 sources.set('frontend/scripts/field-documentation.mjs', await read('frontend/scripts/field-documentation.mjs'));
+for (const name of ['frontend/scripts/diagram-renderer.mjs', 'frontend/scripts/architecture-diagrams.mjs', ...architectureGuides.map(file => `docs/${file}`)]) sources.set(name, await read(name));
 sources.set('frontend/scripts/documentation-python.mjs', await read('frontend/scripts/documentation-python.mjs'));
 sources.set('scripts/documentation-requirements.txt', await read('scripts/documentation-requirements.txt'));
 const artwork = new Map();
@@ -158,6 +176,10 @@ if (await read(aiCatalogPath) !== aiCatalog) {
  throw new Error('AI Build activity coverage is stale. Run node scripts/build-documentation.mjs --update-ai-catalog.');
 }
 const { mapperFunctionCatalog } = await load(sources.get('frontend/src/mapper-functions.ts'));
+const withoutImports = name => sources.get(name).replace(/^import .*$/gm, '');
+const { defaultActivityConfig } = await load(['frontend/src/jbossMq.ts', 'frontend/src/securityActivities.ts', 'frontend/src/activityDefaults.ts'].map(withoutImports).join('\n'));
+const { themeOptions } = await load(sources.get('frontend/src/themeOptions.ts'));
+const functionHelp = JSON.parse(sources.get('frontend/src/function-help.json')), functionExamples = JSON.parse(sources.get('frontend/src/mapper-function-examples.json'));
 const p = text => ({ kind: 'p', text });
 const code = text => ({ kind: 'code', text });
 const section = (title, blocks) => ({ title, blocks });
@@ -167,53 +189,61 @@ const table = (columns, rows) => ({ kind: 'table', columns, rows });
 const documentedDefault = field => ['connectionFactoryClass', 'jndiContextFactory'].includes(field.key.split('.').at(-1)) && field.defaultValue
  ? '[Provider-specific class supplied by the runtime; use the exact class from your driver documentation when overriding.]'
  : JSON.stringify(field.defaultValue);
-const fields = (values, context={}) => table(['Field / key', 'Type / required', 'Details'], values.map(f => [
- `${f.label || f.key}\n${f.key}`,
- `${f.type || (f.password ? 'password' : f.options ? 'select' : 'text')}\n${f.required === true ? 'Required' : f.required === false ? 'Optional' : 'Configuration setting'}`,
- [fieldDescription(f, context), f.options?.length ? `Choices: ${f.options.join(', ')}` : '', f.defaultValue !== undefined ? `Default: ${documentedDefault(f)}` : '', f.when ? `Shown when: ${String(f.when)}` : '', f.resourceType ? `Connection type: ${f.resourceType}` : '', f.resourceTypes ? `Connection types: ${f.resourceTypes.join(', ')}` : '', f.placeholder ? `Example / hint: ${f.placeholder}` : '', f.readOnly ? 'Read-only' : ''].filter(Boolean).join('\n'),
- ]));
-const errorPolicy = [p('On error: propagate (default), continue with an error document, or ignore and continue. Error output variable selects where the fault is exposed; Include activity input in fault is enabled by default. Including payloads in faults or logs may expose sensitive data. An empty declared-fault list does not guarantee that execution cannot fail.')];
+const optionText = option => { const value = typeof option === 'object' ? option.label || option.value : option; return value === '' ? '(blank)' : value; };
+const hasOption = (field, value) => !field.options?.length || field.options.some(option => String(typeof option === 'object' ? option.value : option) === String(value));
+// "starts" holds the settings of a new activity; "siblings" are the settings that conditions read.
+const fields = (values, { siblings = values, base = {}, starts = {}, ...context } = {}) => {
+ const row = f => {
+  const when = conditionText(f.when, siblings, base), required = typeof f.required === 'function' ? conditionText(f.required, siblings, base) : '';
+  const start = f.defaultValue === undefined ? starts[f.key] : undefined;
+  const need = f.required === true ? 'Required' : required ? `Required when ${required}` : f.required === false ? 'Optional' : '';
+  return [
+   `${f.label || f.key}\n${f.key}`,
+   [f.type || (f.password ? 'password' : f.options ? 'select' : 'text'), need].filter(Boolean).join('\n'),
+   [fieldDescription({ ...f, help: conditionalHelp(f.help, siblings, base) }, context), f.options?.length ? `Choices: ${f.options.map(optionText).join(', ')}` : '',
+    f.defaultValue !== undefined && f.defaultValue !== '' && hasOption(f, f.defaultValue) ? `Default: ${documentedDefault(f)}` : '',
+    start !== undefined && start !== '' && typeof start !== 'object' && hasOption(f, start) ? `A new activity starts with: ${start}` : '',
+    when ? `Shown when: ${when}` : '', f.resourceType ? `Connection type: ${f.resourceType}` : '', f.resourceTypes ? `Connection types: ${f.resourceTypes.join(', ')}` : '', f.placeholder ? `Example / hint: ${f.placeholder}` : '', f.readOnly ? 'Read-only' : ''].filter(Boolean).join('\n'),
+  ];
+ };
+ return table(['Field / key', 'Type / required', 'Details'], values.map(row));
+};
+const errorPolicy = [{kind:'heading',text:'What happens after a fault'}, table(['On error', 'Effect'], [
+ ['Propagate to error transition', 'Default. The Error transition of the activity is followed. Without one, the fault goes to a Catch of the task and then to the calling task.'],
+ ['Continue with error document', 'The task goes on. The output of the activity is the error document with type, code, message and details.'],
+ ['Ignore and continue', 'The task goes on as if the activity had succeeded, without its result.'],
+]), p('**Error output variable** names the variable that holds the fault. **Include activity input in fault** adds the mapped input to the error document; turn it off for confidential data. In a Catch or an error branch, read ${context.error.type}, ${context.error.code} and ${context.error.message}.')];
 const pages = [];
 function add(id, title, category, sections, extra = {}) { pages.push({ id, title, category, sections, ...extra }); }
-add('overview', 'MINA documentation', 'Getting started', [section('Overview', [p('Mediation, Integration and Automation. This installed reference covers Studio, activities, tasks, loops, mapping functions, shared connections, runtime, deployment and Control Plane. It is available offline and contains no project data or credentials.'), p('Activity fields are extracted from the Studio editor contracts. A shared field marked optional may still be needed for a selected mode or provider. Dynamic schemas are project-specific; the guide explains how Studio derives them rather than inventing their fields.'), p('Use the tree or search to choose a topic. Activity pages have Configuration, Input, Output, Advanced and Errors tabs. Download the complete PDF for the same reference in a portable format.'), p('Scope: this is a product reference, not a claim of provider certification or production security readiness. Read the Security section before shared or production deployment.')])]);
-add('tasks', 'Tasks, sub-tasks and event starters', 'Studio', [
- section('Configuration', [p('New projects open with a callable Subtask containing Start and End. Add a Starter Task for a configured event such as an HTTP listener or scheduler. Give each task a unique name. Studio replaces spaces in object names with hyphens. Start and End define the Subtask input and output boundaries. Call Sub Task selects a target and may resolve a dynamic override at runtime. Keep an explicit fallback when packaging must discover a called task.'), p('Create activities on the canvas and connect transitions. For Success with condition, use Edit condition to browse Data, Functions, and Constants, insert operands, and test with sample JSON. The source activity output is last. Validate Task and Validate Project before Run or Debug. Nested calls are shown in the debug process/activity tree.')]),
- section('Input', [p('Declare the task input using an inline schema or a project schema. Call Sub Task maps into that interface. Event starters receive data from their configured system; they do not require mapping an inbound event from a preceding activity. Real providers still require valid connection and listener configuration.')]),
- section('Output', [p('Map the End activity to the task output interface. A waiting Call Sub Task publishes the called result. Spawn without waiting does not provide the synchronous business result. Project-selected schemas determine actual child fields.')]),
- section('Advanced', [p('Run and ordinary Debug keep continuous starters ready for events until stopped. Activity Testing opens a paused session without starting event listeners. Debug stepping and breakpoints affect the active job; test-bench Run once executes only the selected activity, not a complete process.')]),
- section('Errors', [p('Connect specific error paths or use Catch and Rethrow. Unhandled sub-task errors propagate to the caller. Missing task references, broken mappings, unavailable providers and malformed loop graphs require correction before reliable execution.')]),
+add('overview', 'MINA documentation', 'Getting started', [
+ section('Overview', [
+  p('MINA stands for Mediation, Integration and Automation. You design integrations in **Studio**, run them with the Python runtime, and deploy and watch them with the **Control Plane**. This documentation is installed with the product and works offline.'),
+  table(['Chapter', 'Content'], [
+   ['MINA Architecture', 'How the parts work together, with diagrams, and the technology that each part uses'],
+   ['Getting started', 'How to find a topic and how to use this documentation'],
+   ['Studio', 'The window, tasks, Sub Tasks and properties, mapping, schemas, AI Build, debugging and tests'],
+   ['Activities', 'One page for each activity: what it does, every field, the output, retries, errors and an example'],
+   ['Loops', 'One page for each loop type'],
+   ['Functions', 'One page for each mapping function, and the XPath functions'],
+   ['Shared connections', 'One page for each connection type, and the default environment properties'],
+   ['Samples', 'Installed example projects, tools and tests'],
+   ['Deployment, Control Plane and Operations', 'Packages, pipelines, containers, administration and monitoring'],
+  ]),
+ ]),
+ section('First steps', [
+  p('1. Open **Samples** in Studio and open an example, for example one that needs no connection.'),
+  p('2. Select its task, press **F5**, choose the environment and select **Run**. Read the result in the execution pane.'),
+  p('3. Select an activity and look at its **Input** and **Output**. The **Documentation** tab explains every field.'),
+  p('4. Make your own project: create a Sub Task, describe its input on **Start**, map the result on **End**, and run it with **Test Subtask**.'),
+  p('5. Add a Starter Task that calls the Sub Task, and build a package with **Package**.'),
+ ]),
+ section('How to read a page', [
+  p('Activity pages have the same tabs as the editor: **Configuration**, **Input**, **Output**, **Advanced** and **Errors**. The field tables show the name in the window and, below it, the key that a mapping uses.'),
+  p('A field can be optional in general and still be needed for one mode or provider. The table then says when. Fields that come from your own schema, SQL or SAP structure are not listed, because they differ in each project.'),
+  p('This is a product reference. It does not certify a provider or a production setup. Read the Security chapter before you share an installation.'),
+ ]),
 ]);
-add('mapping', 'Input mapping, schemas and expressions', 'Studio', [section('Mapping workflow', [p('Select an activity and open Input. Drag Data fields, Functions or Constants onto a target, or type an expression. The expanded input editor provides more space and applies edits only after Apply mappings. For typed suggestions enter a dot in a data expression, or press Ctrl+Space; Enter or Tab accepts a suggestion.'), code('${input.customer.id}\n${properties.routing.destination}\n${Previous-Activity.result}\n${vars.currentElement}'), p('Use the Data tree for the actual saved reference names. A constant string is different from an expression; keep datatype conversion and quoting appropriate for the target. Structural schema nodes are populated through child fields; supported union/scalar targets accept whole values.'), p('Repeating targets support For Each and For Each Group. Conditional mappings support If, When/Otherwise and Choose. String literals require matching single or double quotes; numeric and boolean literals are unquoted. Invalid mappings appear dark red. Enter validates the field, keeps focus on an invalid value, and advances to the next field after success. Conditions support parentheses, not, and, or, comparisons and function calls; quoted text is preserved. For example: (${input.amount} > 10 and contains(${input.status}, \"ready\")) or false.'), p('Project functions use named parameters such as $value in their definitions, and custom:normalize(${input.name}) when called. Nested project functions work in DataCompose, activity Input mappings, Map & Test and Engine Python. Calls must supply the declared argument count; missing definitions and excessive recursion produce errors. Built-in function pages list signatures and insertion templates, not guaranteed outputs for every input datatype.'), p('JDBC named parameters such as :orderId create Input parameters.orderId after SQL analysis. Set the parameter datatype before mapping. SAP IDoc fields derive from fetched metadata; XML/JSON/flat data fields derive from the chosen schema. Call Sub Task fields derive from the selected task interface. Refresh metadata and validate after changing contracts.')])]);
-add('schema-contracts', 'Transformation contracts and validation', 'Mapping', [section('Supported contracts', [p('DataCompose uses the current selected project schema. JSON schema trees resolve local references and nullable scalar types; recursive structures are bounded. Runtime contract checks support local references, required fields, scalar types, enum/const, additional properties, allOf/anyOf/oneOf/not, array size and uniqueness, tuple items, string length, numeric bounds and multipleOf. Patterns and patternProperties use the bounded regex dependency. Common string formats, conditional contracts, property names, dependencies and contains counts are validated. Remote references and complete JSON Schema conformance remain outside the supported subset.'), p('JSON Parse returns the parsed value directly. Duplicate-key policy supports First wins, Last wins or Error. JSON Render includes all mapped root fields and supports removing null properties. String constants use quotes; numbers, booleans and JSON object/array constants retain their types in Studio and Engine Python.'), p('SFTP uses system or configured known-hosts files and verifies host keys by default. Private-key files, passphrases, SSH agent selection and connection timeouts are shared by Studio and Python archives. Explicitly disabling host-key verification permits unknown hosts.')])]);
-add('ai-intermediate-contracts', 'AI Build intermediate documents', 'Integration', [
- section('Describe the next input', [p('Add a named HTTPS lookup, then describe its output on a separate line using synthetic values. Select a result or a nested collection for a later request. Supply a concrete response example when the structure cannot be inferred.'),
- code('Customer: GET https://integration.example.org/customers/{customerId}\nCustomer returns JSON {"profile":{"addresses":[{"zip":"12345"}]}}\nNotify: POST https://integration.example.org/notify\nPass Customer.profile to Notify as input.')]),
- section('Check the flow', [p('Inspect Enrichment, each Call Sub Task and its Start. In MYPYUnit review AI Intermediate contracts. Replace example URLs and configure real connections before executing. Publication continues to use the transformed document.')])
-]);
-add('batch-control-totals', 'Check Control Totals', 'Integration', [
- section('Before publication', [p('Map Records to a single collection and supply an expected count or total. Enter a relative amount path such as pricing.net. A blank amount path works for numeric arrays. Use decimal text to preserve precision. Absolute tolerance defaults to zero and includes its boundary.')]),
- section('Handle mismatches', [p('Fail raises ControlTotalError. Report returns valid, reason, errors, actualCount, actualTotal and difference. A mismatch in an AI Build validation skips publication. Each execution checks one array.')]),
- section('Generate the step', [p('Attach a source contract and ask AI Build to reconcile batch totals. Review its field choices. Use explicit rules for ambiguous names.'),code('Check the count of lines against lineCount.\nValidate that the sum of lines.amount matches total within 0.01.')])
-]);
-add('ai-build-document-routing', 'AI Build routing and document roots', 'Mapping', [
- section('Describe each endpoint', [p('For example, read from GCP Pub/Sub topic name: shipments.in. Subscription ID: shipments.worker. Send to Kafka topic name which is shipments.out. Supply the subscription ID attached to the source topic. Review connection settings before starting.')]),
- section('Filter by business data', [p('If lines.unitCost is below 5 then skip the record otherwise process it. Process the request only if isHazardous is false. Use a separate sentence for each rule. In a Filters sheet use the Condition column. For a repeating path, a matching row filters the entire request. Use a qualified path when multiple fields have the same name.')]),
- section('Review mappings', [p('Generate a fresh draft to apply changes. Router parses once and passes the selected XSD root into Main. Inspect Start, Call Sub Task and Transformation End. Publication receives the transformed root. Existing projects keep their saved mappings.')])
-]);
-add('project-lookup-tables', 'Reusable lookup tables', 'Mapping', [
- section('Create and reuse', [p('Open Resources → Lookup Tables. Create a named table, add key and value pairs, then Save tables and save the project. Use text for identifiers with leading zeros. Select a source field in Input → Data and drag the table onto the target. The default expression uses input.code if no source is selected. Table names and keys are case-sensitive.'),
- p('Use All environments for common entries. Add overrides to change individual keys in one profile. Removing an override restores the common value. Existing activity tables take priority over the entire project table of the same name. Under Existing activity tables, choose Move to project to share a compatible local table. Review expressions before deleting a table.')]),
- section('Translations', [p('lookupTable(${input.country}, "Countries", "Unknown") uses a fallback. requireLookup(${input.country}, "Countries") raises an error for a missing key. A missing table is an error. reverseLookup("Canada", "Countries") returns its unique key and rejects ambiguous values.'),
- p('Use multiple keys stores ordered text parts. Call requireLookup(lookupKey(${input.country}, ${input.currency}), "Rates") with the same order. Use lookupIf(${input.country}, "Countries", equal(${input.active}, true), "Skipped") for a conditional translation.')]),
- section('AI Build', [p('Attach source and target examples. Define a worksheet named Lookup Codes with Key, Value and optionally Environment. Alternatively enter Lookup table Codes: {"A":"Active"} on its own prompt line. Add Map field status to label using look up in Codes, otherwise return "Unknown". Review the generated project table and sample results. A local preview checks the source example against each supplied profile when no mapping test files are attached.')]),
- section('Live updates', [p('In Control Plane, open Applications, select the deployment and open Lookup tables. Choose a project table and add a key and typed value. New jobs see saved overrides after the worker receives them. Running jobs keep their original values. Remove an override to restore the packaged behavior. Older deployments need a one-time export and deployment with the updated runtime. Keep credentials out of tables.')]),
- section('Transfer and publishing', [p('Import a JSON object or CSV or XLSX with Key and Value columns. The first worksheet is used. Type is optional and accepts text, number, boolean or json. Paste values instead of formulas. Duplicate keys cancel the import. Each layer supports 5,000 entries and file import accepts up to 4 MiB. Export the selected layer in any of these formats.'),
- p('Lookup tables belong to the project. Define each table under Resources → Lookup Tables. Reusable tasks resolve names against the consuming project and its active environment. Do not store secrets in translation tables.')])
-]);
-add('transformation-assets', 'Transformation tests, templates and durable mediation', 'Mapping', [section('Saved tests and assets', [p('Map & Test includes independently saved input/expected-output cases, field differences, project lookup tables under Resources, immutable exported template versions, local version history and contract baseline comparisons. Template imports clear project-specific schema IDs. Engine Python includes run_tests.py and transform_jsonl.py; the latter transforms JSON Lines without executing connectors.'), p('Use lookupTable(value, name, fallback), lookup(value, table, fallback), enrich(record, fields), joinBy(left, right, leftKey, rightKey) and chunks(records, size). Limits bound evaluation steps, execution duration and output size; workflow cancellation signals evaluation checkpoints. Input target search and collapse/expand controls help navigate large schemas.')]), section('Durable mediation', [p('General provides Deduplicate Message, Message Receipt, Replay Messages, Aggregate Messages and Split Records. Use the same explicit namespace and durable SQLite file for cooperating activities. Claims return fencing tokens; complete after successful work, fail on the error path and acknowledge the broker last. Replay lists failures or deliberately requeues one stable key. Purge removes expired completed records and retains failed/pending work.'), p('Aggregation requires a stable message ID, a correlation/window key and expected count. Duplicate IDs do not increase the count; forward only when ready=true. A timed-out group needs explicit flush to emit partial records. Use a new correlation/window key for a new group. Local SQLite coordinates processes on one host; use persistent storage in containers. External side effects must be idempotent because these activities do not guarantee exactly-once external writes.'), p('Payload limit is 1 MB, group limit is 64 MB and state capacity defaults to 256 MB. JSONL defaults to 16 MB per batch and 1 MB per output record. Pattern matching times out at 100 ms. These are bounded portable capabilities, not a distributed durable workflow engine or complete schema standards implementation.')])]);
-add('ai-development', 'AI-assisted task and project development', 'Studio', [section('Workflow', [p('Open AI Build and select Add Tasks to generate designs in a package of the current project. Studio resolves task naming conflicts and updates calls between generated tasks. To rebuild existing work, select Replace Task or Replace Project.'), p('Add files in one or more selections. AI Build combines multiple mapping workbooks for the same contract pair and flags duplicate target assignments by file and row.'), p('Review Planning decisions and validation findings before applying. AI Build can combine a redundant default parser with schema validation. Save and Run are separate actions. Model-assisted generation can retry an invalid design once. Without a configured model key, MINA uses the local blueprint builder.'), p('Add up to five JSON or XML payloads to test the generated mapping locally. Attach an optional expected JSON or XML output to each sample. Review any mismatch and the actual generated output before applying.'), p('Add Delivery policy: confirmed to generate client acknowledgement, wait for Kafka or Pub/Sub publication, and acknowledge an EMS/JMS queue message after the linear delivery path succeeds.'), p('Keep credentials and confidential payloads out of AI prompts. Validate and test generated designs before enabling shared access.')])]);
-add('workspace', 'Workspace, projects and samples', 'Studio', [section('Workspace', [p('Create, import, or open saved projects in the same Studio window. Choose a project tab to return to its tasks, undo history, and execution state. An active Run or Debug session can continue when you switch projects. Stop it from its own tab before closing that project. Close a dirty tab to save or discard its changes. When you exit Studio, each unsaved project gets a separate Save and close or Discard changes choice. Cancel stops the exit and leaves the remaining projects open.'), p('Use the project tree to manage Tasks, schemas, resources and environment properties. The palette and searchable activity picker add activities to the canvas. Select and move activities, edit their display names, and configure transition conditions. Use Window for the XML/JSON viewers and comparison workspace.'), p('Project export/import preserves editable design artifacts. Deployment export packages an executable application. Installed samples open as editable project copies. Samples marked connection setup need your own provider configuration and credentials.'), p('Open Deployment Explorer from the Deployment ribbon or File menu to view applications visible to your access key on a Control Plane. Studio retains named URLs for later use. It asks for the key again when reconnecting.'), p('Themes include Plain Classic and Plain Studio with light/dark variants. Layout panes can be shown or hidden from menus. The status/footer area exposes background work and execution state.')])]);
-const dynamicNote = type => ({sap:'SAP IDoc listener/parser schemas change with selected IDoc metadata and JSON/XML output mode. Repeating segment fields follow the fetched schema. No live ECC schema is embedded in this generic guide.',jdbc:'Prepared SQL parameters and fetched output column metadata add typed fields to these base contracts. Dynamic SQL needs matching parameter names and values at runtime.',snowflake:'Entity/table metadata adds actual input record and result row columns.',xml:'The selected XSD or inline schema determines actual parse output or render input.',json:'The selected JSON schema determines actual parse output or render input.',flat:'The record schema determines child fields under records.',start:'The Task input schema replaces the generic payload boundary when configured.',end:'The Task output schema determines the result mapping.',call_task:'The selected Sub Task Start and End schemas replace generic payload/result fields.',mapper:'The selected target schema and mapping rules determine actual output fields.',transform:'The selected schema and transformation mapping determine the actual fields.'}[type] || 'The table is the base editor contract. Runtime values depend on mapped inputs, selected operation and provider response.');
+const dynamicNote = type => ({sap:'The fields of an IDoc come from the metadata that you fetched, in the JSON or XML form you selected. Repeating segments appear as lists.',jdbc:'Each :name in the SQL becomes an Input field, and each fetched result column an Output field.',snowflake:'After you download the metadata of a table, its columns appear as record fields and result columns.',xml:'With an XSD selected, its elements appear here as fields.',json:'With a schema selected, its fields appear here by name.',flat:'The fields of the record schema appear below records.',mapper:'The fields of the target schema appear here.'}[type]);
 const circuitSettings = {
  circuitEnabled: ['Enable circuit breaker', 'boolean', 'Reject connector attempts during an outage after the configured failure threshold.'],
  circuitFailureThreshold: ['Failures before opening', 'integer', 'Count qualifying failed connector attempts since the last success. Set 1 to 1000.'],
@@ -221,6 +251,7 @@ const circuitSettings = {
  circuitFaultTypes: ['Fault types or codes to count', 'string', 'Optional comma-separated fault types, codes, or exception class names. Blank counts all ordinary faults.'],
 };
 let activityCount = 0;
+const unusedExamples = new Set([...exampleKeys, ...tabNoteKeys]);
 for (const pack of defs.packs) for (const entry of pack.items) {
  const node = { type: entry.type, config: { operation: entry.operation || '', ...(entry.variant ? { variant: entry.variant } : {}) } };
  let contract = defs.activityContract(node);
@@ -239,7 +270,7 @@ for (const pack of defs.packs) for (const entry of pack.items) {
   {key:'targetSchemaId',label:'Target schema',type:'schema selection',help:'Select a schema from project Resources. Studio shows its name and derives the Input/Output trees, datatypes and cardinalities from its content. Select Inline schema to author a contract locally.'},
   {key:'targetSchemaText',label:'Inline target schema',type:'JSON Schema / XSD',help:'Paste the target JSON Schema or XSD when Inline schema is selected. Studio marks XSD choice alternatives as optional. DataCompose validates the selected branch, including nested choices, sequences and local named groups. Repeating choices whose nested alternatives each select one element appear as collections. Use a repeating wrapper element for repeated sequence records.'},
   {key:'nativeXmlOutput',label:'Render XML from target XSD',type:'boolean',defaultValue:false,help:'Render visual mapping output as XML at the selected XSD root. Output contains the mapped root data and xmlString. A configured stylesheet binding takes precedence.'},
-  {key:'language',label:'Mapping dialect',type:'select',defaultValue:'XPath 2.0 / functions',options:['XPath 2.0 / functions','XPath 1.0 compatibility','JSONPath / functions','XSLT 2.0 compatibility'],help:'Select the expression dialect presented by the editor. Use MINA-supported mapping expressions and functions; a compatibility selection does not supply a complete external XPath/XSLT processor.'},
+  {key:'language',label:'Mapping dialect',type:'select',defaultValue:'JSONPath / functions',options:['XPath 2.0 / functions','XPath 1.0 compatibility','JSONPath / functions','XSLT 2.0 compatibility'],help:'Select the expression dialect presented by the editor. Use MINA-supported mapping expressions and functions; a compatibility selection does not supply a complete external XPath/XSLT processor.'},
   {key:'nullPolicy',label:'Null and missing values',type:'select',defaultValue:'omit',options:['omit','preserve','empty-string','default'],help:'Choose whether an unresolved/null mapped value omits its target, preserves null, emits an empty string or uses Default null value. Individual mapping rules can override the policy.'},
   {key:'defaultValue',label:'Default null value',type:'value',when:'nullPolicy = default',help:'Fallback used for null/missing mapped values under the default policy. Supply a value compatible with the target datatype.'},
   {key:'typeCoercion',label:'Type coercion',type:'select',defaultValue:'safe',options:['strict','safe','off'],help:'Strict enforces target types; safe allows supported conversions; off leaves mapped values uncoerced. Target-output validation can still reject values that do not match the schema.'},
@@ -250,14 +281,22 @@ for (const pack of defs.packs) for (const entry of pack.items) {
   {key:'removeEmptyStructures',label:'Remove empty structures',type:'boolean',defaultValue:false,help:'Clean empty containers from the completed mapped result. Check required schema structures after enabling this policy.'},
   {key:'copyNil',label:'Copy nil semantics',type:'boolean',defaultValue:true,help:'Retain explicit nil/null semantics from mapped sources. Disable to omit nil values; combine with the null policy and target schema requirements.'}
  );
+ const tabFields = {Configuration:configuration,Input:entry.type==='start'?[]:entry.type==='call_task'?[...mappedInputs,{key:'$properties.name',label:'Properties / Name',type:'string',required:false},{key:'$properties.value',label:'Properties / Value',type:'any',required:false}]:mappedInputs,Output:contract.output};
+ const example = activityExample(entry.type, entry.operation, {configuration,input:mappedInputs,output:contract.output});
+ unusedExamples.delete(`${entry.type} ${entry.operation || 'default'}`);
+ if (!example && !detail) exampleProblems.push(`${entry.type} ${entry.operation}: no example`);
+ const starts = defaultActivityConfig(entry, {resources:[],callTarget:'',advanced:{}});
+ // Own notes, the field table (when there are fields) and the worked example of one tab.
+ const tab = title => {
+  const notes = tabNote(entry.type, entry.operation, title), rows = tabFields[title];
+  return [...notes.map(p), ...(rows.length ? [fields(rows,{type:entry.type,operation:entry.operation,section:title,siblings:configuration,base:node.config,starts:title==='Configuration'?starts:{}})] : notes.length ? [] : [p(emptyTab(title))]), ...exampleBlocks(example, title, {p,code})];
+ };
  add(`activity-${slug(entry.variant || entry.type)}-${slug(entry.operation || 'default')}`, entry.label, `Activities / ${pack.name}`, [
-  section('Overview', [p(doc?.summary || `Runs ${entry.label} on the task execution path.`), ...(doc ? [p(doc.behavior)] : []), ...(entry.variant === 'jboss' ? [p('JBoss MQ activities run on the JMS engine with a JBoss MQ connection: a JMS shared connection whose provider is a JBoss preset (WildFly or EAP 7/8 with ActiveMQ Artemis, EAP 6 with HornetQ, or JBoss AS 4/5 with JBoss MQ). The connection looks up its connection factory in the JBoss naming service. Copy the JBoss client JAR into the JMS provider JAR directory. Destinations are broker queue or topic names, or JNDI names such as jms/queue/Orders when Look up destinations in JNDI is true.')] : []), p(`Activity type: ${entry.type}; operation: ${entry.operation || 'default'}${entry.variant ? `; variant: ${entry.variant}` : ''}.`)]),
-  section('Configuration', [p('Choose the display name, operation settings, shared resources and applicable schemas here. A mapped Input value overrides its saved default.'), fields(configuration,{type:entry.type,section:'Configuration'})]),
-  section('Input', entry.operation === 'get_shared_variable'
-    ? [p('This operation reads the shared variable selected in Configuration and has no editable inputs.')]
-    : [p('Map fields using the Data tree, functions, constants or environment properties. Edit the display name and saved defaults on the Configuration tab.'), p(dynamicNote(entry.type)), fields(mappedInputs,{type:entry.type,section:'Input'})]),
-  section('Output', [p(dynamicNote(entry.type)), fields(contract.output,{type:entry.type,section:'Output'})]),
-  section('Advanced', [fields(Object.entries(advanced).filter(([key]) => !(key in circuitSettings)).map(([key, defaultValue]) => ({key, label:key, type:['logPayload','retryEnabled','retryJitter'].includes(key)?'boolean expression':['retryBackoff','retryFaultTypes'].includes(key)?'string expression':'number expression', defaultValue, help:({logPayload:'Controls automatic payload logging; browse to choose another environment property. Avoid logging sensitive data.',retryCount:'Additional attempts after the first failure, between 0 and 100. Invalid or non-finite settings fail before execution.',retryBackoff:'Fixed preserves the base interval. Exponential doubles it after each failure, capped by the maximum interval.',retryMaxIntervalSeconds:'Upper bound on each wait, from 0 to 86400 seconds. Blank defaults to 300 seconds or the base interval, whichever is greater.',retryMaxElapsedSeconds:'Retry scheduling budget in seconds, up to one week. Zero disables the budget. Another retry is not scheduled if its delay reaches the budget; in-flight work is not interrupted.',retryJitter:'Randomize each wait between half and all of its calculated delay to spread concurrent reconnection attempts.',retryFaultTypes:'Optional comma-separated fault types, exception class names or fault codes. Blank retries all ordinary faults. Cancellation is never retried.'})[key] || 'Outbound retry policy resolved from the active environment. Retries may repeat external side effects; design for idempotency.'}))), p(defs.supportsOutboundRetry(entry.type,entry.operation) ? 'Outbound retry is available for this operation. Coordinate it with any Repeat-on-Error loop and connector-level retries to avoid multiplying attempts. An explicit Errors-tab retry policy takes precedence over Advanced retries.' : 'This operation does not expose outbound retry in the common Advanced settings.')]),
+  section('Overview', [p(operationSummary(entry.type, entry.operation) || doc?.summary || `Runs ${entry.label} on the task execution path.`), ...(doc ? [p(doc.behavior)] : []), ...(entry.variant === 'jboss' ? [p('JBoss MQ activities run on the JMS engine with a JBoss MQ connection: a JMS shared connection whose provider is a JBoss preset (WildFly or EAP 7/8 with ActiveMQ Artemis, EAP 6 with HornetQ, or JBoss AS 4/5 with JBoss MQ). The connection looks up its connection factory in the JBoss naming service. Copy the JBoss client JAR into the JMS provider JAR directory. Destinations are broker queue or topic names, or JNDI names such as jms/queue/Orders when Look up destinations in JNDI is true.')] : []), p(`Activity type: ${entry.type}; operation: ${entry.operation || 'default'}${entry.variant ? `; variant: ${entry.variant}` : ''}.`)]),
+  section('Configuration', [p('**Display name** is the name on the canvas and in expressions: spaces become hyphens, for example ${Read-Order.rows}. A value that is mapped in Input replaces the setting of the same name here.'), ...tab('Configuration')]),
+  section('Input', [...(tabFields.Input.length ? [p('Drag fields, functions or constants onto a target, or type an expression. The names below are the targets.')] : []), ...(dynamicNote(entry.type) ? [p(dynamicNote(entry.type))] : []), ...tab('Input')]),
+  section('Output', [...(dynamicNote(entry.type) ? [p(dynamicNote(entry.type))] : []), ...tab('Output')]),
+  section('Advanced', [fields(advancedFields(entry.type, Object.fromEntries(Object.entries(advanced).filter(([key]) => !(key in circuitSettings))))), p(defs.supportsOutboundRetry(entry.type,entry.operation) ? 'Retries can repeat an effect in the other system. Use them for reads, or for writes that the other system can recognise as duplicates. Do not combine them with a Repeat on Error loop or with retries of the connection, because the attempts multiply.' : 'This activity has no retry settings. To repeat it, place it in a Repeat on Error loop.')]),
   ...(defs.supportsActivityCircuit(entry.type,entry.operation) ? [
    section('Activity circuit breaker', [p('Open Advanced to configure this policy. CircuitOpen can be routed through an Error transition or a Catch handler.'),
     fields(Object.entries(defs.activityCircuitDefaults).map(([key, defaultValue]) => {
@@ -265,7 +304,7 @@ for (const pack of defs.packs) for (const entry of pack.items) {
      return {key, label, type, help, defaultValue};
     }))]),
   ] : []),
-  section('Errors', [table(['Fault', 'Description'], contract.errors.map(e=>[e.type,e.description])), ...errorPolicy]),
+  section('Errors', [contract.errors.length ? table(['Fault', 'Description'], contract.errors.map(e=>[e.type,e.description])) : p('This activity declares no faults of its own. A wrong mapping or an unavailable variable can still fail it.'), ...errorPolicy]),
  ], {type:entry.type,operation:entry.operation || 'default',source:'frontend/src/ActivityEditor.tsx',iconAsset:entry.asset});
  if(entry.type==='sftp')pages.at(-1).sections.find(s=>s.title==='Advanced').blocks.unshift(p('On Windows, lazy persistent SSH transport workers bound native cryptography thread state. Every operation still opens and closes its own authenticated connection. MINA_SFTP_TRANSPORT_WORKERS defaults to 32 (1–128); set it before the first connection and restart after changes. At capacity, a new connection waits up to its configured timeout, then fails without closing another session. Host-key verification, algorithms, authentication and socket/subsystem timeouts remain enabled. Other operating systems use the normal transport. See the Windows SFTP memory verification guide.'));
  if(detail){
@@ -276,55 +315,73 @@ for (const pack of defs.packs) for (const entry of pack.items) {
  }
  activityCount++;
 }
-const groupDefs = [
- ['if','If','Evaluates condition before entry; false skips the loop.',['condition']],
- ['while','While True','Evaluates the condition before each iteration. The index and position() refer to the upcoming iteration, starting at 1.',['condition','maxIterations','indexVariable']],
- ['for_each','For Each','Resolves the collection at entry and runs once per item or batch. A numeric range uses inclusive start/end and a nonzero increment.',['iterationMode','source','start','end','increment','currentElementName','itemVariable','indexVariable','maxIterations','batchSize','preservePayload','accumulateOutput','accumulatorVariable']],
- ['iterate','Iterate','Resolves the collection once and iterates its elements or batches.',['source','currentElementName','itemVariable','indexVariable','maxIterations','batchSize','preservePayload','accumulateOutput','accumulatorVariable']],
- ['repeat','Repeat Until True','Runs once, checks condition at exit and repeats until true.',['condition','maxIterations','indexVariable']],
- ['repeat_on_error','Repeat on Error Until True','Retries the whole loop after an unhandled fault. A true stop condition or exhausted retry count propagates the fault. Isolated retries restore entry payload and variables.',['stopCondition','retryCount','retryIntervalSeconds','indexVariable','resetOnRetry']],
- ['scope','Scope','Runs the enclosed graph once. Local variables shadow outer variables until exit. The first matching fault handler continues with its mapped result or propagates the fault.',['localVariables','faultHandlers']],
- ['none','None','Runs the enclosed graph once; this is an execution boundary, not a separate transaction.',[]],
- ['critical_section','Critical Section','Holds a runtime-local named lock until completion, failure or cancellation. This is not a distributed lock across machines or separate runtime processes.',['lockName']],
- ['transaction_jdbc','JDBC Transaction','Uses one database connection for matching JDBC operations, commits on a successful or handled exit and rolls back on an escaping fault or cancellation. External side effects can survive rollback.',['resourceId','localVariables','faultHandlers']],
- ['pick_first','Pick First','Chooses the first eligible branch in transition evaluation order.',[]],
- ['parallel_for_each','Parallel For Each','Runs isolated iterations with bounded concurrency. Results are published in input order.',['source','batchSize','currentElementName','indexVariable','maxIterations','maxConcurrency','routeTimeoutSeconds']],
- ['scatter_gather','Scatter-Gather','Runs disjoint routes concurrently, waits for all, and publishes results in incoming transition order. A composite fault exposes failed routes and completed outputs.',['maxConcurrency','routeTimeoutSeconds']],
- ['first_successful','First Successful','Tries disjoint routes in incoming transition order, publishes the first success, and reports all route failures if none succeed.',['routeTimeoutSeconds']],
- ['async','Background Scope','Starts an independent job and passes the original payload downstream. The concurrency limit applies to this loop in the runtime.',['maxConcurrency','routeTimeoutSeconds']],
-];
-for (const [type,title,behavior,keys] of groupDefs) add(`group-${slug(type)}`,title,'Loops',[
- section('Configuration',[p(behavior),p('Set the loop name, parent loop, and direct activity membership. A member has one direct owner. Ordinary loops use one entry and one exit. Scatter-Gather and First Successful use unconditional transitions from one predecessor into disjoint routes with a shared continuation outside the loop.'),fields(keys.map(key=>({key,label:key,type:'expression / setting',defaultValue:defs.groupConfigDefaults(type)[key],help:'See the loop behavior and data-driven values below.'})))]),
- section('Input',[p('Conditions, collections, limits and retry intervals accept mapped earlier output, initial task input, properties, functions or constants. While/Repeat can inspect prior-iteration output. An initial condition cannot depend on output that has never executed.'),code(type==='repeat_on_error'?'${context.error}\n${properties.advanced.retryCount}\n${properties.advanced.retryIntervalSeconds}':type==='for_each'||type==='iterate'?'${input.records}\n${vars.currentElement}\n${vars.currentIndex}':'${input.enabled} == true')]),
- section('Output',[p(['for_each','iterate'].includes(type)?'The configured current element and one-based index are visible inside the loop. Optional accumulation records each successful loop-exit result under accumulatorVariable.':'Member activities publish their normal outputs. Loops do not have a separate universal output schema.')]),
- section('Advanced',[p('Iteration limits and retry counts provide runaway protection. Retries can repeat external writes. Debug steps over routed loops and shows execution logs. Routed loops, Pick First, and configured scope handlers or variables require the engine-backed Python archive.')]),
- section('Errors',[p('Missing members, cyclic parents, invalid expressions and invalid boundaries fail validation. Starter/event, End and Catch are task boundaries. Escaping exceptions unwind loop resources before propagating to task or caller handlers.')]),
-],{source:'backend/app/runtime.py; frontend/src/main.tsx'});
-for(const fn of mapperFunctionCatalog) add(`function-${slug(fn.name)}`,fn.name,`Functions / ${fn.category}`,[section('Overview',[p(fn.description)]),section('Signature',[code(fn.signature)]),section('Input / example',[p('Insertion template: replace $value and other placeholders with data expressions or typed constants for your mapping context.'),code(fn.template)]),section('Output',[p(fn.description)]),section('Errors and usage',[p('Use Map & Test with representative values. Invalid types, missing arguments or malformed patterns can fail evaluation. Optional arguments use the function implementation defaults; the signature is the authoritative editor insertion guide.')])],{source:'frontend/src/mapper-functions.ts'});
+exampleProblems.push(...[...unusedExamples].map(name => `${name}: no such activity`));
+if (exampleProblems.length) throw new Error(`Documentation examples do not match the activities:\n${exampleProblems.join('\n')}`);
+const groupDefs = loops;
+for (const loop of loops) {
+ const defaults = defs.groupConfigDefaults(loop.type);
+ add(`group-${slug(loop.type)}`,loop.title,'Loops',[
+  section('Overview',[p(loop.summary),p('To create it, select the activities on the canvas and use **Loops** in the task toolbar or **Add to Loop…** in the right-click menu. The pencil on the frame of a loop opens its settings. Drag its title to move it.'),p(loopStructure)]),
+  section('Configuration',[p(loopNote),...(loop.fields.length?[fields(loop.fields.map(f=>({...f,defaultValue:f.defaultValue??defaults[f.key]})))]:[p('This loop has no further settings.')])]),
+  section('Example',[code(loop.example)]),
+  section('Output',[p(loop.output)]),
+  section('Debug and errors',[p('In Debug, the variables of the loop and the number of the pass are shown in **Variables**. Routes that run at the same time cannot be stepped one by one; read their execution logs instead.'),p('Validation reports missing members, wrong entries or exits and a loop that is its own parent. A fault that no handler inside the loop catches leaves the loop. It then goes to the Catch of the task or to the calling task.')]),
+ ],{source:'backend/app/runtime.py; frontend/src/main.tsx'});
+}
+for(const fn of mapperFunctionCatalog) add(`function-${slug(fn.name)}`,fn.name,`Functions / ${fn.category}`,functionSections(fn,functionHelp.builtin[fn.name],functionExamples[fn.name],{p,code,section,table}),{source:'frontend/src/mapper-functions.ts'});
+for(const page of xpathPages(functionHelp,{p,code,section,table})) add(page.id,page.title,'Functions / XPath',page.sections,{source:'frontend/src/function-help.json'});
+for(const page of menuPages(studioCommands(sources.get('frontend/src/main.tsx'),['editCommands','viewCommands','insightCommands','runCommands','windowCommands','toolCommands','menuToolCommands','helpCommands']),themeOptions,{p,section,table})) add(page.id,page.title,'Studio',page.sections,{source:'frontend/src/main.tsx'});
 for(const [type, values] of Object.entries(defs.connectionFieldSets)) {
  const defaults = defs.connectionDefaults(type);
- add(`connection-${slug(type)}`,`${type.toUpperCase()} shared connection`,'Shared connections',[section('Configuration',[p('Create a shared resource in the project Resources tree, select it on activities, and use Test connection after resolving the active environment properties. Generated IDs are managed by Studio. Conditional fields below are shown only when their mode applies.'), fields(values.map(f=>({...f,defaultValue:defaults[f.key]})),{type,section:'Configuration'})]),section('Properties and credentials',[p('Browse an environment property to bind a field; inspect the resolved value in Studio. Provide real credentials locally or through deployment secrets; never put secrets in documentation, source control or AI prompts. A password-style field is a UI indication, not a guarantee that all exports are redacted.')]),section('Testing and prerequisites',[p('A connection test checks connectivity, not full application behavior, permissions for every operation, throughput or failover. Java-based connectors require their licensed driver JARs and bridge; SAP also requires a matching platform-native library. See Vendor Drivers and the connector guides.'),p(type==='ems'||type==='jms'?'Direct connections require a JMS URL. Blank JMS credentials use provider/factory defaults; explicit credentials are passed unchanged and the provider enforces authentication. JNDI requires its provider URL and connection factory instead of a direct URL; naming credentials are optional unless required by the naming provider. Generic JMS also requires its initial-context factory. Optional connection IDs are generated by the implementation.':type==='pubsub'?'Service Account JSON supplies Google authentication. Verify project/topic/subscription access and IAM permissions on the target environment.':'Authentication and mandatory fields depend on the selected provider/mode; validate in Studio and on the target runtime.')])],{source:'frontend/src/main.tsx'});
+ const guide = connectionGuide(type, values);
+ add(`connection-${slug(type)}`,guide.title,'Shared connections',[
+  section('Overview',[p(guide.purpose),p('Create it under **Resources → Connections** in the Project Explorer, or with the plus button beside the connection field of an activity. Every activity of the project can use it.'),{kind:'heading',text:'Example'},code(guide.example)]),
+  section('Configuration',[p('A setting appears only when its condition is met.'),fields(values.map(f=>({...f,defaultValue:defaults[f.key]})),{type,section:'Configuration',base:defaults})]),
+  section('Properties and credentials',[p('Bind a setting to an environment property to use another value in each environment, for example ${properties.connections.'+(type==='sap_tid'?'sapTid':type)+'.host}. Studio shows the value of the active environment. Give every password a protected property and set its real value in the environment, not in the connection. An application package leaves protected values out.')]),
+  section('Testing and prerequisites',[p('**Test connection** in the connection window, or in the right-click menu, uses the active environment. It checks that the system can be reached and accepts the sign-in. It does not check the permission for every operation.'),p(type==='ems'||type==='jms'?'With Direct, enter the server address. With JNDI, enter the provider address and the connection factory instead. Leave user name and password blank to use the defaults of the provider.':type==='pubsub'?'The service account needs the Pub/Sub roles for the topics and subscriptions that you use.':['sap','sap_tid'].includes(type)?'Install the SAP Java Connector and its native library on the computer that runs the task. See the vendor drivers guide.':type==='jdbc'?'Java drivers must be installed on the computer that runs the task. See the vendor drivers guide.':'Test it again from the computer that runs the application, because firewalls and certificates can differ.')]),
+ ],{source:'frontend/src/main.tsx'});
 }
 const environmentTemplates = [
  ...defs.defaultProperties.filter(item => !item.key.startsWith('connections.')),
  ...defs.protocolPropertyTemplates([...Object.keys(defs.connectionFieldSets), 'file']),
 ];
-add('environment-properties','Environment property defaults','Shared connections',[section('Defaults',[p('New projects start with core runtime properties. Adding a shared connection or a protocol activity automatically creates the missing required and optional protocol properties in each environment. Existing values are preserved. Use the property picker to bind connection fields to those properties.'),p('The reference below lists the Studio templates. New connection settings supply non-secret values for new properties in the active environment. Other environments receive template defaults. Set password values separately for each environment.'),fields(environmentTemplates.map(x=>({key:x.key,label:x.key,type:x.data_type,defaultValue:x.data_type==='password'?'[supply securely]':x.value,help:x.description||''})))])]);
+add('environment-properties','Environment property defaults','Shared connections',[section('Defaults',[p('A project starts with the properties of the runtime. When you add a connection or an activity of a protocol, Studio adds the properties of that protocol to each environment. It keeps existing values. Use the property button beside a field to bind it to a property.'),p('The table lists these properties with their default values. The active environment gets the values that you typed in the connection; the other environments get the defaults. Set each password in each environment yourself.'),fields(environmentTemplates.map(x=>({key:x.key,label:x.key,type:x.data_type,defaultValue:x.data_type==='password'?'[supply securely]':x.value,help:x.description||''})))])]);
 // Restricted Markdown-to-block parser; raw HTML stays plain text (no scripts).
+// The only pictures are the product's own diagrams: ![description](diagram:id).
 function markdown(text) {
  const lines=text.split(/\r?\n/), blocks=[]; let pending=[];
  const flush=()=>{if(pending.length) blocks.push(p(pending.join(' ')));pending=[];};
  for(let i=0;i<lines.length;i++){
   const line=lines[i];
   if(line.startsWith('```')){flush();let content=[];while(++i<lines.length&&!lines[i].startsWith('```'))content.push(lines[i]);blocks.push(code(content.join('\n')));}
+  else if(line.startsWith('![')){flush();const id=/^!\[[^\]]*\]\(diagram:([a-z0-9-]+)\)\s*$/.exec(line)?.[1],diagram=architectureDiagrams.get(id);if(!diagram)throw new Error(`Unknown diagram: ${line}`);blocks.push({kind:'diagram',src:`diagrams/${id}.svg`,pdf:`diagrams/${id}.png`,title:diagram.title,text:diagram.alt,width:diagram.width,height:diagram.height});}
   else if(/^#{1,6} /.test(line)){flush();blocks.push({kind:'heading',text:line.replace(/^#+ /,'')});}
   else if(/^\s*[-*] |^\d+\. /.test(line)){flush();blocks.push({kind:'list',text:line.replace(/^\s*(?:[-*]|\d+\.) /,'')});}
   else if(line.trim().startsWith('|')){flush();const rows=[];while(i<lines.length&&lines[i].trim().startsWith('|')){const cells=lines[i].trim().replace(/^\||\|$/g,'').split('|').map(v=>v.trim());if(!cells.every(v=>/^:?-+:?$/.test(v)))rows.push(cells);i++;}i--;if(rows.length)blocks.push(table(rows[0],rows.slice(1)));}
-  else if(!line.trim()){flush();}else pending.push(line.trim());
+  else if(!line.trim()){flush();}
+  // An indented line under a list item is the rest of that item.
+  else if(!pending.length&&/^\s/.test(line)&&lines[i-1]?.trim()&&blocks.at(-1)?.kind==='list')blocks.at(-1).text+=` ${line.trim()}`;
+  else pending.push(line.trim());
  }
  flush(); return blocks;
 }
-for(const [category,file] of guides){const text=sources.get(`docs/${file}`);add(`guide-${slug(file.replace(/\.md$/,''))}`,text.match(/^# (.+)$/m)?.[1]||file,category,[section('Guide',markdown(text))],{source:`docs/${file}`});}
+// Splits a guide into tabs at its "##" headings.
+function tabs(text) {
+ const parts=text.split(/^## (.+)$/m), result=[];
+ const intro=markdown(parts[0].replace(/^# .+$/m,''));
+ if(intro.length)result.push(section('Overview',intro));
+ for(let i=1;i<parts.length;i+=2)result.push(section(parts[i].trim(),markdown(parts[i+1])));
+ return result;
+}
+{
+ const start=pages.length;
+ for(const file of architectureGuides){const text=sources.get(`docs/${file}`);add(`guide-${slug(file.replace(/\.md$/,''))}`,text.match(/^# (.+)$/m)[1],ARCHITECTURE,tabs(text),{source:`docs/${file}`,manual:'architecture'});}
+ const added=pages.splice(start);
+ pages.splice(pages.findIndex(page=>page.id==='overview')+1,0,...added);
+}
+// These guides are long: each "##" heading is a tab.
+const tabbedGuides = new Set(['DOCUMENTATION.md','GROUPS.md','DEBUGGING.md']);
+for(const [category,file,id] of guides){const text=sources.get(`docs/${file}`);add(id||`guide-${slug(file.replace(/\.md$/,''))}`,text.match(/^# (.+)$/m)?.[1]||file,category,id||tabbedGuides.has(file)||/^STUDIO_(SCHEMAS|RUN|DATA|MESSAGING|TOOLS)/.test(file)?tabs(text):[section('Guide',markdown(text))],{source:`docs/${file}`});}
 const {toolSamples} = await load(sources.get(toolSampleSource));
 const {mypyUnitSampleCards} = await load(sources.get(testCardSource));
 const json = name => JSON.parse(sources.get(name));
@@ -368,15 +425,29 @@ for (const page of pages.filter(page=>page.iconAsset)) {
  iconFiles[page.iconPdf] = raster;
  delete page.iconAsset;
 }
+await fs.rm(path.join(out,'diagrams'),{recursive:true,force:true});
+await fs.mkdir(path.join(out,'diagrams'),{recursive:true});
+const usedDiagrams = new Set(pages.flatMap(page=>page.sections.flatMap(part=>part.blocks.filter(block=>block.kind==='diagram').map(block=>block.src))));
+for (const [id,diagram] of architectureDiagrams) {
+ if (diagram.problems.length) throw new Error(`Diagram layout:\n${diagram.problems.join('\n')}`);
+ if (!usedDiagrams.has(`diagrams/${id}.svg`)) throw new Error(`Diagram ${id} is not shown in any guide.`);
+ iconFiles[`diagrams/${id}.svg`] = Buffer.from(diagram.svg);
+ iconFiles[`diagrams/${id}.png`] = new Resvg(diagram.svg,{fitTo:{mode:'width',value:1500}}).render().asPng();
+}
 for (const [name,bytes] of Object.entries(iconFiles)) await fs.writeFile(path.join(out,name),bytes);
 await fs.writeFile(path.join(out,'documentation-data.json'),JSON.stringify(model,null,2)+'\n');
 await fs.writeFile(path.join(out,'documentation-data.js'),`window.MINA_DOCUMENTATION=${JSON.stringify(model).replace(/</g,'\\u003c')};\n`);
 const result=spawnSync(python.command,[...python.args,path.join(root,'scripts/build-documentation-pdf.py'),path.join(out,'documentation-data.json'),path.join(out,'MINA-Documentation.pdf')],{stdio:'inherit'});
 if(result.error||result.status!==0)throw new Error('Documentation PDF generation failed. '+(result.error||''));
+const architecturePages=pages.filter(page=>page.manual==='architecture');
+const architectureModel={...model,counts:{...model.counts,pages:architecturePages.length},manual:'architecture',title:'Architecture',pages:architecturePages};
+await fs.writeFile(path.join(out,'architecture-data.json'),JSON.stringify(architectureModel,null,2)+'\n');
+const architectureResult=spawnSync(python.command,[...python.args,path.join(root,'scripts/build-documentation-pdf.py'),path.join(out,'architecture-data.json'),path.join(out,'MINA-Architecture.pdf')],{stdio:'inherit'});
+if(architectureResult.error||architectureResult.status!==0)throw new Error('Architecture PDF generation failed.');
 const developerModel={...model,counts:{...model.counts,pages:development.pages.length},manual:'developer',title:'Developer Guide and Source Map',pages:development.pages};
 await fs.writeFile(path.join(out,'developer-data.json'),JSON.stringify(developerModel,null,2)+'\n');
 const developerResult=spawnSync(python.command,[...python.args,path.join(root,'scripts/build-documentation-pdf.py'),path.join(out,'developer-data.json'),path.join(out,'MINA-Developer-Guide.pdf')],{stdio:'inherit'});
 if(developerResult.error||developerResult.status!==0)throw new Error('Developer PDF generation failed.');
-const files={};for(const file of ['documentation-data.json','documentation-data.js','MINA-Documentation.pdf','developer-data.json','MINA-Developer-Guide.pdf',...Object.keys(iconFiles)]) files[file]=sha(await readHelpAsset(out,file));
+const files={};for(const file of ['documentation-data.json','documentation-data.js','MINA-Documentation.pdf','developer-data.json','MINA-Developer-Guide.pdf','architecture-data.json','MINA-Architecture.pdf',...Object.keys(iconFiles)]) files[file]=sha(await readHelpAsset(out,file));
 await fs.writeFile(path.join(out,'documentation-build.json'),JSON.stringify({fingerprint,files,counts:model.counts},null,2)+'\n');
 console.log(JSON.stringify(model.counts));

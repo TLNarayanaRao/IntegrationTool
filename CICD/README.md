@@ -275,8 +275,12 @@ tasks without external side effects.
 
 ## Limits
 
-- The exported engine has no generic health endpoint. Health is the systemd/Kubernetes
-  process state plus, when configured, an HTTP route of the application (`health_url`).
+- Health is the systemd/Kubernetes process state unless you configure more: an HTTP route of the
+  application (`health_url`), or the health port of the engine. Set `MINA_HEALTH_PORT` under
+  `runtime`; Kubernetes then asks `/ready` and `/live`. On Linux also set `health_url` to
+  `http://127.0.0.1:<port>/ready`.
+- The Kubernetes manifests keep `MINA_DATA_DIR` in an `emptyDir`: receipts, watermarks and stored
+  messages are lost with the pod. See [docs/KUBERNETES.md](docs/KUBERNETES.md#durable-state).
 - Applications that need the Java bridge (JMS/EMS client acknowledgement, SAP JCo, Java JDBC)
   need a Java runtime and licensed vendor JARs on the target; for Kubernetes use the MINA
   runtime image (`deploy/Dockerfile.application`).

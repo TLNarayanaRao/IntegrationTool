@@ -31,20 +31,23 @@ function ropsDeploymentOptions(values,blank='All deployments'){return [['',blank
 
 // A page with thousands of deployments stays usable: a search, "needs attention" and 25 at a time.
 const ROPS_PAGE=25;
-rops.find={intake:{q:'',problems:false,shown:ROPS_PAGE},schedules:{q:'',problems:false,shown:ROPS_PAGE}};
-function ropsPick(key,values,starters,problem){
+rops.find={intake:{q:'',problems:false,shown:ROPS_PAGE},schedules:{q:'',problems:false,shown:ROPS_PAGE},
+  machines:{q:'',problems:false,shown:ROPS_PAGE},capacity:{q:'',problems:false,shown:ROPS_PAGE}};
+function ropsPick(key,values,starters,problem,noun='deployments',hint='Application, environment, Data Plane, starter'){
   const f=rops.find[key],words=f.q.toLowerCase().split(/\s+/).filter(Boolean);
   const found=values.filter(v=>{
     if(f.problems&&!problem(v))return false;
-    const text=[v.application,v.environment,v.dataPlaneId,...starters(v).flatMap(s=>[s.name,s.taskId])].join(' ').toLowerCase();
+    const text=[v.application,v.environment,v.dataPlaneId,v.name,v.id,v.state,v.status,...starters(v).flatMap(s=>[s.name,s.taskId])].join(' ').toLowerCase();
     return words.every(word=>text.includes(word));
   });
   const rows=found.slice(0,f.shown),left=found.length-rows.length;
-  const form=values.length>1||f.q||f.problems?`<form class="prod-filter rops-filter" data-rops-form="find" data-key="${esc(key)}" aria-label="Find deployments">${field('Search',input('q',f.q,'search','maxlength="200" placeholder="Application, environment, Data Plane, starter"'))}${checkbox('problems','Needs attention only',f.problems)}<button type="submit">Search</button><span class="rops-found" role="status">${found.length===values.length?`${values.length} deployments`:`${found.length} of ${values.length} deployments`}</span></form>`:'';
+  const form=values.length>1||f.q||f.problems?`<form class="prod-filter rops-filter" data-rops-form="find" data-key="${esc(key)}" aria-label="Find ${esc(noun)}">${field('Search',input('q',f.q,'search',`maxlength="200" placeholder="${esc(hint)}"`))}${checkbox('problems','Needs attention only',f.problems)}<button type="submit">Search</button><span class="rops-found" role="status">${found.length===values.length?`${values.length} ${noun}`:`${found.length} of ${values.length} ${noun}`}</span></form>`:'';
   const more=left?`<div class="list-more"><span>Showing ${rows.length} of ${found.length}</span>${ropsButton(`Show ${Math.min(ROPS_PAGE,left)} more`,'find-more',key)}</div>`:'';
   return {rows,form,more:found.length?more:'<div class="empty">Nothing matches this search.</div>'};
 }
 function ropsIntakeProblem(v){return v.supported&&!v.applied||v.starters.some(s=>s.reconnecting||s.effective?.paused||String(s.status?.breaker||'').toUpperCase()==='OPEN')}
+function ropsPlaneProblem(p){return String(p.status||'').toUpperCase()!=='ONLINE'||p.queue.breakersOpen.length>0}
+function ropsCapacityProblem(d){return d.state==='FAILED'||Number(d.queue.openFailedJobs)>0||Number(d.jobs.errorRatePercent)>0}
 
 // ------------------------------------------------------------------- render
 function renderRuntimeOps(){
@@ -151,16 +154,17 @@ const ROPS_RENDER={
   async capacity(){
     const r=await api('/api/runtime-ops/capacity'+prodQuery({window:rops.window}));
     const windowForm=`<form class="prod-filter rops-filter" data-rops-form="capacity">${field('Window',select('window',[['15m','15 minutes'],['1h','1 hour'],['6h','6 hours'],['24h','24 hours'],['7d','7 days']],rops.window))}<button type="submit">Show</button></form>`;
-    const cards=r.planes.map(p=>{const j=p.jobs,qp=p.queue,h=p.host;
+    const machines=ropsPick('machines',r.planes,()=>[],ropsPlaneProblem,'machines','Machine name, ID or status'),page=ropsPick('capacity',r.deployments,()=>[],ropsCapacityProblem,'deployments','Application, environment, Data Plane, state');
+    const cards=machines.rows.map(p=>{const j=p.jobs,qp=p.queue,h=p.host;
       const count=value=>Math.max(0,Number(value)||0);const peak=Math.max(1,...p.trend.map(t=>count(t.jobs)));
       const bars=p.trend.map(t=>`<span class="rops-bar${count(t.failed)?' failed':''}" style="--h:${Math.round(count(t.jobs)*100/peak)}%" title="${esc(fmt(t.start))}: ${esc(count(t.jobs))} jobs, ${esc(count(t.failed))} failed, p95 ${esc(ropsMs(t.p95Ms))}"></span>`).join('');
       const hostRows=h?prodDetail([['CPU',esc(`${ropsNumber(h.cpuPercent)} %`)],['Memory',esc(`${ropsNumber(h.memoryPercent)} %`)],['Disk',esc(`${ropsNumber(h.diskPercent)} %`)],['Processes',esc(ropsNumber(h.processCount,0))],['Free slots',esc(ropsNumber(p.freeSlots,0))]]):'';
       return `<section class="panel rops-card"><div class="panel-title"><div><h2>${esc(p.name)}</h2><small>${esc(p.deployments)} deployment(s), ${esc(p.running)} running · agent ${esc(p.agentMode||'—')}</small></div>${status(p.status||'UNKNOWN')}</div>
         <div class="rops-kpis">${metric(ropsNumber(j.jobs,0),'JOBS',`${ropsNumber(j.errorRatePercent,2)} % failed`)}${metric(ropsMs(j.p50Ms),'P50')}${metric(ropsMs(j.p95Ms),'P95')}${metric(ropsMs(j.p99Ms),'P99')}${metric(ropsNumber(qp.inFlight,0),'IN FLIGHT',`${qp.startersWaiting} starter(s) holding back`)}${metric(ropsNumber(qp.openFailedJobs,0),'OPEN FAILED JOBS',`${qp.pendingCommands} pending command(s)`)}</div>
         <div class="rops-trend" role="img" aria-label="Jobs over the window">${bars}</div>${qp.breakersOpen.length?`<p class="notice failure">Open breakers: ${esc(qp.breakersOpen.join(', '))}</p>`:''}${hostRows}</section>`}).join('');
-    const rows=r.deployments.map(d=>`<tr><td><b>${esc(d.application)}</b><small>${esc(d.environment)} · ${esc(d.dataPlaneId)}</small></td><td>${status(d.state)}</td><td>${esc(ropsNumber(d.jobs.jobs,0))}<small>${esc(ropsNumber(d.jobs.errorRatePercent,2))} % failed</small></td><td>${esc(ropsMs(d.jobs.p50Ms))} / ${esc(ropsMs(d.jobs.p95Ms))} / ${esc(ropsMs(d.jobs.p99Ms))}</td><td>${esc(ropsNumber(d.queue.inFlight,0))} in flight<small>${esc(d.queue.openFailedJobs)} failed jobs open</small></td><td>${d.metricsEnabled?'':'<small>Activity timing is off</small>'}</td></tr>`);
-    return windowForm+(r.hostMetrics?'':'<p class="notice">Host CPU, memory and disk are visible to the Technology Team only.</p>')+(r.trendTruncated?'<p class="notice">This window holds more jobs than one chart can load: the numbers are exact, the bars show part of the jobs. Choose a shorter window for a full chart.</p>':'')+`<div class="rops-cards">${cards||'<div class="empty">No machines.</div>'}</div>`
-      +panel('Deployments','Job latency is measured per job (correlation) from activity timing; switch timing on per deployment to collect it',ropsTable(['Deployment','State','Jobs','p50 / p95 / p99','Queue',''],rows,'No deployments.'));
+    const rows=page.rows.map(d=>`<tr><td><b>${esc(d.application)}</b><small>${esc(d.environment)} · ${esc(d.dataPlaneId)}</small></td><td>${status(d.state)}</td><td>${esc(ropsNumber(d.jobs.jobs,0))}<small>${esc(ropsNumber(d.jobs.errorRatePercent,2))} % failed</small></td><td>${esc(ropsMs(d.jobs.p50Ms))} / ${esc(ropsMs(d.jobs.p95Ms))} / ${esc(ropsMs(d.jobs.p99Ms))}</td><td>${esc(ropsNumber(d.queue.inFlight,0))} in flight<small>${esc(d.queue.openFailedJobs)} failed jobs open</small></td><td>${d.metricsEnabled?'':'<small>Activity timing is off</small>'}</td></tr>`);
+    return windowForm+(r.hostMetrics?'':'<p class="notice">Host CPU, memory and disk are visible to the Technology Team only.</p>')+(r.trendTruncated?'<p class="notice">This window holds more jobs than one chart can load: the numbers are exact, the bars show part of the jobs. Choose a shorter window for a full chart.</p>':'')+(r.planes.length?`${machines.form}<div class="rops-cards">${cards}</div>${machines.more}`:'<div class="empty">No machines.</div>')
+      +panel('Deployments','Job latency is measured per job (correlation) from activity timing; switch timing on per deployment to collect it',r.deployments.length?page.form+(rows.length?ropsTable(['Deployment','State','Jobs','p50 / p95 / p99','Queue',''],rows,''):'')+page.more:'<div class="empty">No deployments.</div>');
   },
 
   async commands(){

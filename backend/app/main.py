@@ -577,6 +577,27 @@ async def _sweep_idle_debug_sessions():
         await _expire_idle_debug_sessions()
 
 
+def _studio_worker_threads() -> int:
+    """Blocking calls that run at the same time: the rule and default of an exported application."""
+    default = max(32, (os.cpu_count() or 1) + 4)
+    text = (os.getenv('MINA_WORKER_THREADS') or '').strip()
+    if not text or text.lower() == 'auto':
+        return default
+    if text.isascii() and text.isdigit() and 1 <= int(text[:6]) <= 1024:
+        return int(text)
+    logging.getLogger(__name__).warning('MINA_WORKER_THREADS must be a whole number between 1 and 1024; using %d', default)
+    return default
+
+
+@app.on_event('startup')
+async def size_worker_threads():
+    # Python's own default is 5 on a one-CPU container: a few flows that wait
+    # for slow servers would then hold up saving and every other Run.
+    from concurrent.futures import ThreadPoolExecutor
+    asyncio.get_running_loop().set_default_executor(
+        ThreadPoolExecutor(_studio_worker_threads(), thread_name_prefix='asyncio'))
+
+
 @app.on_event('startup')
 async def start_debug_idle_sweeper():
     app.state.debug_sweeper = asyncio.create_task(_sweep_idle_debug_sessions())
@@ -775,8 +796,7 @@ def _startup_diagnostics(item: Project, task, resources: dict, properties: dict,
     emit('python', 'Python runtime modules loaded at startup', pythonVersion=platform.python_version(), executable=sys.executable, frozen=bool(getattr(sys, '_MEIPASS', None)), moduleCount=len(loaded_modules), modules=loaded_modules)
     property_source = project_dir(item.id) / 'properties' / f'{safe_component(environment)}.json'
     emit('properties', 'Environment properties loaded', source=str(property_source) if property_source.exists() else 'project model / environment store', propertyCount=len(properties), secretValuesRedacted=True)
-    configured_threads = os.getenv('MINA_WORKER_THREADS') or properties.get('advanced.workerThreads') or properties.get('advanced.threadCount') or 'auto'
-    emit('threads', 'Runtime thread configuration resolved', configuredWorkers=str(configured_threads), processThreads=threading.active_count(), cpuCount=os.cpu_count() or 1)
+    emit('threads', 'Runtime thread configuration resolved', configuredWorkers=str(_studio_worker_threads()), processThreads=threading.active_count(), cpuCount=os.cpu_count() or 1)
     otel = telemetry_status()
     emit('telemetry', 'OpenTelemetry status inspected', **otel, status='registered' if otel.get('registered') else 'not_registered')
     used_ids = {activity.config.get('resourceId') for solution_task in item.tasks for activity in solution_task.activities if activity.config.get('resourceId')}

@@ -797,15 +797,16 @@ class WorkflowRuntime(DataFormats):
             self._set_group_variable(state, ctx, 'currentIndex', 1)
         elif kind == 'critical_section':
             lock_name = str(self.resolve(cfg.get('lockName'), ctx) or f'{ctx.get("_process").id}:{group.id}')
-            held = ctx.get('_heldLocks') or frozenset()
+            # Lock name -> the lock for sections inside the one this job already is in.
+            held = ctx.get('_heldLocks') or {}
             state['previousHeldLocks'] = held
             if lock_name in held:
                 # This job already holds the lock (an enclosing section or the
                 # calling task): re-enter instead of waiting on itself forever.
-                state['lockName'] = lock_name
+                # Parallel branches of the job still enter one after the other.
                 self.log(ctx['logs'], 'DEBUG', f'{group.name}: re-entered critical-section lock {lock_name!r}',
                          kind='group', groupId=group.id)
-            lock = None if lock_name in held else self.group_locks.setdefault(lock_name, asyncio.Lock())
+            lock = held[lock_name] if lock_name in held else self.group_locks.setdefault(lock_name, asyncio.Lock())
             # Bound the wait so a leaked or long-held lock surfaces as a fault instead
             # of hanging every later run. 0 (or a negative value) waits indefinitely.
             raw_timeout = cfg.get('lockTimeoutSeconds', cfg.get('timeoutSeconds'))
@@ -813,17 +814,16 @@ class WorkflowRuntime(DataFormats):
                 lock_timeout = float(self.resolve(raw_timeout, ctx)) if raw_timeout not in (None, '') else 600.0
             except (TypeError, ValueError):
                 raise MinaFault(f'{group.name}: lock timeout must be a number of seconds', fault_type='GROUP_VALIDATION')
-            if lock is not None:
-                if lock_timeout > 0:
-                    try:
-                        await asyncio.wait_for(lock.acquire(), timeout=lock_timeout)
-                    except asyncio.TimeoutError:
-                        raise MinaFault(f'{group.name}: timed out after {lock_timeout:g}s waiting for critical-section lock {lock_name!r}',
-                                        fault_type='CriticalSectionTimeout') from None
-                else:
-                    await lock.acquire()
-                state['lock'] = lock; state['lockName'] = lock_name
-                ctx['_heldLocks'] = held | {lock_name}
+            if lock_timeout > 0:
+                try:
+                    await asyncio.wait_for(lock.acquire(), timeout=lock_timeout)
+                except asyncio.TimeoutError:
+                    raise MinaFault(f'{group.name}: timed out after {lock_timeout:g}s waiting for critical-section lock {lock_name!r}',
+                                    fault_type='CriticalSectionTimeout') from None
+            else:
+                await lock.acquire()
+            state['lock'] = lock; state['lockName'] = lock_name
+            ctx['_heldLocks'] = {**held, lock_name: asyncio.Lock()}
         elif kind == 'transaction_jdbc':
             resource_id = str(self.resolve(cfg.get('resourceId'), ctx) or '')
             jdbc_members = [item for item in ctx.get('_process').activities if item.id in plan['members'] and item.type == 'jdbc']
@@ -997,6 +997,8 @@ class WorkflowRuntime(DataFormats):
             branch = {**snapshot, '_lookupOverrides': ctx.get('_lookupOverrides'), 'vars': {**snapshot['vars']}, '_jobVariables': ctx.get('_jobVariables'),
                       '_applicationVariables': ctx.get('_applicationVariables'), '_variableEnvironment': ctx.get('_variableEnvironment')}
             branch['_iterationFocus'] = dict(ctx.get('_iterationFocus', {}))
+            if kind != 'async':  # a background route outlives the transaction and the critical section
+                branch.update(jdbcTransactions=ctx.get('jdbcTransactions'), _heldLocks=ctx.get('_heldLocks'))
             if item:
                 elements = {'currentElement': payload, 'currentIndex': index + 1,
                             str(cfg.get('currentElementName') or 'currentElement'): payload,
@@ -1252,7 +1254,7 @@ class WorkflowRuntime(DataFormats):
             # A synchronous Sub Task called inside a JDBC transaction group joins
             # that transaction instead of opening a competing connection.
             'jdbcTransactions': {} if jdbc_transactions is None else jdbc_transactions, '_deliveryScope': delivery_scope,
-            '_heldLocks': frozenset(held_locks or ()),
+            '_heldLocks': dict(held_locks or {}),
             '_jobVariables': {} if job_variables is None else job_variables,
             '_applicationVariables': application_variables, '_variableEnvironment': variable_environment,
         }
@@ -1271,6 +1273,10 @@ class WorkflowRuntime(DataFormats):
                 context['context']['handledCatchIds'] = list(context['context']['handledCatchIds'] or [])
             context['_shadowedTaskVariables'] = shadowed_task_variables(branch_context)
             context['_iterationFocus'] = dict(branch_context.get('_iterationFocus', {}))
+            # A branch belongs to the transaction and the critical sections its task was called in.
+            # Its own entries stay in the branch: a sibling must not join them.
+            context['jdbcTransactions'] = dict(branch_context.get('jdbcTransactions') or {})
+            context['_heldLocks'] = branch_context.get('_heldLocks') or {}
         if project and not protected:
             self._active_execution[run_id] = {'projectId':project.id,'taskId':process.id,'taskName':process.name,'since':monotonic(),'correlationId':correlation_id,'logs':logs,'activities':activity_outputs,'tasks':task_outputs}
         self.log(logs, 'INFO', f'Job started: {process.name}', kind='lifecycle', correlationId=correlation_id, runId=run_id, startedAt=log_timestamp(started))
@@ -4474,6 +4480,12 @@ class WorkflowRuntime(DataFormats):
             if not callable(function): raise RuntimeError(f'Python function {module_name}.{function_name} was not found')
             return function, module_name, function_name
         timeout = float(cfg.get('timeout') or 60)
-        try: return await asyncio.wait_for(asyncio.to_thread(invoke), timeout=timeout)
+        from .thread_stop import StoppableCall
+        call = StoppableCall(invoke)
+        try: return await asyncio.wait_for(asyncio.to_thread(call), timeout=timeout)
+        except asyncio.CancelledError:
+            call.stop()  # the job was stopped: do not leave its code running
+            raise
         except asyncio.TimeoutError as exc:
+            call.stop()
             raise RuntimeFault(f'Python function exceeded its {timeout:g} second timeout', fault_type='PYTHON_INVOCATION') from exc

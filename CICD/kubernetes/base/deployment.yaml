@@ -86,7 +86,7 @@ spec:
             failureThreshold: 3
           livenessProbe:
             exec:
-              command: ["python", "-I", "/opt/mina-health/healthcheck.py"]
+              command: ["python", "-I", "/opt/mina-health/healthcheck.py", "live"]
             periodSeconds: 20
             timeoutSeconds: 5
             failureThreshold: 3

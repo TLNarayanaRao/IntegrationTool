@@ -1,10 +1,14 @@
 """Container health probe for an exported MINA Engine Python application.
 
-The exported engine has no built-in health endpoint, so the probe checks what
-the application itself exposes:
+``healthcheck.py`` answers the startup and readiness probe, ``healthcheck.py live``
+the liveness probe. The first setting that applies decides:
 
+* liveness with ``MINA_HEALTH_PORT`` set: ``/live`` of the engine's health port,
+  so a busy or draining application is not restarted.
 * ``MINA_CICD_HEALTH_URL`` set (``apps.<app>.health_url`` in the environment
   file): an HTTP GET to the application's own route must answer below 500.
+* otherwise ``MINA_HEALTH_PORT`` set: ``/ready`` of the engine's health port,
+  200 once every starter runs and its HTTP listeners are open.
 * otherwise ``MINA_CICD_HEALTH_TCP_PORT`` set: the listener port accepts TCP.
 * otherwise the application process (PID 1, ``run.py``) must be running and
   not a zombie. Event-driven applications (Kafka, JMS, file pollers, timers)
@@ -49,11 +53,28 @@ def process_ok(pid: int = 1) -> bool:
     return state not in ('Z', 'X') and any(part.endswith(b'run.py') for part in command)
 
 
-def main() -> int:
+def engine_url(path: str) -> str:
+    """The engine's health port (MINA_HEALTH_PORT), or '' when it is off."""
+    port = os.environ.get('MINA_HEALTH_PORT', '').strip()
+    if not port.isdigit():
+        return ''
+    host = os.environ.get('MINA_HEALTH_HOST', '').strip()
+    if host in ('', '0.0.0.0', 'localhost'):
+        host = '127.0.0.1'
+    elif host == '::':
+        host = '::1'
+    return f"http://{'[' + host + ']' if ':' in host else host}:{port}/{path}"
+
+
+def main(arguments=()) -> int:
     timeout = float(os.environ.get('MINA_CICD_HEALTH_TIMEOUT', '3'))
+    if 'live' in arguments and engine_url('live'):
+        return 0 if http_ok(engine_url('live'), timeout) else 1
     url = os.environ.get('MINA_CICD_HEALTH_URL', '').strip()
     if url:
         return 0 if http_ok(url, timeout) else 1
+    if engine_url('ready'):
+        return 0 if http_ok(engine_url('ready'), timeout) else 1
     port = os.environ.get('MINA_CICD_HEALTH_TCP_PORT', '').strip()
     if port:
         return 0 if port.isdigit() and tcp_ok(int(port), timeout) else 1
@@ -61,4 +82,4 @@ def main() -> int:
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

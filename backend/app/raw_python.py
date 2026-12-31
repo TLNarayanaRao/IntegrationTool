@@ -940,7 +940,7 @@ ENGINE_CAPABILITY_MODULES = {
     'http': 'http_transport', 'rest': 'http_transport', 'soap': 'http_transport', 'http_listener': 'http_server',
     'http_response': 'http_messages',
     'jms': 'java_bridge', 'java': 'java_activity', 'pubsub': 'google_pubsub', 'basic': 'message_state',
-    'kafka': 'kafka_payload',
+    'kafka': 'kafka_payload', 'python': 'thread_stop',
 }
 
 

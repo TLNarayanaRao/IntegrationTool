@@ -16,7 +16,7 @@ container image.
 | `MINA_TRUST_SHARED_DRIVER_FOLDERS` | unset | Set to `1` only on a single-user machine to load drivers from `C:\ProgramData\MINA Studio\drivers` even when a non-administrator can change it. |
 | `MINA_DEBUG_IDLE_TIMEOUT` | `1800` | Seconds a paused or listening Studio debug session may go without a Studio request before it is stopped and its transactions, locks and deliveries are released. `0` disables the timeout. |
 | `MINA_LOG_LEVEL` | `info` | Uvicorn process log level, for example `debug`, `info`, `warning`, or `error`. |
-| `MINA_DATA_DIR` | `backend/data` | Runtime data root for projects, SAP TID files, and default project logs. |
+| `MINA_DATA_DIR` | `backend/data` for Studio, `~/.mina` for exported applications | Data root: Studio projects and logs, SAP TID files, and the state stores listed below. |
 | `MINA_WATERMARK_STATE_FILE` | `$MINA_DATA_DIR/watermarks.sqlite3` or `~/.mina/watermarks.sqlite3` | Local SQLite storage for Read Watermark and Save Watermark. An explicit activity store path takes precedence. Use a writable, persistent local volume for deployed flows. |
 | `MINA_DIAGNOSTICS_CONFIG` | `<data-dir>/diagnostics.ini` | Optional absolute path to the Studio diagnostic mail configuration. The file controls opt-in, recipient and schedule. |
 | `MINA_DIAGNOSTICS_SMTP_PASSWORD` | unset | Secret supplied to the Studio host process for authenticated diagnostic SMTP delivery. |
@@ -25,7 +25,7 @@ container image.
 | `MINA_PROJECT_LOG_MAX_BYTES` | `10485760` | Maximum size of each project log file before rotation. |
 | `MINA_PROJECT_LOG_BACKUP_COUNT` | `4` | Number of rotated project log files retained. |
 | `MINA_LOG_TIMEZONE` | `America/Phoenix` | IANA display timezone for runtime, debugger, and audit timestamps. Arizona is emitted with `-07:00`. |
-| `MINA_WORKER_THREADS` | `auto` | Runtime worker-thread setting; otherwise environment property `advanced.workerThreads` or `advanced.threadCount` is used. |
+| `MINA_WORKER_THREADS` | `32`, or CPUs + 4 if that is more | Blocking calls (database, HTTP, SAP, files, custom Python) that can run at the same time, from 1 to 1024. Studio and exported applications use the same rule. |
 | `MINA_SFTP_TRANSPORT_WORKERS` | `32` | Windows only: maximum simultaneous SSH transport workers per runtime process/module, from 1 to 128. Lazy persistent workers bound native cryptography thread state. Excess connections wait up to their configured timeout, then fail without closing other sessions. Set before the first SFTP connection and restart after changes. Connections and credentials are not pooled. |
 | `MINA_APPLICATION_DIR` | unset | Application directory supplied to a deployed runtime by the Control Plane. |
 | `MINA_ENVIRONMENT` | `local` or deployment value | Active runtime environment. |
@@ -42,6 +42,60 @@ container image.
 | `MINA_ENV_PROPERTY_OVERRIDES` | unset | `1` also lets reserved names override properties (legacy). `0` honours only `MINA_PROP_*` and dotted names such as `runtime.logDirectory`. |
 | `MINA_AI_MODEL` | `gpt-5` | AI Builder model name when `OPENAI_API_KEY` is configured. |
 | `OPENAI_API_KEY` | unset | Enables the OpenAI AI Builder provider. Store as a secret. |
+
+### Studio workspace
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MINA_PROJECT_BACKUP_LIMIT` | `10` | Backups kept for each project under `backups/projects`. |
+| `MINA_PROJECT_VERSION_LIMIT` | `200` | Versions kept for each project. |
+| `MINA_PROJECT_VERSION_COALESCE_SECONDS` | `30` | Automatic versions closer together than this become one. Versions you name yourself stay. |
+| `MINA_MAX_IMPORT_MB` | `64` | Largest project file that can be imported. |
+| `MINA_DEBUG_HISTORY_LIMIT` | `8` | Debug sessions kept in memory. |
+| `MINA_DEBUG_LOG_LIMIT` | `10000` | Log entries kept for one debug session. |
+| `MINA_DEBUG_TRACE_LIMIT` | `5000` | Steps kept in the trace of one debug session. |
+| `MINA_LIBRARY_CONTROL_PLANE_URL` | unset | The only HTTPS Control Plane address to which projects with protected Integration Libraries may be deployed. |
+| `MINA_LIBRARY_ARCHIVE_KEY` | unset | Secret key for protected library archives. |
+| `MINA_LIBRARY_PATH` | unset | Absolute folders with your own copies of the replaceable libraries: `paramiko`, `ldap3`, `psycopg`, `certifi` and `saxonche`. |
+
+### State stores
+
+Studio and exported applications keep durable state in these files. Without a setting they are in `MINA_DATA_DIR`, or in `~/.mina` when that is not set. Put them on a local, persistent disk, not on a network share.
+
+| Variable | Default file | Used by |
+|---|---|---|
+| `MINA_MESSAGE_STATE_FILE` | `message-state.sqlite3` | Deduplicate, Message Receipt, Aggregate Messages, delivery recovery |
+| `MINA_MESSAGE_STATE_POSTGRES_DSN` | unset | The same activities, shared by several instances in PostgreSQL. Store it as a secret |
+| `MINA_AS2_LEDGER_FILE` | `as2-ledger.sqlite3` | AS2 duplicate check and receipts |
+| `MINA_AS2_LEDGER_POSTGRES_DSN` | unset | The AS2 ledger in PostgreSQL. Store it as a secret |
+| `MINA_CLAIM_CHECK_DIR` | `claim-check` folder | Claim Check payloads. Use a shared folder for several instances |
+| `MINA_POSTGRES_CDC_DSN` | unset | Source database of the PostgreSQL change capture activities. Store it as a secret |
+
+Watermarks use `MINA_WATERMARK_STATE_FILE`. Message stores use `MINA_INTEGRATION_STORES_FILE`.
+
+The in-memory cache of the Cache activities is limited with `MINA_CACHE_MAX_ENTRIES` (default 10000) and `MINA_CACHE_MAX_BYTES` (default 67108864).
+
+### Reconnect of listeners
+
+A starter that loses its connection tries again for as long as it runs.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MINA_RECONNECT_INITIAL_SECONDS` | `1` | First wait. It doubles after each failure. |
+| `MINA_RECONNECT_MAX_SECONDS` | `30` | Longest wait. |
+| `MINA_RECONNECT_SIGNIN_SECONDS` | `30` | First wait after refused credentials, so that the account is not locked. It grows to ten times this value. |
+| `MINA_RECONNECT_LOG_SECONDS` | `300` | Time between two log lines while the outage lasts. |
+| `MINA_JMS_PROBE_SECONDS` | bridge default | Time between two checks of an idle JMS or EMS connection. |
+
+### OpenTelemetry
+
+| Variable | Purpose |
+|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Address of the collector (OTLP over HTTP). Setting it turns on traces and metrics. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | Separate addresses for traces and metrics. |
+| `OTEL_TRACES_EXPORTER` | `console` writes traces to the console. |
+| `OTEL_METRICS_EXPORTER` | `none` turns metrics off. |
+| `OTEL_SERVICE_NAME` | Name of the service. Default `mina`. |
 
 ### Engine Python archives (`.pympkg`)
 
@@ -65,7 +119,9 @@ Neither file contains property or secret values.
 | `MINA_LOG_MAX_FILES` | unset | Number of `MINA_LOG_FILE` files kept in all, the active file included (1–100). It overrides `MINA_LOG_BACKUP_COUNT`. `1` restarts the single file when it is full. If another program holds the file open, rotation is delayed. Records are still written. |
 | `MINA_HEALTH_PORT`, `MINA_HEALTH_HOST` | off, `127.0.0.1` | Answer `GET /live`, `GET /ready` and `GET /metrics` (Prometheus) on this port. Use `0.0.0.0` for container probes. `GET /jobs` lists the jobs in work and answers only clients on the same machine. |
 | `MINA_SLOW_STEP_SECONDS` | off | Write a warning while a step is still running after this many seconds, and again each time its running time has doubled. Also works for **Run** in Studio, not for Debug. |
-| `MINA_WORKER_THREADS` | `32`, or CPUs + 4 if that is more | Blocking calls (database, HTTP, SAP, files, custom Python) that can run at the same time, from 1 to 1024. |
+| `MINA_JOB_TIMEOUT_SECONDS` | off | Stop a job that runs longer and fail it with `JOB_TIMEOUT`. An HTTP caller gets status 504. Background Sub Tasks are not limited. |
+| `MINA_FORWARD_HTTP_STATUS` | off | `1` answers an HTTP caller with the status of the upstream server when a call to it failed. The body is not passed on. |
+| `MINA_LOOKUP_FILE` | unset | JSON file with lookup table overrides. See [Update a production lookup table](Runtime-Lookups.md). |
 | `MINA_LOG_CONSOLE` | `1` | `0` writes records only to `MINA_LOG_FILE` and no longer copies them to stderr. Start-up errors, crash tracebacks and `print` output still go to the console. If `MINA_LOG_FILE` is not set or cannot be written, the console keeps the log. |
 
 Deployed applications get these variables from the Control Plane. Each
@@ -119,6 +175,45 @@ supports these Studio-only process variables:
 | `MINA_ADMIN_STATUS_PAGE_SAMPLE_SECONDS` | `60` | **Reliability → Status pages**: interval (minimum 10 s) at which component status is sampled for the 90-day uptime. |
 | `MINA_ADMIN_STATUS_PAGES_PUBLIC` | `1` | Set to `0` to turn off every shared status link (`/status/<token>`); creating new links is refused. Pages stay available inside the console. |
 
+Server, sign-in and background work:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MINA_ADMIN_CONFIG_FILE` | unset | Settings file read at start. Environment variables win. |
+| `MINA_ADMIN_SSL_CERTFILE`, `MINA_ADMIN_SSL_KEYFILE` | unset | Certificate and key (PEM) for HTTPS. Set both. |
+| `MINA_ADMIN_SSL_KEYFILE_PASSWORD` | unset | Password of the key file. Store it as a secret. |
+| `MINA_ADMIN_SESSION_HOURS` | `8` | Length of a console session, from 1 to 168 hours. |
+| `MINA_ADMIN_HEALTH_INTERVAL_SECONDS` | `30` | Interval of the deployment health check (minimum 5). |
+| `MINA_ADMIN_AGENT_HEALTH_STALE_SECONDS` | `180` | Age at which the health report of an agent no longer counts (minimum 15). |
+| `MINA_ADMIN_PLANE_OFFLINE_SECONDS` | `90` | Time without a heartbeat after which a Data Plane is shown as offline. Raise it when agents poll slower than every 30 seconds. |
+| `MINA_ADMIN_HEARTBEAT_PERSIST_SECONDS` | `60` | How often a heartbeat is written to disk. |
+| `MINA_ADMIN_ACTIVITY_METRICS_RETENTION_DAYS` | `30` | Days that activity metrics are kept. |
+| `MINA_ADMIN_BACKUP_INTERVAL_HOURS` | `0` (off) | Interval of automatic backups under `<data>/backups`. |
+| `MINA_ADMIN_BACKUP_KEEP` | `7` | Backups kept. |
+| `MINA_ADMIN_CHANGE_CONTROL_INTERVAL_SECONDS` | `20` | Interval of the change-control scheduler. |
+| `MINA_ADMIN_RECOVERY_INTERVAL_SECONDS` | `15` | Interval of automatic recovery. |
+| `MINA_ADMIN_OPERATING_HOURS_INTERVAL_SECONDS` | `30` | Interval of the operating-hours check. |
+| `MINA_ADMIN_UNUSUAL_INTERVAL_SECONDS`, `MINA_ADMIN_UNUSUAL_WINDOW_MINUTES` | `300`, `30` | Interval and window of the unusual-traffic check. |
+| `MINA_ADMIN_PRODUCTION_LOOPS` | `1` | `0` turns off all background work, for tests only. |
+
+### Python Data Plane agent
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MINA_CONTROL_PLANE_URL` | required | HTTPS address of the Control Plane. |
+| `MINA_DATA_PLANE_ID` | required | ID of the registered Data Plane. |
+| `MINA_AGENT_KEY` | required | Key of this Data Plane. Store it as a secret. |
+| `MINA_AGENT_MODE` | `local` | `local` runs processes on this machine, `kubernetes` creates Deployments. |
+| `MINA_AGENT_STATE_DIR` | `agent-state` | Packages, logs and state of the agent. |
+| `MINA_AGENT_NAMESPACES` | `default` | Namespaces it serves, separated by commas. |
+| `MINA_AGENT_POLL_SECONDS` | `5` | Interval between two requests to the Control Plane. |
+| `MINA_AGENT_MAX_RESTARTS` | `5` | Crashes in a row before a deployment is reported as failed. Also used by the Linux agent. |
+| `MINA_AGENT_SHUTDOWN_SECONDS` | `30` | Time that running jobs get when the agent stops a worker. |
+| `MINA_AGENT_ALLOW_INSECURE_HTTP` | off | `1` accepts an `http://` address on an isolated test network. |
+| `MINA_PYTHON_EXECUTABLE` | Python of the agent | Python that runs the applications. The Control Plane uses it for workers on its own host too. |
+| `MINA_PYTHON_RUNTIME_IMAGE` | `mina-python-agent:latest` | Image of the application pods (Kubernetes). |
+| `MINA_K8S_DRIVER_PVC` | unset | Volume claim with vendor drivers for the application pods (Kubernetes). |
+
 The Linux service wrapper also recognizes:
 
 | Variable | Default | Purpose |
@@ -138,6 +233,8 @@ The Linux service wrapper also recognizes:
 `MINA_VERSION` and signing variables are build-time settings; they are not
 needed on an installed runtime machine.
 
+The variables of the GitHub Actions pipeline are listed in the [CI/CD pipeline guide](CICD_PIPELINE.md).
+
 ## Automatically injected deployment variables
 
 When the Control Plane starts an on-premises deployment, it injects
@@ -148,24 +245,16 @@ in a package or checked into source control.
 
 For Python archive deployments, the Control Plane (for host workers) and the
 Python Data Plane agent also inject the Runtime operations hooks:
-- `MINA_INTEGRATION_STORES_FILE` is the file that keeps message stores, Find
-  Changes records and golden records. It defaults to the data folder of the
-  application. Put it on a local disk, not on a network share.
-- `MINA_CONTROL_FILE` holds the intake controls. The engine re-reads it within
-  seconds.
+- `MINA_INTEGRATION_STORES_FILE` is the file that keeps message stores, Find Changes records and golden records. It defaults to the data folder of the application. Put it on a local disk, not on a network share.
+- `MINA_CONTROL_FILE` holds the intake controls. The engine re-reads it within seconds.
 - `MINA_FAILED_JOBS_DIR` is where failed jobs are captured for replay.
-- `MINA_RUNTIME_STATUS_FILE` is where the engine reports live starter state and
-  the control revision it has applied.
+- `MINA_RUNTIME_STATUS_FILE` is where the engine reports live starter state and the control revision it has applied.
 
 When these are unset, the engine behaves as before.
 
 API management (HTTP listeners, managed workers and exported engines):
-- `MINA_API_POLICY_FILE` points to the consumer key, plan and lifecycle policy. The
-  Control Plane and its agents set it. For a standalone exported engine, set it to a
-  policy file downloaded from the console. If the file does not exist, the listener
-  behaves as before.
-- `MINA_API_USAGE_DIR` is where the worker writes usage files for the Control Plane
-  (set by the Control Plane and the agents).
+- `MINA_API_POLICY_FILE` points to the consumer key, plan and lifecycle policy. The Control Plane and its agents set it. For a standalone exported engine, set it to a policy file downloaded from the console. If the file does not exist, the listener behaves as before.
+- `MINA_API_USAGE_DIR` is where the worker writes usage files for the Control Plane (set by the Control Plane and the agents).
 - `MINA_API_USAGE_FLUSH_SECONDS` sets how often usage is written (1–300, default 15).
 
 ## Windows
@@ -239,12 +328,8 @@ print secret environment values in startup diagnostics.
 
 ## Operational notes
 
-- Environment variables are read during process startup; restart the affected
-  process after changing them.
-- Relative paths are resolved from the process/application data location and
-  should be replaced with absolute paths in production.
-- `MINA_LOG_TIMEZONE` changes display timestamps only. Scheduler and token
-  expiry calculations continue to use UTC internally.
+- Environment variables are read during process startup; restart the affected process after changing them.
+- Relative paths are resolved from the process/application data location and should be replaced with absolute paths in production.
+- `MINA_LOG_TIMEZONE` changes display timestamps only. Scheduler and token expiry calculations continue to use UTC internally.
 - Existing log files are not rewritten when the timezone changes.
-- To inspect effective non-secret settings on Windows use `Get-ChildItem Env:`;
-  on Linux use `env` or `systemctl show <service> --property=Environment`.
+- To inspect effective non-secret settings on Windows use `Get-ChildItem Env:`; on Linux use `env` or `systemctl show <service> --property=Environment`.

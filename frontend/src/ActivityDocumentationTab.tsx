@@ -5,6 +5,13 @@ import FunctionHelpDialog from "./FunctionHelpDialog";
 import { mapperFunctionCatalog } from "./mapper-functions";
 import { activityDocumentation } from "./activityDocumentation";
 
+const topicPart = (value: unknown) => String(value || "default").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+/** Operation of the activities that are saved without one. */
+const onlyOperation: Record<string, string> = { start: "start", end: "end", catch: "catch", timer: "schedule", call_task: "call", http_response: "response" };
+/** The help page of an activity; the documentation build makes its ids the same way. */
+export const activityTopic = (node: { type: string; config?: { operation?: string; variant?: string } }) =>
+  `activity-${topicPart(node.config?.variant || node.type)}-${topicPart(node.config?.operation || onlyOperation[node.type])}`;
+
 type DocumentedField = { key: string; label: string; required?: boolean; help?: string };
 type DocumentedContract = { configuration: DocumentedField[]; output: unknown[]; errors: Array<{ type: string; description: string }> };
 
@@ -22,7 +29,7 @@ export default function ActivityDocumentation({ node, contract, inputFields, str
     behavior: "Choose resources, schemas and defaults in Configuration. Use Input to map runtime values.",
   };
   return <div className="activity-tab activity-documentation">
-    <header><BookOpen/><span><h2>{node.name}</h2><small>{node.type} / {node.config?.operation || "default"}</small></span><a href={`/help/index.html#activity-${String(node.type).toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${String(node.config?.operation || "default").toLowerCase().replace(/[^a-z0-9]+/g, "-")}`} target="_blank" rel="noreferrer"><BookOpen/> Full activity reference and PDF</a></header>
+    <header><BookOpen/><span><h2>{node.name}</h2><small>{node.type} / {node.config?.operation || "default"}</small></span><a href={`/help/index.html#${activityTopic(node)}`} target="_blank" rel="noreferrer"><BookOpen/> Full activity reference and PDF</a></header>
     <section><h3>Purpose</h3><p>{doc.summary}</p><p>{doc.behavior}</p></section>
     {node.type === "jdbc" && <section className="jdbc-documentation"><h3>Prepared SQL examples</h3><p>Use named parameters in the SQL editor. Each <code>:name</code> is automatically created as a typed field under <b>Input → parameters</b>.</p><pre>{`SELECT id, customer_name, status\nFROM orders\nWHERE status = :status AND created_at >= :fromDate;\n\nUPDATE orders SET status = :status WHERE id = :orderId;`}</pre><p>Choose the JDBC datatype beside every derived parameter. Runtime mappings and constants are converted to that datatype before the prepared statement is executed.</p></section>}
     {configurationFields.length > 0 && <section><h3>Configuration reference</h3>

@@ -16,6 +16,8 @@ keys, certificates and data are reused.
 | Service | systemd unit `mina-control-plane` (`Restart=on-failure`) | scheduled task `MINA Control Plane` at startup as LOCAL SERVICE, with a restarting supervisor |
 | Listener | `https://<host>:9443/` | `https://<host>:9443/` |
 
+After the installation, continue with the [Control Plane guide](CONTROL_PLANE_GUIDE.md).
+
 Defaults: HTTPS with a generated self-signed certificate, listening on all
 interfaces. Without TLS (`--no-tls` / `-NoTls`) the listener binds to
 `127.0.0.1:9080` unless you name an address, because the owner key would
@@ -29,16 +31,16 @@ otherwise cross the network unencrypted.
 1. On Windows, build the transfer bundle. It writes `MinaLinuxSetup.zip` and
    `mina-cp-setup.sh` side by side:
 
-   ```powershell
-   py -3 scripts/linux/mina-setup.py bundle --output MinaLinuxSetup.zip
-   scp .\MinaLinuxSetup.zip .\mina-cp-setup.sh admin@control-plane-host:/tmp/
-   ```
+```powershell
+py -3 scripts/linux/mina-setup.py bundle --output MinaLinuxSetup.zip
+scp .\MinaLinuxSetup.zip .\mina-cp-setup.sh admin@control-plane-host:/tmp/
+```
 
 2. On the Linux host:
 
-   ```bash
-   sudo bash /tmp/mina-cp-setup.sh
-   ```
+```bash
+sudo bash /tmp/mina-cp-setup.sh
+```
 
 The script installs missing OS packages with `apt-get` or `dnf` (Python 3.12+
 with venv, binutils, tar, openssl, curl), creates the `mina` system account,

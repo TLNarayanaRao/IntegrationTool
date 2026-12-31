@@ -6,7 +6,7 @@ MINA has three independently distributable components:
 
 1. **Studio** — an Electron desktop IDE for Windows. It embeds the React designer and a packaged Python sidecar.
 2. **Control Plane** — a Linux or Windows management plane for data planes, capabilities, applications, resources, access, observability, and package deployment.
-3. **Runtime package** — a portable `.mpkg`, `.tar.gz`, or `.ear`-compatible archive produced by Studio for either an on-premises or Kubernetes data plane.
+3. **Runtime package** — an archive produced by Studio for an on-premises or Kubernetes data plane: `.mpkg`, `.zip`, `.tar.gz` or `.ear` with the project definition, or `.pympkg`, an Engine Python application that also carries the engine.
 
 ## Windows installation progress
 
@@ -24,7 +24,7 @@ Prerequisites:
 Run from a normal PowerShell or Command Prompt. PowerShell is used internally by the npm build script, but installed Studio users do not need PowerShell, Node.js, or Python.
 
 ```powershell
-cd D:\Integration-tool\MINA\frontend
+cd C:\src\mina\frontend   # your MINA checkout
 npm ci
 npm run desktop:installer -- -Version 2.4.0
 ```
@@ -181,7 +181,7 @@ Do not put the certificate or password in `package.json` or source control. Elec
 ## Build Control Plane on Windows
 
 ```powershell
-cd D:\Integration-tool\MINA
+cd C:\src\mina   # your MINA checkout
 .\scripts\build-administrator.ps1 -Version 2.4.0
 ```
 
@@ -233,11 +233,15 @@ Open **Packaging** in Project Explorer or select **Package** on the ribbon. Conf
 - Artifact name and version
 - Target: **On-premises Linux** or **Cloud / Kubernetes**
 - Target environment
-- Archive: `.mpkg`, `.tar.gz`, or `.ear`
+- Archive: `.mpkg`, `.zip`, `.tar.gz`, `.ear`, or [Engine Python .pympkg](PYTHON_EXPORT.md)
+- Starter Tasks to include, with the Sub Tasks they call
 
 An on-premises package contains an Administrator deployment descriptor. A cloud package contains a Docker build input and Kubernetes deployment manifest. Password property values are removed from both outputs and replaced by deployment-time secret requirements.
 
 The `.mpackage` file is the editable Studio project package. The `.mpkg` file is the immutable deployment artifact. Studio can also import editable `.ifproject` and `.ifpackage` files.
-# Vendor Java connector bridge
+
+To build packages from Git without Studio, use the [CI/CD pipeline](CICD_PIPELINE.md).
+
+## Vendor Java connector bridge
 
 Desktop builds require JDK 17 or newer (`javac` and `jlink`). The build bundles a minimal Java runtime automatically; target machines do not need Java installed. EMS, Microsoft SQL Server JDBC, and Oracle JDBC JAR placement is documented in [VENDOR_DRIVERS.md](VENDOR_DRIVERS.md).

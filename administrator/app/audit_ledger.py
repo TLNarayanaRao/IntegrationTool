@@ -154,7 +154,8 @@ def append(event: dict[str, Any]) -> dict[str, Any]:
         seq, previous = _tail()
         seq += 1
         time = str(event.get("time") or pc.stamp())
-        clean = json.loads(json.dumps(event, default=str))
+        # Half an emoji in a name has no UTF-8 form; the event must still reach the ledger.
+        clean = json.loads(json.dumps(event, default=str, ensure_ascii=False).encode("utf-8", "replace"))
         record = {"seq": seq, "time": time, "event": clean, "prevHash": previous,
                   "hash": entry_hash(key, previous, seq, time, clean)}
         with path.open("ab") as stream:

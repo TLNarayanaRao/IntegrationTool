@@ -1,7 +1,7 @@
 # Control Plane operations: notifications, incidents and approvals
 
-This page covers the operator workflows added to the Control Plane console in
-December 2026. Setup is in [CONTROL_PLANE_SETUP.md](CONTROL_PLANE_SETUP.md);
+This page explains the rules behind the daily operator work. Every page and tab is
+described in the [Control Plane guide](CONTROL_PLANE_GUIDE.md). Setup is in [CONTROL_PLANE_SETUP.md](CONTROL_PLANE_SETUP.md);
 access and roles are in [CONTROL_PLANE_ACCESS.md](CONTROL_PLANE_ACCESS.md).
 
 ## Notification event kinds
@@ -15,7 +15,8 @@ secrets are kept). `GET /api/production/notification-event-kinds` lists every ki
 | Kind | Sent when | Default for new channels |
 |---|---|---|
 | `alert` | An alert rule incident fires, repeats, escalates or resolves | yes |
-| `rollout`, `promotion`, `backup`, `test` | As before | yes |
+| `rollout`, `promotion` | A rollout or promotion starts, waits, finishes or fails | yes |
+| `backup`, `test` | A backup result, or **Send test** | yes |
 | `change` | A change request is requested, approved, rejected, executed or expires | yes |
 | `release` | A release API request finishes or fails | yes |
 | `report` | A scheduled Insight report is generated | yes |
@@ -100,7 +101,7 @@ access tokens and service-account tokens (with an expiry). **Edit / renew** (or
 `PUT /api/production/expiry/{id}`) changes a tracked item; a new expiry date or
 a renewed PEM certificate renews it (`renewedAt`, `previousExpiresAt`; audited
 as `expiry.renew`). Leave both empty to keep the date. Access tokens and service
-accounts are renewed where they are issued (Teams, Governance) and cannot be
+accounts are renewed where they are issued (Delivery teams, Security & access) and cannot be
 edited here.
 
 ## Incident lifecycle (Reliability → Incidents)
@@ -219,9 +220,9 @@ signed in with. A finished review cannot be changed and can be exported as CSV;
 the newest 60 are kept. The admin key and machine agent keys are not included:
 rotate those.
 
-**Change an SLO or a maintenance window.** Under **Production > SLOs**, choose **Edit** to change the name, task,
+**Change an SLO or a maintenance window.** Under **Rollouts & alerting → SLOs**, choose **Edit** to change the name, task,
 objective, latency threshold or window. Recorded jobs are measured again with the new target. To measure another
-deployment, create a new SLO. Under **Production > Maintenance**, choose **Change** to extend, shorten or move a
+deployment, create a new SLO. Under **Rollouts & alerting → Maintenance**, choose **Change** to extend, shorten or move a
 window that has not ended. A window that has started keeps its start, and its scope stays as it is. To end a window
 now, cancel it.
 
@@ -293,13 +294,19 @@ value is encrypted and must be entered again when the server address changes.
 
 **Operations desk → Unused applications** lists deployments that have not run, or have run without jobs, for the chosen period (7 to 180 days). Applications without activity metrics are counted as "not measured". Jobs can only be judged within the retention time of the metrics.
 
-**Labels** group applications, for example `nightly` or `payments`. Set up to 10 for each application on its card, then filter by label to select and start, stop or restart a group. The pipeline can use them too: operation `stop` with `apps: all` and the option `label=nightly` (see [Operate applications from the pipeline](../CICD/docs/OPERATIONS.md)).
+**Labels** group applications, for example `nightly` or `payments`. Set up to 10 for each application on its card, then filter by label to select and start, stop or restart a group. The pipeline can use them too: operation `stop` with `apps: all` and the option `label=nightly` (see [CI/CD pipeline](CICD_PIPELINE.md)).
 
 A service account that is limited to environments needs rights for the current **and** the target environment to restore or revert an application. Restoring secrets needs the `secrets` scope.
 
+## Search in Capacity and Health scorecards
+
+**Runtime operations → Capacity** and **Reliability → Health scorecards** show 25 rows and a **Show 25 more**
+button. Search by application, machine or problem. Every word must match. **Needs attention only** on the Capacity
+page hides everything that is healthy.
+
 ## On-call calendar file and handover time zone
 
-**Reliability > On-call > Calendar file** downloads the shifts of the next 90 days as an `.ics` file for
+**Reliability → On-call → Calendar file** downloads the shifts of the next 90 days as an `.ics` file for
 Outlook, Google Calendar and other calendars. Download it again after you change the rota.
 
 Set **Time zone of the handover**, for example `Europe/Berlin`, to keep the handover at the same clock time

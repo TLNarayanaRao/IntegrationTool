@@ -114,7 +114,20 @@ AGENT_HEALTH_STALE_SECONDS = max(15, int(env_value("MINA_ADMIN_AGENT_HEALTH_STAL
 HEALTH_HISTORY_LIMIT = 30
 HEALTH_ATTENTION_STATUSES = {"UNHEALTHY", "UNRESPONSIVE", "DEGRADED", "STALE"}
 
-app = FastAPI(title="MINA Control Plane", version=ADMIN_VERSION)
+class ConsoleJSON(JSONResponse):
+    """JSON that also carries half an emoji (a lone surrogate).
+
+    An error message that was cut in the middle of an emoji reaches the server through an agent report.
+    UTF-8 cannot hold it, so one such message answered every list that contains it with HTTP 500."""
+
+    def render(self, content: Any) -> bytes:
+        try:
+            return super().render(content)
+        except UnicodeEncodeError:
+            return json.dumps(content, allow_nan=False, separators=(",", ":")).encode("ascii")
+
+
+app = FastAPI(title="MINA Control Plane", version=ADMIN_VERSION, default_response_class=ConsoleJSON)
 
 
 @app.exception_handler(RequestValidationError)
@@ -141,7 +154,7 @@ def plain_json(payload: Any) -> Any:
     The bytes are identical; anything json.dumps cannot encode as is keeps
     the framework path."""
     try:
-        return JSONResponse(payload)
+        return ConsoleJSON(payload)
     except (TypeError, ValueError, OverflowError):
         return payload
 
@@ -3970,6 +3983,8 @@ def telemetry_history(request: Request, dataPlaneId: str | None = None, limit: i
 def observability(request: Request, dataPlaneId: str | None = None, teamId: str | None = None):
     if teamId: requested_asset_team(request, teamId)
     caller = identity(request); deployments = [item for item in visible_assets(request, deployment_inventory(), teamId) if not dataPlaneId or (item.get("dataPlaneId") or item.get("machine")) == dataPlaneId]
+    # Every team may call this route, but a team without these areas must not see its applications here either.
+    deployments = section_access.without_hidden(deployments, caller, read_json(TEAMS_FILE, []), "applications", "environments", "workers")
     planes = [item for item in data_plane_inventory() if not dataPlaneId or item.get("id") == dataPlaneId] if caller.get("teamId") == TECHNOLOGY_TEAM_ID else []
     running = [instance for item in deployments for instance in item.get("instances", []) if instance.get("state") == "RUNNING"]
     total = int(REQUEST_METRICS["total"]) if caller.get("teamId") == TECHNOLOGY_TEAM_ID else 0; errors = int(REQUEST_METRICS["errors"]) if caller.get("teamId") == TECHNOLOGY_TEAM_ID else 0

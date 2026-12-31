@@ -145,7 +145,7 @@ can parse or validate the received bytes before creating its signed receipt.
   bytes are available. Map the listener result to **AS2 Receive**. It checks
   partner IDs, encryption, the pinned signature, and EDI envelopes before
   returning a claim and parsed interchange.
-- **Reject invalid EDI with a signed MDN** by enabling **Return signed MDN
+- Reject invalid EDI with a signed MDN by enabling **Return signed MDN
   for invalid inbound EDI**. When a signed receipt was requested and the
   partner signature verifies, invalid interchange content or a failed
   decompression inside the signed entity sets `status=rejected` and

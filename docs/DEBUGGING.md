@@ -422,7 +422,7 @@ In **Execution Setup** for **Debug**, open **Debug with mocks**, choose a **MYPY
 
 ### Compare two runs
 
-In **Execution History**, select a run and choose another run of the same project in **Compare with**. The comparison lists each activity with its outcome, invocation count and duration in both runs, plus the duration difference. **Changed only** hides identical rows. Activity outputs are compared, with the changed JSON paths listed, when both runs were saved with **Save input in execution history**. Studio keeps up to 16 KB per activity and 512 KB per run; larger outputs are stored as a preview and compared by size only.
+In **Execution History**, select a run and choose another run of the same project in **Compare with**. The comparison lists each activity with its outcome, invocation count and duration in both runs, plus the duration difference. **Only activities that differ** hides identical rows. Activity outputs are compared, with the changed JSON paths listed, when both runs were saved with **Save input in execution history**. Studio keeps up to 16 KB per activity and 512 KB per run; larger outputs are stored as a preview and compared by size only.
 
 ### Generated input cases
 

@@ -21,7 +21,9 @@ import io
 import json
 import logging
 import re
+import sqlite3
 import zipfile
+from contextlib import closing
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -39,6 +41,7 @@ TEMPORARY = re.compile(r"\.[0-9a-f]{32}\.tmp")
 LOG = logging.getLogger(__name__)
 MAX_RESTORE_BYTES = 2 * 1024 * 1024 * 1024
 LOOP = {"lastRun": None}
+SQLITE_SIDE_FILES = ("-journal", "-wal", "-shm")  # belong to a running transaction, may vanish at any time
 
 
 def backups_dir() -> Path:
@@ -58,6 +61,8 @@ def members(include_packages: bool) -> list[tuple[str, Path]]:
             continue
         for path in sorted(base.rglob("*")):
             # Packages keep their dot files: a restored package must be complete.
+            if tree == "production" and path.name.endswith(SQLITE_SIDE_FILES):
+                continue
             if path.is_file() and not path.is_symlink() and not (path.name.startswith(".") if tree != "packages" else TEMPORARY.fullmatch(path.name)):
                 output.append((path.relative_to(root).as_posix(), path))
     return output
@@ -76,6 +81,20 @@ def safe_member(name: str) -> bool:
     return parts[0] in {"lookup-overrides", "production", "packages", "integration-libraries"}
 
 
+def content(path: Path) -> bytes:
+    """The bytes of a state file. A SQLite database is copied by SQLite: other
+    threads write to it without the state lock, and a plain copy could be torn."""
+    if path.suffix != ".sqlite3":
+        return path.read_bytes()
+    try:
+        with closing(sqlite3.connect(str(path), timeout=15)) as source, closing(sqlite3.connect(":memory:")) as copy:
+            source.backup(copy)
+            return copy.serialize()
+    except sqlite3.DatabaseError:
+        LOG.warning("%s is not a readable database; the backup holds the file as it is", path.name)
+        return path.read_bytes()
+
+
 def write_backup(destination: Path | io.BytesIO, include_packages: bool, actor: str) -> dict[str, Any]:
     core = pc.core()
     with core.STATE_LOCK:  # a consistent snapshot of the state files
@@ -86,7 +105,7 @@ def write_backup(destination: Path | io.BytesIO, include_packages: bool, actor: 
         digests: dict[str, str] = {}
         with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
             for name, path in files:
-                data = path.read_bytes()
+                data = content(path)
                 digests[name] = hashlib.sha256(data).hexdigest()
                 archive.writestr(name, data)
             manifest = {"format": FORMAT, "version": 1, "controlPlaneVersion": core.ADMIN_VERSION, "createdAt": pc.stamp(),
@@ -193,6 +212,9 @@ def restore(archive: zipfile.ZipFile, manifest: dict[str, Any], actor: str) -> d
             target.parent.mkdir(parents=True, exist_ok=True)
             temporary = target.with_name(f".{target.name}.restore")
             temporary.write_bytes(archive.read(name))
+            if name.endswith(".sqlite3"):
+                for suffix in SQLITE_SIDE_FILES:  # a journal of the old database would damage the restored one
+                    target.with_name(target.name + suffix).unlink(missing_ok=True)
             temporary.replace(target)
             written += 1
         removed = []

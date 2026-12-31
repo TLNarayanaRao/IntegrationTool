@@ -9,15 +9,17 @@ environment overlay. Several applications can share a namespace.
 | File | Purpose |
 |---|---|
 | `kubernetes/Dockerfile` | `python:3.11-slim` image: unpacks the archive, installs its `requirements.txt` into `/opt/venv`, runs as UID 10001, `ENTRYPOINT python -I /opt/mina-app/run.py` |
-| `kubernetes/healthcheck.py` | probe: `MINA_CICD_HEALTH_URL` (app route answers < 500) → `MINA_CICD_HEALTH_TCP_PORT` → `run.py` process alive |
+| `kubernetes/healthcheck.py` | probe: `MINA_CICD_HEALTH_URL` (app route answers < 500) → `MINA_HEALTH_PORT` (`/ready`) → `MINA_CICD_HEALTH_TCP_PORT` → `run.py` process alive. Liveness asks `/live` when `MINA_HEALTH_PORT` is set |
 | `kubernetes/base/` | Deployment with a `preflight` init container (`run.py --check --environment $(MINA_ENVIRONMENT)`), startup/readiness/liveness probes, resource limits, read-only root FS, Service, runtime ConfigMap generator |
 | `kubernetes/overlays/<env>/` | namespace `mina-<env>`, resource sizing, `mina.io/environment` label |
 | `kubernetes/deploy-k8s.sh` | builds/pushes the image, layers a per-app kustomization, applies, waits, undoes on failure |
 
-The probes call the application's own route because the exported engine has no generic
-health endpoint. Set `apps.<app>.health_url` (for example `http://127.0.0.1:8787/orders/health`)
-for HTTP applications, or `runtime.MINA_CICD_HEALTH_TCP_PORT: "8787"`. Event-driven
-applications use the process check; the preflight init container still proves dependencies
+The simplest probe is the health port of the engine: set `runtime.MINA_HEALTH_PORT: "8081"` (a port
+that no listener uses). It works for every application, HTTP or event-driven. The pod is ready when
+all starters run and their HTTP listeners are open. During shutdown it is no longer ready but still
+alive, so running jobs can finish. Alternatives are `apps.<app>.health_url` (for example
+`http://127.0.0.1:8787/orders/health`) and `runtime.MINA_CICD_HEALTH_TCP_PORT: "8787"`. Without
+any of them the probe checks that the process runs. The preflight init container proves dependencies
 and secrets before the pod starts.
 
 HTTP listeners must bind `0.0.0.0`: set `runtime.MINA_HTTP_HOST: 0.0.0.0` and
@@ -108,6 +110,16 @@ CICD/kubernetes/app-k8s.sh undeploy mina-prod orders   # everything the deployme
 
 From GitHub: **MINA apps operate** (see [OPERATIONS.md](OPERATIONS.md)). A Secret you created yourself
 (`secret_mode: external`) stays after `undeploy`.
+
+## Durable state
+
+`MINA_DATA_DIR` (`/var/lib/mina`) is an `emptyDir`. Receipts for duplicate checks, watermarks, message
+stores and SAP transaction IDs are lost when the pod is replaced. For applications that use them:
+
+- one replica: replace the `state` volume of `base/deployment.yaml` with a PersistentVolumeClaim in the
+  overlay, and use the strategy `Recreate`, because two pods must not write the same SQLite files;
+- several replicas: keep the message state in PostgreSQL. Add `MINA_MESSAGE_STATE_POSTGRES_DSN` to the
+  container from a Secret. Never put it into `runtime`, which is a plain ConfigMap.
 
 ## Applications that need Java or vendor drivers
 

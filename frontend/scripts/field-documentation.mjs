@@ -1,5 +1,6 @@
 // Maintained field meanings. Unknown fields fail documentation generation.
 import { connectorFieldHelp } from './connector-documentation.mjs';
+import { fieldDetail } from './field-details-documentation.mjs';
 const meanings = {};
 export const missingFieldDescriptions = new Set();
 const describe = (keys, text) => keys.split(' ').forEach(key => meanings[key] = text);
@@ -536,6 +537,8 @@ export function fieldDescription(field, context = {}) {
  const key = field.key, leaf = key.split('.').at(-1);
  const existing = field.help && !/^See the .*procedure/.test(field.help) ? field.help : '';
  if (existing) return existing;
+ const detail = fieldDetail(key, context);
+ if (detail?.scoped) return detail.text;
  if (leaf === 'connectionExpirationMilliseconds') return 'Lifetime of an idle SAP pooled connection in milliseconds before it is eligible for expiration. Match this to the SAP server connection policy.';
  if (/^heartbeat(Incoming|Outgoing)Ms$/.test(leaf)) return `STOMP ${leaf.includes('Incoming') ? 'incoming' : 'outgoing'} heartbeat interval in milliseconds. Zero disables that direction; the broker and client negotiate the effective heartbeat interval.`;
  if (['sap','kafka','ems','jms'].includes(context.type)) {
@@ -549,9 +552,12 @@ export function fieldDescription(field, context = {}) {
   return ({kafka:'Maximum wait in seconds for the first record in a Get batch; subsequent available records are drained without another full wait.',snowflake:'Statement execution timeout in seconds; a positive value configures the Snowflake session statement timeout.',sap:'SAP editor timeout in milliseconds. Native worker calls also use timeoutSeconds; inspect the operation-specific procedure.',http:'HTTP timeout in milliseconds. Distinguish connect/read timeouts in the shared connection from the whole-activity timeout.',rest:'HTTP timeout in milliseconds. activityTimeoutSeconds separately bounds the overall activity.',ftp:'FTP connection/transfer socket timeout in seconds.',sftp:'SSH connection timeout in seconds.',jdbc:'SQL execution timeout in seconds passed to the selected database driver.',soap:'SOAP HTTP transport timeout; configure connection/read waits on the selected HTTP shared connection.'})[context.type] || 'Maximum time allowed for the selected operation. Configure the provider-specific wait and whole-activity timeout separately where both are exposed.';
  }
  if (/timeout|backoff|retryInterval|retryDelay|reconnectDelay|recoveryInterval/i.test(leaf)) {
-  const unit = /(?:Milliseconds|Msec|Ms)$/i.test(leaf) ? 'milliseconds' : /Seconds$/i.test(leaf) ? 'seconds' : 'the connector-defined time unit';
-  return `${field.label || leaf}: bounded wait/delay in ${unit}. This setting controls the named connection, request, read/write or retry stage; it does not make a failed external operation safe to repeat.`;
+  if (detail) return detail.text;
+  const unit = /(?:Milliseconds|Msec|Ms)$/i.test(leaf) ? ' in milliseconds' : /Seconds$/i.test(leaf) ? ' in seconds' : '';
+  const name = (field.label || leaf).replace(/\s*\(.*\)$/, '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+  return /timeout/i.test(leaf) ? `Longest time${unit} for this step (${name}). When it is exceeded, the operation fails.` : `Wait${unit} before the next attempt (${name}).`;
  }
+ if (detail) return detail.text;
  if (meanings[key] || meanings[leaf]) return meanings[key] || meanings[leaf];
  if (key.startsWith('connections.') || context.section === 'Properties') return `Environment property ${key}. Bind it with \${properties.${key}}; the active environment supplies its value. ${field.type === 'password' ? 'Supply the secret through protected deployment configuration.' : 'Keep its datatype consistent with the activity or shared-connection field that references it.'}`;
  missingFieldDescriptions.add(`${context.type || 'reference'}: ${key}`);

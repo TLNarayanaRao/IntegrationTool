@@ -4826,15 +4826,19 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         /></div>
   </ExecutionDock> : null;
 
+  // Why a command is not available now; the menus and Studio Commands show the text.
+  const whileRunning = executionActive && "Stop the current run or debug session first";
+  const noTask = !editorOpen && "Open a task first";
+  const notEditable = noTask || !!task.library_origin && "This task comes from a library and is read-only";
   const editCommands: StudioCommand[] = [
       { label: "Project Search", detail: "Find project objects and their references", icon: Search, shortcut: "Ctrl+Shift+F", action: () => setProjectSearch({}) },
       { label: "Search in Contents", detail: "Find text in mappings, conditions, settings and property values", icon: TextSearch, action: () => setProjectSearch({ mode: "content" }) },
       { label: "Find and Replace", detail: "Preview and replace text across settings, mappings, conditions and property values · one Undo", icon: Replace,
-        action: () => setProjectSearch({ mode: "replace" }), disabled: executionActive },
-      { label: "Undo", detail: "Restore an earlier Studio change · up to 100 levels", icon: Undo2, shortcut: "Ctrl+Z", action: undoStudio, disabled: history.past.length === 0 && !history.pendingBase },
-      { label: "Redo", detail: "Restore the most recently undone change", icon: Redo2, shortcut: "Ctrl+Y", action: redoStudio, disabled: history.future.length === 0 },
-      { label: "Add Note", detail: "Put a note on the canvas of the open task", icon: StickyNote, action: () => addCanvasNote(), disabled: !editorOpen || !!task.library_origin },
-      { label: "HTTP Request from cURL", detail: "Paste a cURL command to add the request and its connection", icon: Globe, action: () => setCurlOpen(true), disabled: !editorOpen || !!task.library_origin || !restInvoke },
+        action: () => setProjectSearch({ mode: "replace" }), disabled: whileRunning },
+      { label: "Undo", detail: "Restore an earlier Studio change · up to 100 levels", icon: Undo2, shortcut: "Ctrl+Z", action: undoStudio, disabled: history.past.length === 0 && !history.pendingBase && "Nothing to undo yet" },
+      { label: "Redo", detail: "Restore the most recently undone change", icon: Redo2, shortcut: "Ctrl+Y", action: redoStudio, disabled: history.future.length === 0 && "Nothing to redo" },
+      { label: "Add Note", detail: "Put a note on the canvas of the open task", icon: StickyNote, action: () => addCanvasNote(), disabled: notEditable },
+      { label: "HTTP Request from cURL", detail: "Paste a cURL command to add the request and its connection", icon: Globe, action: () => setCurlOpen(true), disabled: notEditable || !restInvoke && "The HTTP activities are not installed in this Studio" },
       { label: "Rename Application", detail: project.name, icon: Pencil, action: () => setRenameOpen(true) },
       { label: "Edit Environment Properties", detail: `${project.active_environment}.properties`, icon: PropertiesIcon, action: () => setPropertyEditor(project.active_environment) },
   ];
@@ -4842,24 +4846,24 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: paletteOpen ? "Hide Activity Palette" : "Show Activity Palette", detail: "Toggle the draggable activity library", icon: Activity, action: () => setPaletteOpen((value) => !value) },
       { label: "Expand Project Explorer", detail: "Open every project folder", icon: FolderOpen, action: () => setOpen((value) => Object.fromEntries(Object.keys(value).map((key) => [key, true]))) },
       { label: "Collapse Project Explorer", detail: "Close every project folder", icon: Folder, action: () => setOpen((value) => Object.fromEntries(Object.keys(value).map((key) => [key, false]))) },
-      { label: "Fit Task", detail: "Show the entire task in the designer", icon: Maximize, action: () => fitCanvas(false), disabled: !editorOpen || !canFitTask },
-      { label: "Fit Selection", detail: "Frame the selected activities or transition", icon: Focus, action: () => fitCanvas(true), disabled: !editorOpen || !canFitSelection },
-      { label: overviewOpen ? "Hide Task Overview" : "Show Task Overview", detail: "A small map of the whole task; click in it to move the canvas", icon: MapIcon, action: () => showOverview(!overviewOpen), disabled: !editorOpen },
-      { label: "Reset Canvas Zoom", detail: "Return designer to 100%", icon: Workflow, action: () => zoomCanvas(1), disabled: !editorOpen },
+      { label: "Fit Task", detail: "Show the entire task in the designer", icon: Maximize, action: () => fitCanvas(false), disabled: noTask || !canFitTask && "This task has no activities yet" },
+      { label: "Fit Selection", detail: "Frame the selected activities or transition", icon: Focus, action: () => fitCanvas(true), disabled: noTask || !canFitSelection && "Select an activity or a transition first" },
+      { label: overviewOpen ? "Hide Task Overview" : "Show Task Overview", detail: "A small map of the whole task; click in it to move the canvas", icon: MapIcon, action: () => showOverview(!overviewOpen), disabled: noTask },
+      { label: "Reset Canvas Zoom", detail: "Return designer to 100%", icon: Workflow, action: () => zoomCanvas(1), disabled: noTask },
   ];
   // The Insights menu: understand the open project and tidy it up.
   const insightCommands: StudioCommand[] = [
       { label: "MINA Review", detail: "Check the whole application: mapping issues, problems and suggestions", icon: ClipboardCheck, action: () => setReport("review") },
       { label: "Call Map", detail: "See which task calls which Subtask, and Subtasks no Starter reaches", icon: Network, action: () => setCallMapOpen(true) },
       { label: "Design Document", detail: "Download task diagrams, steps and connections as one HTML page", icon: BookOpen, action: () => void downloadDesignDocument() },
-      { label: "Task Picture", detail: "Download the open task as a PNG picture", icon: ImageDown, action: () => void downloadTaskPicture(), disabled: !editorOpen || !nodes.length },
+      { label: "Task Picture", detail: "Download the open task as a PNG picture", icon: ImageDown, action: () => void downloadTaskPicture(), disabled: noTask || !nodes.length && "This task has no activities yet" },
       { label: "Property Usage", detail: "Every property, its value, and each place that reads it", icon: ListTree, action: () => setReport("properties") },
       { label: "Compare Environments", detail: "See missing and different property values side by side", icon: GitCompare, action: () => setEnvironmentCompareOpen(true) },
       { label: "External Systems", detail: "Hosts and ports this project connects to, per environment · CSV for firewall requests", icon: Server, action: () => setReport("systems") },
       { label: "Failure Handling", detail: "Retries and error paths of every call to another system", icon: ShieldAlert, action: () => setReport("failures") },
       { label: "Unused Items", detail: "Connections, schemas, Subtasks and properties nothing refers to", icon: Unlink, action: () => setProjectSearch({ mode: "unused" }) },
       { label: "Arrange Task", detail: "Line up activities and loops from left to right in execution order · one Undo", icon: Workflow, action: () => void arrangeCurrentTask().catch(() => setLogs([{ level: "ERROR", message: "Studio could not load Arrange Task. Try again." }])),
-        disabled: !editorOpen || !nodes.length || !!task.library_origin || executionActive },
+        disabled: notEditable || !nodes.length && "This task has no activities yet" || whileRunning },
       { label: "Version History", detail: "Saved versions of this project: compare with the current project, restore, or name a checkpoint", icon: HistoryIcon, action: () => setVersionsOpen(true) },
       { label: "Activity Snippets", detail: "Save selected activities as a reusable snippet or insert a saved one", icon: ClipboardCopy, action: () => setSnippetsOpen(true) },
   ];
@@ -4870,31 +4874,31 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         .map(option => ({ label: `Theme · ${option.label}`, detail: option.detail, icon: option.value === theme ? CheckCircle2 : Workflow, action: () => setTheme(option.value) })),
   ];
   const runCommands: StudioCommand[] = [
-      { section: "RUN AND DEBUG", label: "Run Task", detail: "Choose a task and environment to run", icon: Zap, shortcut: "F5", action: () => openExecutionSetup("run"), disabled: executionActive },
-      { label: "Start Debugging", detail: "Choose a task to debug with configured breakpoints", icon: Bug, shortcut: "F6", action: () => openExecutionSetup("debug"), disabled: executionActive },
-      { label: "Continue", detail: "Resume the paused debug session", icon: CirclePlay, action: () => debugAction("continue"), disabled: debugState?.status !== "paused" },
-      { label: "Stop Execution", detail: "Stop the active run, listener deployment, or debug session", icon: Square, action: stopExecution, disabled: !executionActive },
-      { label: "Test Subtask", detail: "Validate Start input and run a Subtask directly", icon: CirclePlay, action: () => openExecutionSetup("subtask"), disabled: executionActive || !project.tasks.some(item => item.kind === "subtask" && !item.library_origin) },
-      { label: "Debug with Input", detail: "Start a task paused with a JSON payload", icon: Bug, action: () => openExecutionSetup("debug-input"), disabled: executionActive },
-      { label: "Start Activity Testing", detail: "Start paused; provide test data without automatically starting listeners", icon: Bug, action: () => debug(undefined, true), disabled: executionActive || !editorOpen },
-      { label: "Execution Setup", detail: "Choose a task and environment and review execution readiness", icon: Settings2, action: () => openExecutionSetup("run"), disabled: executionActive },
+      { section: "RUN AND DEBUG", label: "Run Task", detail: "Choose a task and environment to run", icon: Zap, shortcut: "F5", action: () => openExecutionSetup("run"), disabled: whileRunning },
+      { label: "Start Debugging", detail: "Choose a task to debug with configured breakpoints", icon: Bug, shortcut: "F6", action: () => openExecutionSetup("debug"), disabled: whileRunning },
+      { label: "Continue", detail: "Resume the paused debug session", icon: CirclePlay, action: () => debugAction("continue"), disabled: debugState?.status !== "paused" && "No debug session is paused" },
+      { label: "Stop Execution", detail: "Stop the active run, listener deployment, or debug session", icon: Square, action: stopExecution, disabled: !executionActive && "Nothing is running" },
+      { label: "Test Subtask", detail: "Validate Start input and run a Subtask directly", icon: CirclePlay, action: () => openExecutionSetup("subtask"), disabled: whileRunning || !project.tasks.some(item => item.kind === "subtask" && !item.library_origin) && "This project has no Subtask of its own" },
+      { label: "Debug with Input", detail: "Start a task paused with a JSON payload", icon: Bug, action: () => openExecutionSetup("debug-input"), disabled: whileRunning },
+      { label: "Start Activity Testing", detail: "Start paused; provide test data without automatically starting listeners", icon: Bug, action: () => debug(undefined, true), disabled: whileRunning || noTask },
+      { label: "Execution Setup", detail: "Choose a task and environment and review execution readiness", icon: Settings2, action: () => openExecutionSetup("run"), disabled: whileRunning },
       { label: "Debug Breakpoints", detail: "Configure task breakpoints, hit counts, and logpoints", icon: Bug,
         action: () => { setDebugToolsSection(0); setDebugToolsOpen(true); } },
       { section: "RESULTS", label: "Execution & Debug", detail: "Open runtime output", icon: Bug, action: () => { setExecutionPanelOpen(true); window.setTimeout(() => focusStudioPanel(".monitor"), 0); } },
       { label: "Execution History", detail: "Open previous Run and Debug executions", icon: BookOpen, action: () => setHistoryProject(project.id) },
-      { label: "Debug Trace & Metrics", detail: "Inspect the latest debug session's paths and timings", icon: Activity, action: () => setDebugTraceTab("threads"), disabled: !traceSessionId },
+      { label: "Debug Trace & Metrics", detail: "Inspect the latest debug session's paths and timings", icon: Activity, action: () => setDebugTraceTab("threads"), disabled: !traceSessionId && "Debug a task first to see its trace" },
       { label: "Execution Analytics", detail: "Timings, bottlenecks and graph reports", icon: Activity, action: () => setAnalyticsOpen(true) },
       { section: "TEST AND VALIDATE", label: "Attention", detail: "See everything still to set up before this project can run", icon: AlertTriangle, action: () => setAttentionOpen(true), disabled: closed },
-      { label: "MYPYUnit", detail: "Run automated flow suites with mocks and invocation checks", icon: ShieldCheck, action: () => setMypyUnitOpen(true), disabled: executionActive },
+      { label: "MYPYUnit", detail: "Run automated flow suites with mocks and invocation checks", icon: ShieldCheck, action: () => setMypyUnitOpen(true), disabled: whileRunning },
       { label: "Test All Connections", detail: "Check every shared connection with one environment's values", icon: ShieldCheck, action: () => setConnectionTestOpen("") },
-      { label: "Validate Current Task", detail: "Check flow, mappings, connections, and configuration", icon: ShieldCheck, action: () => runValidation("task"), disabled: !editorOpen },
+      { label: "Validate Current Task", detail: "Check flow, mappings, connections, and configuration", icon: ShieldCheck, action: () => runValidation("task"), disabled: noTask },
       { label: "Validate Project", detail: "Check every task, environment, mapping, and package", icon: ShieldCheck, action: () => runValidation("project") },
-      { label: "Review Findings", detail: "Recheck the last validation scope and resume the review", icon: ShieldCheck, action: refreshValidation, disabled: !currentValidation },
+      { label: "Review Findings", detail: "Recheck the last validation scope and resume the review", icon: ShieldCheck, action: refreshValidation, disabled: !currentValidation && "Validate a task or the project first" },
   ];
   const windowCommands: StudioCommand[] = [
       { label: "Project Explorer", detail: "Move focus to the project tree", icon: FolderOpen, action: () => focusStudioPanel(".explorer") },
-      { label: "Task Designer", detail: "Move focus to the orchestration canvas", icon: Workflow, action: () => focusStudioPanel(".canvas"), disabled: !editorOpen },
-      { label: "Configuration", detail: "Move focus to activity configuration", icon: Settings2, action: () => focusStudioPanel(".config"), disabled: !editorOpen || executionPanelOpen },
+      { label: "Task Designer", detail: "Move focus to the orchestration canvas", icon: Workflow, action: () => focusStudioPanel(".canvas"), disabled: noTask },
+      { label: "Configuration", detail: "Move focus to activity configuration", icon: Settings2, action: () => focusStudioPanel(".config"), disabled: noTask || executionPanelOpen && "Close the Execution panel to see the configuration" },
       { label: "Reopen Closed Task Tab", detail: lastClosedTask ? lastClosedTask.name : "No recently closed task tabs", icon: Undo2, action: reopenTaskTab, disabled: !lastClosedTask },
   ];
   const toolCommands: StudioCommand[] = [
@@ -5757,6 +5761,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                 <button
                   key={tab}
                   className={visibleActivityTab === tab ? "active" : ""}
+                  aria-current={visibleActivityTab === tab ? "true" : undefined}
                   onClick={() => setActiveTab(tab)}
                 >
                   {tab === "configuration" ? "Configuration" : tab === "map_test" ? "Map & Test" : tab[0].toUpperCase() + tab.slice(1)}
@@ -7866,7 +7871,7 @@ function StudioRibbon(props: any) {
       {command("Execution Analytics", Activity, props.executionAnalytics)}
     </>},
     {label:"Tools", icon:Wrench, commands:<>{(props.tools as StudioCommand[]).map(tool =>
-      <React.Fragment key={tool.label}>{command(tool.label, tool.icon, tool.action, tool.disabled, false, tool.detail)}</React.Fragment>)}</>},
+      <React.Fragment key={tool.label}>{command(tool.label, tool.icon, tool.action, !!tool.disabled, false, tool.detail)}</React.Fragment>)}</>},
     {label:"Arrange", caption:"Arrange " + props.selectedCount + " selected", icon:AlignVerticalSpaceAround, commands:<>{command("Align Vertical", AlignVerticalSpaceAround, props.alignVertical, props.selectedCount < 2)}{command("Align Horizontal", AlignHorizontalSpaceAround, props.alignHorizontal, props.selectedCount < 2)}{command("Move Up", ArrowUp, props.moveUp, !props.selectedCount)}{command("Move Down", ArrowDown, props.moveDown, !props.selectedCount)}</>},
   ]}/>;
 }

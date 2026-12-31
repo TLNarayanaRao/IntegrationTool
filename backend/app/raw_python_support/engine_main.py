@@ -915,6 +915,13 @@ async def run_application(environment_name: str | None = None) -> None:
 
 
 def _task_input(args):
+    try:
+        return _read_task_input(args)
+    except RecursionError:
+        raise ValueError('The input is nested too deeply') from None
+
+
+def _read_task_input(args):
     if getattr(args, 'input_file', None) is None:
         try:
             return json.loads(args.input)

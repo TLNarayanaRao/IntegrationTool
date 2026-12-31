@@ -28,7 +28,7 @@ Select **API package** to choose an existing task package. **New package** creat
 
 **Create & host API** saves and starts all selected routes together, then closes the wizard. Find the live URLs and Swagger/Postman links in the Studio execution pane. If hosting fails, the wizard stays open, the saved tasks remain available and **Host API** retries without duplicating them. **Run** on any task in that Blueprint hosts its sibling API tasks. **Stop** releases the listener ports. Both Python archive formats host the generated routes when running the application.
 
-The wizard imports RAML 1.0, OpenAPI 3 and Swagger 2 contracts. The activity contract editor separately supports explicit external-reference configuration. **Create new API** creates a separate design; **Update existing API** changes a selected Blueprint in place through review. When retaining multiple API versions, give them distinct routes/base paths or ports so an application-wide Python deployment can host them together. The popup stays within the viewport and scrolls its content independently of its action controls.
+The wizard imports RAML 1.0, OpenAPI 3 and Swagger 2 contracts. The activity contract editor separately supports explicit external-reference configuration. **Create a new API** creates a separate design; **Update existing API** changes a selected Blueprint in place through review. When retaining multiple API versions, give them distinct routes/base paths or ports so an application-wide Python deployment can host them together. The popup stays within the viewport and scrolls its content independently of its action controls.
 
 ### RAML traits, libraries and resource types
 
@@ -155,7 +155,7 @@ PEM and PKCS12 work in Python. JKS conversion requires Java `keytool` on PATH or
 
 ### Trust certificates from a property-bound folder
 
-Set the string property `connections.http.trustedCertificateFolder` to your certificate folder, for example `D:\MINA\certificates\trusted` on Windows or `/etc/mina/certificates/trusted` on Linux. In the HTTP shared connection, bind **Trusted root / chain certificate folder** to `${properties.connections.http.trustedCertificateFolder}` using the property picker. Select that HTTP connection for HTTP Request, REST Invoke or SOAP Request/Reply. Enable HTTPS and keep certificate verification enabled.
+Set the string property `connections.http.trustedCertificateFolder` to your certificate folder, for example `D:\MINA\certificates\trusted` on Windows or `/etc/mina/certificates/trusted` on Linux. In the HTTP shared connection, bind **Trusted root certificate folder (chain certificates optional)** to `${properties.connections.http.trustedCertificateFolder}` using the property picker. Select that HTTP connection for HTTP Request, REST Invoke or SOAP Request/Reply. Enable HTTPS and keep certificate verification enabled.
 
 Place trusted root certificates directly in the folder. Intermediate chain certificates are optional: normally the HTTPS server supplies them, but you can add them to the same folder if needed. A complete path to a trusted root is still required; an intermediate alone does not bypass root verification. Server/client identity certificates and private keys remain separate settings for hosting HTTPS or mutual TLS.
 
@@ -277,7 +277,7 @@ Listeners preserve binary request bytes and expose base64 `binaryContent`, compl
 
 MINA selects the most specific matching path before it selects an HTTP method. For example, `GET /orders/status` takes precedence over `/orders/{id}`. If the literal path lacks POST, requesting `POST /orders/status` returns 405 instead of executing the parameterized POST workflow. Among overlapping templates, a literal segment takes priority over a placeholder at the same position. [OpenAPI path matching](https://spec.openapis.org/oas/v3.1.1.html#path-templating-matching)
 
-In HTTP Request and REST Invoke, set **Success status codes** to individual codes or ascending ranges such as `200-299,404`. A mapped list overrides the success codes inferred from the OpenAPI contract. Invalid values fail with `HTTP_CONFIGURATION` before MINA contacts the provider.
+In HTTP Request and REST Invoke, set **Successful status codes** to individual codes or ascending ranges such as `200-299,404`. A mapped list overrides the success codes inferred from the OpenAPI contract. Invalid values fail with `HTTP_CONFIGURATION` before MINA contacts the provider.
 
 File request bodies (`Config.FilePath`) stream from disk. Set `Config.streamRequest = true` to stream MIME attachments; streaming MIME supports base64/binary/7bit/8bit transfer encoding and bounded nested envelopes. Streamed uploads require authentication that does not internally buffer the body: preemptive Basic, Bearer, OAuth2, JWT, HMAC or certificates. Challenge-authentication modes that require buffering reject streaming requests explicitly.
 

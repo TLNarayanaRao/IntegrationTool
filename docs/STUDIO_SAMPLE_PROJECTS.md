@@ -16,11 +16,11 @@ Open [Tools](../frontend/public/help/index.html#tool-sample-catalog) and choose 
 
 | Scenario | Where to start |
 | --- | --- |
-| Build a new integration around Router and Main | See **Router–Main Integration Template** below. Use [AI Build](DOCUMENTATION.md) or the [Jira story guide](JIRA_STORY.md) to generate a flow from requirements. |
+| Build a new integration around Router and Main | See **Router–Main Integration Template** below. Use [AI Build](STUDIO_AI_BUILD.md) or the [Jira story guide](JIRA_STORY.md) to generate a flow from requirements. |
 | Try transformation variants and error handling | Run **DataCompose Map & Test**, then explore [transformation contracts and streaming](TRANSFORM_RUNTIME_FEATURES.md), [Parse and Render](PARSE_RENDER_ACTIVITIES.md) and [nested Data records](DATA_NESTED_STREAMING.md). |
-| Explore loops, retries and joins | Use **Loop Operations** and the [Loop Operations walkthrough](DOCUMENTATION.md). The [loops reference](GROUPS.md) explains each loop type. |
+| Explore loops, retries and joins | Use **Loop Operations** and the [Loop Operations walkthrough](STUDIO_DATA_PATTERNS.md). The [loops reference](GROUPS.md) explains each loop type. |
 | Read a large CSV, flat, XML or JSON file | Run **File Batch Readers**. The [batch reader setup and EOF behavior](FILE_TRANSFER_DATABASE_READINESS.md) explains how to use your own file and size the batch. |
-| Process files across restarts | Run **Incremental Import with Watermarks** and follow the [restart and conflict walkthrough](DOCUMENTATION.md). The saved offset advances after the sample writes its page. |
+| Process files across restarts | Run **Incremental Import with Watermarks** and follow the [restart and conflict walkthrough](STUDIO_DATA_PATTERNS.md). The saved offset advances after the sample writes its page. |
 | Stream and replay a transformation | Run **Transform-Orders** in **Streaming Order Transformation**. The first DataCompose writes JSON Lines from two XML records, and the second reads that spool and returns a count. See [streaming transformations](TRANSFORM_RUNTIME_FEATURES.md). |
 | Run a local API or configure secure HTTP | Open the **HTTP & REST / Hosting** or client samples under **Projects**. For certificates and the local server, use **API setup guide** and **Download API helper kit** at the bottom of Samples. See [HTTP and REST capabilities](HTTP_REST_CAPABILITIES.md). |
 | Run database and messaging examples | Use the [database and transfer guide](FILE_TRANSFER_DATABASE_READINESS.md), [SAP guide](SAP_INTEGRATION.md), [Kafka publishing guide](KAFKA_PUBLISHING.md) or the RabbitMQ-to-EMS walkthrough below. |
@@ -32,6 +32,8 @@ Open [Tools](../frontend/public/help/index.html#tool-sample-catalog) and choose 
 ## Router–Main Integration Template
 
 In **Samples → Projects**, open **Router–Main Integration Template**. Choose a starter from the list to wire Router to a transport, or select **Import as is** to keep its callable Subtask Start. The default template parses the request once and passes the resulting object to Main. Main calls **Filters**, **Validation**, **Enrichment**, **Transformation** and **Publication**. Filters and Validation can short-circuit before Publication. Publication receives the transformed payload. A configured transport that requires explicit confirmation can confirm after the successful call.
+
+Configure the chosen transport before you run. The JSON transports expect a JSON body. The File Poller routes only the description of the file event, so add **Read File** when you need its content. For SQS and S3 notification queues, set the property `router.queueUrl`. For PostgreSQL CDC, set `router.cdcChannel` and the CDC connection setting of the runtime.
 
 For a local trial, import as is and run **Router**. Open Router’s **Start** to inspect its input before running. Replace the pass-through Enrichment and Transformation and configure the Publication connector when adapting the template to a real interface.
 
@@ -170,7 +172,7 @@ These three samples run offline in **local**, and every task is a Starter Task, 
 | **Read-Csv-File-With-Bom** | Writes `stock.csv` (a UTF-8 byte order mark and CRLF line endings) to `workbench.folder` (default `~/.mina-samples/data-format-parsing-workbench`). Read File returns `startsWithBom: false` and `keepsCrlf: true`, and the parsed first column is `sku`. |
 | **Catch-Parse-Error** | `status: rejected`, `faultType: ParseDataException` and `Record 2 (line 4): field 'quantity': invalid integer 'three'`. The blank line is not a record, so the numbers differ. |
 
-[Mapping Assistant Patterns](../frontend/public/samples/mapping-assistant-patterns.json) holds one DataCompose activity whose rules were all made with the [mapping assistant](DOCUMENTATION.md). Run **Run-Sample**. It calls **Compose-Order-Summary** with the four orders in the `orderFeed` task variable. Then open **Compose-Order-Summary → Build-Summary → Input** and click **Edit…** next to a field to see its rule in the guided builder:
+[Mapping Assistant Patterns](../frontend/public/samples/mapping-assistant-patterns.json) holds one DataCompose activity whose rules were all made with the [mapping assistant](STUDIO_MAPPING.md). Run **Run-Sample**. It calls **Compose-Order-Summary** with the four orders in the `orderFeed` task variable. Then open **Compose-Order-Summary → Build-Summary → Input** and click **Edit…** next to a field to see its rule in the guided builder:
 
 | Field | Assistant rule | Result |
 | --- | --- | --- |

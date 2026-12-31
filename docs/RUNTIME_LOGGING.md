@@ -37,6 +37,30 @@ Packaged desktop installations place the Mina data directory under the Studio us
 
 Run, Debug, and Engine Python honor **Automatic payload logging**. Enable it for an activity or set the environment property `advanced.logPayload`, which activities can override. Passwords and secrets should never be deliberately mapped into log messages.
 
+## What is limited and masked
+
+| Item | Limit |
+|---|---|
+| Log entries of one job | 5,000. The first entries and the newest ones stay, and a line says that others were dropped |
+| Payload of one entry | 65,536 characters. **Payload size limit** on the Log activity changes it |
+
+Values of password properties and of fields with names such as `password`, `token` or `apiKey` are masked. Query parameters of HTTP addresses are not written, because they can hold keys.
+
+## Exported applications
+
+An Engine Python application writes to the console. Change this with environment variables.
+
+| Variable | Effect |
+|---|---|
+| `MINA_LOG_LEVEL` | `debug`, `info`, `warning` or `error` |
+| `MINA_LOG_FORMAT` | `json` writes one JSON object per line |
+| `MINA_LOG_FILE` | Also writes to this file |
+| `MINA_LOG_MAX_BYTES`, `MINA_LOG_MAX_FILES` | Size and number of files |
+| `MINA_LOG_CONSOLE` | `0` stops the copy on the console |
+| `MINA_SLOW_STEP_SECONDS` | Warns while a step runs longer than this |
+
+To send traces and metrics to a collector, set `OTEL_EXPORTER_OTLP_ENDPOINT`. See [Environment variables](ENVIRONMENT_VARIABLES.md).
+
 ## Application log files (Control Plane)
 
 Every deployed application has two log limits:

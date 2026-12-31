@@ -36,6 +36,7 @@ from .json_exact import dumps_exact
 from .text_safety import decode_received, utf8_bytes
 
 OPERATIONS = frozenset({'mqtt_publish', 'mqtt_receive'})
+_STOP_CHECK_SECONDS = .25
 
 MAX_REMAINING_LENGTH = 268_435_455
 PROTOCOL_LEVEL = 4  # MQTT 3.1.1
@@ -519,8 +520,13 @@ def _receive_options(cfg):
     return {**options, 'encoding': encoding}
 
 
-def _collect(client, options, *, hold=False):
-    """Read up to ``maxMessages`` from an open subscription. ``hold`` leaves them unacknowledged."""
+def _collect(client, options, *, hold=False, stopping=None):
+    """Read up to ``maxMessages`` from an open subscription. ``hold`` leaves them unacknowledged.
+
+    ``stopping`` is set when the job was stopped: nobody gets the result any more, so no further
+    message may be acknowledged. The broker keeps it for the next receive.
+    """
+    stopped = stopping.is_set if stopping else lambda: False
     messages, max_messages = [], options['maxMessages']
     keep_alive = client.s['keepAlive']
     ping_after = keep_alive * 0.75 if keep_alive else None
@@ -531,11 +537,11 @@ def _collect(client, options, *, hold=False):
         message['payload'] = _decode_payload(message['payload'], options['encoding'], options['parseJson'])
         messages.append(message)
 
-    while client.pending and len(messages) < max_messages:
+    while client.pending and len(messages) < max_messages and not stopped():
         _, flags, body = client.pending.pop(0)
         take(flags, body)
     end = time.monotonic() + options['waitSeconds']
-    while len(messages) < max_messages:
+    while len(messages) < max_messages and not stopped():
         now = time.monotonic()
         if now >= end:
             break
@@ -550,6 +556,8 @@ def _collect(client, options, *, hold=False):
                 client.ping()
                 unanswered = True
                 continue
+        if stopping:
+            slice_end = min(slice_end, now + _STOP_CHECK_SECONDS)
         try:
             packet_type, flags, body = client.read_packet(slice_end)
         except _PacketTimeout:
@@ -560,19 +568,21 @@ def _collect(client, options, *, hold=False):
             raise
         unanswered = False
         if packet_type == PUBLISH:
+            if not hold and stopped():
+                break
             take(flags, body)
         else:
             client._handle_unsolicited((packet_type, flags, body), 'PUBLISH')
     return messages
 
 
-def _receive(cfg, _payload):
+def _receive(cfg, _payload, stopping=None):
     options = _receive_options(cfg)
     client = MqttClient(_connection_settings(cfg))
     try:
         client.connect()
         client.subscribe(options['topicFilter'], options['qos'])
-        messages = _collect(client, options)
+        messages = _collect(client, options, stopping=stopping)
         client.disconnect()
     finally:
         client.close()
@@ -602,7 +612,7 @@ class _HeldSession:
         self.users = 1  # receives in progress or waiting for the lock
         self.closed = threading.Event()
 
-    def read(self, options, register):
+    def read(self, options, register, stopping=None):
         """Receive messages and let ``register(messages)`` return how many handles settle them."""
         with self.lock:
             try:
@@ -618,7 +628,7 @@ class _HeldSession:
                                      'wait for the job. Set Acknowledge mode to Auto, or allow quality of service 1 on the broker',
                                      'MQTT_SUBSCRIBE', 'QOS_NOT_GRANTED', {**self.client._where, 'topicFilter': options['topicFilter']})
                     self.filters.add(subscription)
-                messages = _collect(self.client, options, hold=True)
+                messages = _collect(self.client, options, hold=True, stopping=stopping)
                 self.unsettled += register(messages)
                 return {'count': len(messages), 'messages': messages}
             except BaseException:
@@ -702,11 +712,22 @@ def acknowledge_mode(cfg):
 
 async def receive(runtime, cfg, ctx):
     """MQTT Receive inside a job, in Studio and in the exported engine."""
+    stopping = threading.Event()
+    try:
+        return await _receive_in_job(runtime, cfg, ctx, stopping)
+    except asyncio.CancelledError:
+        # The worker thread cannot be cancelled. Left alone it would take and
+        # acknowledge messages for the rest of its wait, for a job that is gone.
+        stopping.set()
+        raise
+
+
+async def _receive_in_job(runtime, cfg, ctx, stopping):
     cfg, scope = dict(cfg or {}), ctx.get('_deliveryScope')
     mode = acknowledge_mode(cfg)
     debugging = bool((ctx.get('context') or {}).get('debugSessionId'))
     if mode == 'auto' or scope is None:
-        return await asyncio.to_thread(_receive, cfg, None)
+        return await asyncio.to_thread(_receive, cfg, None, stopping)
     options, settings = _receive_options(cfg), _connection_settings(cfg)
     if not options['qos']:
         raise _config('Set Quality of service to 1. With 0 the broker sends a message once and never again, so it cannot wait '
@@ -715,7 +736,7 @@ async def receive(runtime, cfg, ctx):
         raise _config('To get a message again after a failed job, enter a Client ID and turn Clean session off. Otherwise the broker '
                       'forgets the message when the connection closes', 'ACKNOWLEDGE_SESSION')
     if mode == 'job' and debugging:  # as with the other brokers, Debug acknowledges on receipt
-        return await asyncio.to_thread(_receive, cfg, None)
+        return await asyncio.to_thread(_receive, cfg, None, stopping)
     key = (settings['host'].lower(), settings['port'], settings['clientId'])
     end = time.monotonic() + options['waitSeconds']
     while (session := _claim(key, scope, settings)) is None:
@@ -743,7 +764,7 @@ async def receive(runtime, cfg, ctx):
     tokens = []
 
     def read():
-        output = session.read(options, register)
+        output = session.read(options, register, stopping)
         return {**output, 'ackId': tokens[0] if tokens else None, 'ackIds': list(tokens)}
 
     return await runtime._receive_batch(read, ctx, True)

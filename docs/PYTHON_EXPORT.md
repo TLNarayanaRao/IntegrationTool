@@ -2,6 +2,8 @@
 
 In **Package → Archive format**, select **Engine Python archive (.pympkg)**. Choose **Export** to save a file or **Deploy** to send it to Control Plane. Save the project to carry the selection to another workstation. MINA, ZIP, compressed TAR and EAR packaging are unchanged.
 
+The archive runs the same engine files as Studio Run and Debug. There is no second implementation of an activity.
+
 Studio uses one Python engine for new builds. Saved selections and API requests using `python` or `python-direct` resolve to `python-engine`. All return `pythonSource.mode = engine` with the standard `.pympkg` filename. Update CI file patterns that expect a `-direct` suffix.
 
 Rebuild from the Studio project and run `python orders.pympkg --check` on the destination. Engine Python bundles the workflow engine and requires dependencies such as Pydantic, HTTPX and lxml. Kafka uses `confluent-kafka`. Install the packages reported by preflight, including any vendor drivers. Existing archives are unchanged.
@@ -12,7 +14,7 @@ The archive contains readable Python task modules, a Control Plane manifest and 
 
 | Part of the project | In the archive |
 |---|---|
-| Tasks, activities, transitions and loops | Python code in `application/tasks/` |
+| Tasks, activities, transitions, loops, Sub Task properties and task variables | Python code in `application/tasks/` |
 | Connections, schemas, functions and environment profiles | Python objects in `application/project.py`. Schema text and mapping expressions stay as text that the engine evaluates |
 | The engine and the connectors the project uses | Python modules in `application/engine/` |
 | Python Invoke with inline source, or one selected `.py` file | Included |
@@ -43,6 +45,15 @@ Engine Python is the only Python export. The old generator and its separate conn
 5. Upload the new file to Control Plane, select the environment, start the deployment and verify the listener and execution logs. Older benchmark tables describe the builds measured at the time.
 
 ## Deployment overrides and shutdown
+
+A setting can come from several places. The first one that has it wins.
+
+1. `--set name=value` on the command line
+2. `MINA_SECRET_VALUES`, then `MINA_SECRET_FILE`
+3. The environment variable `MINA_PROP_<name>`
+4. The packaged profile that `MINA_ENVIRONMENT` or `--environment` selects
+
+To change one field of a shared connection, use `resources.<connection ID>.config.<field>` as the name.
 
 Use a UTF-8 JSON object in `MINA_SECRET_FILE` or `MINA_SECRET_VALUES`. Inline values take precedence over the file, followed by individual environment variables and packaged defaults. `MINA_SECRET_FILE` accepts a path that starts with `~`. An empty `MINA_ENVIRONMENT` selects the default environment. Run `python orders.pympkg --check` before activation. Preflight validates the override object even when the application has no file references. The generated `application.config.deployment_overrides(file, inline)` helper uses the same rules.
 
@@ -291,15 +302,25 @@ Get-Content order.json | python run.py --task TASK_ID --input-file -
 
 ### Run one task over a file
 
-Every result is written as soon as it is ready. Add `--resume` to continue a run that was stopped: lines that already have a result in the output file are not run again. A line that was still running when the application stopped runs again, so use tasks that can safely repeat.
-
 `python run.py --task TASK_ID --batch-file orders.jsonl --output-file results.jsonl --concurrency 8` runs the task once for every line of a JSON Lines file. Each result line has the input `line` number, a `status` (`completed` or `failed`) and the `output` or the `error`, in the order of the input. Blank lines are skipped. A failed line, or a result that JSON cannot hold, does not stop the others; the exit code is 1 if any line failed. Without `--output-file` the results go to the console. The output file is replaced if it exists. The task performs its real external writes, so running a file again repeats them.
+
+Every result is written as soon as it is ready. Add `--resume` to continue a run that was stopped: lines that already have a result in the output file are not run again. A line that was still running when the application stopped runs again, so use tasks that can safely repeat.
 
 ### Health checks
 
 Set `MINA_HEALTH_PORT` to let a container platform or load balancer check the application. `GET /live` returns 200 while the application responds. `GET /ready` returns 200 once every starter runs and its HTTP listeners are open, and 503 before that and during shutdown. A starter that keeps retrying its broker does not make the application unready; the answer counts it in `startersRetrying`. The port listens on `127.0.0.1`; set `MINA_HEALTH_HOST=0.0.0.0` for probes from outside the container. The answers have no authentication and contain only counts and Starter Task IDs. Keep the port on `127.0.0.1` or a private network. Use a port that no listener uses.
 
 `GET /metrics` on the same port returns Prometheus text: jobs completed and failed per Starter Task, refused requests, open circuit breakers, jobs in flight and readiness.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Finished, or stopped normally |
+| 1 | A task or a line of a batch failed |
+| 2 | Wrong option, missing setting or package, or a server that cannot be reached |
+| 3 | A qualification gate failed |
+| 4 | A replayed job failed again |
 
 ### Find out why a job is slow
 
@@ -309,6 +330,8 @@ Set `MINA_HEALTH_PORT` to let a container platform or load balancer check the ap
 - Up to 32 blocking calls (database, HTTP, SAP, files, custom Python) run at the same time, or CPUs + 4 if that is more. Raise it with `MINA_WORKER_THREADS` when many jobs wait for slow servers.
 
 `print()` in a custom Python step goes to stderr when the application prints a result as JSON, so the result stays readable for other programs. `sys.exit()` in a custom Python step fails that step and does not stop the application.
+
+When a custom Python step exceeds its **Timeout**, or its job is stopped, MINA ends the code. A loop ends at once. A blocking call, for example a socket read without a timeout, ends when that call returns; until then it uses one of the worker threads. Set timeouts in your own network calls.
 
 The log shows the address of an HTTP request without the values of its query parameters, because they can hold API keys.
 
@@ -321,6 +344,12 @@ attributes, and acknowledgement ID. The first message also populates the
 activity's named output fields.
 
 Test with representative payloads, concurrent jobs and the intended connectors before deployment.
+
+## State and custom code
+
+- **Durable state:** receipts, watermarks, message stores and SAP transaction IDs are files in `MINA_DATA_DIR`, or in `~/.mina` when it is not set. Keep this folder when you install a new version. Several instances of one application need shared storage. See [State stores](ENVIRONMENT_VARIABLES.md#state-stores).
+- **Application variables and the in-memory cache** belong to one process and are empty after a restart.
+- **Python Invoke** runs inside the application with the rights of its account. **Java Invoke** and **External Command** run as separate processes with the same rights. None of them is a sandbox. Review custom code before you deploy it, and run the application with an account that has only the rights it needs.
 
 ## Native and Java database prerequisites
 

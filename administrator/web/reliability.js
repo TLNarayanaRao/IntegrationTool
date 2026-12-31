@@ -5,7 +5,7 @@
 // data-rel attributes and one delegated click handler (no inline script). Dialogs reuse
 // prodDialog() and the form helpers from production.js (viewport-sized, scrollable body,
 // actions always visible), so this file must load after production.js.
-const rel={tab:'scorecards',serial:0,cache:{},score:{environment:'',grade:''},deps:{environment:'',sharedOnly:false},impact:null,incidentStatus:'FIRING'};
+const rel={tab:'scorecards',serial:0,cache:{},score:{environment:'',grade:'',q:'',shown:25},deps:{environment:'',sharedOnly:false},impact:null,incidentStatus:'FIRING'};
 // [id, label, Technology Team only]
 const REL_TABS=[['scorecards','Health scorecards',false],['incidents','Incidents',true],['impact','Dependencies & impact',false],['oncall','On-call',false],['status','Status pages',false]];
 function relTabs(){return REL_TABS.filter(([, ,tech])=>!tech||relTech())}
@@ -56,16 +56,24 @@ function relImpactHtml(r){
     +(r.onCall?`<h3>On call if this breaks</h3><p>${esc(r.onCall.name)}: ${esc((r.onCall.firstLevel?.targets||[]).map(t=>t.onCall||t.name).join(', ')||'nobody')}</p>`:'')+'</div>';
 }
 
+// Every word must match; the list shows 25 at a time so that thousands of deployments stay usable.
+function relScoreFind(cards,text){
+  const words=String(text||'').toLowerCase().split(/\s+/).filter(Boolean);if(!words.length)return cards;
+  return cards.filter(c=>{const value=[c.application,c.deploymentId,c.environment,c.dataPlaneId,c.state,c.health,c.note,...(c.factors||[]).map(x=>x.detail)].join(' ').toLowerCase();return words.every(word=>value.includes(word))});
+}
+
 const REL_RENDER={
   async scorecards(){
     const f=rel.score;
     const data=await api('/api/reliability/scorecards'+prodQuery({environment:f.environment,grade:f.grade}));rel.cache.scorecards=data;const s=data.summary;
     setStats([metric(s.average==null?'—':s.average,'AVERAGE SCORE'),metric(s.grades.A,'GRADE A'),metric(s.needsAttention,'NEEDS ATTENTION','Score below 75'),metric(s.scored,'SCORED','Running deployments')]);
     const environments=[...new Set((state.deployments||[]).map(d=>d.environment).filter(Boolean))].sort();
-    const filters=`<form class="dlv-filters" data-rel-score aria-label="Filter scorecards"><label>Environment${select('environment',[['','All'],...environments.map(e=>[e,e])],f.environment)}</label><label>Grade${select('grade',[['','All'],['A','A'],['B','B'],['C','C'],['D','D'],['F','F']],f.grade)}</label><button type="submit">Filter</button></form>`;
-    const rows=data.scorecards.map(c=>`<tr><td>${relGrade(c.grade)}</td><td>${relScore(c.score)}</td><td><b>${esc(c.application||c.deploymentId)}</b><small>${esc(c.environment||'')} · ${esc(c.dataPlaneId||'')} · ${esc(c.state||'')}${c.health?` · ${esc(c.health)}`:''}</small></td><td>${c.note?`<span class="rel-muted">${esc(c.note)}</span>`:relFactors((c.factors||[]).slice(0,3))}</td><td class="prod-row-actions">${relButton('Details','score-details',c.deploymentId)}${relButton('Impact','impact-deployment',c.deploymentId)}</td></tr>`);
+    const found=relScoreFind(data.scorecards,f.q),shown=found.slice(0,f.shown),left=found.length-shown.length;
+    const filters=`<form class="dlv-filters" data-rel-score aria-label="Filter scorecards"><label>Search<input name="q" type="search" maxlength="200" value="${esc(f.q)}" placeholder="Application, machine, finding"></label><label>Environment${select('environment',[['','All'],...environments.map(e=>[e,e])],f.environment)}</label><label>Grade${select('grade',[['','All'],['A','A'],['B','B'],['C','C'],['D','D'],['F','F']],f.grade)}</label><button type="submit">Filter</button><span class="rops-found" role="status">${found.length===data.scorecards.length?`${found.length} deployments`:`${found.length} of ${data.scorecards.length} deployments`}</span></form>`;
+    const more=left?`<div class="list-more"><span>Showing ${shown.length} of ${found.length}</span>${relButton(`Show ${Math.min(25,left)} more`,'score-more')}</div>`:'';
+    const rows=shown.map(c=>`<tr><td>${relGrade(c.grade)}</td><td>${relScore(c.score)}</td><td><b>${esc(c.application||c.deploymentId)}</b><small>${esc(c.environment||'')} · ${esc(c.dataPlaneId||'')} · ${esc(c.state||'')}${c.health?` · ${esc(c.health)}`:''}</small></td><td>${c.note?`<span class="rel-muted">${esc(c.note)}</span>`:relFactors((c.factors||[]).slice(0,3))}</td><td class="prod-row-actions">${relButton('Details','score-details',c.deploymentId)}${relButton('Impact','impact-deployment',c.deploymentId)}</td></tr>`);
     return panel('Health scorecards','One score per running deployment (100 = nothing to fix). Penalties come from runtime health, firing alerts, SLO error budgets, failed jobs waiting for replay, runtime residue, drift, expiring certificates and secrets, unreachable endpoints and the last hour\'s error rate. Grades: A ≥ 90, B ≥ 75, C ≥ 60, D ≥ 40, F below.',
-      filters+relTable(['Grade','Score','Deployment','Top findings','Actions'],rows,'No deployments.'),relButton('Refresh','refresh'));
+      filters+relTable(['Grade','Score','Deployment','Top findings','Actions'],rows,data.scorecards.length?'Nothing matches this search.':'No deployments.')+more,relButton('Refresh','refresh'));
   },
 
   async incidents(){
@@ -89,7 +97,7 @@ const REL_RENDER={
     const statusOf=e=>e.status==='DOWN'?'major-outage':e.status==='DEGRADED'?'degraded':e.status==='UP'?'operational':'unknown';
     const rows=data.endpoints.map(e=>`<tr><td><code>${esc(e.key)}</code><small>${esc((e.environments||[]).join(', '))}</small></td><td>${relStatus(statusOf(e))}<small>${esc(e.status)}${e.tlsDaysRemaining!=null?` · TLS ${esc(e.tlsDaysRemaining)} days`:''}</small></td><td>${esc(e.sharedBy)}</td><td>${e.usedBy.map(d=>`${esc(d.application||d.id)} <small>${esc(d.environment||'')} · ${esc(d.state||'')}</small>`).join('')}${e.otherTeamDeployments?`<small>+ ${esc(e.otherTeamDeployments)} deployment(s) of other teams</small>`:''}</td><td class="prod-row-actions">${relButton('If this is down','impact-endpoint',e.id)}</td></tr>`);
     return panel('Change impact','What is affected before you deploy, stop or undeploy an application, release a new version or take a machine down: shared endpoints, other applications on the machine, SLOs, firing alerts, status pages, API consumers, freezes and who is paged. Read-only; nothing is sent to the endpoints.',analyse)
-      +panel('Dependency map','External endpoints (databases, brokers, HTTP services, file servers) taken from the deployed packages\' shared resources, with every deployment that uses them. Status is the last endpoint check (Insight hub → Topology).',
+      +panel('Dependency map','External endpoints (databases, brokers, HTTP services, file servers) taken from the deployed packages\' shared resources, with every deployment that uses them. Status is the last endpoint check (Insight hub → Endpoints).',
         filters+relTable(['Endpoint','Status','Used by','Deployments','Actions'],rows,'No endpoints found in the deployed packages.'),relButton('Refresh','refresh'));
   },
 
@@ -224,6 +232,7 @@ const REL_ACTIONS={
   },
   async 'incident-note'(id,button){await relIncidentAction(id,button,'Add a note',field('Note','<textarea name="text" rows="4" required maxlength="2000"></textarea>','Notes are appended to the timeline and cannot be edited.'),'Add note','notes',form=>({text:formValue(form,'text')}),'Note added')},
   async 'incident-resolve'(id,button){await relIncidentAction(id,button,'Resolve incident',field('Root cause (required)','<textarea name="rootCause" rows="4" required minlength="3" maxlength="4000"></textarea>')+field('Comment (optional)','<textarea name="comment" rows="2" maxlength="1000"></textarea>')+'<p class="rel-muted">If the rule still breaches, the next evaluation opens a new incident.</p>','Resolve','resolve',form=>({rootCause:formValue(form,'rootCause'),comment:formValue(form,'comment')}),'Incident resolved')},
+  async 'score-more'(){rel.score.shown+=25;await relLoad()},
   async 'score-details'(id){const c=await api(`/api/reliability/scorecards/${encodeURIComponent(id)}`);await prodDialog(`Scorecard: ${c.application||id}`,relScoreDetails(c),{wide:true})},
   async 'impact-deployment'(id){const r=await prodJson('/api/reliability/impact',{deploymentId:id,action:'deploy'});await prodDialog('Change impact',relImpactHtml(r),{wide:true})},
   async 'impact-endpoint'(id){const r=await prodJson('/api/reliability/impact',{endpointId:id});await prodDialog('Endpoint outage impact',relImpactHtml(r),{wide:true})},
@@ -278,7 +287,7 @@ document.addEventListener('click',event=>{
 });
 document.addEventListener('submit',event=>{
   const form=event.target;
-  if(form?.matches?.('[data-rel-score]')){event.preventDefault();rel.score={environment:formValue(form,'environment'),grade:formValue(form,'grade')};relLoad()}
+  if(form?.matches?.('[data-rel-score]')){event.preventDefault();rel.score={environment:formValue(form,'environment'),grade:formValue(form,'grade'),q:formValue(form,'q'),shown:25};relLoad()}
   else if(form?.matches?.('[data-rel-incidents]')){event.preventDefault();rel.incidentStatus=formValue(form,'status');relLoad()}
   else if(form?.matches?.('[data-rel-deps]')){event.preventDefault();rel.deps={environment:formValue(form,'environment'),sharedOnly:formChecked(form,'sharedOnly')};relLoad()}
   else if(form?.matches?.('[data-rel-impact]')){

@@ -424,7 +424,7 @@ class StaticAssets(unittest.TestCase):
         spec = deployment['spec']['template']['spec']
         container = spec['containers'][0]
         for probe in ('startupProbe', 'readinessProbe', 'livenessProbe'):
-            self.assertEqual(container[probe]['exec']['command'][-1], '/opt/mina-health/healthcheck.py')
+            self.assertIn('/opt/mina-health/healthcheck.py', container[probe]['exec']['command'])
         self.assertIn('limits', container['resources'])
         self.assertTrue(container['securityContext']['readOnlyRootFilesystem'])
         self.assertEqual(spec['initContainers'][0]['args'][0], '--check')

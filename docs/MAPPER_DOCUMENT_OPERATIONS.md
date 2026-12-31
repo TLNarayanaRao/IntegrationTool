@@ -68,8 +68,8 @@ of the source and other mapped branches.
 
 A blank duplicate is a placeholder. Once you bind it to a collection, an
 empty collection contributes no rows. A plain top-level reference to an
-absent request field returns an empty string. Use **Omit missing** to leave
-the field out instead. An explicit JSON null stays distinct from missing.
+absent request field returns an empty string. Set **Null and missing values** to
+**Omit target field** to leave the field out instead. An explicit JSON null stays distinct from missing.
 
 In an activity **Input** field, use `order-${input.id}-${input.region}`
 to combine text and references. Within a For Each mapping, references to
@@ -234,7 +234,7 @@ In **Map & Test → Saved transformation tests**, use **Expect a mapping or vali
 
 ## XSLT bindings for document functions
 
-**Generate XSLT binding** detects document and record functions in source expressions and
+**Use generated XSLT** detects document and record functions in source expressions and
 pipeline descriptors. It embeds their implementations in a self-contained
 **XSLT 3.0** stylesheet; no Python callback, extension function or external import
 is required. Bindings without these functions continue to use XSLT 2.0. Manual

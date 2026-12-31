@@ -5,8 +5,9 @@ Use a Linux container host with Docker and access to the package registries used
 | What to deploy | Use |
 | --- | --- |
 | An application in Docker or your own Kubernetes manifests | Export a standard **MINA package (.mpkg)** or an **Engine Python archive** from Studio, then build the application image below. |
-| A Control Plane-managed Kubernetes application | Export either Python format with the **Cloud** target and deploy to a registered Kubernetes Python data plane. |
+| A Control Plane-managed Kubernetes application | Export an **Engine Python archive** with the **Cloud** target and deploy to a registered Kubernetes Python data plane. |
 | Browser-based Studio | Build the root `Dockerfile`. This image serves Studio and its API on port 8787. |
+| Applications from Git, built and deployed by GitHub Actions | Follow the [CI/CD pipeline guide](CICD_PIPELINE.md). It builds a slim image for each application. |
 | Standard `.mpkg` on a configured Linux host without containers | Follow the [Control Plane and Data Plane setup](LINUX_SETUP.md). |
 
 The standard Cloud package includes templates for self-managed Kubernetes. For Control Plane-managed Kubernetes with the included Python agent, use a Python archive.
@@ -53,7 +54,7 @@ docker run --rm mina-orders:1.0.0 --environment qa \
 
 ## 3. Start and verify a Docker deployment
 
-For HTTP, the example maps port 8787 and forwards it on the host loopback interface. All three package formats can use `MINA_HTTP_HOST` and `MINA_HTTP_PORT` if a container needs to override its configured listener bind. Leave the port override unset when the application uses distinct listener ports. Published paths are the actual paths configured in the app.
+For HTTP, the example maps port 8787 and forwards it on the host loopback interface. Both package formats can use `MINA_HTTP_HOST` and `MINA_HTTP_PORT` if a container needs to override its configured listener bind. Leave the port override unset when the application uses distinct listener ports. Published paths are the actual paths configured in the app.
 
 ```bash
 docker run -d --init --name mina-orders \
@@ -96,11 +97,19 @@ For HTTP, the generated Deployment and Service use the distinct listener ports r
 
 Engine Python uses the confluent-kafka client in the shared runtime image.
 
+### Keep durable state
+
+Duplicate checks, message receipts, watermarks, message stores and SAP transaction IDs are files in `MINA_DATA_DIR` (`/var/lib/mina` in the images). Mount a persistent volume there. Without it they are lost when the container is replaced, and a message can be processed again.
+
+- With one replica, use a volume and the `Recreate` strategy, so that two pods never write the same files.
+- With several replicas, keep the message state in PostgreSQL and use Redis or a shared folder for cache and claim check. See [Environment variables](ENVIRONMENT_VARIABLES.md).
+- Give the container more time to stop than `MINA_SHUTDOWN_GRACE_SECONDS`, for example `docker stop --time 45`.
+
 ### Control Plane-managed application
 
 1. Build the agent image with `docker build -f Dockerfile.python-agent -t REGISTRY/mina-python-agent:VERSION .` and push it to the registry. This uses the final `agent` stage.
 2. Register the Kubernetes data plane with its namespaces in Control Plane. Set the matching data-plane ID, Control Plane URL and registry image in [the agent manifest](../deploy/kubernetes/python-agent.yaml). Set both the pod image and `MINA_PYTHON_RUNTIME_IMAGE`. Create the namespace and the `mina-agent-credentials` Secret containing the `control-plane-key` entry before applying the agent manifest.
-3. Package with the **Cloud** target and a Python format. Upload it in Control Plane. Select the Kubernetes data plane, namespace, environment and capability, provide required secret values, then start the deployment.
+3. Package with the **Cloud** target as an **Engine Python archive**. Upload it in Control Plane. Select the Kubernetes data plane, namespace, environment and capability, provide required secret values, then start the deployment.
 4. The agent downloads the archive into the pod and creates the Deployment, Service and Secrets. For an HTTP application using the included agent, configure the listener for `0.0.0.0:8787`, which matches the agent's Service. Check pod rollout, logs and the actual app endpoint or its test event.
 
 ## Browser Studio image

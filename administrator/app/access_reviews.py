@@ -177,5 +177,5 @@ def register(router: APIRouter) -> None:
             writer.writerow([_cell(cell) for cell in (
                 value["name"], KINDS[item["kind"]], item["name"], item.get("teamId"), ", ".join(item["access"]), item.get("createdAt"),
                 item.get("lastUsedAt"), item.get("decision") or "waiting", item.get("result"), item.get("decidedBy"), item.get("decidedAt"), item.get("note"))])
-        return Response("\ufeff" + stream.getvalue(), media_type="text/csv; charset=utf-8",
+        return Response(("\ufeff" + stream.getvalue()).encode("utf-8", "replace"), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="access-review-{value["startedAt"][:10]}.csv"', "Cache-Control": "no-store"})

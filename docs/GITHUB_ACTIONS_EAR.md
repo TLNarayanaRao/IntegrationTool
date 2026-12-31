@@ -1,6 +1,8 @@
 # Build a MINA EAR with GitHub Actions and deploy it to Linux
 
-A MINA EAR is a deployment archive that contains the integration definition and its selected environment profiles. The MINA runtime installed on the Linux data plane executes it. The pipeline builds one EAR from the Git revision, saves it with a SHA-256 checksum, and can deploy that same file through the Control Plane.
+A MINA EAR is a deployment archive that contains the integration definition and its selected environment profiles. The MINA runtime installed on the Linux data plane executes it. This guide covers EAR archives only. For new projects, use the [CI/CD pipeline guide](CICD_PIPELINE.md). It delivers Engine Python archives to several environments, with promotion, rollback and operations.
+
+The pipeline builds one EAR from the Git revision, saves it with a SHA-256 checksum, and can deploy that same file through the Control Plane.
 
 ## Set up the pipeline
 

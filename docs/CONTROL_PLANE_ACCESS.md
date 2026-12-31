@@ -1,5 +1,7 @@
 # Control Plane access: directory realms, groups and teams
 
+Every page of the console is described in the [Control Plane guide](CONTROL_PLANE_GUIDE.md).
+
 The MINA Control Plane accepts five kinds of credentials. All of them are sent
 in the `X-Control-Plane-Key` (or `X-Admin-Key`) header. A service account can
 also sign in with HTTP Basic: its username, and its token as the password.
@@ -52,11 +54,15 @@ Select **Groups & import** on the realm, search for the groups, tick them and
 choose what they map to:
 
 * An existing delivery team, or **Provision a new delivery team** (name, ID and
-  at least one isolated data-plane namespace), with one or more roles:
-  * **Application Viewer**: read-only access to the team's applications.
-  * **Application Manager**: upload, deploy, operate and manage secrets.
-  * **Release Approver**: approve promotions.
-* The **Technology Team**: members become Control Plane owners (full access).
+  at least one isolated data-plane namespace), with one or more roles.
+* The **Technology Team**: members become Control Plane owners (full access) as
+  long as no Admin account exists (section 5).
+
+| Role | Rights |
+|---|---|
+| Application Viewer | Read-only access to the team's applications |
+| Application Manager | Upload, deploy, operate and manage secrets |
+| Release Approver | Approve change requests and promotions |
 
 Imported groups are listed under **Access control**, where they can be edited
 or removed. Removing a mapping takes effect at once, even for people already
@@ -135,7 +141,7 @@ store it safely, because it is the only way to reset a forgotten Admin password.
 
 ## 6. Choose what each delivery team can open
 
-Open **Teams** and choose **Edit access & machines**. Set each area, such as
+Open **Delivery teams** and choose **Edit access & machines**. Set each area, such as
 Applications or Environments & secrets, to one level:
 
 | Level | What the team can do |

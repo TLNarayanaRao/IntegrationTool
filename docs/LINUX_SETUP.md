@@ -1,14 +1,8 @@
 # MINA Control Plane and Data Plane: one-stop guide
 
-> **One-step Control Plane:** `sudo bash mina-cp-setup.sh` (written next to the
-> bundle by `mina-setup.py bundle`) installs prerequisites, a systemd service,
-> HTTPS, generated keys, firewall rule and health check in one command. See
-> [CONTROL_PLANE_SETUP.md](CONTROL_PLANE_SETUP.md). The INI-driven steps below
-> remain available for hosts without systemd/root and for Data Planes.
-
-> **No sudo or systemd?** `./mina-control-plane.sh &` and `./mina-data-plane.sh &`
-> install and run everything in your home folder. See
-> [LINUX_NO_SUDO.md](LINUX_NO_SUDO.md).
+- **One-step Control Plane:** `sudo bash mina-cp-setup.sh` (written next to the bundle by `mina-setup.py bundle`) installs prerequisites, a systemd service, HTTPS, generated keys, firewall rule and health check in one command. See [Control Plane setup](CONTROL_PLANE_SETUP.md). The INI-driven steps below remain available for hosts without systemd or root and for Data Planes.
+- **No sudo or systemd?** `./mina-control-plane.sh &` and `./mina-data-plane.sh &` install and run everything in your home folder. See [Linux without sudo](LINUX_NO_SUDO.md).
+- **Deploying from Git?** See the [CI/CD pipeline guide](CICD_PIPELINE.md).
 
 This is the authoritative setup and operations entry point. Use one program,
 `scripts/linux/mina-setup.py`, with separate INI files for the Control Plane and
@@ -65,25 +59,10 @@ install, select Data Plane `localhost`, namespace `default`, and **Integration R
 
 ### Add a deployment environment in Studio
 
-1. Obtain the Control Plane base URL and an **Application Viewer** key for the
-   delivery team. Use an **Application Manager** key if you will also deploy from
-   Packaging. For a remote connection, use the HTTPS URL. HTTP is available for
-   a Control Plane on the same machine as the Studio backend.
-2. In Studio, select **Deployment Explorer** in the **Deployment** ribbon or
-   **File** menu. Select **New connection**, enter a name such as `QA`, enter
-   the Control Plane URL and paste the access key. With a private CA, enter the
-   CA certificate PEM path on the machine running the Studio backend.
-3. Select **Load deployments**. Filter **Environment** to `qa` or the packaged
-   profile you want. Check the application, package version, namespace, desired
-   and running instances, health, and last health check. **PENDING** means the
-   runtime has yet to confirm health. **STALE** means its last report is older
-   than three minutes. **FAILED** or **UNHEALTHY** warrants checking runtime logs
-   in Control Plane.
-4. Select **Refresh deployments** after deploying or starting the application.
-   Repeat **New connection** for other Control Plane URLs. Studio saves the
-   connection name and URL in the browser and asks for the key again when you
-   reconnect. Multiple packaged profiles on one Control Plane appear under
-   **Environment**.
+1. Obtain the Control Plane base URL and an **Application Viewer** key for the delivery team. Use an **Application Manager** key if you will also deploy from Packaging. For a remote connection, use the HTTPS URL. HTTP is available for a Control Plane on the same machine as the Studio backend.
+2. In Studio, select **Deployment Explorer** in the **Deployment** ribbon or **File** menu. Select **New connection**, enter a name such as `QA`, enter the Control Plane URL and paste the access key. With a private CA, enter the CA certificate PEM path on the machine running the Studio backend.
+3. Select **Load deployments**. Filter **Environment** to `qa` or the packaged profile you want. Check the application, package version, namespace, desired and running instances, health, and last health check. **PENDING** means the runtime has yet to confirm health. **STALE** means its last report is older than three minutes. **FAILED** or **UNHEALTHY** warrants checking runtime logs in Control Plane.
+4. Select **Refresh deployments** after deploying or starting the application. Repeat **New connection** for other Control Plane URLs. Studio saves the connection name and URL in the browser and asks for the key again when you reconnect. Multiple packaged profiles on one Control Plane appear under **Environment**.
 
 You can qualify either Python archive from a clean directory without a Studio
 checkout. Run `python path/to/application.pympkg --check`, then run a specific
@@ -120,22 +99,12 @@ path in `[setup] administrator_archive`; set `build_administrator=false`.
 On the Control Plane host, as the MINA account, protect the copied INI with
 `chmod 600 /opt/mina/control-plane.ini` and edit that file.
 
-- `install_root=/opt/mina`, `source_root=/opt/mina/software` and the available
-  Python command/path under `[setup]`.
+- `install_root=/opt/mina`, `source_root=/opt/mina/software` and the available Python command/path under `[setup]`.
 - `version` for the Linux Administrator build/release.
-- `[control-plane] host` defaults to `127.0.0.1` for a local reverse proxy.
-  Use a specific interface address for an approved remote bind. Set
-  `port`, a strong `api_key`, and a separate stable `secret_key` for encryption.
-  `CHANGE_ME` values are rejected. Preserve the encryption key across upgrades.
-- Set `pip_index_url` to the approved package mirror, or `wheelhouse` to an
-  absolute directory with all required Linux wheels and build dependencies.
-  With a wheelhouse, pip uses `--no-index`. Blank values use the configured pip
-  defaults. The INI contains plain values without shell quoting or interpolation:
-  `#`, `%`, `$` and `;` inside a value are preserved. Put comments on separate lines.
-- `start=true` starts and health-checks the server after installation;
-  `start=false` installs it without starting it.
-- Keep `install_local_runtime=true` for the single-host setup. Use `false` for a
-  management-only Control Plane with separate Data Planes.
+- `[control-plane] host` defaults to `127.0.0.1` for a local reverse proxy. Use a specific interface address for an approved remote bind. Set `port`, a strong `api_key`, and a separate stable `secret_key` for encryption. `CHANGE_ME` values are rejected. Preserve the encryption key across upgrades.
+- Set `pip_index_url` to the approved package mirror, or `wheelhouse` to an absolute directory with all required Linux wheels and build dependencies. With a wheelhouse, pip uses `--no-index`. Blank values use the configured pip defaults. The INI contains plain values without shell quoting or interpolation: `#`, `%`, `$` and `;` inside a value are preserved. Put comments on separate lines.
+- `start=true` starts and health-checks the server after installation; `start=false` installs it without starting it.
+- Keep `install_local_runtime=true` for the single-host setup. Use `false` for a management-only Control Plane with separate Data Planes.
 
 ```bash
 python3.12 /tmp/MinaLinuxSetup.zip control-plane --config /opt/mina/control-plane.ini
@@ -191,21 +160,9 @@ Python archives to pick up updated application code.
 Use this path to join an additional machine while the Control Plane and existing
 deployments continue running.
 
-1. In **Machines & data planes**, click **Add machine**. Enter a stable machine
-   ID, a display name, namespaces and worker slots. Use **Environments** to
-   restrict the machine to profiles such as `qa` or `production`, or leave it
-   blank to accept every profile. Keep **Provision an Integration Runtime**
-   selected to create a capability for each listed namespace.
-2. Copy the machine's scoped agent key when shown. On the new host, edit a copy
-   of [mina-data-plane.ini](../scripts/linux/mina-data-plane.ini). Set
-   `[control-plane] control_plane_url`, `[data-plane] id` and
-   `[data-plane] agent_key` to the matching values. Protect the INI with
-   `chmod 600`. Then run
-   `python3.12 /tmp/MinaLinuxSetup.zip data-plane --config /opt/mina/data-plane.ini`.
-   Control Plane marks the machine **ONLINE** after the agent's first heartbeat.
-3. Open **Delivery teams → Edit machine assignments** and select the appropriate
-   namespace on the new machine. A team can own namespaces on several machines
-   for the same environment.
+1. In **Machines & data planes**, click **Add machine**. Enter a stable machine ID, a display name, namespaces and worker slots. Use **Environments** to restrict the machine to profiles such as `qa` or `production`, or leave it blank to accept every profile. Keep **Provision an Integration Runtime** selected to create a capability for each listed namespace.
+2. Copy the machine's scoped agent key when shown. On the new host, edit a copy of [mina-data-plane.ini](../scripts/linux/mina-data-plane.ini). Set `[control-plane] control_plane_url`, `[data-plane] id` and `[data-plane] agent_key` to the matching values. Protect the INI with `chmod 600`. Then run `python3.12 /tmp/MinaLinuxSetup.zip data-plane --config /opt/mina/data-plane.ini`. Control Plane marks the machine **ONLINE** after the agent's first heartbeat.
+3. Open **Delivery teams → Edit machine assignments** and select the appropriate namespace on the new machine. A team can own namespaces on several machines for the same environment.
 
 The agent key only authorizes the registered machine's runtime endpoints. Rotate
 it from the machine card and update that agent's private INI before reconnecting.
@@ -223,25 +180,11 @@ scp .\scripts\linux\mina-data-plane.ini minauser@data-plane-host:/opt/mina/data-
 On that Linux host, edit `/opt/mina/data-plane.ini`:
 
 - `[setup] install_root`, `source_root`, `python`, mirror/wheelhouse and `start`.
-- `[control-plane] control_plane_url` is the externally reachable URL (HTTP or
-  HTTPS), `admin_key` matches the Control Plane owner key, and optional `ca_bundle`
-  points to a PEM trust bundle for an internal HTTPS CA. TLS verification remains
-  enabled. Include required CA certificates; never use a verification bypass.
-- `[data-plane] id`, `name`, `host`, `namespace`, `region`, `available_capacity`,
-  `heartbeat_seconds`, `agent_version` and `capability_name`. IDs and namespaces
-  use letters, digits, underscores and hyphens. `host` identifies the runtime
-  host in inventory; the setup must be executed on that host.
-- Leave `state_dir` empty to derive `/opt/mina/agent/<id>`. Different planes must
-  not share state directories. Applications, PIDs and logs are isolated by plane.
-- Configure the vendor driver directory and Java bridge options under `[runtime]`.
-  Copy the Linux vendor libraries into the configured driver directory before
-  starting connector applications. `install_db2=false` omits optional `ibm-db`;
-  set true only when the required DB2 build/runtime prerequisites are available.
-- Team/user creation is optional: leave their `id` fields empty to manage them
-  through the UI. When using `[delivery-team]`, set its `id` and `name`; an empty
-  `scopes_json` adds this plane/namespace to existing scopes. An explicit JSON
-  array replaces the team's full scope list. When using `[user]`, set a unique
-  user ID, `team_id`, role and scope. Empty `resource_id` uses this namespace.
+- `[control-plane] control_plane_url` is the externally reachable URL (HTTP or HTTPS), `admin_key` matches the Control Plane owner key, and optional `ca_bundle` points to a PEM trust bundle for an internal HTTPS CA. TLS verification remains enabled. Include required CA certificates; never use a verification bypass.
+- `[data-plane] id`, `name`, `host`, `namespace`, `region`, `available_capacity`, `heartbeat_seconds`, `agent_version` and `capability_name`. IDs and namespaces use letters, digits, underscores and hyphens. `host` identifies the runtime host in inventory; the setup must be executed on that host.
+- Leave `state_dir` empty to derive `/opt/mina/agent/<id>`. Different planes must not share state directories. Applications, PIDs and logs are isolated by plane.
+- Configure the vendor driver directory and Java bridge options under `[runtime]`. Copy the Linux vendor libraries into the configured driver directory before starting connector applications. `install_db2=false` omits optional `ibm-db`; set true only when the required DB2 build/runtime prerequisites are available.
+- Team/user creation is optional: leave their `id` fields empty to manage them through the UI. When using `[delivery-team]`, set its `id` and `name`; an empty `scopes_json` adds this plane/namespace to existing scopes. An explicit JSON array replaces the team's full scope list. When using `[user]`, set a unique user ID, `team_id`, role and scope. Empty `resource_id` uses this namespace.
 
 ```bash
 chmod 600 /opt/mina/data-plane.ini
@@ -297,38 +240,11 @@ correct the INI/prerequisite and rerun after stopping any affected process.
 
 ### Upgrade notes: agent keys, HTTPS and package revisions (December 2026)
 
-- **Agent keys.** Each Data Plane agent now authenticates with its own key
-  (`mina-agent_…`), not the Technology admin key. Data Planes registered before
-  this release have no agent key; they keep working with the admin key, the
-  Control Plane logs a warning, and the Data Planes screen shows an
-  "agent key" warning on the plane. To migrate a plane, stop its agent and run
-  the Data Plane `setup` action again (it issues the key and stores it as
-  `[data-plane] agent_key` in the installed `data-plane.ini`, removing
-  `admin_key`), or issue one with `POST /api/data-planes/<id>/agent-key` and set
-  `MINA_AGENT_KEY` for `05-start-data-plane-agent.sh`. Once a plane has an agent
-  key, the admin key is refused on its agent routes. `start`/`restart` keep the
-  stored key; you do not need to copy it into your operator INI. Until then,
-  `mina-setup.py --action start` runs a key-less plane's agent with
-  `MINA_AGENT_ALLOW_ADMIN_KEY=1` and prints a warning; agents started by hand
-  need that variable (or `--allow-admin-key`).
-- **HTTPS.** `mina-setup.py` and the agent require an `https://`
-  `control_plane_url` before any key is sent. For an isolated test network only,
-  set `[control-plane] allow_insecure_http=true` (or `MINA_ALLOW_INSECURE_HTTP=1`).
-- **Delivery teams on localhost.** New delivery-team scopes on the `localhost`
-  plane are refused (its workers run as the Control Plane user). Teams that
-  already had such a scope stay editable, but cannot deploy there unless
-  `MINA_ADMIN_ALLOW_DELIVERY_TEAMS_ON_LOCALHOST=1`.
-- **One-time restarts after upgrading.** The package revision sent to agents now
-  changes only when the package content changes or a deployment is
-  (re)started/redeployed with an edited environment profile. Its format
-  changed, so the Linux agent re-downloads each package and restarts its workers
-  once after the Control Plane upgrade. The Kubernetes agent also adds a
-  `mina-data-plane` label and a keyed `mina/revision` annotation, so each
-  Kubernetes workload rolls once after the agent upgrade. Plan the upgrade in a
-  maintenance window.
-- **Profile edits.** Saving an environment profile without "redeploy" marks
-  running deployments of that environment "redeploy pending"; they keep the
-  previous configuration until restarted or redeployed.
+- **Agent keys.** Each Data Plane agent now authenticates with its own key (`mina-agent_…`), not the Technology admin key. Data Planes registered before this release have no agent key; they keep working with the admin key, the Control Plane logs a warning, and the Data Planes screen shows an "agent key" warning on the plane. To migrate a plane, stop its agent and run the Data Plane `setup` action again (it issues the key and stores it as `[data-plane] agent_key` in the installed `data-plane.ini`, removing `admin_key`), or issue one with `POST /api/data-planes/<id>/agent-key` and set `MINA_AGENT_KEY` for `05-start-data-plane-agent.sh`. Once a plane has an agent key, the admin key is refused on its agent routes. `start`/`restart` keep the stored key; you do not need to copy it into your operator INI. Until then, `mina-setup.py --action start` runs a key-less plane's agent with `MINA_AGENT_ALLOW_ADMIN_KEY=1` and prints a warning; agents started by hand need that variable (or `--allow-admin-key`).
+- **HTTPS.** `mina-setup.py` and the agent require an `https://` `control_plane_url` before any key is sent. For an isolated test network only, set `[control-plane] allow_insecure_http=true` (or `MINA_ALLOW_INSECURE_HTTP=1`).
+- **Delivery teams on localhost.** New delivery-team scopes on the `localhost` plane are refused (its workers run as the Control Plane user). Teams that already had such a scope stay editable, but cannot deploy there unless `MINA_ADMIN_ALLOW_DELIVERY_TEAMS_ON_LOCALHOST=1`.
+- **One-time restarts after upgrading.** The package revision sent to agents now changes only when the package content changes or a deployment is (re)started/redeployed with an edited environment profile. Its format changed, so the Linux agent re-downloads each package and restarts its workers once after the Control Plane upgrade. The Kubernetes agent also adds a `mina-data-plane` label and a keyed `mina/revision` annotation, so each Kubernetes workload rolls once after the agent upgrade. Plan the upgrade in a maintenance window.
+- **Profile edits.** Saving an environment profile without "redeploy" marks running deployments of that environment "redeploy pending"; they keep the previous configuration until restarted or redeployed.
 
 For deployment validation, upload the Engine Python archive to a QA Data
 Plane. Start each application, check its instance PID and healthy state, and
@@ -338,27 +254,13 @@ instance and check that stopping the deployment releases any Java listeners.
 
 ## 6. Troubleshooting and backup
 
-- Control Plane: `/opt/mina/logs/control-plane/administrator.log` and
-  `--action status`; check configured listener/proxy and `/api/health`.
-- Data Plane: `/opt/mina/agent/<id>/agent.log`, its application logs and
-  `--action status`. Agent PID checks identify the expected script/configuration
-  rather than signalling an unrelated reused PID.
-- 401/403: verify the owner credential and intended permissions; it is never
-  printed by the setup program. 400/409: inspect conflicting namespaces/scopes or
-  immutable capability identifiers before rerunning.
-- Mirror/offline failures: supply Linux wheels matching Python and architecture,
-  including PyInstaller dependencies for source builds. Windows wheels cannot
-  replace them. The mirror must provide the versions in the shipped requirements.
-- Vendor failures: verify Linux native library compatibility, JDK/bridge and
-  driver locations. OS prerequisites and licensed drivers are not downloaded.
-- For SAP, use one active listener per registered Program ID on each host, or
-  set `MINA_SAP_SHARED_PROGRAM_ID=1` in every instance of the same application, and
-  give its transaction store a writable, persistent path. Back up the TID
-  properties file and sibling `.committed` directory together. See
-  [SAP listener throughput qualification](SAP_INTEGRATION.md#qualifying-sap-idoc-listener-throughput).
-- Protect INIs with mode 600. Back up `control-plane-data/`, the stable encryption
-  key, private INIs, Data Plane state and any required vendor libraries together.
-  Restore the same key with the data; changing it makes existing secrets unreadable.
+- Control Plane: `/opt/mina/logs/control-plane/administrator.log` and `--action status`; check configured listener/proxy and `/api/health`.
+- Data Plane: `/opt/mina/agent/<id>/agent.log`, its application logs and `--action status`. Agent PID checks identify the expected script/configuration rather than signalling an unrelated reused PID.
+- 401/403: verify the owner credential and intended permissions; it is never printed by the setup program. 400/409: inspect conflicting namespaces/scopes or immutable capability identifiers before rerunning.
+- Mirror/offline failures: supply Linux wheels matching Python and architecture, including PyInstaller dependencies for source builds. Windows wheels cannot replace them. The mirror must provide the versions in the shipped requirements.
+- Vendor failures: verify Linux native library compatibility, JDK/bridge and driver locations. OS prerequisites and licensed drivers are not downloaded.
+- For SAP, use one active listener per registered Program ID on each host, or set `MINA_SAP_SHARED_PROGRAM_ID=1` in every instance of the same application, and give its transaction store a writable, persistent path. Back up the TID properties file and sibling `.committed` directory together. See [SAP listener throughput qualification](SAP_INTEGRATION.md#qualifying-sap-idoc-listener-throughput).
+- Protect INIs with mode 600. Back up `control-plane-data/`, the stable encryption key, private INIs, Data Plane state and any required vendor libraries together. Restore the same key with the data; changing it makes existing secrets unreadable.
 
 ## 7. Compatibility entries
 
@@ -474,27 +376,10 @@ Starter Task start/stop changes the deployment's desired starter set. A running 
 
 ### Enable and report application timings
 
-1. In Control Plane, select **Applications → Deployments**, open the application,
-   and select **Metrics → Enable collection**. Collection is per deployment and
-   works on the local runtime and registered host-based data-plane agents.
-   Timing collection from Kubernetes pod logs is outside this workflow.
-2. Run the application and select **Refresh report** after the next agent poll.
-   The summary shows invocation and failure counts and minimum, average, maximum,
-   and total duration by activity. Nested calls can contribute to both their own
-   duration and the calling activity's duration. Listener entries measure the
-   event handoff where the runtime supplies that timing.
-3. Enter an inclusive UTC date range or leave both dates blank and select
-   **Export CSV** for all recorded invocations. The CSV includes task, activity,
-   worker, timestamp, duration, outcome, and correlation ID when available.
-   Collection starts when enabled. Pausing it preserves earlier timings and
-   excludes events that occur during the pause. Re-export an older Python archive
-   built with an earlier Studio version to include its activity timings.
-4. Control Plane retains timings in `activity-metrics.sqlite3` under
-   `MINA_ADMIN_DATA_DIR` without a day limit or automatic purge. Provide enough
-   disk for the execution rate and include this database in consistent backups.
-   With a live SQLite database, use SQLite's backup API or stop Control Plane
-   before copying its database files. Keep agent worker logs available while
-   delivery is disconnected so the agent can catch up when it reconnects.
+1. In Control Plane, select **Applications → Deployments**, open the application, and select **Metrics → Enable collection**. Collection is per deployment and works on the local runtime and registered host-based data-plane agents. Timing collection from Kubernetes pod logs is outside this workflow.
+2. Run the application and select **Refresh report** after the next agent poll. The summary shows invocation and failure counts and minimum, average, maximum, and total duration by activity. Nested calls can contribute to both their own duration and the calling activity's duration. Listener entries measure the event handoff where the runtime supplies that timing.
+3. Enter an inclusive UTC date range or leave both dates blank and select **Export CSV** for all recorded invocations. The CSV includes task, activity, worker, timestamp, duration, outcome, and correlation ID when available. Collection starts when enabled. Pausing it preserves earlier timings and excludes events that occur during the pause. Re-export an older Python archive built with an earlier Studio version to include its activity timings.
+4. Control Plane retains timings in `activity-metrics.sqlite3` under `MINA_ADMIN_DATA_DIR` without a day limit or automatic purge. Provide enough disk for the execution rate and include this database in consistent backups. With a live SQLite database, use SQLite's backup API or stop Control Plane before copying its database files. Keep agent worker logs available while delivery is disconnected so the agent can catch up when it reconnects.
 
 ## Control-plane model and screens
 
@@ -575,25 +460,11 @@ Data Plane agent. Delivery teams see and act on their own deployments only;
 Application Viewers can only read. Every action requires a reason, and the
 action is written to the audit trail and the hash-chained audit ledger.
 
-- **Failed jobs.** The engine records each failed job. The record holds the
-  fault (message, code, activity), the correlation id and the job input. Inputs
-  of up to 256 KiB are kept, encrypted at rest. The agent uploads the records and
-  then deletes them on the Data Plane. Filter by deployment, status, starter kind or
-  text. **Dead letters only** lists open jobs from message consumers and
-  listeners. Use **Replay** for one job, optionally with an edited JSON payload,
-  or select up to 100 jobs and choose **Replay selected**. **Mark resolved** and
-  **Discard** close jobs and delete their stored input. A job with a pending replay
-  is skipped, so a double click cannot replay it twice. The Control Plane keeps
-  up to 2,000 jobs per deployment for `MINA_ADMIN_FAILED_JOB_RETENTION_DAYS`
-  (default 30).
+- **Failed jobs.** The engine records each failed job. The record holds the fault (message, code, activity), the correlation id and the job input. Inputs of up to 256 KiB are kept, encrypted at rest. The agent uploads the records and then deletes them on the Data Plane. Filter by deployment, status, starter kind or text. **Dead letters only** lists open jobs from message consumers and listeners. Use **Replay** for one job, optionally with an edited JSON payload, or select up to 100 jobs and choose **Replay selected**. **Mark resolved** and **Discard** close jobs and delete their stored input. A job with a pending replay is skipped, so a double click cannot replay it twice. The Control Plane keeps up to 2,000 jobs per deployment for `MINA_ADMIN_FAILED_JOB_RETENTION_DAYS` (default 30).
 - **Intake controls.** Set these per Starter Task:
   - **Pause intake**: no new jobs start, and running jobs finish.
-  - **Maximum concurrent jobs** and **rate limit (jobs per minute)**, both per
-    worker instance.
-  - **Circuit breaker**: after *n* consecutive failures, intake stops for the
-    cool-down, then one trial job runs. Jobs that were already running do not
-    close the breaker or extend the cool-down. Removing the breaker lets work in
-    again at once.
+  - **Maximum concurrent jobs** and **rate limit (jobs per minute)**, both per worker instance.
+  - **Circuit breaker**: after *n* consecutive failures, intake stops for the cool-down, then one trial job runs. Jobs that were already running do not close the breaker or extend the cool-down. Removing the breaker lets work in again at once.
 
   Controls are versioned with optimistic concurrency, and **History** can roll
   back to any revision. Running workers re-read the controls within seconds;
@@ -621,21 +492,12 @@ action is written to the audit trail and the hash-chained audit ledger.
   is limited by a cool-down and by a maximum number of runs per hour. It acts
   with the permissions of the operator who saved it.
 - **Capacity.** For each machine and deployment, over 15 minutes to 7 days:
-  - job count, error rate, and job latency p50/p95/p99, measured per job (by
-    correlation id) from activity timing;
+  - job count, error rate, and job latency p50/p95/p99, measured per job (by correlation id) from activity timing;
   - a trend;
-  - in-flight jobs, starters that are holding back, failed-job backlog,
-    pending commands and open breakers.
+  - in-flight jobs, starters that are holding back, failed-job backlog, pending commands and open breakers.
 
   Host CPU, memory and disk are shown to the Technology Team only.
-- **Command queue.** Replays and **Run now** become commands. The agent
-  receives them on its next poll (`GET /api/data-planes/{id}/agent/ops/sync`)
-  and runs each one at most once in a separate process, with the deployment's
-  secrets and lookups. The failure-capture and intake-control hooks are switched
-  off for these runs. A command that is not delivered expires (15 minutes by
-  default, at most 24 hours). If a run's result is lost, for example because the
-  agent restarted mid-job, the command is reported `UNKNOWN` and is never
-  repeated. You can cancel a command that is still `QUEUED`.
+- **Command queue.** Replays and **Run now** become commands. The agent receives them on its next poll (`GET /api/data-planes/{id}/agent/ops/sync`) and runs each one at most once in a separate process, with the deployment's secrets and lookups. The failure-capture and intake-control hooks are switched off for these runs. A command that is not delivered expires (15 minutes by default, at most 24 hours). If a run's result is lost, for example because the agent restarted mid-job, the command is reported `UNKNOWN` and is never repeated. You can cancel a command that is still `QUEUED`.
 
 Engine contract: the exported engine reads `MINA_CONTROL_FILE`, writes failed
 jobs to `MINA_FAILED_JOBS_DIR` and reports live starter state to
@@ -649,55 +511,21 @@ commands, runs host-worker commands, collects host failed jobs and status, and
 fires automatic runbooks.
 
 Limitations:
-- Kubernetes deployments and the standalone
-  `scripts/linux/remote-data-plane-agent.py` do not run runtime commands or
-  intake controls yet. Their commands expire with a clear message.
+- Kubernetes deployments and the standalone `scripts/linux/remote-data-plane-agent.py` do not run runtime commands or intake controls yet. Their commands expire with a clear message.
 - Limits apply per worker instance.
-- Inputs larger than 256 KiB, or inputs that cannot be serialised, are recorded
-  without the payload and cannot be replayed from the console.
+- Inputs larger than 256 KiB, or inputs that cannot be serialised, are recorded without the payload and cannot be replayed from the console.
 
 ### Security & access: service accounts, credentials, secrets, quotas
 
 Open **Observe & govern → Security & access**. Technology Team operators see
 every tab; delivery teams see **Secrets** and **Team quotas** for their own team.
 
-- **Security posture** lists risky settings with what to do: missing or short
-  admin key, encryption key kept in the data folder, sign-in throttle off,
-  machines without agent keys, team tokens without expiry, credentials expiring
-  within 14 days or idle, secrets due for rotation, audit-ledger integrity and
-  plain HTTP from another host.
-- **Service accounts** replace the admin key in CI/CD pipelines and scripts.
-  Choose a team, scopes (`read`, `deploy`, `operate`, `secrets`, `approve`,
-  `admin` — admin is Technology Team only), an expiry (default 90 days, at most
-  365) and optionally allowed networks (CIDR ranges, matched against the peer
-  address). For environment limits write one line per environment, for example
-  `test: deploy, operate` and `production:`; once any line exists, changes are
-  allowed only in the listed environments with the listed scopes and every other
-  environment is read only. Changes that belong to no environment (package upload and
-  delete, package retention, integration libraries) use the account's scopes, so a CI
-  account that uploads packages needs `deploy` there as well. The token (`mina-sa_…`) is shown once, stored as a
-  hash and sent as `X-Control-Plane-Key`. **New token** replaces it at once;
-  **Revoke** stops it. Refused requests return 403 and are audited as
-  `service-account.denied`.
-- **Credentials & lockouts** shows each credential (admin key, team tokens,
-  service accounts, agent keys) with its last use, client address and request
-  count, and revokes team tokens and service accounts. Addresses locked after
-  repeated wrong credentials (`MINA_ADMIN_AUTH_FAILURE_LIMIT`) can be released.
-- **Secrets** groups secret names across deployments. Values are never shown;
-  equal fingerprints mean equal values. **Rotate** sets a new value in the
-  selected deployments and can restart the running ones. Every change is kept as
-  an encrypted version (10 by default); **Used by → History → Roll back**
-  restores an earlier value. History starts with this release: the value in use
-  at the first change is kept as version 1.
-- **Team quotas** cap active deployments, worker instances and stored packages
-  per team. Deploy, scale, revert, restore and upload requests over a limit get
-  HTTP 409; lowering a limit never stops running work.
-- **Settings & transfer** sets credential lifetimes, the idle threshold and the
-  secret rotation policy, and exports or imports teams, principals, resources,
-  quotas, governance settings and the audit-ledger policy as JSON. Exports never
-  contain secret values, token hashes, agent keys or encryption keys, and
-  credential-like resource fields are removed. Import shows a plan first; data
-  planes and service accounts are listed for reference only.
+- **Security posture** lists risky settings with what to do: missing or short admin key, encryption key kept in the data folder, sign-in throttle off, machines without agent keys, team tokens without expiry, credentials expiring within 14 days or idle, secrets due for rotation, audit-ledger integrity and plain HTTP from another host.
+- **Service accounts** replace the admin key in CI/CD pipelines and scripts. Choose a team, scopes (`read`, `deploy`, `operate`, `secrets`, `approve`, `admin` — admin is Technology Team only), an expiry (default 90 days, at most 365) and optionally allowed networks (CIDR ranges, matched against the peer address). For environment limits write one line per environment, for example `test: deploy, operate` and `production:`; once any line exists, changes are allowed only in the listed environments with the listed scopes and every other environment is read only. Changes that belong to no environment (package upload and delete, package retention, integration libraries) use the account's scopes, so a CI account that uploads packages needs `deploy` there as well. The token (`mina-sa_…`) is shown once, stored as a hash and sent as `X-Control-Plane-Key`. **New token** replaces it at once; **Revoke** stops it. Refused requests return 403 and are audited as `service-account.denied`.
+- **Credentials & lockouts** shows each credential (admin key, team tokens, service accounts, agent keys) with its last use, client address and request count, and revokes team tokens and service accounts. Addresses locked after repeated wrong credentials (`MINA_ADMIN_AUTH_FAILURE_LIMIT`) can be released.
+- **Secrets** groups secret names across deployments. Values are never shown; equal fingerprints mean equal values. **Rotate** sets a new value in the selected deployments and can restart the running ones. Every change is kept as an encrypted version (10 by default); **Used by → History → Roll back** restores an earlier value. History starts with this release: the value in use at the first change is kept as version 1.
+- **Team quotas** cap active deployments, worker instances and stored packages per team. Deploy, scale, revert, restore and upload requests over a limit get HTTP 409; lowering a limit never stops running work.
+- **Settings & transfer** sets credential lifetimes, the idle threshold and the secret rotation policy, and exports or imports teams, principals, resources, quotas, governance settings and the audit-ledger policy as JSON. Exports never contain secret values, token hashes, agent keys or encryption keys, and credential-like resource fields are removed. Import shows a plan first; data planes and service accounts are listed for reference only.
 
 Governance state is stored in `<data>/production/governance-*.json` and is part
 of state backups.
@@ -707,64 +535,14 @@ of state backups.
 Open **Run & deliver → Change control**. Delivery teams see and change their own
 deployments only; Application Viewers can only read.
 
-- **Change requests.** **New change** bundles one action on one or more
-  deployments of one team: start, stop, restart, redeploy the saved
-  configuration, upgrade to a package version, roll back to a revision, or
-  undeploy. Add a title, a change ticket, the risk, release notes and a rollback
-  plan. **Dry run** checks every action without changing anything: deployment
-  state, missing secrets, rollouts in progress, change freezes at the planned
-  time and listener-port conflicts. You can also call `POST /api/change-control/plan`
-  for a bulk dry run.
-- **Four-eyes approval.** A change that touches a protected environment needs
-  the policy's number of approvals (default 2) from different people: Technology
-  Team operators or tokens with the **Release Approver** role in the owning
-  team. The requester cannot approve their own change. A rejection needs a
-  reason. Each decision is stored with who and when, and is written to the audit
-  trail and the audit ledger. Other changes need no approval unless the policy
-  sets one.
-- **Scheduling.** Set **Run at** to run an approved change automatically at
-  that time with the requester's permissions. A change freeze postpones it until
-  the freeze ends, and it expires after **Not after**. You can also select
-  **Execute now** at any time after approval. Actions run in order. Each action
-  is checked again before it runs, and **Stop at the first failed action**
-  skips the remaining actions. Results are kept for each action.
-- **Freeze calendar** (Technology Team). Add weekly freezes in UTC, for example
-  Friday 16:00 to 08:00 with **Until day** set to Monday for a whole weekend.
-  Without an until day, a freeze ends the same or the next day; 00:00 to 00:00
-  is a whole day. You can also add a freeze between two dates of up to one year.
-  Limit a freeze to environments, machines or both. Running rollouts pause
-  while a freeze applies to them.
-  During a freeze, deployment changes in scope get HTTP 423, the same response
-  as a maintenance-window freeze. Stop and kill are still allowed. A Technology
-  Team operator can override with the `X-MINA-Freeze-Override: <reason>` header
-  or **Emergency execute** on a change. Every override is audited.
-- **Policy** (Technology Team). Set the protected environments (default
-  `production`, `prod`), the approvals they need, whether a ticket is required
-  and an optional ticket pattern such as `CHG-[0-9]+`. You can also turn on
-  **Refuse direct changes to protected environments**. Direct start, restart,
-  configuration, version and rollout requests for those environments then get
-  HTTP 428 and must go through a change request. New deployments are still
-  created, stopped. Approved promotions and stop/kill are not blocked. A
-  Technology Team operator can act in an emergency with the
-  `X-MINA-Change-Override: <reason>` header, which is audited.
-- **Release history.** Choose a deployment to see the versions it ran and every
-  revision with the full state at that point. Compare any two revisions, or a
-  revision with the current state. When the version differs, the comparison
-  includes the package diff. **Roll back** opens a change request that restores
-  that revision's package version and its configuration, and it follows the
-  same approval rules.
-- **Compare.** **Environment profiles** shows one package's properties for each
-  environment side by side. It flags values that are missing, blank or different
-  and types that do not match. It also lists the required and missing secrets of
-  each deployment. **Package versions** compares tasks and activities, profile
-  properties, required secrets, libraries, resources, schemas and code files.
-  **Deployments** compares two deployments, for example test and production.
-  Secret values are never returned. Only secret names and whether a value is set
-  are shown.
-- **Conflicts.** Lists ports that more than one deployment on the same machine
-  uses. Ports are read from port-named profile properties such as `http.port` or
-  `listenPort`. Kubernetes machines are skipped. The list also shows an
-  application placed twice in the same environment on one machine.
+- **Change requests.** **New change** bundles one action on one or more deployments of one team: start, stop, restart, redeploy the saved configuration, upgrade to a package version, roll back to a revision, or undeploy. Add a title, a change ticket, the risk, release notes and a rollback plan. **Dry run** checks every action without changing anything: deployment state, missing secrets, rollouts in progress, change freezes at the planned time and listener-port conflicts. You can also call `POST /api/change-control/plan` for a bulk dry run.
+- **Four-eyes approval.** A change that touches a protected environment needs the policy's number of approvals (default 2) from different people: Technology Team operators or tokens with the **Release Approver** role in the owning team. The requester cannot approve their own change. A rejection needs a reason. Each decision is stored with who and when, and is written to the audit trail and the audit ledger. Other changes need no approval unless the policy sets one.
+- **Scheduling.** Set **Run at** to run an approved change automatically at that time with the requester's permissions. A change freeze postpones it until the freeze ends, and it expires after **Not after**. You can also select **Execute now** at any time after approval. Actions run in order. Each action is checked again before it runs, and **Stop at the first failed action** skips the remaining actions. Results are kept for each action.
+- **Freeze calendar** (Technology Team). Add weekly freezes in UTC, for example Friday 16:00 to 08:00 with **Until day** set to Monday for a whole weekend. Without an until day, a freeze ends the same or the next day; 00:00 to 00:00 is a whole day. You can also add a freeze between two dates of up to one year. Limit a freeze to environments, machines or both. Running rollouts pause while a freeze applies to them. During a freeze, deployment changes in scope get HTTP 423, the same response as a maintenance-window freeze. Stop and kill are still allowed. A Technology Team operator can override with the `X-MINA-Freeze-Override: <reason>` header or **Emergency execute** on a change. Every override is audited.
+- **Policy** (Technology Team). Set the protected environments (default `production`, `prod`), the approvals they need, whether a ticket is required and an optional ticket pattern such as `CHG-[0-9]+`. You can also turn on **Refuse direct changes to protected environments**. Direct start, restart, configuration, version and rollout requests for those environments then get HTTP 428 and must go through a change request. New deployments are still created, stopped. Approved promotions and stop/kill are not blocked. A Technology Team operator can act in an emergency with the `X-MINA-Change-Override: <reason>` header, which is audited.
+- **Release history.** Choose a deployment to see the versions it ran and every revision with the full state at that point. Compare any two revisions, or a revision with the current state. When the version differs, the comparison includes the package diff. **Roll back** opens a change request that restores that revision's package version and its configuration, and it follows the same approval rules.
+- **Compare.** **Environment profiles** shows one package's properties for each environment side by side. It flags values that are missing, blank or different and types that do not match. It also lists the required and missing secrets of each deployment. **Package versions** compares tasks and activities, profile properties, required secrets, libraries, resources, schemas and code files. **Deployments** compares two deployments, for example test and production. Secret values are never returned. Only secret names and whether a value is set are shown.
+- **Conflicts.** Lists ports that more than one deployment on the same machine uses. Ports are read from port-named profile properties such as `http.port` or `listenPort`. Kubernetes machines are skipped. The list also shows an application placed twice in the same environment on one machine.
 
 State is stored in `<data>/production/change-*.json`. The scheduler runs every
 `MINA_ADMIN_CHANGE_CONTROL_INTERVAL_SECONDS` (default 20) and follows
@@ -776,48 +554,12 @@ Open **Observe & govern → Insight hub**. Delivery teams see their own deployme
 Executions, dashboards and reports need **Activity timing** on the deployment
 (Applications → Manage); failed jobs captured by the Python engine show without it.
 
-- **Executions.** Search every job across machines by correlation id (prefix),
-  application, deployment, Task, status and time range. **Open** shows the activity
-  timeline, the failed-job record (fault and replays) and the log lines that carry the
-  correlation id. **Show redacted input** shows the captured input with credential-like
-  keys masked (audited as `failed-job.view`). **Resubmit** queues a failed-job replay.
-  **Business key** and **Business value** search the tracked fields that Tasks record
-  (for example `orderNumber` = `SO-1001`): any case, `SO-10*` for a prefix, key or value
-  alone. Masked fields match only the exact full value and show only the last 4
-  characters. Results and **Open** list the job's business keys; click a key to search
-  for it. The API is `/api/insight/executions?key=&value=`. Business keys are kept with
-  the activity timings (same Activity timing switch and
-  `MINA_ADMIN_ACTIVITY_METRICS_RETENTION_DAYS` retention, at most 20 per job, values cut
-  at 200 characters); failed-job records carry them without Activity timing. Older
-  agents and Python engines that do not send business keys keep working.
-- **Logs.** Search the local worker logs (latest 2 MB per instance) and the tails that
-  agents send (latest 200 lines per instance) across all deployments. Filter by level,
-  text, correlation id, Task and time. **Start live tail** refreshes every 5 seconds.
-  **Download NDJSON / text** exports up to 10,000 lines (audited as `insight.logs.export`).
-  Passwords, tokens, API keys, `Authorization` values and URL passwords are masked.
-- **Dashboards.** Jobs, jobs per minute, error rate and p50/p95/p99 latency for 1 hour to
-  30 days, as a chart with a data table, per deployment, and per Task with **Focus**.
-- **Topology.** Shows data planes, deployments with their starters and live intake
-  status, and the external endpoints their connections use. It is read from the deployed
-  package: resource descriptors or, for Python engine archives, the literal
-  `SharedResource(...)` values in `application/project.py`. Package code is never run.
-  `${property}` references are resolved from the environment profile. Only scheme,
-  host and port are kept. Endpoints supplied as secrets show as *set at deploy time*.
-- **Endpoints.** **Check** opens a TCP connection, plus a TLS handshake for TLS ports,
-  from the Control Plane host and reports latency and certificate expiry. No credentials
-  or data are sent. Link-local, multicast and reserved addresses, such as cloud metadata,
-  are never contacted. Only the Technology Team can check loopback endpoints. An endpoint
-  checked in the last 10 seconds is not contacted again. Checks are audited as
-  `insight.endpoint.check`. Set `MINA_ADMIN_ENDPOINT_CHECK_INTERVAL_SECONDS` (minimum 60,
-  default 0 = off) to check running deployments automatically.
-  `MINA_ADMIN_ENDPOINT_CHECK_TIMEOUT_SECONDS` sets the timeout (default 3). The result
-  shows what the Control Plane can reach. A Data Plane can reach different hosts.
-- **Reports.** The usage and SLA report covers any range up to 92 days. It shows jobs,
-  success rate, latency, jobs per hour, availability, open failed jobs and each SLO
-  with its result. It can be viewed or downloaded as CSV (audited). **Scheduled
-  reports** run daily or weekly at an hour (UTC) with the visibility of their creator.
-  The latest 200 CSVs are kept under `<data>/production/insight/`. The Technology Team
-  can also send a totals-only summary to notification channels.
+- **Executions.** Search every job across machines by correlation id (prefix), application, deployment, Task, status and time range. **Open** shows the activity timeline, the failed-job record (fault and replays) and the log lines that carry the correlation id. **Show redacted input** shows the captured input with credential-like keys masked (audited as `failed-job.view`). **Resubmit** queues a failed-job replay. **Business key** and **Business value** search the tracked fields that Tasks record (for example `orderNumber` = `SO-1001`): any case, `SO-10*` for a prefix, key or value alone. Masked fields match only the exact full value and show only the last 4 characters. Results and **Open** list the job's business keys; click a key to search for it. The API is `/api/insight/executions?key=&value=`. Business keys are kept with the activity timings (same Activity timing switch and `MINA_ADMIN_ACTIVITY_METRICS_RETENTION_DAYS` retention, at most 20 per job, values cut at 200 characters); failed-job records carry them without Activity timing. Older agents and Python engines that do not send business keys keep working.
+- **Logs.** Search the local worker logs (latest 2 MB per instance) and the tails that agents send (latest 200 lines per instance) across all deployments. Filter by level, text, correlation id, Task and time. **Start live tail** refreshes every 5 seconds. **Download NDJSON / text** exports up to 10,000 lines (audited as `insight.logs.export`). Passwords, tokens, API keys, `Authorization` values and URL passwords are masked.
+- **Dashboards.** Jobs, jobs per minute, error rate and p50/p95/p99 latency for 1 hour to 30 days, as a chart with a data table, per deployment, and per Task with **Focus**.
+- **Topology.** Shows data planes, deployments with their starters and live intake status, and the external endpoints their connections use. It is read from the deployed package: resource descriptors or, for Python engine archives, the literal `SharedResource(...)` values in `application/project.py`. Package code is never run. `${property}` references are resolved from the environment profile. Only scheme, host and port are kept. Endpoints supplied as secrets show as *set at deploy time*.
+- **Endpoints.** **Check** opens a TCP connection, plus a TLS handshake for TLS ports, from the Control Plane host and reports latency and certificate expiry. No credentials or data are sent. Link-local, multicast and reserved addresses, such as cloud metadata, are never contacted. Only the Technology Team can check loopback endpoints. An endpoint checked in the last 10 seconds is not contacted again. Checks are audited as `insight.endpoint.check`. Set `MINA_ADMIN_ENDPOINT_CHECK_INTERVAL_SECONDS` (minimum 60, default 0 = off) to check running deployments automatically. `MINA_ADMIN_ENDPOINT_CHECK_TIMEOUT_SECONDS` sets the timeout (default 3). The result shows what the Control Plane can reach. A Data Plane can reach different hosts.
+- **Reports.** The usage and SLA report covers any range up to 92 days. It shows jobs, success rate, latency, jobs per hour, availability, open failed jobs and each SLO with its result. It can be viewed or downloaded as CSV (audited). **Scheduled reports** run daily or weekly at an hour (UTC) with the visibility of their creator. The latest 200 CSVs are kept under `<data>/production/insight/`. The Technology Team can also send a totals-only summary to notification channels.
 
 API: `GET /api/insight/overview`, `/executions`, `/executions/{deploymentId}?correlationId=`,
 `/logs`, `/logs/export`, `/dashboard`, `/topology`, `/endpoints`, `/reports/usage`, `/reports`,
@@ -830,35 +572,12 @@ API: `GET /api/insight/overview`, `/executions`, `/executions/{deploymentId}?cor
 deployments host. Delivery teams see and manage their own APIs, consumers and plans.
 Viewers can only read.
 
-- **API catalog.** Lists every route of a starter task's HTTP listener in an active
-  deployment. Each entry shows the method, path, application, environment, team,
-  protocol, listener authentication and status. It also shows each machine's URL with
-  links to the listener's `/_mina/docs` and `/_mina/openapi.json`. You can search and
-  filter, and download an OpenAPI outline per API or per deployment. Settings are kept
-  per team, application, environment and route, so they carry over to new package
-  versions.
-- **Access.** *Open* (default) keeps the listener's own authentication only. *API key
-  required* also asks for a consumer key in the `X-API-Key` header. A missing or invalid
-  key gets 401, a key that is not allowed on the route gets 403, and more than one key
-  gets 400. The header is removed before the task sees the request.
-- **Consumers and keys.** Register the applications that call your APIs, then issue keys.
-  A key carries a plan, optional environments and APIs, and an expiry (1–3650 days). The
-  key is shown once, stored only as a SHA-256 hash and compared in constant time. It
-  never appears in responses, audit entries, policy files, usage files or exports.
-  Revoking a key or suspending its consumer stops the key on the workers.
-- **Plans.** Set calls per minute and calls per UTC day per key. Each worker instance
-  enforces an equal share. The daily count starts again when a worker restarts. A caller
-  over a limit gets 429 with `Retry-After`, `RateLimit-Limit` and `RateLimit-Remaining`.
-- **Lifecycle.** A *deprecated* API is still served and returns `Deprecation`, `Sunset`
-  and `Link` (rel `deprecation` / `successor-version`) headers. A *retired* API returns
-  410 Gone. **Retire automatically at the sunset time** returns 410 from the sunset
-  onwards without another change.
-- **Usage analytics.** Shows calls, client and server errors, refused and throttled
-  calls, and average and maximum latency per API and consumer. Choose a window of one
-  hour to 30 days and download it as CSV. Workers report every 15 seconds. Agents upload
-  on their next poll. Rows are kept for 35 days in `<data>/production/api-usage.sqlite3`.
-  Usage is recorded only for deployments with API management settings, keys or
-  analytics turned on. Kubernetes deployments enforce the policy but do not report usage.
+- **API catalog.** Lists every route of a starter task's HTTP listener in an active deployment. Each entry shows the method, path, application, environment, team, protocol, listener authentication and status. It also shows each machine's URL with links to the listener's `/_mina/docs` and `/_mina/openapi.json`. You can search and filter, and download an OpenAPI outline per API or per deployment. Settings are kept per team, application, environment and route, so they carry over to new package versions.
+- **Access.** *Open* (default) keeps the listener's own authentication only. *API key required* also asks for a consumer key in the `X-API-Key` header. A missing or invalid key gets 401, a key that is not allowed on the route gets 403, and more than one key gets 400. The header is removed before the task sees the request.
+- **Consumers and keys.** Register the applications that call your APIs, then issue keys. A key carries a plan, optional environments and APIs, and an expiry (1–3650 days). The key is shown once, stored only as a SHA-256 hash and compared in constant time. It never appears in responses, audit entries, policy files, usage files or exports. Revoking a key or suspending its consumer stops the key on the workers.
+- **Plans.** Set calls per minute and calls per UTC day per key. Each worker instance enforces an equal share. The daily count starts again when a worker restarts. A caller over a limit gets 429 with `Retry-After`, `RateLimit-Limit` and `RateLimit-Remaining`.
+- **Lifecycle.** A *deprecated* API is still served and returns `Deprecation`, `Sunset` and `Link` (rel `deprecation` / `successor-version`) headers. A *retired* API returns 410 Gone. **Retire automatically at the sunset time** returns 410 from the sunset onwards without another change.
+- **Usage analytics.** Shows calls, client and server errors, refused and throttled calls, and average and maximum latency per API and consumer. Choose a window of one hour to 30 days and download it as CSV. Workers report every 15 seconds. Agents upload on their next poll. Rows are kept for 35 days in `<data>/production/api-usage.sqlite3`. Usage is recorded only for deployments with API management settings, keys or analytics turned on. Kubernetes deployments enforce the policy but do not report usage.
 
 How it reaches the listener: the Control Plane writes `api-policy.json`, which holds
 routes, key hashes and limits only. Localhost workers find it under
@@ -906,19 +625,9 @@ so retried CI steps are safe. Release records never contain secrets.
 
 Recommended setup for DEV → QA → PRE → PROD:
 
-1. **Rollouts & alerting → Promotions → Pipeline**: stages `dev` (0 approvals), `qa`
-   (0–1), `pre` (1) and `prod` (2, canary with approval between waves), each bound to the
-   package environment of the same name.
-2. Deploy the application once per environment (Applications, or a `create` release by the
-   Technology Team), with its secrets.
-3. **Security & access → Service accounts**: create one account per pipeline with
-   scopes `read, deploy` and environment scopes, for example
-   `{"dev":["deploy"],"qa":["deploy"],"pre":["deploy"],"prod":["deploy"]}`. Releases need
-   `deploy` in the target environment, plus `secrets` when `create.secrets` is sent.
-   Uploading a package is not tied to an environment, so it needs `deploy` in the
-   account's scopes; without it, step 1 below is refused with HTTP 403. That scope does not
-   widen deployments: once environment lines exist, deployments and releases follow them
-   only. Approvals need the `approve` scope (or an operator).
+1. **Rollouts & alerting → Promotions → Pipeline**: stages `dev` (0 approvals), `qa` (0–1), `pre` (1) and `prod` (2, canary with approval between waves), each bound to the package environment of the same name.
+2. Deploy the application once per environment (Applications, or a `create` release by the Technology Team), with its secrets.
+3. **Security & access → Service accounts**: create one account per pipeline with scopes `read, deploy` and environment scopes, for example `{"dev":["deploy"],"qa":["deploy"],"pre":["deploy"],"prod":["deploy"]}`. Releases need `deploy` in the target environment, plus `secrets` when `create.secrets` is sent. Uploading a package is not tied to an environment, so it needs `deploy` in the account's scopes; without it, step 1 below is refused with HTTP 403. That scope does not widen deployments: once environment lines exist, deployments and releases follow them only. Approvals need the `approve` scope (or an operator).
 4. In the pipeline:
 
 ```bash
@@ -1251,18 +960,10 @@ unsigned development installers may trigger Windows SmartScreen warnings.
 
 ## Connect
 
-1. Update the Linux server's `administrator/web/admin.js` from this version (or
-   redeploy the updated Control Plane). Sign-in and rename dialogs now support
-   both browsers and Electron. Older servers using `window.prompt` are incompatible.
-2. Expose the existing Control Plane through HTTPS with a certificate trusted by
-   Windows. A reverse proxy can terminate TLS and forward to the existing service.
-   Serve at the origin root, e.g. `https://mina.company.com`, not `/control-plane`.
-   Enable authentication and preserve existing API routes, uploads and downloads.
-3. Install and launch **MINA Control Plane** on Windows, enter that HTTPS address,
-   then enter your existing Control Plane credential when requested.
-4. Use **Connection → Reload / reconnect** after a connection failure, or
-   **Sign out / change server** to end the local session. Closing the app does not
-   stop remote applications or cancel operations already accepted by the server.
+1. Update the Linux server's `administrator/web/admin.js` from this version (or redeploy the updated Control Plane). Sign-in and rename dialogs now support both browsers and Electron. Older servers using `window.prompt` are incompatible.
+2. Expose the existing Control Plane through HTTPS with a certificate trusted by Windows. A reverse proxy can terminate TLS and forward to the existing service. Serve at the origin root, e.g. `https://mina.company.com`, not `/control-plane`. Enable authentication and preserve existing API routes, uploads and downloads.
+3. Install and launch **MINA Control Plane** on Windows, enter that HTTPS address, then enter your existing Control Plane credential when requested.
+4. Use **Connection → Reload / reconnect** after a connection failure, or **Sign out / change server** to end the local session. Closing the app does not stop remote applications or cancel operations already accepted by the server.
 
 ## Security and limitations
 

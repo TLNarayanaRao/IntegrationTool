@@ -2,13 +2,13 @@
 
 * **Schedules** rotate a list of members through fixed shifts (``shiftHours``
   from ``startsAt``), with time-bounded overrides (holiday cover, swaps). Each
-  member is paged through a notification channel (Production runtime →
+  member is paged through a notification channel (Rollouts & alerting →
   Notification channels: e-mail, Slack, Teams or a webhook such as a paging
   service).
 * **Escalation policies** route firing alert incidents by severity,
   environment, team and alert rule to ordered levels. Level N pages its targets
   (the person on call in a schedule, or a channel) ``afterMinutes`` after the
-  incident started firing, until someone acknowledges it (Production runtime →
+  incident started firing, until someone acknowledges it (Rollouts & alerting →
   Alerts → Acknowledge) or it resolves. The last level can repeat.
 
 Escalation runs on the production runner's tick (``production.TICK_HOOKS``),

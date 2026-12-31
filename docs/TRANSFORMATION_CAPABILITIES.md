@@ -255,7 +255,7 @@ and complete JSON Schema/XSD conformance are not claimed.
 
 ## Lookups, enrichment and joins
 
-Save named JSON lookup tables under **Lookup tables and execution limits**:
+Save named lookup tables under **Resources → Lookup Tables**. As JSON, they look like this:
 
 ```json
 {"countries": {"US": "United States", "IN": "India"}}

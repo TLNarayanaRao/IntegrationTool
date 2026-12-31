@@ -492,5 +492,5 @@ async def read_json_body(request: Request, limit: int = MAX_GUARDED_BODY) -> Any
     try:
         import json
         return json.loads(raw)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         raise UninspectableBody(400, "Request body is not valid JSON") from None

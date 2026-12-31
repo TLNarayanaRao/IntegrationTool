@@ -7,21 +7,38 @@
  const pages=new Map(model.pages.map(p=>[p.id,p]));
  const searchable=model.pages.map(page=>({page,text:JSON.stringify(page).toLocaleLowerCase()}));
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
- const safeText=text=>String(text??'').replace(/\*\*(.*?)\*\*/g,'$1');
+ // **bold** and `code` become elements; everything else stays plain text.
+ function plain(parent,text){
+  for(const part of String(text??'').split(/(\*\*[^*]+\*\*|`[^`\n]+`)/)){
+   if(/^\*\*.+\*\*$/.test(part))parent.append(node('strong',part.slice(2,-2).replaceAll('`','')));
+   else if(/^`.+`$/.test(part))parent.append(node('code',part.slice(1,-1)));
+   else if(part)parent.append(document.createTextNode(part));
+  }
+ }
  function inline(parent,text){
   // Keep source Markdown links useful only when they resolve to bundled topics or HTTPS.
   const pattern=/\[([^\]]+)\]\(([^)]+)\)/g;let end=0;
   for(const match of String(text).matchAll(pattern)){
-   parent.append(document.createTextNode(safeText(text.slice(end,match.index))));
+   plain(parent,text.slice(end,match.index));
    const url=match[2];
    const helpLink=/^\.\.\/frontend\/public\/help\/index\.html#([a-z0-9-]+)$/.exec(url);
    const target=helpLink ? pages.get(helpLink[1]) : model.pages.find(p=>p.source===`docs/${url}`);
    if(target||/^https:\/\//i.test(match[2])){const a=node('a',match[1]);a.href=target?`#${target.id}`:match[2];if(!target){a.target='_blank';a.rel='noopener noreferrer';}parent.append(a);}else parent.append(document.createTextNode(`${match[1]} (${match[2]})`));
    end=match.index+match[0].length;
   }
-  parent.append(document.createTextNode(safeText(String(text).slice(end))));
+  plain(parent,String(text).slice(end));
+ }
+ function diagram(b){
+  const figure=node('figure',undefined,'diagram');
+  if(!/^diagrams\/[a-z0-9-]+\.svg$/.test(b.src))return figure;
+  const frame=node('div',undefined,'diagram-frame'),image=node('img');image.src=b.src;image.alt=b.text;image.width=b.width;image.height=b.height;
+  frame.tabIndex=0;frame.setAttribute('role','group');frame.setAttribute('aria-label',`Diagram: ${b.title}`);frame.append(image);
+  const caption=node('figcaption',b.title),zoom=node('button','Enlarge');zoom.type='button';zoom.setAttribute('aria-pressed','false');zoom.setAttribute('aria-label',`Enlarge diagram: ${b.title}`);
+  zoom.onclick=()=>{const large=figure.classList.toggle('large');zoom.textContent=large?'Fit to page':'Enlarge';zoom.setAttribute('aria-pressed',String(large));};
+  caption.append(zoom);figure.append(caption,frame);return figure;
  }
  function block(b){
+  if(b.kind==='diagram')return diagram(b);
   if(b.kind==='table'){
    const wrap=node('div',undefined,'table-wrap');
    if(!b.rows.length){wrap.append(node('p','No additional fields declared for this section.'));return wrap;}
@@ -35,10 +52,17 @@
   return el;
  }
  function route(){let id;try{id=decodeURIComponent(location.hash.slice(1)).split('/')[0]||'overview';}catch{id='overview';}return id;}
+ // The topics a search most likely means: words in the title first, then in a tab name, then the exact phrase in the text.
+ function bestMatches(found,terms){
+  if(!terms.length||found.length<7)return [];
+  const phrase=terms.join(' '),has=text=>terms.every(t=>text.toLocaleLowerCase().includes(t));
+  return found.map(({page,text})=>({page,score:(page.title.toLocaleLowerCase()===phrase?200:0)+(has(page.title)?100:0)+(page.sections.some(s=>has(s.title))?30:0)+Math.min(20,text.split(phrase).length-1)}))
+   .filter(x=>x.score).sort((a,b)=>b.score-a.score).slice(0,6).map(x=>x.page);
+ }
  function renderTree(query=''){
   const terms=query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-  const matches=searchable.filter(x=>terms.every(t=>x.text.includes(t))).map(x=>x.page);
-  const hierarchy={};for(const page of matches){let group=hierarchy;for(const part of page.category.split(' / ')){group[part]??={};group=group[part];}(group._pages??=[]).push(page);}
+  const found=searchable.filter(x=>terms.every(t=>x.text.includes(t))),matches=found.map(x=>x.page),best=bestMatches(found,terms);
+  const hierarchy=best.length?{'Best matches':{_pages:best}}:{};for(const page of matches){let group=hierarchy;for(const part of page.category.split(' / ')){group[part]??={};group=group[part];}(group._pages??=[]).push(page);}
   tree.replaceChildren();
   function walk(data,parent,level=0){for(const [name,children] of Object.entries(data)){if(name==='_pages')continue;const details=node('details');details.open=!!terms.length||level===0;details.append(node('summary',name));const branch=node('div',undefined,'branch');walk(children,branch,level+1);details.append(branch);parent.append(details);}for(const page of data._pages||[]){const a=node('a',page.title);a.href=`#${page.id}`;a.dataset.topic=page.id;if(page.id===route())a.setAttribute('aria-current','page');parent.append(a);}}
   walk(hierarchy,tree);document.getElementById('result-count').textContent=`${matches.length} of ${model.pages.length} topics`;
@@ -51,15 +75,15 @@
   if(!page){main.append(node('h1','Topic not found'),node('p','Choose a topic from the index.'));return;}
   document.title=`${page.title} | MINA Documentation`;
   const download=document.getElementById('pdf-download');
-  download.href=page.developer?'MINA-Developer-Guide.pdf':'MINA-Documentation.pdf';
-  download.textContent=page.developer?'Developer PDF':'Download PDF';
+  download.href=page.developer?'MINA-Developer-Guide.pdf':page.manual==='architecture'?'MINA-Architecture.pdf':'MINA-Documentation.pdf';
+  download.textContent=page.developer?'Developer PDF':page.manual==='architecture'?'Architecture PDF':'Download PDF';
   const article=node('article');article.append(node('p',page.category,'breadcrumb'),node('h1',page.title));
   if(page.icon && /^activity-icons\/[a-zA-Z0-9_.-]+$/.test(page.icon)) {
    const heading=article.querySelector('h1');
    const image=node('img',undefined,'activity-topic-icon');image.src=page.icon;image.alt=`${page.title} activity icon`;image.width=64;image.height=64;
    const title=node('div',undefined,'activity-topic-title');heading.replaceWith(title);title.append(image,heading);
   }
-  if(page.id==='overview')article.append(node('p',`${model.counts.activities} activities · ${model.counts.groups} groups · ${model.counts.functions} functions · ${model.counts.connections} connection types`,'counts'));
+  if(page.id==='overview')article.append(node('p',`${model.counts.activities} activities · ${model.counts.groups} loops · ${model.counts.functions} functions · ${model.counts.connections} connection types`,'counts'));
   const tabs=node('div',undefined,'tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label',`${page.title} sections`);
   let tabName='';try{tabName=decodeURIComponent(location.hash.slice(1)).split('/')[1]||'';}catch{}
   const selected=Math.max(0,page.sections.findIndex(s=>s.title===tabName));

@@ -164,3 +164,20 @@ test('separate developer PDF model contains only developer topics', () => {
  assert.ok(dev.pages.every(p=>p.developer));
  assert.equal(fs.readFileSync(new URL('MINA-Developer-Guide.pdf',base)).subarray(0,5).toString(),'%PDF-');
 });
+
+test('Studio guides document Sub Task properties and every activity has an example', () => {
+ const page = id => { const found = model.pages.find(item => item.id === id); assert.ok(found, id); return found; };
+ const words = (id, tab) => JSON.stringify(tab ? page(id).sections.find(item => item.title === tab) : page(id));
+ for (const [id, tab] of [['tasks', 'Sub Task properties'], ['activity-start-start', 'Configuration'], ['activity-start-start', 'Output'], ['activity-call-task-call', 'Input']]) {
+  assert.match(words(id, tab), /propert/i, `${id} ${tab}`);
+ }
+ assert.match(words('tasks'), /context\.properties\.orderId/);
+ assert.match(words('mapping'), /context\.properties\./);
+ for (const id of ['workspace', 'ai-development', 'studio-commands', 'studio-themes', 'xpath-1-0-functions', 'xpath-2-0-functions']) page(id);
+ for (const activity of model.pages.filter(item => item.type)) {
+  const text = JSON.stringify(activity);
+  assert.doesNotMatch(text, /Configuration setting|\([a-z]+: any\) =>/, activity.id);
+  // Rethrow has no settings to show; its example is a sentence.
+  if (activity.detailLevel !== 'operational' && activity.type !== 'rethrow') assert.match(text, /"text":"Example"/, activity.id);
+ }
+});

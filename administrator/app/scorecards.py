@@ -116,15 +116,15 @@ def score(item: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     if incidents:
         penalty = min(40, sum(INCIDENT_PENALTY.get(str(value.get("severity")), 5) for value in incidents))
         names = ", ".join(sorted({str(value.get("ruleName") or value.get("metric")) for value in incidents}))[:300]
-        factors.append(_factor("alerts", penalty, f"{len(incidents)} firing alert(s): {names}", "Production runtime → Alerts"))
+        factors.append(_factor("alerts", penalty, f"{len(incidents)} firing alert(s): {names}", "Rollouts & alerting → Alerts"))
     breached = [value for value in ctx["slos"].get(item["id"], []) if value.get("status") == "BREACHED"]
     at_risk = [value for value in ctx["slos"].get(item["id"], []) if value.get("status") == "AT_RISK"]
     if breached:
         factors.append(_factor("slo", min(30, 20 * len(breached)), f"SLO breached: {', '.join(str(value.get('name')) for value in breached)}",
-                               "Production runtime → SLOs"))
+                               "Rollouts & alerting → SLOs"))
     if at_risk:
         factors.append(_factor("slo", min(16, 8 * len(at_risk)), f"Error budget below 25 %: {', '.join(str(value.get('name')) for value in at_risk)}",
-                               "Production runtime → SLOs"))
+                               "Rollouts & alerting → SLOs"))
     open_jobs = (sum(1 for value in failed_jobs.jobs(item["id"]) if value.get("status") in failed_jobs.OPEN)
                  if "failedJobs" not in ctx or item["id"] in ctx["failedJobs"] else 0)
     if open_jobs:
@@ -135,21 +135,21 @@ def score(item: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     found = drift.findings(item)
     if found:
         factors.append(_factor("drift", min(15, 5 * len(found)), "; ".join(str(value.get("detail")) for value in found)[:300],
-                               "Production runtime → Drift"))
+                               "Rollouts & alerting → Drift"))
     for tracked in ctx["expiring"].get(item["id"], []):
         expired = tracked.get("status") == "EXPIRED"
         factors.append(_factor("expiry", 20 if expired else 5,
                                f"{tracked.get('name')} {'expired' if expired else 'expires in ' + str(tracked.get('daysRemaining')) + ' days'}",
-                               "Production runtime → Certificates & secrets"))
+                               "Rollouts & alerting → Certificates & secrets"))
     down = [value for value in ctx["endpoints"].get(item["id"], []) if value["status"] == "DOWN"]
     degraded = [value for value in ctx["endpoints"].get(item["id"], []) if value["status"] == "DEGRADED"]
     short_tls = [value for value in ctx["endpoints"].get(item["id"], []) if isinstance(value.get("tlsDays"), (int, float)) and value["tlsDays"] < 14]
     if down:
         factors.append(_factor("endpoints", min(30, 15 * len(down)), f"Unreachable: {', '.join(str(value['key']) for value in down[:5])}",
-                               "Insight hub → Topology (endpoint checks)"))
+                               "Insight hub → Endpoints"))
     if degraded:
         factors.append(_factor("endpoints", min(10, 5 * len(degraded)), f"TLS problems: {', '.join(str(value['key']) for value in degraded[:5])}",
-                               "Insight hub → Topology (endpoint checks)"))
+                               "Insight hub → Endpoints"))
     if short_tls:
         factors.append(_factor("endpoints", 5, f"Server certificate expires within 14 days: {', '.join(str(value['key']) for value in short_tls[:5])}",
                                "Ask the endpoint owner to renew the certificate"))
