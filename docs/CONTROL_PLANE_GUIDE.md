@@ -83,7 +83,7 @@ The main workspace. **Deployments** shows what is installed, **Packages** shows 
 |---|---|
 | Environment | Which set of properties from the package is used |
 | Data plane, namespace, capability | Where it runs |
-| Desired instances | 1 to 100 worker processes |
+| Desired instances | 1 to 100 worker processes. An application with an HTTP or MLLP starter task can have one per machine, because every instance needs the same port |
 | Runtime lookup entries | Automatic, only the entries of the package, or a copy of another deployment |
 | Secrets | A value for every password property. Values are encrypted and never shown again |
 
@@ -125,7 +125,7 @@ Health is separate from the state. **STALE** means that the agent has not report
 | Starter tasks | Start or stop one starter while the application keeps running |
 | Logs | Search, filter by instance and level, load 100 to 2,000 lines per instance, download |
 | Metrics | Switch the collection of activity timings on or off, choose dates (UTC), export CSV |
-| History | Every revision. **Revert** restores the package version and the configuration, but no secret values |
+| History | Every revision with the package version, environment and instances it ran. **Revert** restores the package version and the configuration, but no secret values |
 
 Administration tools on the Overview tab:
 
@@ -138,6 +138,27 @@ Undeploy is possible only after a stop. It removes the secrets of the deployment
 ### Application log files
 
 Each worker keeps 5 files of 10 MB. **Edit default** (Technology Team) changes this for all applications. One application can have its own limits: open **Manage**, then **Logs**, then the log limits.
+
+## Application Monitoring
+
+Every delivery team sees its own applications here, with their starter tasks and execution times. The Technology Team sees all applications. The page follows the area **Applications** in the rights of a team.
+
+The list shows for each application: state, number of starter tasks and how many are stopped, runs, failures, and the median and P95 time. Select **Open** to see one application.
+
+| Part | What you find and do |
+|---|---|
+| Starter tasks | What each starter task does now, its last and next run, runs, failures and times. **Start** and **Stop** control one starter task |
+| Runs and execution time | Runs, failed runs and the P95 time over the period |
+| Activity times | Calls, failures, total, mean, minimum, maximum and P95 time of each activity. These are the numbers of **Execution analytics** in the Studio. **Download CSV** exports the single calls |
+| Latest runs | The newest 30 runs. **Show times** opens the time of every activity of one run |
+| Workers | CPU, memory and threads of each worker |
+
+- **Start** and **Stop** need the role Application Manager. An Application Viewer sees the same page without these buttons.
+- **Start** and **Stop** apply in the running workers. Runs in progress get time to finish, and the other starter tasks keep running. For an application that does not run, the choice applies at its next start.
+- Several HTTP, REST and SOAP starter tasks can use one connection, as in Studio. The application opens the port once and sends each request to the starter task with that path and method. The endpoint of a stopped starter task answers with status 503.
+- An application exported before this feature restarts its workers to apply **Start** or **Stop**, and so does one with a saved configuration that is not applied yet. On Kubernetes, new pods replace the old ones. Export and deploy an application again to avoid the restart.
+- Execution times need activity timings. Switch them on with **Collect execution times**. Times are kept for 30 days.
+- The page refreshes every 15 seconds. The address names the opened application, so you can bookmark it.
 
 ## Environments and secrets
 
@@ -310,9 +331,12 @@ These pages control flows while they run. They need applications exported as Pyt
 
 | Function | Python agent on a host | Kubernetes agent | Standalone Linux agent |
 |---|---|---|---|
-| List of failed jobs with input | yes | no | no |
-| Replay and run now | yes | no | no |
-| Intake controls, pause of timers | yes | no | no |
+| List of failed jobs with input | yes | no | yes |
+| Replay and run now | yes | no | yes, within one cycle (30 seconds) |
+| Intake controls, pause of timers | yes | no | yes |
+| Live state of the starters | yes | no | yes |
+
+Update the Linux agent and restart its applications once to get these functions.
 
 ### Failed jobs
 
@@ -361,7 +385,7 @@ A command waits 15 minutes for the agent and then expires. **UNKNOWN** means tha
 | Freeze calendar | Times without changes: weekly (UTC) or a dated period, for environments or machines |
 | Release history | Every revision of a deployment, the difference between two revisions, and roll back |
 | Compare | Values of the environments, two package versions, or two deployments. Secret values are never shown |
-| Conflicts | Two applications that use the same port on one machine, and double installations |
+| Conflicts | Two applications whose starter tasks listen on the same port of one machine, and double installations |
 | Policy | Technology Team only. Protected environments, number of approvals, ticket rules |
 
 ### Create a change request

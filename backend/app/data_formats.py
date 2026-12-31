@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation
 from .json_exact import dumps_exact, exact_float, scalar_text
 from itertools import islice, takewhile
 import threading
+from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 from lxml import etree
@@ -397,7 +398,23 @@ def exact_number(text, value=None):
 
 
 
-def json_from_xml(element, shape=None, *, badger=False, infer=False, empty=None, inherited=None, tree_input=False):
+def without_comments(element):
+    """The element without comments and processing instructions; a copy only when there are any.
+
+    lxml keeps the text after a comment on the comment, so skipping the comment lost that text."""
+    try: found = next(element.iter(etree.Comment, etree.ProcessingInstruction), None)
+    except TypeError: return element  # xml.etree drops comments while it parses
+    if found is None: return element
+    element = deepcopy(element)
+    etree.strip_tags(element, etree.Comment, etree.ProcessingInstruction)
+    return element
+
+
+def json_from_xml(element, shape=None, **options):
+    return _json_from_xml(without_comments(element), shape, **options)
+
+
+def _json_from_xml(element, shape=None, *, badger=False, infer=False, empty=None, inherited=None, tree_input=False):
     def cast(text, field=None):
         kind = (field or {}).get('type')
         if kind == 'integer': return int(text)
@@ -441,7 +458,7 @@ def json_from_xml(element, shape=None, *, badger=False, infer=False, empty=None,
         result[output_key] = cast(item, field)
     children = [child for child in element if isinstance(child.tag, str)]
     def convert(child, field=None):
-        return json_from_xml(child, field, badger=badger, infer=infer, empty=empty, inherited=element.nsmap, tree_input=tree_input)
+        return _json_from_xml(child, field, badger=badger, infer=infer, empty=empty, inherited=element.nsmap, tree_input=tree_input)
     if element.get(JSON_KIND) == 'array': return [convert(child) for child in children]
     counts = {}
     mixed = tree_input and children and (bool((element.text or '').strip()) or any((child.tail or '').strip() for child in children))
@@ -742,6 +759,7 @@ class DataFormats:
 
     @staticmethod
     def xml_element_value(root, *, local_names=False, shape=None, nil_as_null=False):
+        root = without_comments(root)
         def convert(element, current):
             if nil_as_null and element.get(XSI_NIL) in ('true', '1'):
                 return None

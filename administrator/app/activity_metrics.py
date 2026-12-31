@@ -27,7 +27,9 @@ CREATE TABLE IF NOT EXISTS timings (
     operation TEXT NOT NULL, correlation TEXT NOT NULL, failed INTEGER NOT NULL,
     duration REAL NOT NULL
 );
-CREATE INDEX IF NOT EXISTS timings_deployment_time ON timings (deployment, time);
+-- Holds every column that counting jobs needs, so a report over a busy day does not read the rows themselves.
+CREATE INDEX IF NOT EXISTS timings_jobs ON timings (deployment, time, correlation, duration, failed);
+DROP INDEX IF EXISTS timings_deployment_time;
 CREATE INDEX IF NOT EXISTS timings_deployment_id ON timings (deployment, id);
 ''' + insight_business_keys.SCHEMA
 

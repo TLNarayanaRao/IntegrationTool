@@ -1004,7 +1004,8 @@ class _Renderer:
                 self.render(chosen, scopes)
             elif kind == 'with':
                 if truthy:
-                    self.render(body, scopes + [(value, {})])
+                    # @index, @first and @last still mean the #each around this block.
+                    self.render(body, scopes + [(value, scopes[-1][1])])
             else:
                 if value in (_MISSING, None):
                     items = []

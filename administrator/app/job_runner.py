@@ -13,7 +13,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
-RUNTIME_HOOK_VARIABLES = ("MINA_CONTROL_FILE", "MINA_FAILED_JOBS_DIR", "MINA_RUNTIME_STATUS_FILE", "MINA_WORKER_HEARTBEAT_FILE")
+RUNTIME_HOOK_VARIABLES = ("MINA_CONTROL_FILE", "MINA_FAILED_JOBS_DIR", "MINA_RUNTIME_STATUS_FILE", "MINA_WORKER_HEARTBEAT_FILE",
+                          "MINA_STARTERS_FILE", "MINA_STARTERS_STATUS_FILE")
 _LIVE_LOCK = threading.Lock()
 _LIVE: set[subprocess.Popen] = set()  # jobs running in this process
 _STOPPED_FOR_SHUTDOWN: set[subprocess.Popen] = set()

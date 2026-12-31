@@ -207,10 +207,10 @@ class PublisherReuseTests(unittest.TestCase):
             def __init__(self, config):
                 self.pending = []; self.init_calls = self.begin_calls = self.commit_calls = 0
                 producers.append(self)
-            def init_transactions(self): self.init_calls += 1
+            def init_transactions(self, timeout): self.init_calls += 1
             def begin_transaction(self): self.begin_calls += 1
-            def commit_transaction(self): self.commit_calls += 1
-            def abort_transaction(self): pass
+            def commit_transaction(self, timeout): self.commit_calls += 1
+            def abort_transaction(self, timeout): pass
             def produce(self, topic, value, **kwargs): self.pending.append(kwargs['callback'])
             def poll(self, timeout):
                 if self.pending: self.pending.pop(0)(None, Message())

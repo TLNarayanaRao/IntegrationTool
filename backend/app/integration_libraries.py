@@ -21,7 +21,8 @@ from xml.etree import ElementTree
 
 from pydantic import BaseModel, Field, ValidationInfo, model_validator
 
-from .models import LookupResources, validate_lookup_resources, CustomFunction, EnvironmentProperty, LibraryPin, Project, SchemaAsset, SharedResource, TaskDefinition, find_subtask, map_mcp_tools, mcp_tool_tasks
+from .models import LookupResources, validate_lookup_resources, CustomFunction, EnvironmentProperty, LibraryPin, Project, SchemaAsset, SharedResource, TaskDefinition, find_subtask, map_mcp_tools, mcp_tool_tasks, ProjectFile
+from .project_files import PREFIX as PROJECT_FILE, check_files, files_named_in
 
 FORMAT = 'mina-integration-library'
 PREFIX = 'mina-library-'
@@ -59,6 +60,8 @@ class LibraryRelease(BaseModel):
     settings: list[LibrarySetting] = Field(default_factory=list, max_length=500)
     dependencies: list[dict[str, str]] = Field(default_factory=list)
     custom_functions: list[CustomFunction] = Field(default_factory=list, max_length=500, exclude_if=lambda value: not value)
+    # Files of the project that the tasks and connections name (project:/...).
+    files: list[ProjectFile] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode='before')
     @classmethod
@@ -93,6 +96,7 @@ class LibraryRelease(BaseModel):
                     raise ValueError('A library asset package path is too deeply nested or too long.')
             if set(self.exports.get(category, [])) - ids:
                 raise ValueError(f'Library exports contain an unknown {category} identifier.')
+        check_files(self.files, [], library=True)
         schema_paths = set()
         for schema in self.schemas:
             source = relative_schema_path(schema.source_path or schema.name).casefold()
@@ -712,6 +716,9 @@ def publish(project: Project, identity: str, name: str, version: str, descriptio
         elif prop:
             defaults[key] = deepcopy(prop.value)
         settings.append({'key': key, 'data_type': kind, 'required': key in referenced})
+    texts = [text for item in (*tasks, *resources) for _, text in strings(item.model_dump())]
+    texts.extend(function.expression for function in functions)
+    texts.extend(text for _, text in strings(defaults))
     dependencies = [pin_info(pin) for pin in project.libraries if any(
         asset.library_origin and asset.library_origin['alias'] == pin.alias for asset in [*tasks, *resources, *schemas]
     )]
@@ -720,7 +727,8 @@ def publish(project: Project, identity: str, name: str, version: str, descriptio
                           resources=[item.model_copy(update={'library_origin': None}) for item in resources],
                           schemas=[item.model_copy(update={'library_origin': None}) for item in schemas],
                           settings=settings, properties={'local': defaults}, dependencies=dependencies,
-                          custom_functions=[function.model_copy(update={'library_origin': None}) for function in functions])
+                          custom_functions=[function.model_copy(update={'library_origin': None}) for function in functions],
+                          files=[item.model_copy(update={'library_origin': None}) for item in files_named_in(project.files, texts)])
 
 
 def pin_info(pin: LibraryPin) -> dict[str, str]:
@@ -756,11 +764,24 @@ def task_interface(task, activity_type, direction, schema_lookup, schema_documen
         return getattr(task, f'{direction}_schema')
 
 
+def library_path(value, alias: str, files) -> Any:
+    """A library names its own files; in the project that uses it they are in Libraries/<alias>/."""
+    if files and isinstance(value, str) and PROJECT_FILE in value:
+        return value.replace(PROJECT_FILE, f'{PROJECT_FILE}Libraries/{alias}/')
+    return value
+
+
+def library_files(alias: str, release: LibraryRelease) -> list[ProjectFile]:
+    return [item.model_copy(update={'folder': f'Libraries/{alias}/{item.folder}', 'library_origin': alias}) for item in release.files]
+
+
 def studio_project(project: Project, *, workspace=False) -> dict:
     """Expose the consuming application's assets and the library interface only."""
     if not project.libraries and not any(asset.library_origin for asset in (*project.tasks, *project.resources, *project.schemas)):
         return project.model_dump()
-    view = project.model_dump(exclude={'process', 'tasks', 'resources', 'schemas', 'libraries'})
+    view = project.model_dump(exclude={'process', 'tasks', 'resources', 'schemas', 'libraries', 'files'})
+    if files := [item.model_dump() for item in project.files if not item.library_origin]:
+        view['files'] = files
     view['custom_functions'] = [function.model_dump() for function in project.custom_functions if not function.library_origin]
     view['libraries'] = [pin_reference(pin) for pin in project.libraries]
     if not workspace:
@@ -775,7 +796,7 @@ def studio_project(project: Project, *, workspace=False) -> dict:
             defaults = pin.library.get('properties', {}).get('local', {})
             ref['profile_defaults'] = [
                 {'key': setting_key(pin.alias, item['key']), 'data_type': item.get('data_type', 'string'),
-                 'required': item.get('required', True), 'value': deepcopy(defaults.get(item['key'], ''))}
+                 'required': item.get('required', True), 'value': library_path(deepcopy(defaults.get(item['key'], '')), pin.alias, pin.library.get('files'))}
                 for item in pin.library.get('settings', [])
             ]
     view['tasks'] = [task.model_dump() for task in project.tasks if not task.library_origin]
@@ -908,6 +929,7 @@ def pinned_project(project: Project, pins: list[LibraryPin]) -> Project:
     payload = project.model_dump()
     # No materialization runs after the last pin is removed.
     payload['custom_functions'] = [fn for fn in payload['custom_functions'] if not fn.get('library_origin')]
+    payload['files'] = [item for item in payload.get('files', []) if not item.get('library_origin')]
     payload['libraries'] = [pin.model_dump() for pin in pins]
     for category in ASSETS:
         payload[category] = [asset for asset in payload[category] if not asset.get('library_origin')]
@@ -919,6 +941,7 @@ def materialize(project: Project) -> None:
     for category in ASSETS:
         setattr(project, category, [asset for asset in getattr(project, category) if not asset.library_origin])
     project.custom_functions = [function for function in project.custom_functions if not function.library_origin]
+    project.files = [item for item in project.files if not item.library_origin]
     # Index once per project. Imported identifiers must not shadow local
     # objects or assets already allocated to another pin.
     occupied = {category: {item.id.casefold() for item in getattr(project, category)} for category in ASSETS}
@@ -954,6 +977,7 @@ def materialize(project: Project) -> None:
                 return [rewrite(child, active, field) for child in value]
             if not isinstance(value, str):
                 return value
+            value = library_path(value, pin.alias, release.files)
             category = asset_category(field)
             if category == 'tasks':
                 value = ids['tasks'].get(value, value)
@@ -991,6 +1015,7 @@ def materialize(project: Project) -> None:
                 value = CUSTOM_CALL.sub(function_reference, value)
             return value
 
+        project.files.extend(library_files(pin.alias, release))
         for function in release.custom_functions:
             identity = function_names[function.name]
             project.custom_functions.append(function.model_copy(update={
@@ -1045,7 +1070,7 @@ def materialize(project: Project) -> None:
             for setting in release.settings:
                 key = setting_key(pin.alias, setting.key)
                 if key not in existing:
-                    default = release.properties.get('local', {}).get(setting.key, '')
+                    default = library_path(release.properties.get('local', {}).get(setting.key, ''), pin.alias, release.files)
                     profile.append(EnvironmentProperty(key=key, value=deepcopy(default), data_type=setting.data_type))
                 else:
                     index = existing[key]

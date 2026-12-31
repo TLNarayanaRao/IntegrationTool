@@ -292,15 +292,18 @@ def dashboard(request: Request, window: str, deployment_id: str | None, applicat
     open_failed = capacity.open_failed_jobs(deployments)
     output = []
     starts = series_starts(since, seconds)
+    if complete:
+        job_totals, total = capacity.totals_by_deployment(by_deployment, True, [item["id"] for item in deployments], since), capacity.summarize(rows)
+    else:
+        job_totals, total = capacity.counted_totals([item["id"] for item in deployments], since)
     for item in deployments:
         values = by_deployment.get(item["id"], [])
-        summary = capacity.totals(values, complete, [item["id"]], since)
+        summary = job_totals[item["id"]]
         output.append({"id": item["id"], "application": item.get("application"), "environment": item.get("environment"),
                        "dataPlaneId": pc.plane_of(item), "state": item.get("state"), "health": (item.get("healthReport") or {}).get("status"),
                        "metricsEnabled": item["id"] in enabled, "openFailedJobs": open_failed.get(item["id"], 0),
                        "jobs": summary, "perMinute": round(summary["jobs"] * 60 / seconds, 3),
                        "series": series(values, since, seconds, starts)})
-    total = capacity.totals(rows, complete, [item["id"] for item in deployments], since)
     return {"window": window, "since": since.isoformat(), "time": pc.stamp(), "totals": {**total, "perMinute": round(total["jobs"] * 60 / seconds, 3)},
             "series": series(rows, since, seconds), "seriesTruncated": not complete, "deployments": output,
             "tasks": task_breakdown(deployment_id, since) if deployment_id else None,

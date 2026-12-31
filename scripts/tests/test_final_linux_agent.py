@@ -134,8 +134,7 @@ class LinuxAgentCrashRestartTests(unittest.TestCase):
 
 
 class LinuxAgentRuntimeOpsTests(unittest.TestCase):
-    """Symptom: replays and run-now commands for this agent waited 15 minutes and expired;
-    the console showed its deployments as supporting runtime operations."""
+    """Replay, run now and intake controls; the details are in administrator/tests/test_r33_linux_agent_ops.py."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -147,7 +146,21 @@ class LinuxAgentRuntimeOpsTests(unittest.TestCase):
         with patch.dict(os.environ, values):
             self.ns = runpy.run_path(str(AGENT))["reconcile"].__globals__
 
-    def test_delivered_commands_fail_at_once_with_a_clear_message(self):
+    def test_a_job_gets_the_environment_of_the_application(self):
+        package = self.ns["APP_ROOT"] / "dep-1" / "application"
+        deployment = {"id": "dep-1", "environment": "qa", "secrets": {"MINA_PROP_db.password": "x"}}
+        with self.assertRaisesRegex(ValueError, "exported as a Python package"):
+            self.ns["job_command"](deployment)
+        package.mkdir(parents=True)
+        (package / "main.py").write_text("", encoding="utf-8")
+        with patch.dict(os.environ, {"MINA_AGENT_KEY": "secret"}):
+            command, folder, variables = self.ns["job_command"](deployment)
+        self.assertEqual((command[-2:], folder), (["--environment", "qa"], package.parent))
+        self.assertEqual([variables[key] for key in ("MINA_DEPLOYMENT_ID", "MINA_ENVIRONMENT", "MINA_PROP_db.password", "MINA_INSTANCE_ID")],
+                         ["dep-1", "qa", "x", "dep-1-job"])
+        self.assertNotIn("MINA_AGENT_KEY", variables)
+
+    def test_a_command_that_cannot_run_is_answered_at_once(self):
         calls = []
 
         def answer(method, path, body=None):
@@ -155,10 +168,10 @@ class LinuxAgentRuntimeOpsTests(unittest.TestCase):
             return {"commands": [{"id": "c1", "type": "run-job"}], "controls": {}} if method == "GET" else {}
         self.ns["json_call"] = answer
         self.ns["runtime_ops_sync"]()
-        self.assertEqual(calls[0][:2], ("GET", "/api/data-planes/qa/agent/ops/sync?mode=standalone"))
+        self.assertEqual(calls[0][:2], ("GET", "/api/data-planes/qa/agent/ops/sync?mode=local"))
         self.assertEqual(calls[1][:2], ("POST", "/api/data-planes/qa/agent/ops/commands/c1/result"))
         self.assertEqual(calls[1][2]["status"], "FAILED")
-        self.assertIn("standalone Linux", calls[1][2]["message"])
+        self.assertIn("not assigned", calls[1][2]["message"])
 
     def test_an_older_control_plane_without_runtime_operations_is_left_alone(self):
         import urllib.error

@@ -62,6 +62,41 @@ def totals(rows: list[tuple], complete: bool, deployment_ids: list[str], since, 
             "p50Ms": p50, "p95Ms": p95, "p99Ms": p99, "truncated": False}
 
 
+def _summary(count: int, failed: int, percentiles) -> dict[str, Any]:
+    return {"jobs": int(count), "failed": int(failed), "errorRatePercent": round(failed * 100 / count, 3) if count else None,
+            **{name: None if value is None else round(float(value), 3) for name, value in zip(("p50Ms", "p95Ms", "p99Ms"), percentiles)},
+            "truncated": False}
+
+
+def counted_totals(deployment_ids: list[str], since, until=None) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """``totals`` of every deployment and of all together, counted by the store in one pass.
+
+    Two queries for each of 300 deployments took more than 20 seconds."""
+    found: dict[str, tuple] = {}
+    if deployment_ids:
+        sql, values = _job_source(deployment_ids, since, until)
+        ranked = ", ".join(f"max(CASE WHEN {position}=max(1, ({count}*{part}+99)/100) THEN value END)"
+                           for position, count in (("position", "n"), ("place", "total")) for part in (50, 95, 99))
+        found = {row[0]: row[1:] for row in pc.activity_query(
+            f"SELECT deployment, max(n), sum(failed), {ranked} FROM (SELECT deployment, failed, value, "
+            "row_number() OVER (PARTITION BY deployment ORDER BY value) AS position, count(*) OVER (PARTITION BY deployment) AS n, "
+            "row_number() OVER (ORDER BY value) AS place, count(*) OVER () AS total "
+            f"FROM (SELECT deployment, coalesce(value, 0) AS value, coalesce(failed, 0) AS failed FROM ({sql}))) GROUP BY deployment", values)}
+    empty = (0, 0, *[None] * 6)
+    each = {key: _summary(*found.get(key, empty)[:2], found.get(key, empty)[2:5]) for key in deployment_ids}
+    # Each overall percentile is one job, so exactly one deployment holds it.
+    overall = [next((row[index] for row in found.values() if row[index] is not None), None) for index in (5, 6, 7)]
+    return each, _summary(sum(row[0] for row in found.values()), sum(row[1] for row in found.values()), overall)
+
+
+def totals_by_deployment(by_deployment: dict[str, list[tuple]], complete: bool, deployment_ids: list[str], since,
+                         until=None) -> dict[str, dict[str, Any]]:
+    """``totals`` of every deployment, from the loaded rows or from the store when they are not ``complete``."""
+    if complete:
+        return {key: summarize(by_deployment.get(key, [])) for key in deployment_ids}
+    return counted_totals(deployment_ids, since, until)[0]
+
+
 def summarize(rows: list[tuple]) -> dict[str, Any]:
     durations = sorted(float(row[2] or 0) for row in rows)
     failed = sum(int(row[3] or 0) for row in rows)
@@ -170,12 +205,13 @@ def report(request: Request, window: str) -> dict[str, Any]:
                          hostTrend=host_trend(plane_id))
         output_planes.append(entry)
     output_deployments = []
+    job_totals = totals_by_deployment(by_deployment, complete, [item["id"] for item in deployments], since)
     for item in deployments:
         output_deployments.append({"id": item["id"], "application": item.get("application"), "environment": item.get("environment"),
                                    "dataPlaneId": pc.plane_of(item), "state": item.get("state"),
                                    "instances": int(item.get("desiredInstances") or 1),
                                    "metricsEnabled": item["id"] in enabled,
-                                   "jobs": totals(by_deployment.get(item["id"], []), complete, [item["id"]], since),
+                                   "jobs": job_totals[item["id"]],
                                    "queue": queue_picture([item], pending, open_failed)})
     return {"window": window, "since": since.isoformat(), "time": pc.stamp(), "planes": output_planes,
             "deployments": output_deployments, "hostMetrics": technology, "trendTruncated": not complete}

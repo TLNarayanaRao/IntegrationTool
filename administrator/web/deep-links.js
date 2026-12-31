@@ -2,14 +2,15 @@
 // refresh stays where the operator was, Back and Forward work, and a page can be
 // bookmarked or sent to a colleague. The address never holds a key or a search text.
 const LINK_TABS={insight:[ih,IH_RENDER],governance:[gov,GOV_RENDER],production:[prod,PROD_RENDER],runtimeOps:[rops,ROPS_RENDER],
-  changeControl:[chg,CHG_RENDER],apiManagement:[apim,APIM_RENDER],delivery:[dlv,DLV_RENDER],reliability:[rel,REL_RENDER],operationsDesk:[opd,OPD_RENDER]};
+  changeControl:[chg,CHG_RENDER],apiManagement:[apim,APIM_RENDER],delivery:[dlv,DLV_RENDER],reliability:[rel,REL_RENDER],operationsDesk:[opd,OPD_RENDER],
+  applicationMonitoring:[amLink,null]}; // null: any id, the page itself checks it
 
 function linkOf(view,tab){return `#/${view}${tab?`/${tab}`:''}`}
 function linkParse(hash){
   const match=/^#\/([A-Za-z]{1,40})(?:\/([\w-]{1,40}))?$/.exec(hash||'');
   if(!match||!Object.hasOwn(pageMeta,match[1]))return null;
   const [,view,tab]=match,tabs=LINK_TABS[view];
-  return {view,tab:tab&&tabs&&Object.hasOwn(tabs[1],tab)?tab:''};
+  return {view,tab:tab&&tabs&&(tabs[1]===null||Object.hasOwn(tabs[1],tab))?tab:''};
 }
 function linkCurrent(){return linkOf(state.view,LINK_TABS[state.view]?.[0].tab)}
 function linkButton(view){return [...document.querySelectorAll('#nav [data-view]')].find(item=>item.dataset.view===view&&!item.hidden)}
@@ -27,7 +28,7 @@ function linkSync(replace=false){
 function linkOpen(target){
   const button=linkButton(target.view);
   if(!button)return false;
-  if(target.tab)LINK_TABS[target.view][0].tab=target.tab;
+  if(target.tab||LINK_TABS[target.view]?.[1]===null)LINK_TABS[target.view][0].tab=target.tab;
   button.click();
   return true;
 }

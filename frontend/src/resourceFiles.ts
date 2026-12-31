@@ -6,7 +6,9 @@ import type { DeleteReference } from "./deleteReferences";
 export type ProjectFile = { folder: string; name: string; content: string };
 export type FilesProject = { files?: ProjectFile[]; file_folders?: string[] };
 type ReferenceProject = FilesProject & {
-  tasks: { id: string; name: string; package_path?: string; library_origin?: unknown; activities: { id: string; name: string; type?: string }[] }[];
+  tasks: { id: string; name: string; package_path?: string; library_origin?: unknown; activities: { id: string; name: string; type?: string }[];
+    transitions?: { id: string; condition?: unknown }[]; groups?: { id?: string; name: string; config?: unknown }[] }[];
+  properties?: Record<string, { key: string; value: unknown }[]>;
   resources: { id: string; name: string; type?: string; package_path?: string; library_origin?: unknown }[];
 };
 
@@ -68,15 +70,27 @@ export const addFolder = <P extends FilesProject>(project: P, path: string): P =
 
 /** Adds files; one with the same name in the same folder gets the new content when `replace` is set, and a free name otherwise. */
 export function addFiles<P extends FilesProject>(project: P, added: ProjectFile[], replace = false): { project: P; error: string } {
-  let next: P = project;
+  // Looked up instead of searched: a chosen folder can bring 1,000 files.
+  const files = [...project.files || []], folders = new Set(project.file_folders || []);
+  const index = new Map(files.map((file, position) => [filePath(file).toLowerCase(), position])), folderPaths = new Set(fileFolders(project).map(folder => folder.toLowerCase()));
+  const parents = (folder: string) => folder.toLowerCase().split("/").map((_, position, parts) => parts.slice(0, position + 1).join("/"));
+  added.forEach(file => parents(file.folder).forEach(folder => folderPaths.add(folder)));
   for (const file of added) {
-    const existing = replace ? (next.files || []).find(item => same(filePath(item), filePath(file))) : undefined;
-    if (existing) { next = kept(next, next.files!.map(item => item === existing ? { ...item, content: file.content } : item), next.file_folders || []); continue; }
-    const name = freeFileName(next, file.folder, file.name), error = fileProblem(next, file.folder, name);
+    const existing = replace ? index.get(filePath(file).toLowerCase()) : undefined;
+    if (existing !== undefined) { files[existing] = { ...files[existing], content: file.content }; continue; }
+    const clash = parents(file.folder).find(folder => index.has(folder));
+    if (clash) return { project, error: `${file.name}: ${clash} is a file, so it cannot be a folder too.` };
+    const dot = file.name.lastIndexOf("."), stem = dot > 0 ? file.name.slice(0, dot) : file.name, extension = dot > 0 ? file.name.slice(dot) : "";
+    const taken = (name: string) => { const path = `${file.folder}/${name}`.toLowerCase(); return index.has(path) || folderPaths.has(path); };
+    let name = file.name;
+    for (let number = 2; taken(name); number++) name = `${stem}-${number}${extension}`;
+    const error = fileProblem({}, file.folder, name);
     if (error) return { project, error: `${file.name}: ${error}` };
-    next = kept(next, [...next.files || [], { ...file, name }], [...new Set([...next.file_folders || [], file.folder])]);
+    index.set(`${file.folder}/${name}`.toLowerCase(), files.length);
+    files.push({ ...file, name });
+    folders.add(file.folder);
   }
-  const files = next.files || [];
+  const next = kept(project, files, [...folders]);
   if (files.length > MAX_PROJECT_FILES) return { project, error: `A project can hold ${MAX_PROJECT_FILES} files.` };
   const total = files.reduce((sum, file) => sum + fileSize(file), 0);
   if (total > MAX_PROJECT_FILE_BYTES)
@@ -118,7 +132,7 @@ export function removePath<P extends FilesProject>(project: P, path: string, fol
     : kept(project, (project.files || []).filter(file => filePath(file) !== path), fileFolders(project));
 }
 
-/** Activities and connections whose settings name the file, or a file in the folder. */
+/** Activities, loops, transitions, connections and properties that name the file, or a file in the folder. */
 export function pathReferences(project: ReferenceProject, path: string, folder: boolean): DeleteReference[] {
   const find = mention(path, folder), names = (value: unknown) => { find.lastIndex = 0; let found = false; const visit = (item: unknown): void => {
     if (found) return;
@@ -126,11 +140,18 @@ export function pathReferences(project: ReferenceProject, path: string, folder: 
     else if (item && typeof item === "object") Object.values(item).forEach(visit);
   }; visit(value); return found; };
   return [
-    ...project.tasks.filter(task => !task.library_origin).flatMap(task => task.activities.filter(names).map(activity => ({
-      key: `file:${task.id}:${activity.id}`, name: activity.name, kind: "Activity", detail: `${task.package_path || "Default"}/${task.name}`,
-      location: { kind: "task" as const, id: task.id, activityId: activity.id } }))),
+    ...project.tasks.filter(task => !task.library_origin).flatMap((task): DeleteReference[] => { const detail = `${task.package_path || "Default"}/${task.name}`; return [
+      ...task.activities.filter(names).map(activity => ({ key: `file:${task.id}:${activity.id}`, name: activity.name, kind: "Activity", detail,
+        location: { kind: "task" as const, id: task.id, activityId: activity.id } })),
+      ...(task.groups || []).filter(group => names(group.config)).map((group, index) => ({ key: `file:${task.id}:group:${group.id || index}`, name: group.name, kind: "Loop", detail,
+        location: group.id ? { kind: "group" as const, taskId: task.id, id: group.id } : { kind: "task" as const, id: task.id } })),
+      ...(task.transitions || []).filter(edge => names(edge.condition)).map(edge => ({ key: `file:${task.id}:transition:${edge.id}`, name: "Transition condition", kind: "Transition", detail,
+        location: { kind: "transition" as const, taskId: task.id, id: edge.id } })),
+    ]; }),
     ...project.resources.filter(item => !item.library_origin && names(item)).map(item => ({
       key: `file:${item.id}`, name: item.name, kind: "Connection", detail: item.package_path || "Default", location: { kind: "resource" as const, id: item.id } })),
+    ...Object.entries(project.properties || {}).flatMap(([environment, items]) => items.filter(item => names(item.value)).map(item => ({
+      key: `file:property:${environment}:${item.key}`, name: item.key, kind: "Property", detail: `${environment}.properties`, location: { kind: "property" as const, environment, key: item.key } }))),
   ];
 }
 

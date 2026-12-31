@@ -48,7 +48,6 @@ export function defaultActivityConfig(d: Definition, { resources, callTarget, ad
         resourceId: resources.find((r) => r.type === "sap")?.id || "",
         invocationProtocol: "Request/Reply",
         idocInputMode: d.operation === "idoc_reader" ? "qRFC" : "tRFC",
-        inputFormat: "XML",
         payload: "${last}",
         idocOutputMode: "XML",
         ...(["post_idoc", "idoc_renderer", "idoc_reader"].includes(d.operation || "") ? { longValuePolicy: "Cut and warn" } : {}),

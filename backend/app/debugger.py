@@ -1019,6 +1019,7 @@ class DebugManager:
                                       'message': 'Event job failed; the listener is waiting for the next event',
                                       'taskId': state.get('listenerTaskId'), 'sessionId': state['id']})
                 state['lastJobStatus'] = 'failed'
+                state['failedEventJobs'] = state.get('failedEventJobs', 0) + 1  # the listener loop slows down
                 for frame in state['frames']:
                     transport = frame['context'].get('transport')
                     if transport is not None:

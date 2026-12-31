@@ -737,7 +737,7 @@ body[data-seasonal-glass] .config :is(.tabs, .contract-config, .config-body, .co
   color: var(--text);
   border-color: var(--line);
 }
-body[data-seasonal-glass] .config :is(.contract-grid label, .activity-display-name, .configuration-property-picker > summary,
+body[data-seasonal-glass] .config :is(.contract-grid label, .configuration-property-picker > summary,
   .scheduler-mode-tabs button, .scheduler-fields label) {
   color: var(--text);
   border-color: var(--line);
@@ -975,7 +975,7 @@ body[data-seasonal-glass] :is(.palette .activity-grid button, .activity-context-
   border-color: var(--accent);
 }
 body[data-seasonal-glass] :is(.activity-grid img, .picker-card-grid > button > img,
-  .activity-configuration-heading .studio-activity-icon, .canvas .node-icon > img) {
+  .config-activity-name .studio-activity-icon, .canvas .node-icon > img) {
   /* Edge definition for artwork with light strokes and transparent padding. */
   filter: drop-shadow(0 1px 1px #172632b3);
 }

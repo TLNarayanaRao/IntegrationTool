@@ -67,7 +67,7 @@ from .raw_python_support.deployment_values import property_text
 from .mapper_binding import generate_binding, reopen_binding
 from .script_transform import ScriptTransformError, execute_details as execute_script_transform
 from .transform_compat import LEGACY_SCRIPT_KIND
-from .sap import idoc_delivery_details, sap_adapter
+from .sap import idoc_delivery_details, sap_adapter, sap_listener_owner
 from .snowflake import snowflake_adapter
 from .jdbc import jdbc_adapter
 from .amqp import amqp_adapter
@@ -143,6 +143,7 @@ async def password_protection_fault(request: Request, error: PasswordProtectionE
     return JSONResponse({'detail': str(error)}, status_code=409, headers={'Cache-Control': 'no-store'})
 runtime = WorkflowRuntime()
 debugger = DebugManager(runtime)
+from .shared_listeners import START_TIMEOUT as SHARED_START_TIMEOUT, SharedListener
 runtime_states: dict[str, dict] = {}
 active_runs: dict[str, asyncio.Task] = {}
 # Keep preview routing on the live revision, including its selected profile.
@@ -727,7 +728,18 @@ async def _start_http_listener(item,task,event,environment,debug_handler=None):
         await _record_execution(execution_history.save_run, item, by_task[task_id], environment, result)
         if result.status!='completed':raise RuntimeError('HTTP integration failed')
         return result.output
-    ready=asyncio.Event();job=asyncio.create_task(serve(routes,debug_handler or handle,ready));active_runs[key]=job
+    ready=asyncio.Event()
+    shared=(execution_batches.get(item.id) or {}).get('listeners',{}).get(key) if key!=item.id else None
+    if shared:
+        # Requests arrive in the context of the common server. Give each one the owner of its task.
+        owner=execution_owner.get()
+        async def owned(metadata,payload):
+            token=execution_owner.set(owner)
+            try:return await (debug_handler or handle)(metadata,payload)
+            finally:execution_owner.reset(token)
+        hosted=shared.serve(task.id,routes,owned,ready)
+    else:hosted=serve(routes,debug_handler or handle,ready)
+    job=asyncio.create_task(hosted);active_runs[key]=job
     if debug_handler is None:
         _http_snapshots[key] = (job, item, environment, {route[0] for route in routes})
 
@@ -739,9 +751,11 @@ async def _start_http_listener(item,task,event,environment,debug_handler=None):
         job.add_done_callback(release_snapshot)
     waiter=asyncio.create_task(ready.wait())
     try:
-        done,_=await asyncio.wait([job,waiter],timeout=15,return_when=asyncio.FIRST_COMPLETED)
+        # Tasks on one port wait for each other before their server starts.
+        timeout=SHARED_START_TIMEOUT if shared else 15
+        done,_=await asyncio.wait([job,waiter],timeout=timeout,return_when=asyncio.FIRST_COMPLETED)
         if job in done:await job
-        if not ready.is_set():raise RuntimeError('HTTP listener did not start within 15 seconds')
+        if not ready.is_set():raise RuntimeError(f'HTTP listener did not start within {timeout} seconds')
     except BaseException:
         if active_runs.get(key) is job:
             active_runs.pop(key, None)
@@ -976,6 +990,7 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
     properties = _environment_values(item, environment)
     retry_delay = 1.0
     seen_files = None
+    failed_debug_jobs = 0
     current = asyncio.current_task()
     try:
         while True:
@@ -988,6 +1003,14 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                 if session.get('status') not in ('listening',):
                     await asyncio.sleep(.1)
                     continue
+                if session.get('failedEventJobs', 0) != failed_debug_jobs:
+                    # Like Run: the released message comes back at once and must not spin the listener.
+                    failed_debug_jobs = session.get('failedEventJobs', 0)
+                    if activity.type not in ('timer', 'file') and activity.config.get('operation') != 'mllp_receive':
+                        await asyncio.sleep(retry_delay)
+                        retry_delay = min(30.0, retry_delay * 2)
+                elif not session.get('lastJobStatus'):
+                    retry_delay = 1.0
             context = _listener_context(item, task, resources, properties, environment, debug_session_id)
             context['_listenerLoop'] = listener_owner  # keeps one broker connection for this loop
             if not debug_session_id:
@@ -1143,7 +1166,7 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                 cfg = runtime.resolve(activity.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item})
                 resource = resources.get(cfg.get('resourceId'))
                 if resource: cfg = {**runtime.resolve(resource.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item}), **cfg}
-                sap_adapter.stop_listener(cfg)
+                sap_adapter.stop_listener(cfg, sap_listener_owner(item.id, task.id, activity.id))
             except Exception:
                 pass
         if active_runs.get(state_key) is current: active_runs.pop(state_key, None)
@@ -1293,7 +1316,7 @@ async def _continuous_sap_event_loop(item: Project, task, activity, environment:
             await asyncio.shield(asyncio.to_thread(runtime.close_listener_clients, owner=listener_owner))
         finally:
             try:
-                sap_adapter.stop_listener(sap_config)
+                sap_adapter.stop_listener(sap_config, sap_listener_owner(item.id, task.id, activity.id))
             except Exception:
                 pass
 
@@ -2307,7 +2330,7 @@ def export_project(project_id: str):
         # Readable copies of the Tests folder; project.json has the suites that an import reads.
         for number, (name, suite) in enumerate(item.test_suites.items(), 1):
             archive.writestr(f"tests/{number:02d}-{re.sub(r'[^A-Za-z0-9_-]+', '-', name).strip('-')[:60] or 'suite'}.test.json", json.dumps({'name': name, 'suite': suite}, indent=2))
-        for file in item.files:
+        for file in (own for own in item.files if not own.library_origin):
             archive.writestr(f'resources/{file.folder}/{file.name}', base64.b64decode(file.content))
         for environment, values in item.properties.items(): archive.writestr(f'environments/{environment}.json', json.dumps([value.model_dump() for value in values], indent=2))
         archive.writestr('packaging.json', json.dumps(item.packaging, indent=2))
@@ -3793,6 +3816,12 @@ class ConnectionTestRequest(SharedResource):
 async def test_connection(resource: ConnectionTestRequest):
     from types import SimpleNamespace
     from .project_files import PREFIX, resolve_file
+    if origin := resource.library_origin:  # Studio does not have the files of a library.
+        try:
+            release = libraries.catalog_release(str(origin.get('id')), str(origin.get('version')), saved_pin=True)
+            resource.project_files += libraries.library_files(str(origin.get('alias')), release) if release else []
+        except (ValueError, OSError):
+            pass  # The missing file is reported below.
     try:
         cfg = {key: resolve_file(value, SimpleNamespace(files=resource.project_files)) if isinstance(value, str) and value.startswith(PREFIX) else value
                for key, value in resource.config.items()}
@@ -4375,7 +4404,7 @@ async def _debug_loaded(item: Project, http_request: Request, request: DebugRequ
         endpoints = [] if request.test_mode else _listener_endpoints(item, task, request.environment, str(http_request.base_url).rstrip('/'))
         events = effective_event_activities(task.activities, task.transitions)
         event = events[0] if len(events) == 1 else None
-        http_debug=bool(event and event.type in ('http_listener','rest') and not request.test_mode and event.config.get('operation') in INBOUND_OPERATIONS)
+        http_debug=bool(event and event.type in ('http_listener','rest','soap') and not request.test_mode and event.config.get('operation') in INBOUND_OPERATIONS)
         if http_debug:
             endpoints=[endpoint for selected,_ in _http_listener_members(item,task,event) for endpoint in _listener_endpoints(item,selected,request.environment,str(http_request.base_url).rstrip('/'))]
         if event and _is_continuous_event(event) and not request.test_mode:
@@ -4489,6 +4518,9 @@ async def _execute_batch_task(snapshot: Project, http_request: Request, request,
         finally:
             row['status'] = 'failed'
     finally:
+        shared = execution_batches.get(project_id, {}).get('listeners', {}).get(row['key'])
+        if shared:
+            shared.leave(request.task_id)
         execution_owner.reset(token)
 
 
@@ -4536,7 +4568,9 @@ async def launch_execution_batch(project_id: str, http_request: Request,
         raise HTTPException(400, 'Select one available environment for the execution batch.')
     properties = _environment_values(item, environment)
     context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}}
-    http_binds = {}
+    # Starters on the same host and port share one server, which routes by path and method.
+    http_ports = {}
+    mllp_ports = {}
     sap_binds = {}
     for launch in request.tasks:
         task = tasks[launch.task_id]
@@ -4548,18 +4582,30 @@ async def launch_execution_batch(project_id: str, http_request: Request,
             continue
         for event in effective_event_activities(task.activities, task.transitions):
             if event.type in ('http_listener', 'rest', 'soap') and event.config.get('operation') in INBOUND_OPERATIONS:
-                from .http_server import listener_config
+                from .api_docs import methods_for
+                from .http_server import default_listener_host, listener_config, route_shape
                 config = listener_config(_resolved_resource_config(item, event, properties), runtime.resolve(event.config, context))
                 bind = int(config.get('port') or 8080)
-                if bind in http_binds:
-                    raise HTTPException(409, f'{task.name} and {http_binds[bind]} use HTTP port {bind}. Select separate ports or launch the shared API as one task.')
-                http_binds[bind] = task.name
+                host = str(config.get('host') or default_listener_host())
+                if bind in mllp_ports:
+                    raise HTTPException(409, f'{task.name} and {mllp_ports[bind]} use port {bind}. Select separate ports.')
+                group = http_ports.setdefault(bind, {'host': host, 'names': {}, 'routes': {}})
+                if group['host'] != host:
+                    raise HTTPException(409, f'{task.name} and {next(iter(group["names"].values()))} use HTTP port {bind} with different host names. Use one connection for both, or separate ports.')
+                for method in methods_for(config):
+                    route = route_shape(config['path']), method
+                    other = group['routes'].setdefault(route, task.name)
+                    if other != task.name:
+                        raise HTTPException(409, f'{task.name} and {other} both answer {method} {config["path"]} on port {bind}. Change the path or the method of one of them.')
+                group['names'][task.id] = task.name
             elif event.type == 'basic' and event.config.get('operation') == 'mllp_receive':
                 bind = str(runtime.resolve(event.config, context).get('port') or '')
-                if bind.isdigit() and int(bind) in http_binds:
-                    raise HTTPException(409, f'{task.name} and {http_binds[int(bind)]} use port {bind}. Select separate ports.')
                 if bind.isdigit():
-                    http_binds[int(bind)] = task.name
+                    bind = int(bind)
+                    other = mllp_ports.get(bind) or next(iter(http_ports.get(bind, {}).get('names', {}).values()), None)
+                    if other:
+                        raise HTTPException(409, f'{task.name} and {other} use port {bind}. Select separate ports.')
+                    mllp_ports[bind] = task.name
             elif event.type == 'sap' and _is_continuous_event(event):
                 config = {**_resolved_resource_config(item, event, properties), **runtime.resolve(event.config, context)}
                 bind = tuple(str(config.get(field) or '').strip().lower() for field in ('gatewayHost', 'gatewayService', 'programId'))
@@ -4570,13 +4616,17 @@ async def launch_execution_batch(project_id: str, http_request: Request,
     if _batch_active(project_id) or (active and not active.done()) or _single_debug_active(project_id):
         raise HTTPException(409, 'Stop the current project execution before launching another batch.')
     _discard_batch(project_id)
-    batch = {'id': str(uuid4()), 'mode': request.mode, 'tasks': {}}
+    batch = {'id': str(uuid4()), 'mode': request.mode, 'tasks': {}, 'listeners': {}}
     execution_batches[project_id] = batch
+    shared = {task_id: listener for group in http_ports.values() if len(group['names']) > 1
+              for listener in [SharedListener(group['names'])] for task_id in group['names']}
     for index, launch in enumerate(request.tasks):
         task = tasks[launch.task_id]
         row = {'key': f"batch:{batch['id']}:{index}", 'name': task.name, 'packagePath': task.package_path,
                'status': 'starting', 'subtask': launch.test_subtask}
         batch['tasks'][launch.task_id] = row
+        if task.id in shared:
+            batch['listeners'][row['key']] = shared[task.id]
         row['launch'] = asyncio.create_task(_execute_batch_task(item, http_request, launch, row, request.mode))
     return _batch_view(project_id, batch)
 
@@ -4836,14 +4886,20 @@ async def _invoke_listener(project_id: str, listener_path: str, request: Request
         location, name, _ = api_key(listener_cfg)
         payload['query' if location == 'query' else 'headers'].pop(name if location == 'query' else name.lower() if location == 'header' else 'cookie', None)
     resources = {resource.id: resource for resource in item.resources}
-    result = await runtime.run(task, payload, resources, properties, listener.id, item, environment=environment)
-    deployment = runtime_states.get(key, {})
-    combined_logs = list(deployment.get('logs', [])) + result.logs
-    append_project_logs(project_id, item.name, result.logs, _project_log_directory(item, environment))
-    _publish_runtime_state(project_id, status='listening' if result.status == 'completed' else 'failed', logs=combined_logs[-500:], result=result, environment=environment)
-    await _record_execution(execution_history.save_run, item, task, environment, result)
-    if result.status == 'failed': return _soap_preview_fault(request, result)
-    response = _soap_preview_response(request, result.output)
+    if debug_state:
+        try: output = await debug_state['httpHandler']((task.id, listener.id), payload)
+        except HTTPFault as error: return _soap_preview_error(request, error.status, str(error))
+        except Exception: return _soap_preview_fault(request, None)
+    else:
+        result = await runtime.run(task, payload, resources, properties, listener.id, item, environment=environment)
+        deployment = runtime_states.get(key, {})
+        combined_logs = list(deployment.get('logs', [])) + result.logs
+        append_project_logs(project_id, item.name, result.logs, _project_log_directory(item, environment))
+        _publish_runtime_state(project_id, status='listening' if result.status == 'completed' else 'failed', logs=combined_logs[-500:], result=result, environment=environment)
+        await _record_execution(execution_history.save_run, item, task, environment, result)
+        if result.status == 'failed': return _soap_preview_fault(request, result)
+        output = result.output
+    response = _soap_preview_response(request, output)
     if boolean(effective.get('validateSoap')):
         from .soap_contract import check_reply
         problems = await asyncio.to_thread(check_reply, effective, bytes(response.body))

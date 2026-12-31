@@ -21,10 +21,13 @@ def _raise_in(thread_id: int, exception) -> None:
 
 
 class StoppableCall:
-    """``call()`` runs the function; ``stop()`` from another thread ends it if it still runs."""
+    """``call()`` runs the function; ``stop()`` from another thread ends it if it still runs.
 
-    def __init__(self, function):
+    ``on_start`` is called in the worker thread right before the function."""
+
+    def __init__(self, function, on_start=None):
         self._function = function
+        self._on_start = on_start
         self._lock = threading.RLock()  # the exception may arrive inside _leave, which then starts again
         self._thread = None
         self._stopped = False
@@ -35,6 +38,8 @@ class StoppableCall:
                 return None
             self._thread = threading.get_ident()
         try:
+            if self._on_start is not None:
+                self._on_start()
             return self._function()
         except CodeStopped:
             return None  # nobody waits for the result

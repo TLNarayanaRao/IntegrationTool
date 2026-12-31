@@ -1,0 +1,36 @@
+/* Bars take only the room their text needs, so the canvas and the settings get the rest.
+   No fixed heights: a larger screen or panel font makes a bar taller, never cuts it. */
+.studio-ribbon-stack > .studio-ribbon { padding-block: 2px; }
+.studio-ribbon-stack > .studio-ribbon :is(.ribbon-commands > button, .ribbon-trigger) { min-height: 38px; padding-block: 2px; }
+.studio-ribbon-stack > .studio-ribbon .ribbon-commands button svg { margin-bottom: 1px; }
+.studio-ribbon-stack > .studio-ribbon .ribbon-group .ribbon-trigger { gap: 1px; }
+/* The group names stay for screen readers; the lines between the groups show them apart. */
+.studio-ribbon-stack > .debug-ribbon .ribbon-expanded > b { position: absolute; width: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* The buttons keep a 24px target. */
+.app > main > .canvas-toolbar { align-items: center; padding: 2px 10px; }
+.app > main > .canvas-toolbar :is(.group-selected-button, .canvas-view-tools button) { height: auto; min-height: 24px; padding-block: 1px; }
+.app > main > .config-splitter { height: auto; }
+
+.studio-ribbon-stack.ribbon-hidden > .studio-ribbon:not(.debug-ribbon) { display: none; }
+
+.config > .tabs { min-height: 32px; }
+.config > .tabs > button { padding-block: 6px; }
+.config > .tabs > .font-control { padding-block: 0; }
+.config > .tabs select { height: auto; min-height: 0; padding-block: 2px; }
+.config > .tabs > .delete-selected-activity { min-height: 0; padding-block: 3px; }
+.config > .contract-config { padding-top: 6px; }
+
+.app > .explorer > .pane-title { height: auto; min-height: 26px; padding-block: 3px; }
+.app > .explorer > .explorer-filter { padding-block: 3px; }
+.app > .explorer .pane-title.palette-toggle { height: auto; min-height: 28px; padding-block: 3px; overflow: hidden; white-space: nowrap; container-type: inline-size; }
+.app > .explorer .palette-toggle > svg { flex: none; width: 16px; height: 16px; }
+.app > .explorer .palette-toggle > small { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@container (max-width: 270px) { .app > .explorer .palette-toggle > small { display: none; } }
+
+.app > main > .debug-bar { height: auto; min-height: 30px; padding-block: 2px; }
+
+/* Laptop widths: a shorter theme list keeps Light and Dark on the menu bar. */
+@media (max-width: 1360px) {
+  .app > .menu-bar .theme-picker select { width: 110px; min-width: 0; }
+}

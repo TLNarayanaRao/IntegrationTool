@@ -22,7 +22,7 @@ const commonFields = {
  format:'Output representation selected by the parser/converter: JSON, XML or RAW. Map the accompanying content field appropriate for that format.',
  successful:'Generic editor completion indicator. See the runtime output example: several native SAP operations return operation-specific fields instead of this generic field.',
  result:'Generic editor result placeholder. Native SAP calls return exports, changing parameters, tables and operation-specific metadata; inspect actual Job Data before mapping result.',
- TID:'SAP transaction identifier when provided by the transport. It is not the IDoc business document number and is not a JMS acknowledgement token.',
+ exports:'Export parameters that the SAP function returned, by name. Decimal amounts keep every digit.', terminated:'True when Dynamic Connection closed the session.', TID:'SAP transaction identifier when provided by the transport. It is not the IDoc business document number and is not a JMS acknowledgement token.',
  functionName:'Exact remote-enabled function/BAPI name available in the target SAP repository. Its case and parameter names must match fetched metadata.',
  idocType:'Select and save the basic IDoc type fetched from the chosen SAP connection. The saved catalog/schema drives segment layout, field offsets and mapping suggestions.',
  extensionType:'Optional IDoc extension/CIM type. It must match the sender/receiver contract; changing it requires refreshing metadata.',

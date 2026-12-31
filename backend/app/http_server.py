@@ -216,6 +216,45 @@ class ListenerApp:
 # so clients that only keep a connection open must not make the listener answer 503.
 CONNECTION_LIMIT = 20000
 
+TRANSPORT_KEYS=('tlsEnabled','scheme','confidentiality','defaultConfidentiality','certificateFile','privateKeyFile','privateKeyPassword','identityStoreFile','identityStoreType','identityStorePassword','trustedCertificateFolder','trustStoreFile','trustStoreType','trustStorePassword','certificateAuthorityFile','crlFile','tlsVersion','maximumTlsVersion','cipherSuites','clientAuthentication','maximumQtpThreads','minimumQtpThreads','maxQueueSize','acceptQueueSize','idleConnectionTimeoutMs','maxHeaderBytes')
+
+
+def check_transport(members):
+    connection=members[0][1]
+    if any(any(cfg.get(key)!=connection.get(key) for key in TRANSPORT_KEYS) for _,cfg in members):raise HTTPFault('Listeners on the same port must share the same transport configuration','HTTP_CONFIGURATION',400)
+
+
+def _starter_name(metadata):
+    """The Starter Task of a route, for messages; its metadata starts with the task."""
+    return getattr(metadata[0],'name',None) if isinstance(metadata,(tuple,list)) and metadata else None
+
+
+def check_duplicate_routes(members,port=None):
+    owners={}
+    for metadata,cfg in members:
+        methods=cfg.get('methods') or cfg.get('method') or 'POST';methods=methods if isinstance(methods,list) else str(methods).split(',')
+        for method in methods:
+            identity=(route_shape(cfg['path']),str(method).strip().upper());name=_starter_name(metadata)
+            if identity in owners:
+                where=f' on port {port}' if port is not None else ''
+                who=f'. Starter Tasks {owners[identity]} and {name} both answer it: change the path or the method of one of them.' if name and owners[identity] else ''
+                raise HTTPFault(f'Duplicate listener route and HTTP method: {identity[1]} {cfg["path"]}{where}{who}','HTTP_CONFIGURATION',400)
+            owners[identity]=name
+
+
+def check_routes(routes):
+    """Refuse routes that cannot share one server: the checks of ``serve`` without opening a port."""
+    members=[(metadata,listener_config(connection,activity)) for metadata,connection,activity in routes]
+    if len({str(cfg.get('httpVersion') or '1.1') for _,cfg in members})!=1:raise HTTPFault('Listeners sharing a port must use the same HTTP version','HTTP_CONFIGURATION',400)
+    check_transport(members);check_duplicate_routes(members,members[0][1].get('port') or 8080)
+
+
+def routes_fit(routes):
+    try:check_routes(routes)
+    except Exception:return False
+    return True
+
+
 async def _serve_http1(routes,handler,ready=None):
     members = [(metadata, listener_config(connection, activity)) for metadata, connection, activity in routes]
     await _serve_prepared_http1(members, handler, ready)
@@ -231,15 +270,8 @@ async def _serve_prepared_http1(routes,handler,ready=None):
     try:
         for (host,port),members in grouped.items():
             connection=members[0][1]
-            transport_keys=('tlsEnabled','scheme','confidentiality','defaultConfidentiality','certificateFile','privateKeyFile','privateKeyPassword','identityStoreFile','identityStoreType','identityStorePassword','trustedCertificateFolder','trustStoreFile','trustStoreType','trustStorePassword','certificateAuthorityFile','crlFile','tlsVersion','maximumTlsVersion','cipherSuites','clientAuthentication','maximumQtpThreads','minimumQtpThreads','maxQueueSize','acceptQueueSize','idleConnectionTimeoutMs','maxHeaderBytes')
-            if any(any(cfg.get(key)!=connection.get(key) for key in transport_keys) for _,cfg in members):raise HTTPFault('Listeners on the same port must share the same transport configuration','HTTP_CONFIGURATION',400)
-            route_methods=set()
-            for _,cfg in members:
-                methods=cfg.get('methods') or cfg.get('method') or 'POST';methods=methods if isinstance(methods,list) else str(methods).split(',')
-                for method in methods:
-                    identity=(route_shape(cfg['path']),str(method).strip().upper())
-                    if identity in route_methods:raise HTTPFault(f'Duplicate listener route and HTTP method: {identity[1]} {cfg["path"]} on port {port}','HTTP_CONFIGURATION',400)
-                    route_methods.add(identity)
+            check_transport(members)
+            check_duplicate_routes(members,port)
             app=ListenerApp(members,handler,connection,verified_mtls=server_tls(connection) and connection.get('clientAuthentication')=='required')
             apps.append(app)
             options=uvicorn.Config(app,host=host,port=port,proxy_headers=False,server_header=False,backlog=int(number(connection,'acceptQueueSize',128,1,65535)),limit_concurrency=CONNECTION_LIMIT,timeout_keep_alive=max(1,int(number(connection,'idleConnectionTimeoutMs',40000)/1000)),h11_max_incomplete_event_size=int(number(connection,'maxHeaderBytes',65536,1024)),log_config=None,lifespan='off')

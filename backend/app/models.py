@@ -105,6 +105,8 @@ class ProjectFile(BaseModel):
     folder: str
     name: str
     content: str = Field(default='', repr=False)  # Base64
+    # Alias of the Integration Library that brings the file; never stored with the project.
+    library_origin: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 def find_schema(schemas, reference: str) -> SchemaAsset | None:
     """Stable IDs win even when an earlier file has that display name."""
@@ -406,7 +408,7 @@ class Project(BaseModel):
     @model_validator(mode='after')
     def validate_files(self):
         if self.files or self.file_folders:
-            check_files(self.files, self.file_folders)
+            check_files([item for item in self.files if not item.library_origin], self.file_folders)
         return self
 
     def bind_memory_connections(self):

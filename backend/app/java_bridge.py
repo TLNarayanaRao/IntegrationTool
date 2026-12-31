@@ -132,6 +132,18 @@ def flatten_sap_rows(values: dict[str, Any], prefix: str, table: str, rows: list
             _flatten_sap_cells(values, f'{table}>#{index}', row)
 
 
+def _memory_reason(process: Any) -> str:
+    """Name an exhausted Java heap: the JVM ends at once and leaves no other explanation."""
+    try:
+        if process.wait(timeout=2) != 3:  # the exit code of -XX:+ExitOnOutOfMemoryError
+            return ""
+        heap = next((str(item)[4:-1] for item in process.args if str(item).startswith("-Xmx")), "")
+    except (subprocess.TimeoutExpired, AttributeError, TypeError):
+        return ""
+    return (f"The Java connector ran out of memory{f' (maximum heap {heap} MB)' if heap else ''}, usually because of a very large message. "
+            "Increase the Java maximum heap (MB) of the connection.")
+
+
 class SapJcoListener:
     def __init__(self, process: subprocess.Popen, descriptor: Path, max_pending_events: int = 32):
         self.process = process
@@ -180,7 +192,7 @@ class SapJcoListener:
                 line = self.process.stdout.readline() if self.process.stdout else ""
                 if not line:
                     detail = self._stderr_detail()
-                    self._put_event({"event": "bridge_error", "message": detail or f"SAP JCo listener stopped with exit code {self.process.poll()}"})
+                    self._put_event({"event": "bridge_error", "message": _memory_reason(self.process) or detail or f"SAP JCo listener stopped with exit code {self.process.poll()}"})
                     return
                 output = _protocol_message(line)
                 if output is None:
@@ -290,7 +302,7 @@ class SapJcoListener:
         else:
             # Typed properties, other body types and delivery options travel as one descriptor.
             command = 'message'
-            values = {**jms_message_values(payload, (message or {}).get('messageType'), properties), **_jms_delivery_values(message or {})}
+            values = {'messageType': (message or {}).get('type'), **jms_message_values(payload, (message or {}).get('messageType'), properties), **_jms_delivery_values(message or {})}
             encoded = base64.b64encode(''.join(f'{_escape_property(key)}={_escape_property(value)}\n'
                 for key, value in values.items() if value is not None).encode('utf-8')).decode('ascii')
         try:
@@ -299,6 +311,17 @@ class SapJcoListener:
                 self.process.stdin.flush()
         except (BrokenPipeError, OSError) as exc:
             raise JavaBridgeError(f"JMS listener reply failed: {exc}") from exc
+
+    def receive_next(self, destination: str, options: dict[str, Any], timeout: float) -> None:
+        """Ask an on-demand JMS listener for one message or batch; it answers with one event."""
+        values = {**_jms_listen_values(destination, options), 'timeoutMs': max(1, int(timeout * 1000))}
+        body = ''.join(f'{_escape_property(key)}={_escape_property(value)}\n' for key, value in values.items() if value is not None)
+        try:
+            with self._command_lock:
+                self.process.stdin.write(f"next\t{base64.b64encode(utf8_bytes(body, 'The JMS receive')).decode('ascii')}\n")
+                self.process.stdin.flush()
+        except (OSError, ValueError) as exc:
+            raise JavaBridgeError(f"JMS receive failed: {exc}") from exc
 
     def close(self) -> None:
         self._closed.set()
@@ -374,10 +397,18 @@ class SapJcoWorker:
             raise JavaBridgeError(f"{self.connector_name} worker is not running")
         request_id = str(uuid.uuid4())
         command = self._command(action, request_id, values)
-        with self._lock:
+        deadline = time.monotonic() + timeout  # waiting for a call in progress counts
+        if not self._lock.acquire(timeout=max(0.0, timeout)):
+            error = JavaBridgeError(f"{self.connector_name} worker request timed out after {timeout:g} seconds; it waited for another call and was not sent")
+            error.timed_out = error.unsent = True
+            raise error
+        try:
+            if self._closed.is_set():
+                error = JavaBridgeError(f"{self.connector_name} worker was stopped before the request was sent")
+                error.timed_out, error.unsent = False, True
+                raise error
             try:
                 self.process.stdin.write(command); self.process.stdin.flush()
-                deadline = time.monotonic() + timeout
                 while True:
                     if self._closed.is_set(): raise JavaBridgeError(f"{self.connector_name} worker was stopped")
                     remaining = deadline - time.monotonic()
@@ -394,6 +425,8 @@ class SapJcoWorker:
                 # ValueError: the worker was closed (evicted) and its stdin is a
                 # closed file. BrokenPipeError is an OSError.
                 raise JavaBridgeError(f"{self.connector_name} worker request failed: {exc}") from exc
+        finally:
+            self._lock.release()
         return self._checked(response)
 
     @staticmethod
@@ -463,7 +496,8 @@ class JmsSenderWorker(SapJcoWorker):
             for item in waiting: item.set_result(None)
 
     def _ended_error(self, message: str) -> JavaBridgeError:
-        error = JavaBridgeError(f"{self.connector_name} worker {message}")
+        reason = "" if self._closed.is_set() else _memory_reason(self.process)
+        error = JavaBridgeError(f"{self.connector_name} worker {message}{f'. {reason}' if reason else ''}")
         error.not_sent = self._lost and not self._closed.is_set()
         return error
 
@@ -722,7 +756,7 @@ def _protocol_message(line: str) -> dict[str, Any] | None:
     if not text.startswith("{"):
         return None
     try:
-        value = json.loads(text)
+        value = loads_exact(text)  # SAP and database decimals keep every digit
     except json.JSONDecodeError:
         return None
     return value if isinstance(value, dict) else None
@@ -976,6 +1010,7 @@ def jms_values(config: dict[str, Any]) -> dict[str, Any]:
         "jndiProviderUrl": config.get("jndiProviderUrl"),
         "jndiUsername": config.get("jndiUsername"), "jndiPassword": config.get("jndiPassword"),
         "sslEnabled": str(flag(config.get("sslEnabled"))).lower(), "sslTrustedCertificates": config.get("sslTrustedCertificates"),
+        "sslTrustStorePassword": config.get("sslTrustStorePassword"),
         "reconnectAttempts": config.get("reconnectAttempts"), "reconnectDelayMs": config.get("reconnectDelayMs"),
     }
 
@@ -1319,18 +1354,30 @@ def execute_jms(config: dict[str, Any], operation: str, destination: str, payloa
     return invoke(f"jms.{operation}", config, values, family="jms", timeout=timeout)
 
 
+def _jms_listen_values(destination: str, options: dict[str, Any]) -> dict[str, Any]:
+    """What to receive: the settings that belong to a consumer, not to its connection."""
+    return {**_jms_subscription_values(options), "destination": destination,
+            "topic": str(flag(options.get("topic"))).lower(),
+            "jndiDestination": str(flag(options.get("jndiDestination"))).lower(),
+            "maxMessages": max(1, min(10000, int(options.get("clientBatchSize") or 1))),
+            "batchRequests": str(flag(options.get("batchRequests"))).lower(), "batchWaitMs": options.get("batchWaitMs"),
+            "selector": options.get("messageSelector")}
+
+
 def start_jms_listener(config: dict[str, Any], destination: str, options: dict[str, Any] | None = None) -> SapJcoListener:
     """Keep one provider session alive until each delivery is confirmed/recovered."""
     options = options or {}
+    options = {**options, "jndiDestination": options.get("jndiDestination", config.get("jndiDestination"))}
     classpath, _ = _classpath(config, "jms")
-    values = {**_jms_session_values(config, flag(options.get("topic")), flag(options.get("topic"))), **_jms_subscription_values(options), "destination": destination,
-              "topic": str(flag(options.get("topic"))).lower(),
-              "jndiDestination": str(flag(options.get("jndiDestination", config.get("jndiDestination")))).lower(),
+    values = {**_jms_session_values(config, flag(options.get("topic")), flag(options.get("topic"))), **_jms_listen_values(destination, options),
               "reportSettlement": str(flag(options.get("confirmOnSuccess")) or flag(options.get("reportSettlement"))).lower(),
-              "maxMessages": max(1, min(10000, int(options.get("clientBatchSize") or 1))),
+              "onDemand": str(flag(options.get("onDemand"))).lower(),
               "parallelSessions": options.get("parallelSessions"),
-              "idleProbeSeconds": os.environ.get("MINA_JMS_PROBE_SECONDS"),
-              "selector": options.get("messageSelector")}
+              "idleProbeSeconds": os.environ.get("MINA_JMS_PROBE_SECONDS")}
+    if flag(options.get("sharedSubscription")) and int(options.get("parallelSessions") or 1) > 1:
+        # A client ID is accepted once at a time, so only the first session could connect.
+        # Without one, the subscription name alone identifies the shared subscription (JMS 2.0).
+        values["clientId"] = None
     descriptor = tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".properties", delete=False)
     with descriptor:
         for key, value in {"command": "jms.listen", **values}.items():
@@ -1348,7 +1395,7 @@ def start_jms_listener(config: dict[str, Any], destination: str, options: dict[s
 _NO_REPLY = object()
 
 
-async def settle_jms_delivery(listener: SapJcoListener, delivery_id: str, success: bool, *, reply=_NO_REPLY, properties=None, message=None) -> None:
+async def settle_jms_delivery(listener: SapJcoListener, delivery_id: str, success: bool, *, reply=_NO_REPLY, properties=None, message=None) -> dict[str, Any]:
     """Wait for the JMS provider to finish the acknowledgement or recovery."""
     try:
         if reply is _NO_REPLY:
@@ -1358,6 +1405,7 @@ async def settle_jms_delivery(listener: SapJcoListener, delivery_id: str, succes
         result = await listener.next_event(timeout=30)
         if result.get('event') != 'settled' or result.get('deliveryId') != delivery_id:
             raise JavaBridgeError('JMS bridge did not confirm the expected delivery. Rebuild the Java bridge.')
+        return result
     except BaseException:
         listener.close()
         raise

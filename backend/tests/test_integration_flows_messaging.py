@@ -273,6 +273,9 @@ class JmsFlowTests(unittest.TestCase):
             async def next_event(self):
                 return self.events.pop(0)
 
+            def receive_next(self, destination, options, timeout):
+                assert destination == 'q'
+
             def close(self):
                 pass
 

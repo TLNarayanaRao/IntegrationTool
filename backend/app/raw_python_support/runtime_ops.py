@@ -325,9 +325,25 @@ class RuntimeOps:
         # Writing the file for every job took longer than a small job itself.
         self.write_status(force=state.breaker != breaker_before)
 
+    def count_job(self, task_id: str, kind: str, ok: bool) -> None:
+        """Count a job that had no intake: a Starter Task that runs once when the application starts."""
+        state = self._state(task_id, kind)
+        state.last_job_at = _stamp()
+        if ok:
+            state.completed += 1
+        else:
+            state.failed += 1
+        self.write_status(force=True)
+
     def watch_link(self, task_id: str, kind: str, link: Any) -> None:
         """Report `waitingFor: reconnecting` while this Starter Task has no connection."""
         self._state(task_id, kind).link = link
+
+    def stopped(self, task_id: str) -> None:
+        """The Starter Task was stopped while the application runs: it waits for nothing any more."""
+        state = self._state(task_id)
+        state.link = state.waiting = state.next_run_at = None
+        self.write_status(force=True)
 
     def links_down(self) -> int:
         return sum(state.link is not None and state.link.down for state in self._starters.values())

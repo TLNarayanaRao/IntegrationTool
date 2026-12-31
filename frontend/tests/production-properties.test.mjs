@@ -11,7 +11,7 @@ test('production properties open for editing without becoming the Run environmen
   assert.match(main, /if \(studioEnvironmentEnabled\(name\)\) setProject\(\(p\) => \(\{ \.\.\.p, active_environment: name \}\)\);\s*setPropertyEditor\(name\);/);
   assert.match(main, /\{propertyEditor && \(\s*<PropertyEditor/);
   assert.equal(main.match(/Production cannot be used for Run or Debug/g).length, 2);
-  assert.match(main, /<option key=\{x\} disabled=\{!studioEnvironmentEnabled\(x\)\}>/);
+  assert.match(main, /<option key=\{name\} value=\{name\} disabled=\{!studioEnvironmentEnabled\(name\)\}>/);
 });
 
 test('production can be packaged and deployed, and is checked before packaging', async () => {

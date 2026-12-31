@@ -100,6 +100,20 @@ def _sheet_result(name, index, headers, source, maximum, nested, skip_blank, emp
             'headers': headers, 'rows': rows}
 
 
+def _full_width(header, source, maximum, skip_blank):
+    """The header and the wanted rows, all as wide as the widest of them."""
+    rows = []
+    for values in source:
+        if skip_blank and all(value is None for value in values):
+            continue
+        rows.append(values)
+        if maximum and len(rows) >= maximum:
+            break
+    width = max([len(header), *map(len, rows)])
+    return (*header, *(None,) * (width - len(header))), (
+        values if len(values) == width else (*values, *(None,) * (width - len(values))) for values in rows)
+
+
 def read_excel(cfg: dict) -> dict:
     location = str(cfg.get('filePath') or cfg.get('path') or '').strip()
     if not location:
@@ -149,10 +163,13 @@ def read_excel(cfg: dict) -> dict:
                 if name not in names:
                     raise ValueError(f'Worksheet {name!r} does not exist')
                 sheet = book[name]
+                # The size a file states about itself can be wrong; read the cells that are there.
+                sheet.reset_dimensions()
                 source = sheet.iter_rows(min_row=header, values_only=True)
                 with closing(source) if hasattr(source, 'close') else nullcontext():
-                    headers = _headers(next(source, ()))
-                    data = islice(source, start - header - 1, None)
+                    first = next(source, ())
+                    first, data = _full_width(first, islice(source, start - header - 1, None), maximum, skip_blank)
+                    headers = _headers(first)
                     sheets.append(_sheet_result(name, names.index(name), headers, data, maximum, nested, skip_blank, (None,)))
     return {'workbook': {'fileName': path.name, 'sheetCount': len(sheets), 'sheets': sheets}, 'sheets': sheets}
 

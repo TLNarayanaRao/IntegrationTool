@@ -435,6 +435,13 @@ def check_connections(project, properties: dict[str, Any], starter_event, *, tim
             continue
         ca_file = next((_text(config.get(key)) for key in ('caFile', 'tlsCaFile', 'certificateAuthorityFile', 'sslCaLocation', 'schemaRegistryCaLocation',
                                                            'caCertificateFile') if _text(config.get(key))), None)
+        if ca_file and ca_file.startswith('project:/'):  # a file of the project (Resources > Files)
+            from .engine.project_files import resolve_file
+            try:
+                ca_file = resolve_file(ca_file, project)
+            except ValueError as error:
+                row.update(status='unreachable', message=str(error))
+                continue
         verify = _text(config.get('verifyTls')).lower() not in ('false', '0', 'no', 'off')
         jobs += [(row, target, ca_file, verify) for target in targets]
     if jobs:

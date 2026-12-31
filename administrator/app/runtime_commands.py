@@ -270,7 +270,8 @@ def local_environment(item: dict[str, Any]) -> dict[str, str]:
         path = core.lookup_path(item)
         if path.exists():
             environment["MINA_LOOKUP_FILE"] = str(path.resolve())
-    for key in ("MINA_CONTROL_FILE", "MINA_FAILED_JOBS_DIR", "MINA_RUNTIME_STATUS_FILE", "MINA_WORKER_HEARTBEAT_FILE"):
+    for key in ("MINA_CONTROL_FILE", "MINA_FAILED_JOBS_DIR", "MINA_RUNTIME_STATUS_FILE", "MINA_WORKER_HEARTBEAT_FILE",
+                "MINA_STARTERS_FILE", "MINA_STARTERS_STATUS_FILE"):
         environment.pop(key, None)
     return environment
 

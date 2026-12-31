@@ -9,7 +9,7 @@ const ast = ts.createSourceFile("main.tsx", source, ts.ScriptTarget.Latest, true
 const names = new Set([
   "defaultProperties", "newEnvironmentProperties", "connectorType", "connectorPropertyPrefix", "protocolPropertyTemplates",
   "propertyBindingKey", "connectionPropertyValue", "addMissingProperties",
-  "addProtocolProperties", "amqpTlsEnabled", "connectionFieldSets", "connectionDefaults", "seedAddedProtocols",
+  "addProtocolProperties", "amqpTlsEnabled", "jmsJavaFields", "connectionFieldSets", "connectionDefaults", "seedAddedProtocols",
 ]);
 const helpers = ast.statements.filter(statement => names.has(statement.name?.text) ||
   statement.declarationList?.declarations.some(declaration => names.has(declaration.name.text)));

@@ -231,12 +231,14 @@ class AIBuildStagesTests(unittest.TestCase):
         design = apply_stages(local_proposal(requirement, 'project'), requirement)['project']
         project = Project.model_validate({'id': 'ems-confirmation', **design})
         router = project.tasks[0]
+        router.activities[0].config['queue'] = 'orders'
         resources = {item.id: item for item in project.resources}
         resources[router.activities[0].config['resourceId']].config['serverUrl'] = 'tcp://broker.invalid:7222'
         for success in (True, False):
             with self.subTest(published=success):
                 listener = Mock()
                 listener.next_event = AsyncMock(side_effect=[
+                    {'event': 'listening'},
                     {'event': 'message', 'body': '{"id":1}', 'deliveryId': 'test-delivery'},
                     {'event': 'settled', 'deliveryId': 'test-delivery'},
                 ])
@@ -253,10 +255,11 @@ class AIBuildStagesTests(unittest.TestCase):
 
                 with patch('app.runtime.start_jms_listener', return_value=listener) as start, patch.object(runtime, 'messaging', side_effect=publish):
                     result = asyncio.run(runtime.run(router, {}, resources, project=project))
-                self.assertTrue(start.call_args.args[2]['confirmOnSuccess'])
+                self.assertTrue(start.call_args.args[2]['reportSettlement'])
+                self.assertTrue(listener.receive_next.call_args.args[1]['confirmOnSuccess'])
                 self.assertEqual(result.status, 'completed' if success else 'failed')
                 listener.acknowledge.assert_called_once_with('test-delivery', success)
-                self.assertEqual(listener.next_event.await_count, 2)
+                self.assertEqual(listener.next_event.await_count, 3)
                 self.assertFalse(runtime.acknowledgements)
 
     def test_generated_kafka_confirmation_runs_in_engine_python(self):

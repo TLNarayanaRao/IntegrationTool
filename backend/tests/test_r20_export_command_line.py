@@ -86,11 +86,11 @@ class ExportCommandLineTests(unittest.TestCase):
         kept = rows[0].replace(b'"0"', b'"kept"') + b'{"line":2,"status":"failed","error":"x"}\n'
         target.write_bytes(kept + rows[2][:9])  # stopped in the middle of line 3
         result = self.run_app(*options)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 1, result.stderr)  # line 2 failed in the earlier run
         self.assertEqual(target.read_bytes(), kept + b''.join(rows[2:]))
         self.assertIn('continues after line 2', result.stderr)
         before = target.read_bytes()
-        self.assertEqual(self.run_app(*options).returncode, 0)  # Everything is done: nothing runs again
+        self.assertEqual(self.run_app(*options).returncode, 1)  # Everything is done: nothing runs again
         self.assertEqual(target.read_bytes(), before)
         self.assertEqual(self.run_app(*options[:-1]).returncode, 0)  # Without --resume the file starts again
         self.assertEqual(target.read_bytes(), complete)

@@ -53,17 +53,18 @@ MAX_ENDPOINTS_TRACKED = 2000
 HISTORY = 20
 MAX_CHECK_BATCH = 50
 SETTINGS = {"timeoutSeconds": 3.0, "workers": 8}
-TLS_SCHEMES = {"https", "ldaps", "ftps", "imaps", "smtps", "pop3s", "wss", "amqps", "ssl", "kafka+ssl", "rediss"}
+TLS_SCHEMES = {"https", "ldaps", "ftps", "imaps", "smtps", "pop3s", "wss", "amqps", "ssl", "kafka+ssl", "rediss", "https-remoting", "remote+https"}
 DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21, "ftps": 990, "sftp": 22, "ssh": 22,
                  "smtp": 25, "smtps": 465, "imap": 143, "imaps": 993, "pop3": 110, "pop3s": 995, "ldap": 389, "ldaps": 636,
                  "postgresql": 5432, "postgres": 5432, "mysql": 3306, "mariadb": 3306, "sqlserver": 1433, "mssql": 1433,
                  "oracle": 1521, "db2": 50000, "mongodb": 27017, "redis": 6379, "rediss": 6380, "amqp": 5672, "amqps": 5671,
-                 "kafka": 9092, "tcp": None, "ssl": None, "nats": 4222, "mqtt": 1883, "snowflake": 443}
+                 "kafka": 9092, "tcp": None, "ssl": None, "nats": 4222, "mqtt": 1883, "snowflake": 443,
+                 "tibjmsnaming": 7222, "http-remoting": 8080, "remote+http": 8080, "https-remoting": 8443, "remote+https": 8443, "jnp": 1099, "remote": 4447}
 TYPE_PORTS = {"sftp": 22, "ftp": 21, "smtp": 25, "email_send": 25, "imap": 993, "email_receive": 993, "ldap": 389,
-              "kafka": 9092, "redis": 6379, "mongodb": 27017, "rabbitmq": 5672, "amqp": 5672, "http": 443, "rest": 443,
+              "kafka": 9092, "ems": 7222, "redis": 6379, "mongodb": 27017, "rabbitmq": 5672, "amqp": 5672, "http": 443, "rest": 443,
               "soap": 443, "snowflake": 443}
 URL_KEYS = ("url", "baseurl", "base_url", "endpoint", "endpointurl", "uri", "serviceurl", "wsdl", "wsdlurl", "jdbcurl",
-            "jdbc_url", "connectionurl", "brokerurl", "broker_url", "providerurl", "provider_url", "serverurl", "address",
+            "jdbc_url", "connectionurl", "brokerurl", "broker_url", "providerurl", "provider_url", "serverurl", "jndiproviderurl", "address",
             "tokenurl", "token_url", "authurl", "oauthtokenurl", "schemaregistryurl")
 HOST_KEYS = ("host", "hostname", "server", "servername", "smtphost", "imaphost", "dbhost", "account_host",
              "applicationserverhost", "messageserverhost", "gatewayhost")
@@ -84,9 +85,24 @@ _CHECK_LOCK = threading.Lock()
 
 # ------------------------------------------------------------ package reading
 
+def _plain(node: ast.AST) -> Any:
+    """A constant, list or dictionary. Exported applications write dictionaries as ``dict(key=value)``."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict" and not node.args:
+        if any(keyword.arg is None for keyword in node.keywords):
+            raise ValueError("not a literal")
+        return {keyword.arg: _plain(keyword.value) for keyword in node.keywords}
+    if isinstance(node, ast.Dict):
+        if any(key is None for key in node.keys):
+            raise ValueError("not a literal")
+        return {ast.literal_eval(key): _plain(value) for key, value in zip(node.keys, node.values)}
+    if isinstance(node, ast.List):
+        return [_plain(value) for value in node.elts]
+    return ast.literal_eval(node)
+
+
 def _literal(node: ast.AST) -> Any:
     try:
-        return ast.literal_eval(node)
+        return _plain(node)
     except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
         return None
 
@@ -297,7 +313,7 @@ def _from_url(text: str, resource_type: str) -> list[dict[str, Any]]:
             continue
         if not _valid_host(host):
             continue
-        port = port or DEFAULT_PORTS.get(scheme) or TYPE_PORTS.get(resource_type.lower())
+        port = port or (7243 if scheme == "ssl" and resource_type.lower() == "ems" else None) or DEFAULT_PORTS.get(scheme) or TYPE_PORTS.get(resource_type.lower())
         output.append({"scheme": scheme, "host": host, "port": port})
     return output
 
@@ -318,14 +334,35 @@ def endpoints_of(resource: dict[str, Any], properties: dict[str, str]) -> tuple[
             for key, value in flat[nested].items():
                 flat.setdefault(str(key).lower(), value)
     found: list[dict[str, Any]] = []
+    sap_gateway: list[dict[str, Any]] = []  # beside the application or message server
     deploy_time = False
+    skipped = set()
+    if resource_type.lower() in ("ems", "jms"):  # the editor keeps the values of the way that is not used
+        jndi = str(flat.get("connectionfactorytype") or "").strip().lower() == "jndi" or "jboss" in str(flat.get("provider") or "").lower()
+        used, other = ("jndiproviderurl", "serverurl") if jndi else ("serverurl", "jndiproviderurl")
+        if flat.get(used):
+            skipped = {other}
     for key in URL_KEYS:
-        if key in flat:
+        if key in flat and key not in skipped:
             text, missing = _resolve(flat[key], properties)
             deploy_time = deploy_time or missing
             if text and not missing:
                 for url in _urls(text):
                     found.extend(_from_url(url, resource_type))
+    if resource_type.lower() == "pubsub":
+        emulator, missing = _resolve(flat.get("emulatorhost"), properties)
+        deploy_time = deploy_time or missing
+        if not missing:
+            found.extend(_from_url(f"http://{emulator}" if emulator else "https://pubsub.googleapis.com", resource_type))
+    if resource_type.lower() == "sap" and flat.get("gatewayhost"):
+        gateway, missing = _resolve(flat["gatewayhost"], properties)
+        service, service_missing = _resolve(flat.get("gatewayservice"), properties)
+        deploy_time = deploy_time or missing or service_missing
+        if not missing and _valid_host(gateway):
+            number, _ = _resolve(flat.get("systemnumber"), properties)
+            named = re.fullmatch(r"sapgw(\d{2})", (service or "").strip().lower())  # sapgw00 is port 3300
+            text = f"33{named.group(1)}" if named else service or f"33{(number or '0').zfill(2)}"
+            sap_gateway = [{"scheme": "sap", "host": gateway, "port": int(text) if text.isdecimal() else None}]
     if resource_type.lower() == "snowflake" and flat.get("account"):
         account, missing = _resolve(flat["account"], properties)
         deploy_time = deploy_time or missing
@@ -343,7 +380,10 @@ def endpoints_of(resource: dict[str, Any], properties: dict[str, str]) -> tuple[
                     if chunk and not missing:
                         found.extend(_from_url(chunk if "://" in chunk else f"tcp://{chunk}", resource_type) or [])
     if not found:
-        host_text = next((flat[key] for key in HOST_KEYS if flat.get(key) not in (None, "")), None)
+        host_keys = HOST_KEYS
+        if resource_type.lower() == "sap":  # as the runtime: the message server wins; the gateway is found above
+            host_keys = ("messageserverhost", "applicationserverhost", "ashost", "host")
+        host_text = next((flat[key] for key in host_keys if flat.get(key) not in (None, "")), None)
         if host_text is not None:
             host, missing = _resolve(host_text, properties)
             deploy_time = deploy_time or missing
@@ -353,11 +393,14 @@ def endpoints_of(resource: dict[str, Any], properties: dict[str, str]) -> tuple[
             if port_value is None and flat.get("systemnumber") and not flat.get("messageserverhost"):
                 number, _ = _resolve(flat["systemnumber"], properties)  # SAP gateway: 33 and the system number
                 port_text = f"33{number.zfill(2)}" if number and number.isdecimal() and len(number) <= 2 else None
+            if port_value is None and flat.get("messageserverhost"):
+                port_text = "3600"  # the usual port of sapms<SID>
             if host and "://" in host:
                 found.extend(_from_url(host, resource_type))
             elif _valid_host(host):
                 port = int(port_text) if port_text and port_text.isdecimal() else TYPE_PORTS.get(resource_type.lower())
                 found.append({"scheme": resource_type.lower() or "tcp", "host": host, "port": port})
+    found.extend(sap_gateway)
     unique: dict[str, dict[str, Any]] = {}
     for endpoint in found:
         port = endpoint.get("port")

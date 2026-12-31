@@ -354,7 +354,8 @@ def file_poll_finish(event: dict, config: dict, succeeded: bool) -> list[str]:
 def _wildcard(path):
     """The files a wildcard path selects, or None for an ordinary path."""
     if not any(token in path.name for token in '*?['): return None
-    if os.name != 'nt' and os.path.lexists(path): return None
+    # A file really named report[1].csv is that file, not a pattern for report1.csv.
+    if os.path.lexists(path): return None
     if not path.parent.is_dir(): return []
     return sorted((item for item in path.parent.iterdir() if fnmatch.fnmatch(item.name, path.name)), key=lambda item: item.name.lower())
 

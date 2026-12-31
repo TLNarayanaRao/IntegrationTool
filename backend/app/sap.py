@@ -9,6 +9,7 @@ from .text_safety import element_tree, unencodable
 from .xml_names import legacy_name
 from .faults import RuntimeFault
 from .retry_policy import retry_boolean as flag
+from .json_exact import loads_exact
 from .java_bridge import JavaBridgeError, invoke as invoke_java, start_sap_listener, start_sap_worker, SapJcoListener, SapJcoWorker, flatten_sap_parameter, flatten_sap_rows
 
 
@@ -66,6 +67,8 @@ def sap_fault_from_bridge(exc: BaseException, message: str | None = None, *, tid
         lowered = text.lower()
         if 'java runtime is unavailable' in lowered:
             fault_type, code = 'SAP_CONFIGURATION', 'JAVA_RUNTIME'
+        elif 'no vendor jars were found' in lowered or 'java bridge classes are missing' in lowered:
+            fault_type, code = 'SAP_CONFIGURATION', 'JCO_LIBRARY'  # a retry cannot help
         elif 'startup' in lowered or 'did not become ready' in lowered:
             fault_type, code = 'SAP_CONNECTION', 'WORKER_STARTUP'
         elif getattr(exc, 'timed_out', False) or 'timed out' in lowered:
@@ -194,6 +197,25 @@ class _LongValues:
 
     def __init__(self):
         self.found: dict[tuple[str, str], list[int]] = {}
+        self.unknown: dict[tuple[str, str], int] = {}  # values without a place in the IDoc definition
+
+    def add_unknown(self, segment: str, field: str) -> None:
+        self.unknown[(segment, field)] = self.unknown.get((segment, field), 0) + 1
+
+    def _report_unknown(self, cfg: dict, operation: str, policy: str) -> None:
+        if not self.unknown:
+            return
+        parts = [f'segment {segment}, field {field}' + (f' ({count} times)' if count > 1 else '') for (segment, field), count in self.unknown.items()]
+        text = '; '.join(parts[:10]) + (f'; and {len(parts) - 10} more fields' if len(parts) > 10 else '')
+        done = 'rendered' if operation == 'idoc_renderer' else 'sent'
+        hint = 'Check the names, or fetch the IDoc definition again with its extension type.'
+        if policy == 'fail':
+            raise SapFault(f'The IDoc was not {done}, because a value has no field in the IDoc definition. {text}. {hint}',
+                           fault_type='SAP_IDOC_RENDER', code='UNKNOWN_FIELD', cause='ValueError',
+                           details={'unknownFields': [{'segment': segment, 'field': field, 'count': count}
+                                                      for (segment, field), count in list(self.unknown.items())[:100]]})
+        if isinstance(warnings := cfg.get('_activityWarnings'), list):
+            warnings.append(f'A value was not {done}, because it has no field in the IDoc definition. {text}. {hint}')
 
     def add(self, segment: str, field: str, length: int, maximum: int) -> None:
         entry = self.found.setdefault((segment, field), [0, 0, maximum])
@@ -202,9 +224,10 @@ class _LongValues:
 
     def report(self, cfg: dict, operation: str) -> None:
         """Raise when the activity asks for it; otherwise leave one warning for the job log."""
+        policy = str(cfg.get('longValuePolicy') or 'Cut and warn').strip().lower()
+        self._report_unknown(cfg, operation, policy)
         if not self.found:
             return
-        policy = str(cfg.get('longValuePolicy') or 'Cut and warn').strip().lower()
         parts = [f'segment {segment}{f", field {field}" if field else ""}: {length} characters or bytes, SAP keeps {maximum}'
                  + (f' ({count} times)' if count > 1 else '') for (segment, field), (count, length, maximum) in self.found.items()]
         text = '; '.join(parts[:10]) + (f'; and {len(parts) - 10} more fields' if len(parts) > 10 else '')
@@ -217,6 +240,20 @@ class _LongValues:
             raise SapConfigurationError('Value longer than its SAP field must be "Cut and warn" or "Fail"', code='LONG_VALUE_POLICY')
         if isinstance(warnings := cfg.get('_activityWarnings'), list):
             warnings.append(f'A value was cut, because it is longer than its SAP field. {text}')
+
+
+def sap_listener_owner(project_id: Any, task_id: Any, activity_id: Any) -> str:
+    """The starter that receives the events of a listener; two starters must not share one."""
+    return f'{project_id}/{task_id}/{activity_id}'
+
+
+def _session_idle_seconds(cfg: dict) -> float:
+    return max(1, int(float(cfg.get('commitExpiry') or cfg.get('contextTimeout') or 600000))) / 1000
+
+
+def _worker_busy(worker) -> bool:
+    """The worker runs a call now."""
+    return bool(getattr(getattr(worker, '_lock', None), 'locked', lambda: False)())
 
 
 def _worker_alive(worker) -> bool:
@@ -428,6 +465,7 @@ class SapAdapter:
         self._reply_deadlines: dict[str, float] = {}
         self._state_lock = threading.RLock()
         self._listener_start_lock = __import__('asyncio').Lock()
+        self._listener_owners: dict[str, str] = {}  # listener key -> the starter that receives its events
         # Per pool: its outboundPoolIdleSeconds. The idle rule used to apply only
         # when another SAP call came in, so the JVM pool (and SAP logons) of a
         # stopped application stayed until Studio or the worker exited.
@@ -449,10 +487,11 @@ class SapAdapter:
             with self._state_lock:
                 if self._pool_sweeper is None or self._pool_sweeper[1] is not stop:
                     return
-                if not self.client_pools:
+                if not self.client_pools and not self.sessions:
                     self._pool_sweeper = None
                     return
             self.retire_idle_pools()
+            self._prune_sessions()  # an abandoned session keeps its SAP locks
 
     def retire_idle_pools(self) -> int:
         """Close outbound JCo pools idle longer than their outboundPoolIdleSeconds; return how many."""
@@ -462,9 +501,7 @@ class SapAdapter:
             now = time.monotonic()
             for pool_key in list(self.client_pools):
                 # Never close a pool that is starting a JVM or running a call.
-                if self._pool_starting.get(pool_key) or any(
-                        getattr(getattr(worker, '_lock', None), 'locked', lambda: False)()
-                        for worker in self.client_pools[pool_key]):
+                if self._pool_starting.get(pool_key) or any(map(_worker_busy, self.client_pools[pool_key])):
                     continue
                 limit = self._pool_idle_limit.get(pool_key, 1800.0)
                 if now - self._pool_last_used.get(pool_key, now) > limit:
@@ -480,7 +517,8 @@ class SapAdapter:
     def _prune_sessions(self) -> None:
         now = time.monotonic()
         with self._state_lock:
-            expired = [self.sessions.pop(key) for key, value in list(self.sessions.items()) if float(value.get('expiresAt') or 0) <= now]
+            expired = [self.sessions.pop(key) for key, value in list(self.sessions.items())
+                       if float(value.get('expiresAt') or 0) <= now and not _worker_busy(value.get('worker'))]
         for session in expired:
             worker = session.get('worker')
             if worker:
@@ -517,15 +555,21 @@ class SapAdapter:
     def _xml_name(tag: str) -> str:
         return tag.rsplit('}', 1)[-1]
 
+    @staticmethod
+    def _leaf_text(element: ET.Element) -> str:
+        """Leading blanks belong to a value (indented text lines); the line breaks of pretty-printed XML do not."""
+        text = element.text or ''
+        return text.strip() if text[:1] in ('\n', '\r', '\t') or not text.strip() else text.rstrip()
+
     @classmethod
     def _xml_to_json(cls, element: ET.Element) -> Any:
         if not len(element):
-            return (element.text or '').strip()
+            return cls._leaf_text(element)
         result: dict[str, Any] = {}
         for child in element:
             name = child.tag
             if '}' in name: name = cls._xml_name(name)
-            value = cls._xml_to_json(child) if len(child) else (child.text or '').strip()
+            value = cls._xml_to_json(child) if len(child) else cls._leaf_text(child)
             if name in result: result[name] = result[name] if isinstance(result[name], list) else [result[name]]; result[name].append(value)
             else: result[name] = value
         if element.attrib: result['_attributes'] = dict(element.attrib)
@@ -752,7 +796,8 @@ class SapAdapter:
             space = b' '
         # Strip a separately supplied DOCNUM only. Numeric field values can
         # legitimately start at the first byte of SDATA.
-        if docnum_value:
+        # Only text that is too long for its segment can hold such an extra number.
+        if docnum_value and len(raw.rstrip()) > max(end for _, _, end in layout):
             leading = len(raw) - len(raw.lstrip())
             if raw[leading:].startswith(docnum_value):
                 raw = raw[leading + len(docnum_value):]
@@ -778,6 +823,14 @@ class SapAdapter:
         except UnicodeDecodeError: pass
         return text.encode(encoding, errors='strict')
 
+    @staticmethod
+    def _looks_like_record(record: bytes) -> bool:
+        """A line starts a control, status or data record (its name, and digits where the numbers are)."""
+        name = record[:10].rstrip(b' ').upper()
+        return (name in (b'EDI_DC40', b'EDI_DC30', b'EDI_DS40', b'EDI_DS30')
+                or len(record) >= 63 and bool(re.fullmatch(rb'[A-Za-z/][A-Za-z0-9_/]* *', record[:30]))
+                and bool(re.fullmatch(rb'[0-9 ]*', record[49:63])))
+
     @classmethod
     def _parse_flat_idoc(cls, value: str | bytes, cfg: dict, fields: list[dict], segments: list[dict]) -> dict:
         """Parse EDI_DC40/EDI_DD40 flat records without corrupting SDATA.
@@ -798,6 +851,8 @@ class SapAdapter:
         delimiter = cls._escaped_delimiter(cfg.get('idocRecordDelimiter') or cfg.get('customDelimiter'), encoding)
         if delimiter:
             records = [record for record in raw.split(delimiter) if record]
+        elif len(lines := [record for record in raw.splitlines() if record]) > 1 and all(map(cls._looks_like_record, lines)):
+            records = lines  # also when the size happens to be a multiple of the record width
         elif raw[:10].rstrip(b' ').upper() in (b'EDI_DC40', b'EDI_DC30') and len(raw) >= 524 and (len(raw) - 524) % 1063 == 0:
             records = [raw[:524], *(raw[offset:offset + 1063] for offset in range(524, len(raw), 1063))]
         elif len(raw) >= 1063 and len(raw) % 1063 == 0:
@@ -989,20 +1044,23 @@ class SapAdapter:
         # is observed in multiple segments; a single numeric field must never
         # be guessed or shifted.
         sdata_nodes = []
+        names = cls._definition_index(fields, segments)['names']
         for node in root.iter():
             if len(node):
                 for child in node:
                     if child.tag == 'SDATA' or child.tag.endswith('}SDATA'):
                         sdata_nodes.append((node, cls._xml_name(node.tag), child))
                         break
-            if logical_names:
-                logical_name = logical_names.get(cls._xml_name(node.tag).upper())
-                if logical_name:
-                    node.tag = logical_name
+            if names:
+                tag = cls._xml_name(node.tag)
+                logical_name = logical_names.get(tag.upper()) or cls._logical_segment(tag, names)
+                if logical_name != tag:
+                    node.tag = re.sub(r'[^A-Za-z0-9_.-]', '_', logical_name)
         if not sdata_nodes:
             return
         field_index = cls._definition_index(fields, segments)['fields']
         layouts: dict[str, tuple] = {}
+        document = next((str(node.text).strip() for node in root.iter() if cls._xml_name(node.tag) == 'DOCNUM' and node.text), '')
         candidates: list[tuple[str, int]] = []
         for _, _, sdata_node in sdata_nodes:
             raw = str(sdata_node.text or '')
@@ -1023,7 +1081,9 @@ class SapAdapter:
             raw = str(sdata_node.text or '')
             if legacy_docnum and (raw.startswith(legacy_docnum[0]) if legacy_docnum[1] == 0 else raw[3:21] == legacy_docnum[0]):
                 row['DOCNUM'] = legacy_docnum[0]
-            decoded = cls._decode_segment_fields(original_name, sdata_node.text, row, field_index, layouts, encoding)
+            row.setdefault('DOCNUM', document)
+            segment_name = original_name if original_name.upper() in field_index else cls._logical_segment(original_name, names)
+            decoded = cls._decode_segment_fields(segment_name, sdata_node.text, row, field_index, layouts, encoding)
             if decoded:
                 node.remove(sdata_node)
                 for field_name, value in decoded.items():
@@ -1065,6 +1125,12 @@ class SapAdapter:
                     if name:
                         definition_lengths[name] = length
 
+        # An XML element cannot hold the slashes of an SAP namespace: _ABC_E1HEAD is segment /ABC/E1HEAD.
+        namespaced = {re.sub(r'[^A-Za-z0-9_.-]', '_', name): name for name in {*field_index, *logical_names} if '/' in name}
+
+        def segment_name(node: ET.Element) -> str:
+            tag = cls._xml_name(node.tag)
+            return tag if tag.upper() in field_index or tag.upper() in logical_names else namespaced.get(tag.upper(), tag)
         xml_document = None
         if isinstance(value, str):
             try:
@@ -1109,7 +1175,7 @@ class SapAdapter:
             segment_nodes = []
             def walk(parent: ET.Element, parent_number: str = '0', depth: int = 1) -> None:
                 for child in list(parent):
-                    name = cls._xml_name(child.tag)
+                    name = segment_name(child)
                     if name.upper() in ('EDI_DC40', 'SDATA'):
                         continue
                     if depth > 1 and not (child.get('SEGMENT') == '1' or name.upper() in logical_names
@@ -1140,7 +1206,7 @@ class SapAdapter:
                     long_values.add(segment, field, len(supplied.rstrip()), maximum)
             rows = []
             for number, parent_number, depth, node in segment_nodes:
-                logical = cls._xml_name(node.tag)
+                logical = segment_name(node)
                 physical = physical_names.get(logical.upper(), logical)
                 level = metadata_levels.get(logical.upper()) or metadata_levels.get(physical.upper()) or depth + 1
                 definitions = field_index.get(logical.upper()) or field_index.get(physical.upper()) or []
@@ -1157,9 +1223,14 @@ class SapAdapter:
                     buffer[:len(supplied)] = supplied
                     check(logical, '', supplied_sdata, supplied, segment_length)
                 child_values = {cls._xml_name(child.tag).upper(): (child.text or '') for child in list(node) if cls._xml_name(child.tag) != 'SDATA'}
+                unplaced = {cls._xml_name(child.tag).upper(): cls._xml_name(child.tag) for child in list(node)
+                            if cls._xml_name(child.tag) != 'SDATA' and not len(child) and child.get('SEGMENT') != '1' and (child.text or '').strip()
+                            and segment_name(child).upper() not in logical_names and segment_name(child).upper() not in field_index}
                 for field in definitions:
                     name = str(field.get('FIELDNAME') or field.get('FIELDNAM') or field.get('FIELD') or '').strip()
-                    if not name or name.upper() not in child_values:
+                    supplied_name = name.upper()
+                    if supplied_name not in child_values: supplied_name = re.sub(r'[^A-Z0-9_.-]', '_', supplied_name)
+                    if not name or supplied_name not in child_values:
                         continue
                     try:
                         start = max(0, int(str(field.get('BYTE_FIRST') or '64')) - 64)
@@ -1168,13 +1239,15 @@ class SapAdapter:
                         continue
                     if end <= start or start >= len(buffer):
                         continue
+                    unplaced.pop(supplied_name, None)
                     width = min(end, len(buffer)) - start
-                    try: encoded = fit(child_values[name.upper()], width)
+                    try: encoded = fit(child_values[supplied_name], width)
                     except UnicodeEncodeError as exc:
                         raise SapFault(unencodable(exc.object, encoding, exc, f'IDoc field {logical}-{name}'), fault_type='SAP_IDOC_RENDER',
                                        code='CHARACTER', cause='UnicodeEncodeError') from None
-                    check(logical, name, child_values[name.upper()], encoded, width)
+                    check(logical, name, child_values[supplied_name], encoded, width)
                     buffer[start:start + width] = encoded.ljust(width, ' ' if characters else b' ')
+                for name in unplaced.values(): long_values.add_unknown(logical, name)
                 rows.append({'SEGNAM': physical, 'SEGNUM': number, 'PSGNUM': parent_number, 'HLEVEL': f'{level:02d}',
                              **{key: control[key] for key in ('MANDT', 'DOCNUM') if control.get(key)},
                              'SDATA': _characters(''.join(buffer)) if characters else bytes(buffer).decode(encoding, errors='strict')})
@@ -1233,7 +1306,7 @@ class SapAdapter:
             if not isinstance(row, dict):
                 continue
             name = str(row.get('SEGNAM') or row.get('SEGMENT') or row.get('SEGMENTNAME') or 'SEGMENT').strip()
-            logical_name = logical_names.get(name.upper(), name)
+            logical_name = logical_names.get(name.upper()) or cls._logical_segment(name, logical_names)
             tag = re.sub(r'[^A-Za-z0-9_.-]', '_', logical_name) or 'SEGMENT'
             number = str(row.get('SEGNUM') or '').strip().lstrip('0') or str(index + 1)
             if number in nodes:
@@ -1254,7 +1327,7 @@ class SapAdapter:
                 level_stack.clear()
             node = ET.Element(tag, {'SEGMENT': '1'})
             sdata = row.get('SDATA')
-            decoded = cls._decode_segment_fields(name, sdata, row, field_index, layouts, encoding)
+            decoded = cls._decode_segment_fields(name if name.upper() in field_index else logical_name, sdata, row, field_index, layouts, encoding)
             if decoded:
                 for field_name, value in decoded.items():
                     child = ET.SubElement(node, field_name)
@@ -1451,7 +1524,7 @@ class SapAdapter:
         self._forget_tid(tid_key)
         return result
 
-    def _jco_execute(self, cfg: dict, values: dict) -> dict:
+    def _jco_execute(self, cfg: dict, values: dict, attempt: int = 1) -> dict:
         # Deterministic mock/unit-test calls remain single-shot and never
         # require an installed SAP runtime. External calls use the pool.
         call_timeout = _call_timeout(cfg)
@@ -1464,6 +1537,9 @@ class SapAdapter:
                 # individual activities must not commit the shared LUW.
                 values['autoCommit'] = 'false'
                 result = session_worker.request('call', values, call_timeout)
+                with self._state_lock:
+                    session = self.sessions.get(str(cfg.get('sessionID') or ''))
+                    if session: session['expiresAt'] = time.monotonic() + _session_idle_seconds(cfg)  # idle from now on
                 if flag(cfg.get('contextEnd')):
                     commit = flag(cfg.get('autoCommit'))
                     if commit and flag(cfg.get('failOnBapiReturnError')) and _bapi_return_errors(result):
@@ -1499,11 +1575,14 @@ class SapAdapter:
                     if candidate.process.poll() is None: alive.append(candidate)
                     else: retired.append(candidate)
                 self.client_pools[pool_key] = alive
+                if self._pool_starting.get(pool_key) or any(map(_worker_busy, alive)): continue  # never stop a running call
                 if not alive or (pool_key != key and now - self._pool_last_used.get(pool_key, now) > idle_seconds):
                     retired.extend(self.client_pools.pop(pool_key, [])); self._pool_cursor.pop(pool_key, None); self._pool_last_used.pop(pool_key, None)
                     self._pool_idle_limit.pop(pool_key, None)
-            if key not in self.client_pools and len(self.client_pools) >= maximum_pools:
-                oldest = min(self.client_pools, key=lambda item: self._pool_last_used.get(item, 0))
+            idle_pools = [item for item, workers in self.client_pools.items()
+                          if not self._pool_starting.get(item) and not any(map(_worker_busy, workers))]
+            if key not in self.client_pools and len(self.client_pools) >= maximum_pools and idle_pools:
+                oldest = min(idle_pools, key=lambda item: self._pool_last_used.get(item, 0))
                 retired.extend(self.client_pools.pop(oldest)); self._pool_cursor.pop(oldest, None); self._pool_last_used.pop(oldest, None)
                 self._pool_idle_limit.pop(oldest, None)
             pool = self.client_pools.setdefault(key, [])
@@ -1533,7 +1612,10 @@ class SapAdapter:
                 # Drop workers another caller evicted/closed since they were pooled.
                 pool[:] = [item for item in pool if _worker_alive(item)]
                 if pool:
-                    cursor = self._pool_cursor.get(key, 0) % len(pool); worker = pool[cursor]; self._pool_cursor[key] = cursor + 1
+                    cursor = self._pool_cursor.get(key, 0) % len(pool)
+                    order = [(cursor + step) % len(pool) for step in range(len(pool))]
+                    cursor = next((index for index in order if not _worker_busy(pool[index])), cursor)
+                    worker = pool[cursor]; self._pool_cursor[key] = cursor + 1
                     self._pool_last_used[key] = time.monotonic()
                     self._ensure_pool_sweeper()
                 else:
@@ -1543,6 +1625,9 @@ class SapAdapter:
         try:
             return worker.request('call', values, call_timeout)
         except JavaBridgeError as exc:
+            if getattr(exc, 'unsent', False):
+                if exc.timed_out or attempt >= 3: raise  # all workers are busy; they are healthy
+                return self._jco_execute(cfg, values, attempt + 1)  # the worker was stopped while this call waited for it
             if getattr(exc, 'response', None) is None:
                 # Timed out or exited without answering: the JVM may still be busy
                 # with the call, so never hand it to another caller.
@@ -1694,6 +1779,10 @@ class SapAdapter:
         listener_key = self._listener_key(cfg)
         listener = self.listeners.get(listener_key)
         starting_listener = listener is None or listener.process.poll() is not None
+        owner = str(cfg.get('_listenerOwner') or '')
+        if owner and not starting_listener and self._listener_owners.get(listener_key, owner) != owner:
+            raise SapConfigurationError(f'Another starter task already listens with SAP program ID {cfg.get("programId")!r}. SAP delivers every message of '
+                                        'a program ID to one listener: use one starter task, or give each starter its own program ID', code='LISTENER_IN_USE')
         if listener is None or listener.process.poll() is not None:
             async with self._listener_start_lock:
                 listener = self.listeners.get(listener_key)
@@ -1702,6 +1791,7 @@ class SapAdapter:
                     try: listener = start_sap_listener(cfg, self._listener_values(cfg))
                     except JavaBridgeError as exc: raise sap_fault_from_bridge(exc, f'SAP JCo listener failed to start: {exc}') from exc
                     self.listeners[listener_key] = listener
+                    if owner: self._listener_owners[listener_key] = owner
                     starting_listener = True
                 else:
                     starting_listener = False
@@ -1840,8 +1930,12 @@ class SapAdapter:
         transport['completed'] = True
         return response
 
-    def stop_listener(self, cfg: dict) -> None:
-        listener = self.listeners.pop(self._listener_key(cfg), None)
+    def stop_listener(self, cfg: dict, owner: str = '') -> None:
+        """Close the listener of these settings; with an owner only the one that this owner started."""
+        key = self._listener_key(cfg)
+        if owner and self._listener_owners.get(key, owner) != owner: return
+        self._listener_owners.pop(key, None)
+        listener = self.listeners.pop(key, None)
         if listener: listener.close()
 
     def test(self, cfg: dict) -> dict:
@@ -1979,8 +2073,9 @@ class SapAdapter:
         for row in result.get('tables', {}).get('PT_IDOCTYPES', []):
             idoc_type = str(row.get('IDOCTYP') or row.get('IDOCTYPE') or '').strip()
             description = str(row.get('DESCRIPT') or row.get('DESCRIPTION') or row.get('DESCRP') or '').strip()
-            if idoc_type and (not term or term in f'{idoc_type} {description}'.lower()) and not any(item['idocType'] == idoc_type for item in found):
-                found.append({'idocType': idoc_type, 'release': configured_release or str(row.get('RELEASE') or '').strip(), 'extensionType': str(row.get('EXTTYPE') or row.get('CIMTYP') or '').strip(), 'description': description or 'SAP IDoc basic type'})
+            extension = str(row.get('EXTTYPE') or row.get('CIMTYP') or '').strip()
+            if idoc_type and (not term or term in f'{idoc_type} {description}'.lower()) and not any((item['idocType'], item['extensionType']) == (idoc_type, extension) for item in found):
+                found.append({'idocType': idoc_type, 'release': configured_release or str(row.get('RELEASE') or '').strip(), 'extensionType': extension, 'description': description or 'SAP IDoc basic type'})
             if len(found) >= int(limit): break
         return found
 
@@ -2028,9 +2123,17 @@ class SapAdapter:
         if operation == 'rfc_bapi_listener': return payload if isinstance(payload, dict) else {'payload':payload}
         if operation == 'dynamic_connection':
             self._prune_sessions()
-            session_id = cfg.get('sessionID') or str(uuid.uuid4())
-            if flag(cfg.get('terminateConnection')):
+            closing = flag(cfg.get('terminateConnection'))
+            session_id = cfg.get('sessionID') or (payload.get('sessionID') if closing and isinstance(payload, dict) else None)
+            if closing and not session_id:
+                raise SapFault('Map the session ID of the SAP dynamic connection to close', fault_type='SAP_SESSION',
+                               code='SESSION_NOT_FOUND', cause='RuntimeError')
+            session_id = str(session_id or uuid.uuid4())
+            if closing:
                 with self._state_lock: session = self.sessions.pop(session_id, None)
+                if session is None and flag(cfg.get('commitOnTerminate')):
+                    raise SapFault(f'SAP dynamic connection session {session_id!r} is missing or expired; nothing was committed',
+                                   fault_type='SAP_SESSION', code='SESSION_NOT_FOUND', cause='RuntimeError')
                 if session and session.get('worker'):
                     action = 'commit' if flag(cfg.get('commitOnTerminate')) and session.get('transactional') else ('rollback' if session.get('transactional') else 'end')
                     try: session['worker'].request(action, timeout=15)
@@ -2064,6 +2167,7 @@ class SapAdapter:
                     if worker: worker.close()
                     raise session_fault(f'SAP dynamic connection limit ({maximum_sessions}) has been reached', 'SESSION_LIMIT')
                 self.sessions[session_id] = {'config': dict(cfg), 'worker':worker, 'transactional': flag(cfg.get('transactional')), 'expiresAt': time.monotonic() + timeout_ms / 1000}
+                self._ensure_pool_sweeper()
             return {'sessionID':session_id,'connected':True,'transactional':flag(cfg.get('transactional'))}
         session_id = cfg.get('sessionID')
         if not session_id and isinstance(payload, dict) and not flag(payload.get('terminated')):
@@ -2078,7 +2182,7 @@ class SapAdapter:
                 raise SapFault(f'SAP dynamic connection session {session_id!r} is missing or expired', fault_type='SAP_SESSION',
                                code='SESSION_NOT_FOUND', cause='RuntimeError')
             cfg = {**session['config'], **cfg, 'sessionID': str(session_id), '__sessionWorker':session.get('worker')}
-            session['expiresAt'] = time.monotonic() + max(1, int(float(cfg.get('commitExpiry') or cfg.get('contextTimeout') or 600000))) / 1000
+            session['expiresAt'] = time.monotonic() + _session_idle_seconds(cfg)
         if operation in ('idoc_converter','idoc_parser'):
             # Prefer explicit parser input mappings when present. This makes
             # the Input tab contract executable instead of merely visual,
@@ -2114,6 +2218,10 @@ class SapAdapter:
                         fault = SapFault(str(fault), fault_type='SAP_IDOC_PARSE', code='JIDOC_VALIDATION', details=fault.details, cause=fault.cause)
                     raise fault from exc
             json_value: Any
+            if isinstance(raw, (str, bytes)) and xml_text.lstrip()[:1] == '{':
+                try: document = loads_exact(xml_text)
+                except ValueError: document = None
+                if isinstance(document, dict) and isinstance(document.get('data'), list): raw = document  # IDoc rows as JSON text
             if isinstance(raw, (str, bytes)):
                 textual = xml_text
                 try: json_value = json.loads(textual)

@@ -230,15 +230,15 @@ in the flow.
 Every project has a **Files** folder for files of any type: templates, certificates, sample messages, images, spreadsheets, scripts. You can create any number of folders in it.
 
 1. Right-click **Files** and choose **Add Files…** or **Add a Folder…**, or drop files from your computer on the folder. A file with a name that is already there gets a number, such as `rates-2.csv`.
-2. Click the file and choose **Copy path**. The path looks like `project:/Files/Templates/welcome.html`.
+2. Click the file and choose **Copy path**. The path looks like `project:/Files/Templates/welcome.html`. An environment property can hold it too, so each environment can use its own file, such as another certificate.
 3. Paste it into a file path setting of an activity or a connection, for example **File path** of Read File or a certificate file of an HTTP connection.
 
 The same path works in Run, Debug, Test Connection, deployment packages, the Python export and applications on Linux, because the file travels with the project. While the application runs it reads a private copy, so activities can read a project file but not write, rename or delete it. Copy it to another folder first if a task must change it. A path that arrives in a message is never read as a project file.
 
 - Click a text file to edit it, or an image to see it. **Download** saves any file on your computer, and **Replace Content…** loads a new version under the same name.
-- **Rename**, **Move to Folder…** and dragging a file to another folder also update the settings that use it. **Delete** first lists the activities and connections that use the file. **Insights > MINA Review** reports paths to files that do not exist.
+- **Rename**, **Move to Folder…** and dragging a file to another folder also update the settings that use it. **Delete** first lists the activities, loops, transitions, connections and properties that use the file. **Project Search** finds files by name or folder. **Insights > MINA Review** reports paths to files that do not exist.
 - The files of a project can be 10 MB together, and at most 1,000. Keep larger files on a server and read them by path.
-- An Integration Library does not contain files. Add the files that its tasks read to the project that uses the library, under the same path.
+- An Integration Library brings the files that its tasks, connections and properties name. They stay separate from the files of your project, even under the same path. Publishing stops when a named file is missing, or when it holds a private key: libraries are shared, so use a property for the path of a key.
 - Files are stored in the project as they are. Do not keep passwords or private keys here if others can open the project; use password properties for them.
 
 A project folder on disk keeps them as normal files under `resources/Files` and `resources/<your folder>`. Add files in Studio: a file that you copy there with another program is not part of the project.
@@ -291,6 +291,10 @@ Before Studio deletes a task, activity, loop, transition, connection, schema, en
 
 When you rename an activity that other places use, Studio lists the references it will update. Confirm to rename the activity and update them, or cancel to keep the name. Places that Studio cannot change safely, such as a name inside a script or a name that two activities share, are listed for you to check. Names that already have a meaning in expressions, such as `input`, `last` and `vars`, cannot be used.
 
+**Environment**, beside **Commands** in the menu bar, selects the property values that mappings, connection tests, Run and Debug use. Production values can be edited, but production cannot be selected here. The status bar shows the environment in use.
+
+To give the canvas more height, hide the ribbon with **View > Hide Ribbon** (**View > Show Ribbon** brings it back; every command is also in the menus and in **Commands**), or hide the settings panel below the canvas: use the first button of the tools in the Canvas bar, **View > Hide Settings Panel**, or double-click the divider above the panel. The same controls bring it back, and so does dragging the divider up or opening a mapping, a search result or a finding.
+
 **Ctrl+Shift+F** opens **Project Search** with **Names**, **Contents**, **Replace** and **Unused**. See [debugging and navigation](DEBUGGING.md) for searching, safe renaming and replacing.
 
 ## Look and layout
@@ -324,7 +328,7 @@ The welcome screen shows packets moving along the integration routes. Use the **
 | --- | --- |
 | **Ctrl+Shift+P** | Commands |
 | **Ctrl+Shift+F** | Project Search |
-| **Ctrl+S** | Save |
+| **Ctrl+S** | Save, also while the cursor is in a text field |
 | **Ctrl+Shift+S** | Export the project package |
 | **Ctrl+Z**, **Ctrl+Y** or **Ctrl+Shift+Z** | Undo and redo, up to 100 steps |
 | **Ctrl+A**, **Ctrl+C**, **Ctrl+X**, **Ctrl+V** | Select all, copy, cut and paste activities |

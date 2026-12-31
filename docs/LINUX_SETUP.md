@@ -372,7 +372,9 @@ No application HTTP endpoint is required. The checks cover runtime liveness and 
 
 Set `health_interval_seconds` (default 30, minimum 5) and `agent_health_stale_seconds` (default 180, minimum 15) under `[control-plane]` in the setup INI and restart the Control Plane to apply changes. Set the stale interval above the remote agent's reporting interval. The corresponding startup environment variables are `MINA_ADMIN_HEALTH_INTERVAL_SECONDS` and `MINA_ADMIN_AGENT_HEALTH_STALE_SECONDS`.
 
-Starter Task start/stop changes the deployment's desired starter set. A running local deployment is restarted with `MINA_ENABLED_STARTERS` containing only enabled task IDs. Remote and Kubernetes runtime agents reconcile the same desired state and may report their observed task state with the health heartbeat. Whole-application lifecycle state and individual Starter Task state remain separate.
+Starter Task start/stop changes the deployment's desired starter set. Running workers apply the change without a restart: the Control Plane and the host agents write the enabled task IDs to `MINA_STARTERS_FILE`, and the worker answers in `MINA_STARTERS_STATUS_FILE`. A worker of an older export has no answer file and is restarted with `MINA_ENABLED_STARTERS`. Remote and Kubernetes runtime agents reconcile the same desired state and may report their observed task state with the health heartbeat. Whole-application lifecycle state and individual Starter Task state remain separate.
+
+A start is refused, with the reason, when it cannot work: another running application on the machine listens on the same port, two Starter Tasks answer the same method and path, or several instances on one machine need the same port. The running workers are not touched.
 
 ### Enable and report application timings
 
@@ -511,7 +513,8 @@ commands, runs host-worker commands, collects host failed jobs and status, and
 fires automatic runbooks.
 
 Limitations:
-- Kubernetes deployments and the standalone `scripts/linux/remote-data-plane-agent.py` do not run runtime commands or intake controls yet. Their commands expire with a clear message.
+- Kubernetes deployments do not run runtime commands or intake controls yet. Their commands expire with a clear message.
+- The standalone `scripts/linux/remote-data-plane-agent.py` supports replay, run now, the failed-job list, intake controls and the live state of the starters. It asks for new commands once per cycle (30 seconds by default, `heartbeat_seconds` in its INI file). After an update of the agent, restart each application once. Its data is in `runtime-ops` below the agent folder, readable only by the account of the agent.
 - Limits apply per worker instance.
 - Inputs larger than 256 KiB, or inputs that cannot be serialised, are recorded without the payload and cannot be replayed from the console.
 

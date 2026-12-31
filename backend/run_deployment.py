@@ -166,7 +166,10 @@ async def run_deployment(application: Path, environment: str) -> None:
     runtime_api.append_project_logs = record_logs
     track_runtime_jobs(runtime)
     resources = {resource.id: resource for resource in project.resources}
-    tasks = [task for task in project.tasks if task.kind == "starter"]
+    starters = tasks = [task for task in project.tasks if task.kind == "starter"]
+    from app.live_starters import LiveStarters
+    global _LIVE
+    _LIVE = LiveStarters.from_environment(_grace_seconds)
     enabled = os.environ.get("MINA_ENABLED_STARTERS", "").strip()
     if enabled:
         try:
@@ -174,6 +177,9 @@ async def run_deployment(application: Path, environment: str) -> None:
             tasks = [task for task in tasks if task.id in enabled_ids]
         except (TypeError, ValueError, json.JSONDecodeError):
             print(json.dumps(_worker_record("WARNING", "configuration", "Ignoring invalid MINA_ENABLED_STARTERS")), flush=True)
+    if _LIVE is not None and starters:
+        initially_enabled = _LIVE.initial({task.id for task in tasks})
+        tasks = starters  # the stopped ones too: they can be started while the application runs
     if not tasks:
         if not (enabled and os.environ.get("MINA_DEPLOYMENT_ID") and any(task.kind == "starter" for task in project.tasks)):
             raise ValueError("The packaged application has no enabled Starter Tasks")
@@ -212,6 +218,10 @@ async def run_deployment(application: Path, environment: str) -> None:
             print(json.dumps(_worker_record("ERROR", "lifecycle", f"{error}; the other Starter Tasks are not affected"),
                              ensure_ascii=False), flush=True)
 
+    async def finished():
+        if startup_failures:
+            raise startup_failures[0]
+
     properties = _environment_values(project, environment)
     context = {'input': {}, 'last': {}, 'vars': {}, 'properties': properties}
     routes = []
@@ -235,6 +245,14 @@ async def run_deployment(application: Path, environment: str) -> None:
 
     handle_http = http_handler(runtime, project, environment, resources, properties, runtime_api._write_runtime_logs)
 
+    if _LIVE is not None:
+        import app.http_server as http
+        await _LIVE.run({task.id: task.name for task in tasks}, initially_enabled,
+                        {task.id: lambda task=task, event=event: run_starter(task, event) for task, event in other_tasks},
+                        {route[0][0].id: route for route in routes}, handle_http, http, mark_ready,
+                        lambda level, message: _lifecycle(message, level), finished=finished)
+        return
+
     async with asyncio.TaskGroup() as jobs:
         for task, event in other_tasks:
             jobs.create_task(run_starter(task, event))
@@ -255,13 +273,15 @@ async def run_deployment(application: Path, environment: str) -> None:
 # is cancelled. HTTP requests arriving while stopping get 503 + Retry-After, and
 # a message received while stopping is released (redelivered) instead of run.
 _STOP: asyncio.Event | None = None
+_LIVE = None  # app.live_starters.LiveStarters when the Control Plane starts and stops Starter Tasks in this process
 _IN_FLIGHT: set = set()
 _IN_JOB: contextvars.ContextVar[bool] = contextvars.ContextVar('mina_worker_in_job', default=False)
 _RESPONSE_FLUSH_SECONDS = 0.5
 
 
 def _stopping() -> bool:
-    return _STOP is not None and _STOP.is_set()
+    """The application stops, or the Starter Task of the current coroutine does."""
+    return _STOP is not None and _STOP.is_set() or _LIVE is not None and _LIVE.stopping()
 
 
 def _grace_seconds() -> float:
@@ -292,6 +312,8 @@ async def _job(work):
     job = asyncio.ensure_future(work)
     _IN_FLIGHT.add(job)
     job.add_done_callback(_IN_FLIGHT.discard)
+    if _LIVE is not None:
+        _LIVE.track(job)
     try:
         return await asyncio.shield(job)
     except asyncio.CancelledError:

@@ -1,19 +1,18 @@
 .studio-workspace { min-width:0; }
 /* With projects open the top of Studio is one bar: the MINA logo, then Home + project tabs
-   beside it; below it the menu bar, ribbon and breadcrumb (which no longer carry a logo). */
-.studio-workspace.has-workspace-tabs { --workspace-bar-size:50px; }
+   beside it; below it the menu bar and ribbon (which no longer carry a logo). */
+.studio-workspace.has-workspace-tabs { --workspace-bar-size:38px; }
 .workspace-brandbar { height:var(--workspace-bar-size); display:flex; align-items:center; gap:12px; padding:0 8px 0 14px;
   box-sizing:border-box; background:var(--panel); border-bottom:1px solid var(--line); }
-.workspace-brand-art { flex:none; height:40px; max-width:min(240px,40vw); }
+.workspace-brand-art { flex:none; height:32px; max-width:min(240px,40vw); }
 /* The tabs sit inside the logo bar: no bar of their own. */
 .workspace-brandbar > .workspace-tabs { flex:1; height:auto; min-width:0; padding:0; background:transparent; border:0; }
 .studio-workspace.has-workspace-tabs .home-brand-art { display:none; } /* one logo: the bar above */
-/* The breadcrumb row only held the 50px logo's height; it now fits its own controls. */
-.studio-workspace.has-workspace-tabs > .app { grid-template-rows:30px auto minmax(26px,auto) minmax(0,1fr) 25px!important; }
-.studio-workspace.has-workspace-tabs > .app > header { min-height:0; height:auto; align-items:center; padding-block:1px; }
-/* A thin bar: the environment selector and path are only as tall as their text. */
-.studio-workspace.has-workspace-tabs > .app > header .environment select { height:auto!important; min-height:0!important; padding-block:1px!important; line-height:1.4; }
-.studio-workspace.has-workspace-tabs > .app > header .studio-breadcrumb > button { min-height:0; padding-block:1px; }
+/* The environment sits beside Commands in the menu bar. */
+.menu-environment { display:inline-flex; flex:none; align-items:center; gap:6px; margin-left:6px; padding-left:12px; border-left:1px solid var(--line); color:var(--muted); font-size:12px; white-space:nowrap; }
+.menu-environment select { height:auto; min-height:0; max-width:14ch; padding:1px 4px; line-height:1.4; color:var(--text); background:var(--surface); border:1px solid var(--line); border-radius:5px; text-overflow:ellipsis; }
+/* The third row held the location bar. It is empty, so its height goes to the canvas. */
+.studio-workspace.has-workspace-tabs > .app { grid-template-rows:minmax(28px,auto) auto 0 minmax(0,1fr) minmax(23px,auto)!important; }
 .studio-workspace.has-workspace-tabs > .app { height:calc(100dvh - var(--workspace-bar-size)); }
 .studio-workspace.has-workspace-tabs > .project-home { min-height:calc(100dvh - var(--workspace-bar-size)); }
 .workspace-tabs { height:var(--workspace-bar-size); display:flex; min-width:0; align-items:center; gap:5px; padding:0 8px;

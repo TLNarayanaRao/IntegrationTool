@@ -18,13 +18,14 @@ from .engine.models import RunResult, effective_event_activities
 from .engine.flow_intake import event_available as _event_available, timer_repeat
 from .engine.runtime import WorkflowRuntime
 from .engine.time_utils import log_timestamp
-from .engine.json_exact import dumps_exact
+from .engine.json_exact import dumps_exact, loads_exact
 from .engine.retry_policy import ListenerLink
-from .engine.sap import sap_adapter
+from .engine.sap import sap_adapter, sap_listener_owner
 from .command_line import build_parser, job_seconds
 from .diagnostics import deployment_overrides, typed_override
-from .deployment_values import environment_overrides
+from .deployment_values import environment_overrides, property_text
 from .project import DEFAULT_ENVIRONMENT, EVENT_IDS, PACKAGED_ENVIRONMENTS, build_project
+from .live_starters import LiveStarters
 from .runtime_ops import RuntimeOps, replay_arguments
 
 
@@ -45,6 +46,7 @@ _IN_FLIGHT: set = set()
 # Read by the optional health port: starters running and HTTP listeners bound.
 _STARTED = False
 _HTTP_READY: asyncio.Event | None = None
+_LIVE: LiveStarters | None = None  # set when a Data Plane starts and stops Starter Tasks in this process
 
 
 def _health() -> dict[str, Any]:
@@ -62,7 +64,8 @@ def _jobs() -> dict[str, Any]:
 
 
 def _stopping() -> bool:
-    return _STOP is not None and _STOP.is_set()
+    """The application stops, or the Starter Task of the current coroutine does."""
+    return _STOP is not None and _STOP.is_set() or _LIVE is not None and _LIVE.stopping()
 
 
 async def _job(work):
@@ -70,6 +73,8 @@ async def _job(work):
     job = asyncio.ensure_future(work)
     _IN_FLIGHT.add(job)
     job.add_done_callback(_IN_FLIGHT.discard)
+    if _LIVE is not None:
+        _LIVE.track(job)
     try:
         return await asyncio.shield(job)
     except asyncio.CancelledError:
@@ -194,6 +199,51 @@ async def _until_stopped(work):
         _STOP = None
 
 
+class _Terminated(RuntimeError):
+    """SIGTERM ended a command such as --task."""
+
+
+async def _until_terminated(work):
+    """Run one command; SIGTERM cancels it as Ctrl+C does, so programs and connections it opened are closed."""
+    import signal
+    loop = asyncio.get_running_loop()
+    main = asyncio.ensure_future(work)
+    terminated = False
+
+    def terminate():
+        nonlocal terminated
+        terminated = True
+        main.cancel()
+
+    restore = []
+    for name in ('SIGTERM', 'SIGBREAK'):
+        number = getattr(signal, name, None)
+        if number is None:
+            continue
+        try:
+            loop.add_signal_handler(number, terminate)
+            restore.append(lambda number=number: loop.remove_signal_handler(number))
+        except (NotImplementedError, RuntimeError, ValueError):
+            try:  # Windows event loops have no add_signal_handler
+                previous = signal.signal(number, lambda *_: loop.call_soon_threadsafe(terminate))
+                restore.append(lambda number=number, previous=previous: signal.signal(number, previous))
+            except (OSError, ValueError):
+                pass
+    try:
+        result = await main
+    except BaseException:
+        if not terminated:
+            raise
+    finally:
+        for undo in restore:
+            try: undo()
+            except Exception: pass
+    if terminated:
+        _release_blocked_workers(loop)
+        raise _Terminated('a stop signal ended the command')
+    return result
+
+
 def _secrets() -> dict[str, Any]:
     return deployment_overrides(os.environ.get('MINA_SECRET_FILE'), os.environ.get('MINA_SECRET_VALUES'))
 
@@ -234,7 +284,9 @@ def _resource_overrides(value, path, overrides):
     # Follow the same field and list-index paths as the package manifest.
     # Walk the packaged shape so unknown keys cannot create arbitrary fields.
     if path in overrides:
-        return overrides[path]
+        supplied = overrides[path]
+        # Text stays text when it is supplied as a JSON number, so a password is still hidden in the logs.
+        return property_text(supplied) if isinstance(value, str) and isinstance(supplied, (bool, int, float)) else supplied
     if isinstance(value, dict):
         return {k: _resource_overrides(v, f'{path}.{k}', overrides) for k, v in value.items()}
     if isinstance(value, list):
@@ -552,7 +604,7 @@ async def _replay_job(path, environment):
     """Run one failed (or manually triggered) job again, started the way its intake started it."""
     try:
         with open(path, encoding='utf-8-sig') as stream:
-            job = json.load(stream)
+            job = loads_exact(stream.read())
     except OSError as error:
         raise ValueError(f'Cannot read --replay-file {path}: {error.strerror or error}') from None
     except (ValueError, RecursionError):  # the content can hold business data; do not repeat it
@@ -596,7 +648,9 @@ async def _run_startup_task(project, task, failures: list) -> None:
     the other Starter Tasks have finished; it never stops them."""
     try:
         await _job(_run_prepared(project, task.id, {}, capture_failed=True))
+        OPS.count_job(task.id, 'startup', True)
     except Exception as error:
+        OPS.count_job(task.id, 'startup', False)
         failures.append(error)
         LOG.error('Starter Task %s failed; the other Starter Tasks are not affected: %s', task.name, error)
 
@@ -684,6 +738,14 @@ async def _receive_forever(project, task, event, environment: str) -> None:
             delivery_id = listener_key = None
             transport: dict[str, Any] = {}
             admitted = False
+
+            def timer_waiting(delay):
+                """An idle timer reports its next run and does not count as work in progress."""
+                nonlocal admitted
+                admitted = _release_intake(task.id, admitted, None)
+                OPS.note_next_run(task.id, delay)
+            if event.type == 'timer':
+                context['_timerWaiting'] = timer_waiting
             try:
                 await OPS.admit(task.id, event.type)  # pause / limits / breaker: wait before receiving
                 admitted = True
@@ -695,6 +757,7 @@ async def _receive_forever(project, task, event, environment: str) -> None:
                 if event.type == 'timer':
                     # The wait for the scheduled time can take days: apply the intake controls again now.
                     admitted = _release_intake(task.id, admitted, None)
+                    OPS.note_next_run(task.id, None)
                     if isinstance(output, dict) and output.get('triggerMode') == 'cron' and OPS.settings(task.id).get('paused') is True:
                         LOG.info('%s: the run of %s is skipped because the Starter Task is paused', event.name, output.get('scheduledTime'))
                         continue
@@ -710,6 +773,7 @@ async def _receive_forever(project, task, event, environment: str) -> None:
                     output, seen_files = file_poll_events(output, cfg, seen_files)
                 if not _event_available(output):
                     admitted = _release_intake(task.id, admitted, None)
+                    retry_delay = 1.0  # nothing waits: the next message that fails is a new problem
                     await asyncio.sleep(max(.1, float(cfg.get('pollInterval') or 1)) if event.type in ('file', 'basic') and not mllp else .1)
                     continue
                 if native_sap and isinstance(output, dict):
@@ -795,13 +859,12 @@ async def _receive_forever(project, task, event, environment: str) -> None:
         for owner in owners:
             await asyncio.shield(asyncio.to_thread(RUNTIME.close_listener_clients, owner=owner))
         if native_sap:
-            try: sap_adapter.stop_listener(sap_cfg)
+            try: sap_adapter.stop_listener(sap_cfg, sap_listener_owner(project.id, task.id, event.id))
             except Exception: LOG.exception('SAP listener shutdown failed')
 
 
-async def _serve_http(project, listeners, environment: str) -> None:
-    from .engine.http_server import serve
-    from .runtime_heartbeat import mark_ready
+def _http_listeners(project, listeners, environment: str) -> tuple[list, Any]:
+    """(task and event, connection, activity settings) of every HTTP listener, and the function that runs a request."""
     resources = {item.id: item for item in project.resources}; properties = _properties(project, environment)
     context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': project}
     routes=[]
@@ -851,6 +914,13 @@ async def _serve_http(project, listeners, environment: str) -> None:
                 raise http_status_fault(capture['httpStatus'], {})
             raise RuntimeError('HTTP integration failed')
         return result.output
+    return routes, handle
+
+
+async def _serve_http(project, listeners, environment: str) -> None:
+    from .engine.http_server import serve
+    from .runtime_heartbeat import mark_ready
+    routes, handle = _http_listeners(project, listeners, environment)
     async def announce():
         await _HTTP_READY.wait()
         mark_ready()
@@ -869,8 +939,52 @@ def _starter_event(task):
     return event
 
 
-async def run_application(environment_name: str | None = None) -> None:
+async def _run_live(project, enabled_ids: set | None, environment: str) -> None:
+    """Run the Starter Tasks that the Data Plane wants now, and start and stop them when it changes its mind."""
     global _STARTED, _HTTP_READY
+    from .runtime_heartbeat import mark_ready
+    tasks = [task for task in project.tasks if task.kind == 'starter']
+    enabled = _LIVE.initial({task.id for task in tasks} if enabled_ids is None else enabled_ids)
+    work, listeners, failures = {}, [], []
+    for task in tasks:
+        event = _starter_event(task)
+        if event is None:
+            work[task.id] = lambda task=task: _run_startup_task(prepare(environment), task, failures)
+        elif event.type in ('http_listener', 'rest', 'soap'):
+            listeners.append((task, event))
+        else:
+            work[task.id] = lambda task=task, event=event: _receive_forever(project, task, event, environment)
+        OPS.metric_starters[task.id] = event.type if event is not None else 'startup'
+    http, routes, handle = None, [], None
+    if listeners:
+        from .engine import http_server as http
+        routes, handle = _http_listeners(project, listeners, environment)
+    _HTTP_READY = asyncio.Event()
+
+    def ready():
+        _HTTP_READY.set()
+        mark_ready()
+        if not _LIVE.enabled:
+            LOG.info('All Starter Tasks are stopped; Python application remains idle')
+
+    async def finished():
+        await _drain_background()
+        if failures:
+            raise failures[0]
+    _STARTED = True
+    status_reporter = asyncio.create_task(OPS.status_loop())
+    try:
+        await _LIVE.run({task.id: task.name for task in tasks}, enabled, work, {route[0][0].id: route for route in routes}, handle, http,
+                        ready, lambda level, message: LOG.log(getattr(logging, level), '%s', message), OPS.stopped, finished)
+    except BaseException:
+        await _drain_background(cancel=True)
+        raise
+    finally:
+        status_reporter.cancel()
+
+
+async def run_application(environment_name: str | None = None) -> None:
+    global _STARTED, _HTTP_READY, _LIVE
     from .runtime_heartbeat import mark_ready
     project = prepare(environment_name)
     environment_name = project.active_environment
@@ -880,6 +994,9 @@ async def run_application(environment_name: str | None = None) -> None:
     OPS.watch(project)
     enabled = os.environ.get('MINA_ENABLED_STARTERS')
     enabled_ids = _enabled_starters(enabled, project) if enabled else None
+    _LIVE = LiveStarters.from_environment(_grace_seconds)
+    if _LIVE is not None:
+        return await _run_live(project, enabled_ids, environment_name)
     starters = [task for task in project.tasks if task.kind == 'starter' and (enabled_ids is None or task.id in enabled_ids)]
     if not starters:
         if not os.environ.get('MINA_DEPLOYMENT_ID'):
@@ -899,8 +1016,7 @@ async def run_application(environment_name: str | None = None) -> None:
             http_listeners.append((task, event))
         else:
             jobs.append(_receive_forever(project, task, event, environment_name))
-        if event is not None:
-            OPS.metric_starters[task.id] = event.type
+        OPS.metric_starters[task.id] = event.type if event is not None else 'startup'
     _HTTP_READY = asyncio.Event() if http_listeners else None
     if http_listeners: jobs.append(_serve_http(project, http_listeners, environment_name))
     else: mark_ready()
@@ -928,17 +1044,17 @@ def _task_input(args):
 def _read_task_input(args):
     if getattr(args, 'input_file', None) is None:
         try:
-            return json.loads(args.input)
+            return loads_exact(args.input)
         except ValueError as error:
             raise ValueError(f'--input is not valid JSON: {error}') from None
     if args.input_file == '-':
         try:  # UTF-8 whatever the console code page is, as for a file
-            return json.loads(sys.stdin.buffer.read().decode('utf-8-sig'))
+            return loads_exact(sys.stdin.buffer.read().decode('utf-8-sig'))
         except ValueError as error:
             raise ValueError(f'The standard input is not valid JSON: {error}') from None
     try:
         with open(args.input_file, encoding='utf-8-sig') as stream:
-            return json.load(stream)
+            return loads_exact(stream.read())
     except OSError as error:
         raise ValueError(f'Cannot read --input-file {args.input_file}: {error.strerror or error}') from None
     except ValueError as error:
@@ -1125,7 +1241,7 @@ def _configure_logging() -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             # MINA_LOG_BACKUP_COUNT=0 keeps one file that is never rotated.
             handlers.append(_log_files_handler(target, max_bytes, files or backups + 1) if files or backups else
-                            RotatingFileHandler(target, maxBytes=max_bytes, backupCount=0, encoding='utf-8', errors='backslashreplace'))
+                            RotatingFileHandler(target, maxBytes=0, backupCount=0, encoding='utf-8', errors='backslashreplace'))
         except OSError as error:
             problems.append(f'Cannot write MINA_LOG_FILE {path}: {error.strerror or error}; logging to the console only')
         else:
@@ -1225,18 +1341,18 @@ def main() -> int:
             print(as_text(report))
             return 0 if report['ready'] else 2
         if args.qualify_task:
-            report = _run_async(_qualify_task(args))
+            report = _run_async(_until_terminated(_qualify_task(args)))
             print(json.dumps(report, indent=2, default=str), file=args.results)
             return 0 if report['passed'] else 3
         if args.replay_file:
-            report = _run_async(_replay_job(args.replay_file, args.environment))
+            report = _run_async(_until_terminated(_replay_job(args.replay_file, args.environment)))
             print(_result_text(report), file=args.results)
             return 0 if report['status'] == 'completed' else 4
         if args.batch_file is not None:
-            return 1 if _run_async(_run_cli_batch(args))['failed'] else 0
+            return 1 if _run_async(_until_terminated(_run_cli_batch(args)))['failed'] else 0
         if args.task:
-            print(_result_text(_run_async(_run_cli_task(args.task, _task_input(args), args.environment, args.raw_output,
-                                                         args.correlation_id))), file=args.results)
+            print(_result_text(_run_async(_until_terminated(_run_cli_task(
+                args.task, _task_input(args), args.environment, args.raw_output, args.correlation_id)))), file=args.results)
         else:
             from .runtime_heartbeat import with_runtime_heartbeat
             from .health_port import with_health_port
@@ -1247,6 +1363,9 @@ def main() -> int:
     except KeyboardInterrupt:
         # Ctrl+C ends a running application cleanly; it interrupts a single job.
         code = 130 if (args.task or args.qualify_task or args.replay_file) else 0
+    except _Terminated:
+        LOG.warning('Stop signal received: the command was cancelled')
+        code = 143
     except Exception as error:
         code = _report_failure(error)
     finally:

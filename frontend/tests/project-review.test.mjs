@@ -119,6 +119,20 @@ test("task flow and failure rules", () => {
   assert.equal(flagged("Errors that disappear", caught("${Catch.message}")), 0);
 });
 
+test("SAP starters: one listener for each program ID", async () => {
+  const { sapListenerConflicts } = await vite.ssrLoadModule("/src/httpRoutes.ts");
+  const starter = (operation, config = {}) => step("Hear", "sap", { operation, resourceId: "ecc", ...config });
+  const resources = [{ id: "ecc", config: { programId: "MINA", gatewayHost: "gw", gatewayService: "sapgw00" } }, { id: "copy", config: { programId: "${properties.program}", gatewayHost: "GW", gatewayService: "sapgw00" } }];
+  const conflicts = (...items) => sapListenerConflicts(items.map((item, index) => ({ id: `t${index}`, name: `T${index}`, activities: [item] })), resources, value => value === "${properties.program}" ? "mina" : value).length;
+  const orders = starter("idoc_listener", { idocType: "ORDERS05" });
+  assert.equal(conflicts(orders, starter("idoc_listener", { idocType: "MATMAS05" })), 1);
+  assert.equal(conflicts(orders, starter("rfc_bapi_listener", { functionName: "Z_CALL" })), 1);
+  assert.equal(conflicts(orders, starter("idoc_listener", { resourceId: "copy" })), 1);
+  assert.equal(conflicts(orders, starter("rfc_bapi_listener", { programId: "OTHER" })), 0);
+  assert.equal(conflicts(orders, starter("idoc_listener", { messagingSource: "EMS" })), 0);
+  assert.equal(conflicts(orders, starter("invoke_rfc_bapi")), 0);
+});
+
 test("listeners: ports, answers and confirmations", async () => {
   const { listenerPortConflicts } = await vite.ssrLoadModule("/src/httpRoutes.ts");
   const mllp = (config = {}, id = "Hear") => step(id, "basic", { operation: "mllp_receive", port: 2575, allowedClients: "10.0.0.0/8", tls: true, ...config });

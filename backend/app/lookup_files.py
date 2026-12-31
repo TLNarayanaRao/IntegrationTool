@@ -29,7 +29,12 @@ def read_table(filename, content):
     if suffix == 'json':
         return checked(json.loads(content.decode('utf-8-sig'), object_pairs_hook=unique))
     if suffix == 'csv':
-        reader = csv.reader(io.StringIO(content.decode('utf-8-sig'), newline=''), strict=True)
+        try:
+            text = content.decode('utf-8-sig')
+        except UnicodeDecodeError:
+            raise ValueError('This CSV file is not UTF-8, so its letters could be read wrong. '
+                             'In Excel, save it as "CSV UTF-8 (Comma delimited)", or import the .xlsx file.') from None
+        reader = csv.reader(io.StringIO(text, newline=''), strict=True)
         try:
             rows = list(islice(reader, 5002))
         except csv.Error as error:

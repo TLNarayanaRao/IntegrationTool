@@ -55,6 +55,24 @@ class ProjectFilesTest(unittest.TestCase):
         path = runtime.resolve('project:/Files/${properties.kind}/hello.txt', {'properties': {'kind': 'Templates'}, 'project': model})
         self.assertEqual(Path(path).read_bytes(), TEXT.encode())
 
+    def test_a_property_can_name_the_file(self):
+        properties = {'template': 'project:/Files/Templates/hello.txt', 'folder': 'project:/Files/Templates', 'gone': 'project:/Files/gone.txt'}
+        def run_with(data):
+            model = Project.model_validate(data)
+            return asyncio.run(WorkflowRuntime().run(model.tasks[0], {}, {}, properties, project=model))
+        for path in ('${properties.template}', '${properties.folder}/hello.txt'):
+            result = run_with(project(path))
+            self.assertIn('line two', json.dumps(result.output), result.logs)
+        result = run_with(project('', inputMappings={'path': '${properties.template}'}))
+        self.assertIn('line two', json.dumps(result.output), result.logs)
+        self.assertIn('no file Files/gone.txt', str(run_with(project('${properties.gone}')).logs))
+        self.assertIn('read-only', str(run_with(project('${properties.template}', operation='delete')).logs))
+        # Data that only looks like a path stays data.
+        self.assertEqual(run_with(project('project:/Files/Templates/hello.txt')).status, 'completed')
+        runtime, model = WorkflowRuntime(), Project.model_validate(project())
+        context = {'properties': properties, 'project': model, 'last': properties['template'], 'input': properties['template']}
+        self.assertEqual(runtime.resolve('${last}', context), properties['template'])
+
     def test_missing_file_is_named(self):
         result = run(project('project:/Files/Nope.txt'))
         self.assertEqual(result.status, 'failed')

@@ -374,12 +374,23 @@ class DeliveryPoller:
         with self._changed:
             self._waiting -= 1
 
+    def watch(self):
+        """Serve the reports of buffered sends too: a rejected record is logged at once, not with the next send."""
+        with self:
+            pass
+
+    def _buffered(self) -> bool:
+        try:
+            return not self._closed and len(self._producer) > 0
+        except TypeError:
+            return False
+
     def _run(self):
         while True:
             with self._changed:
-                if not self._waiting and not self._closed:
+                if not self._waiting and not self._closed and not self._buffered():
                     self._changed.wait(self.IDLE_SECONDS)
-                if not self._waiting:
+                if not self._waiting and not self._buffered():
                     self._running = False
                     return
             try:

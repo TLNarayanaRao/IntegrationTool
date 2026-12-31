@@ -34,6 +34,16 @@ test('Save is in the File menu only, and Ctrl+S and Studio Commands still save',
   assert.match(main, /label: "Save Project"[^\n]*shortcut: "Ctrl\+S", action: save/);
 });
 
+test('Ctrl+S saves from a text field and never reaches the browser', () => {
+  const start = main.indexOf('const projectFileShortcuts'), keys = main.slice(start, main.indexOf('window.addEventListener("keydown", projectFileShortcuts)', start));
+  // Only the debug step keys stay out of text fields.
+  assert.equal(keys.split('eventBelongsToEditableControl').length, 2);
+  assert.match(keys, /dispatchEvent\(new FocusEvent\("focusout", \{ bubbles: true \}\)\)[\s\S]+saveLatest\(\)/);
+  assert.match(keys, /viewport-modal-layer"\)\) \{[\s\S]{0,200}saveKey[^\n]+preventDefault/);
+  // AltGr+S types a letter on some keyboards.
+  assert.match(keys, /!event\.altKey && event\.key\.toLowerCase\(\) === "s"/);
+});
+
 test('clicking anywhere outside an open menu closes it, including its sub-menu', async () => {
   const source = await readFile(new URL('../src/StudioMenu.tsx', import.meta.url), 'utf8');
   assert.match(source, /document\.addEventListener\("pointerdown", outside, true\)/);

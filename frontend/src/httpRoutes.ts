@@ -21,6 +21,21 @@ export function listenerPortConflicts(tasks: readonly { id: string; name: string
   }));
 }
 
+/** SAP knows a listener by its gateway and program ID only, whatever its IDoc type or function. */
+export function sapListenerConflicts(tasks: readonly { id: string; name: string; library_origin?: unknown; activities: Activity[] }[],
+  resources: readonly { id: string; config?: Record<string, any> }[], fill: (value: any) => any) {
+  const seen = new Map<string, string>();
+  return tasks.flatMap(task => task.library_origin ? [] : task.activities.flatMap(activity => {
+    const config = activity.config;
+    if (activity.type !== "sap" || !(config.operation === "rfc_bapi_listener" || config.operation === "idoc_listener" && ["", "NoMessaging"].includes(config.messagingSource || ""))) return [];
+    const connection = resources.find(item => item.id === fill(config.resourceId))?.config || {};
+    const [program, ...gateway] = ["programId", "gatewayHost", "gatewayService"].map(name => String(fill(config[name] || connection[name] || "") ?? "").trim().toLowerCase());
+    const key = program ? [program, ...gateway].join("|") : String(config.resourceId || activity.id), previous = seen.get(key);
+    if (!previous) seen.set(key, `${activity.name} in ${task.name}`);
+    return previous ? [{ taskId: task.id, activityId: activity.id, name: activity.name, previous }] : [];
+  }));
+}
+
 export function duplicateHttpRoutes(tasks: readonly { id: string; name: string; library_origin?: unknown; activities: Activity[] }[],
   resources: readonly { id: string; config?: Record<string, any> }[], fill: (value: any) => any) {
   const seen = new Map<string, Route & { task: string }>();

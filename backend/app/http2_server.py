@@ -45,7 +45,7 @@ async def _serve_with_quic(serve, app, config, sockets, stop):
 async def serve_http2(routes,handler,ready):
     from hypercorn.asyncio import serve
     from hypercorn.config import Config, Sockets
-    from .http_server import ListenerApp, bind_exclusive, default_listener_host
+    from .http_server import ListenerApp, bind_exclusive, check_duplicate_routes, default_listener_host
     from .http_transport import tls_context, number, HTTPFault
     connection=routes[0][1]
     http3 = str(connection.get('httpVersion')) == '3'
@@ -56,14 +56,7 @@ async def serve_http2(routes,handler,ready):
             raise HTTPFault('Install aioquic to host HTTP/3','HTTP_CONFIGURATION',400) from None
     transport_keys=('host','port','httpVersion','scheme','tlsEnabled','defaultConfidentiality','confidentiality','certificateFile','privateKeyFile','privateKeyPassword','identityStoreFile','identityStoreType','identityStorePassword','trustStoreFile','trustStoreType','trustStorePassword','certificateAuthorityFile','trustedCertificateFolder','clientAuthentication','tlsVersion','maximumTlsVersion','cipherSuites','crlFile','maximumQtpThreads','minimumQtpThreads','maxQueueSize','maxHeaderBytes','acceptQueueSize','idleConnectionTimeoutMs','readTimeoutMs')
     if any(any(cfg.get(key)!=connection.get(key) for key in transport_keys) for _,cfg in routes):raise HTTPFault('HTTP/2 listeners sharing a port require the same transport configuration','HTTP_CONFIGURATION',400)
-    identities=set()
-    import re
-    for _,cfg in routes:
-        methods=cfg.get('methods') or cfg.get('method') or 'POST'
-        for method in methods if isinstance(methods,list) else str(methods).split(','):
-            identity=(re.sub(r'\{[^}]+\}','{}',cfg['path']).rstrip('/'),method.strip().upper())
-            if identity in identities:raise HTTPFault(f'Duplicate listener route and HTTP method: {identity[1]} {cfg["path"]}','HTTP_CONFIGURATION',400)
-            identities.add(identity)
+    check_duplicate_routes(routes,connection.get('port') or 8080)
     context=tls_context(connection,server=True);context.set_alpn_protocols(['h2','http/1.1'])
     bound_sockets = []
     prepared = None

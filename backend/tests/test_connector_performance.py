@@ -32,7 +32,7 @@ class KafkaSendTests(unittest.TestCase):
         configs = []
         class Producer:
             def __init__(self, config): configs.append(config); self.callback = None
-            def init_transactions(self): pass
+            def init_transactions(self, _timeout=None): pass
             begin_transaction = commit_transaction = abort_transaction = init_transactions
             def produce(self, *_args, callback, **_kwargs): self.callback = callback
             def poll(self, _timeout):

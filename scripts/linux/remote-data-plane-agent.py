@@ -4,7 +4,8 @@
 Polls the Control Plane, downloads assigned packages, reconciles desired
 instances, starts/stops local runtime workers, and reports health/log tails.
 """
-import configparser, errno, hashlib, hmac, json, os, shlex, shutil, signal, ssl, subprocess, sys, time, urllib.error, urllib.request, zipfile
+import configparser, errno, hashlib, hmac, http.client, json, os, shlex, shutil, signal, ssl, subprocess, sys, time, urllib.error, urllib.request, zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 try:
@@ -19,7 +20,13 @@ from administrator.app import api_policy_wire
 from administrator.app.compat import worker_environment
 from administrator.app.deployment_health import check_workers, prepare_worker_heartbeat, worker_phase
 from administrator.app import worker_shutdown
-from administrator.app import log_files
+from administrator.app import live_starters, log_files
+from administrator.app.linux_agent_ops import LinuxAgentOps
+# Imported once here: an import that a stop signal interrupts inside a report lost the signal.
+try:
+    from administrator.app.worker_process import process_usage, psutil
+except ImportError:
+    process_usage = psutil = None
 
 CONFIG = Path(os.environ.get("MINA_CONFIG_FILE", HERE / "mina-control-plane.ini"))
 cfg = configparser.ConfigParser(interpolation=None); cfg.read(CONFIG, encoding='utf-8-sig')
@@ -83,6 +90,7 @@ _monotonic = time.monotonic
 MAX_TELEMETRY_LOGS = 8
 MAX_TELEMETRY_LOG_BYTES = 256 * 1024
 MAX_REPORT_LOG_BYTES = 128 * 1024
+STATUS_ROOT, MAX_STATUS_BYTES = ROOT / "status", 1024 * 1024
 # Worker logs keep their name across restarts; keep one previous log, as the
 # Python agent does, instead of appending to the same file forever.
 try:
@@ -302,10 +310,16 @@ def stop_many(requests):
         state = workers.pop(deployment_id, None)
         if state:
             (forced if force else graceful).extend(AgentWorkerStop(worker, state.get("grace")) for worker in state["processes"])
-    for stuck in worker_shutdown.stop_workers(forced, True) + worker_shutdown.stop_workers(graceful):
-        print(f"Runtime worker {stuck.pid} did not exit after SIGKILL", file=sys.stderr, flush=True)
+    launch["draining"] += 1
+    try:
+        for stuck in worker_shutdown.stop_workers(forced, True) + worker_shutdown.stop_workers(graceful):
+            print(f"Runtime worker {stuck.pid} did not exit after SIGKILL", file=sys.stderr, flush=True)
+    finally:
+        launch["draining"] -= 1
     if requests:
         record_workers()
+    if launch["exit"] and not launch["draining"]:
+        raise SystemExit(0)  # the agent was asked to stop while it waited for these workers
 
 # Workers run in their own sessions, so they outlive an agent that is killed
 # (SIGKILL, OOM, host tooling) or crashes. A restarted agent did not know them
@@ -473,15 +487,30 @@ def install_package(deployment):
 
 # A stop signal between starting a worker and listing it would leave that worker
 # running without an agent; the signal handler waits for the end of this step.
-launch = {"active": False, "signal": None}
+launch = {"active": False, "signal": None, "draining": 0, "exit": False}
+
+def application_variables(deployment, instance_id):
+    """The environment of the application, for its workers and for a single job."""
+    env = worker_environment()
+    env.update({"MINA_DEPLOYMENT_ID": deployment["id"], "MINA_INSTANCE_ID": instance_id, "MINA_ENVIRONMENT": deployment.get("environment", "local"), "PYTHONUNBUFFERED": "1"})
+    if not env.get("MINA_JAVA_BRIDGE_HOME") and DEFAULT_JAVA_BRIDGE_HOME.is_dir():
+        env["MINA_JAVA_BRIDGE_HOME"] = str(DEFAULT_JAVA_BRIDGE_HOME)
+    if not env.get("MINA_DRIVER_HOME") and DEFAULT_DRIVER_HOME.is_dir():
+        env["MINA_DRIVER_HOME"] = str(DEFAULT_DRIVER_HOME)
+    env.update({str(k): str(v) for k, v in (deployment.get("secrets") or {}).items()})
+    # Older exported archives still consume the original launch contract.
+    for key in ('DEPLOYMENT_ID', 'INSTANCE_ID', 'ENVIRONMENT'):
+        env['FABRIC_' + key] = env['MINA_' + key]
+    return env
 
 def _start_instances(deployment):
     deployment_id = deployment["id"]
     package_dir = APP_ROOT / deployment_id
     expected_revision = deployment.get("packageRevision")
     processes = []
-    enabled = json.dumps([key for key, value in (deployment.get("starterStates") or {}).items() if value != "STOPPED"])
-    workers[deployment_id] = {"processes": processes, "package": package_dir, "generation": deployment.get("runtimeGeneration"),
+    starters = live_starters.enabled_of(deployment.get("starterStates"))
+    enabled = json.dumps(starters)
+    workers[deployment_id] = {"processes": processes, "package": package_dir, "generation": live_starters.base_generation(deployment), "starters": starters,
                               "packageRevision": expected_revision, "startedAt": _monotonic()}
     for ordinal in range(int(deployment.get("desiredInstances", 1))):
         instance_id = f"{deployment_id[:8]}-{ordinal + 1}"; log = LOG_ROOT / f"{instance_id}.log"
@@ -493,18 +522,14 @@ def _start_instances(deployment):
             command_parts = shlex.split(command)
         else:
             command_parts = [str(INSTALL_ROOT / "runtime/mina-runtime"), "--application", str(package_dir / "application"), "--environment", str(environment)]
-        env = worker_environment(); env.update({"MINA_DEPLOYMENT_ID": deployment_id, "MINA_INSTANCE_ID": instance_id, "MINA_ENVIRONMENT": deployment.get("environment", "local"), "MINA_ENABLED_STARTERS": enabled, "PYTHONUNBUFFERED": "1"})
-        if not env.get("MINA_JAVA_BRIDGE_HOME") and DEFAULT_JAVA_BRIDGE_HOME.is_dir():
-            env["MINA_JAVA_BRIDGE_HOME"] = str(DEFAULT_JAVA_BRIDGE_HOME)
-        if not env.get("MINA_DRIVER_HOME") and DEFAULT_DRIVER_HOME.is_dir():
-            env["MINA_DRIVER_HOME"] = str(DEFAULT_DRIVER_HOME)
-        env.update({str(k): str(v) for k, v in (deployment.get("secrets") or {}).items()})
+        env = application_variables(deployment, instance_id)
+        env["MINA_ENABLED_STARTERS"] = env["FABRIC_ENABLED_STARTERS"] = enabled
+        env.update(ops.worker_variables(deployment_id))
         env.update(prepare_worker_heartbeat(log))
+        env.update(live_starters.prepare(log, starters))
+        env["MINA_RUNTIME_STATUS_FILE"] = str(new_status_file(instance_id))
         env.update(api_policy_wire.worker_variables(API_ROOT / deployment_id))
         workers[deployment_id]["grace"] = worker_shutdown.shutdown_grace(env.get(worker_shutdown.GRACE_VARIABLE))
-        # Older exported archives still consume the original launch contract.
-        for key in ('DEPLOYMENT_ID', 'INSTANCE_ID', 'ENVIRONMENT', 'ENABLED_STARTERS'):
-            env['FABRIC_' + key] = env['MINA_' + key]
         capture, log_environment = prepare_worker_logs(log, deployment.get("runtimeLogging"), package_dir / "application")
         env.update(log_environment)
         handle = capture.open("ab")
@@ -516,6 +541,7 @@ def _start_instances(deployment):
                 start_new_session=(os.name == "posix"),
             )
             processes.append(process)
+            workers[deployment_id].setdefault("startTimes", {})[process.pid] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         finally:
             launch["active"] = False
             # The child owns the duplicated descriptor; the agent must not
@@ -534,20 +560,18 @@ def report(deployment, error=None, pending=None):
                 error = f"Remote runtime instance {instance_id} exited with status {code}"
             checks.append((instance_id, alive, log))
             usage = {}
-            if alive:
+            if alive and psutil is not None:
                 try:
-                    from administrator.app.worker_process import process_usage, psutil
                     usage = process_usage(psutil.Process(process.pid), threads=True, thread_limit=16)
-                except (ImportError, OSError, ValueError):
+                except (psutil.Error, OSError, ValueError):
                     pass
-                except psutil.Error:
-                    pass
-            instances.append({"id":instance_id,"ordinal":index,"pid":process.pid,"state":"RUNNING" if alive else "FAILED", **usage})
-            logs.append({"instanceId":instance_id,"lines":tail_log_lines(log, 200, MAX_REPORT_LOG_BYTES)})
-            console = tail_log_lines(log_files.console_path(log), 200, MAX_REPORT_LOG_BYTES)
+            instances.append({"id":instance_id,"ordinal":index,"pid":process.pid,"state":"RUNNING" if alive else "FAILED",
+                              "startedAt": (state.get("startTimes") or {}).get(process.pid), **usage})
+            logs.append({"instanceId":instance_id,"lines":log_files.tail_lines(log, MAX_REPORT_LOG_BYTES)[-200:]})  # continues in the rotated files
+            console = log_files.tail_lines(log_files.console_path(log), MAX_REPORT_LOG_BYTES)[-200:]
             if any(line.strip() for line in console):
                 logs.append({"instanceId":f"{instance_id} console","lines":console})
-    health = check_workers(checks) if state else {"status":"PENDING", "message":"Remote runtime pending"}
+    health = live_starters.with_errors(check_workers(checks), [log for _id, _alive, log in checks]) if state else {"status":"PENDING", "message":"Remote runtime pending"}
     desired = ("FAILED" if health["status"] == "UNHEALTHY" else "RUNNING") if state else deployment.get("state", "DEPLOYED")
     if pending and not error:
         desired = "RUNNING"
@@ -577,7 +601,8 @@ def is_transient(exc):
         return exc.code >= 500 or exc.code in (408, 429)
     if isinstance(exc, OSError) and getattr(exc, "errno", None) == errno.ENOSPC:
         return True
-    return isinstance(exc, (urllib.error.URLError, TimeoutError, ConnectionError))
+    return isinstance(exc, (urllib.error.URLError, TimeoutError, ConnectionError,
+                            http.client.HTTPException, ssl.SSLError))  # a download that was cut off
 
 def report_transient(deployment, exc):
     """Note the problem in health without changing the deployment state."""
@@ -620,13 +645,64 @@ def supervise_crash(deployment):
     start(deployment)  # the installed package is current: no download
     return None
 
-def reconcile(deployments):
+last_listing = []  # what the Control Plane last asked for, used while it cannot be reached
+orphans = {"stopped": False}
+offline_retry = set()  # stopped workers whose restart met a passing problem, such as a full disk
+
+def check_listing(deployments):
     # The listing decides which workers live. A body that is not a list of
     # identified deployments (proxy page, error object) must never be read as
     # "nothing is assigned" and stop every workload.
     if not isinstance(deployments, list) or not all(
             isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"] for item in deployments):
         raise ValueError("The Control Plane returned an invalid desired-state listing; keeping current workloads")
+
+def accept_listing(deployments):
+    """Remember a valid listing. The first one also ends the workers of an agent that was killed or
+    crashed: they keep working while the Control Plane is down and are replaced once it answers."""
+    check_listing(deployments)
+    if not orphans["stopped"]:
+        stop_recorded_orphans()
+        orphans["stopped"] = True
+    last_listing[:] = deployments
+    offline_retry.clear()  # reconcile starts whatever is missing
+
+def supervise_offline():
+    """The Control Plane cannot be reached: still restart workers that crashed."""
+    for deployment in last_listing:
+        state = workers.get(deployment["id"])
+        if not state and deployment["id"] in offline_retry:
+            try:
+                start(deployment)
+                offline_retry.discard(deployment["id"])
+            except Exception as exc:
+                if not is_transient(exc):
+                    offline_retry.discard(deployment["id"])
+                print(f"Could not restart the workers of {deployment['id']}: {exc}", file=sys.stderr, flush=True)
+            continue
+        if (deployment.get("state") != "RUNNING" or not state or state["generation"] != live_starters.base_generation(deployment)
+                or all(process.poll() is None for process in state["processes"])):
+            continue
+        try:
+            supervise_crash(deployment)
+        except Exception as exc:  # reported when the Control Plane answers again
+            if is_transient(exc) and deployment["id"] not in workers:
+                offline_retry.add(deployment["id"])
+            print(f"Could not restart the workers of {deployment['id']}: {exc}", file=sys.stderr, flush=True)
+
+def switch_starters(deployment, state):
+    """Apply a changed choice of Starter Tasks in the running workers; False when they have to restart for it."""
+    enabled = live_starters.enabled_of(deployment.get("starterStates"))
+    if sorted(state.get("starters") or []) == sorted(enabled):
+        return True
+    logs = [LOG_ROOT / f"{deployment['id'][:8]}-{index}.log" for index in range(1, len(state["processes"]) + 1)]
+    answer = live_starters.switch(logs, enabled, state.get("grace"), 3)  # the next cycle looks again when jobs still run
+    if answer == "done":
+        state["starters"] = enabled
+    return answer != "restart"
+
+def reconcile(deployments):
+    check_listing(deployments)
     wanted={item["id"]:item for item in deployments}
     stopping = {}
     for deployment_id in list(workers):
@@ -642,8 +718,9 @@ def reconcile(deployments):
             state = workers.get(deployment["id"])
             pending = None
             if deployment.get("state") == "RUNNING" and (
-                not state or state["generation"] != deployment.get("runtimeGeneration")
+                not state or state["generation"] != live_starters.base_generation(deployment)
                 or state.get("packageRevision") != deployment.get("packageRevision")
+                or (all(process.poll() is None for process in state["processes"]) and not switch_starters(deployment, state))
             ):
                 marker = (deployment.get("runtimeGeneration"), deployment.get("packageRevision"))
                 if deployment["id"] in gave_up and gave_up[deployment["id"]][0] == marker:
@@ -657,10 +734,13 @@ def reconcile(deployments):
                 forget_crashes(deployment["id"])
             report(deployment, pending=pending)
         except Exception as exc:
-            if is_transient(exc):
-                report_transient(deployment, exc)
-            else:
-                report(deployment, str(exc))
+            try:
+                if is_transient(exc):
+                    report_transient(deployment, exc)
+                else:
+                    report(deployment, str(exc))
+            except Exception as refused:  # one refused report must not stop the applications after it
+                print(f"Report of {deployment['id']} failed: {refused!r} (after {exc!r})", file=sys.stderr, flush=True)
         try:
             ship_activity_metrics(deployment)
         except (OSError, ValueError, KeyError) as exc:
@@ -678,29 +758,49 @@ def ship_api_usage(deployment):
                   {"files": [document for _path, document in files]})
         api_policy_wire.forget_usage(files)
 
-OPS_SYNC = {"supported": True}
-UNSUPPORTED_COMMAND = ("The standalone Linux data-plane agent does not run runtime commands (replay, run now) or apply intake "
-                       "controls. Run the MINA Python data-plane agent on this host for runtime operations.")
+def job_command(deployment):
+    """How a job of an installed application runs (replay, run now), or ValueError when it cannot."""
+    package_dir = APP_ROOT / deployment["id"]
+    if not is_raw_python_package(package_dir):
+        raise ValueError("Jobs on demand need an application exported as a Python package, and it must have been started on this data plane")
+    environment = deployment.get("environment", "local")
+    return raw_python_command(package_dir, environment), package_dir, application_variables(deployment, f"{deployment['id'][:8]}-job")
 
-def runtime_ops_sync():
-    """Announce this agent as 'standalone' to the Control Plane runtime operations.
+ops = LinuxAgentOps(ROOT / "runtime-ops", PLANE, lambda *request: json_call(*request), job_command)
 
-    The console then marks its deployments as unsupported, and commands queued
-    for them fail at once with a clear message instead of expiring later. An
-    older Control Plane without runtime operations (404) is not asked again."""
-    if not OPS_SYNC["supported"]:
-        return
+def new_status_file(instance_id):
+    """Where a worker writes the live state of its Starter Tasks; without the state of the worker before it."""
+    path = STATUS_ROOT / f"{instance_id}.json"
     try:
-        document = json_call("GET", f"/api/data-planes/{PLANE}/agent/ops/sync?mode=standalone")
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            OPS_SYNC["supported"] = False
-            return
-        raise
-    for command in (document.get("commands") or []) if isinstance(document, dict) else []:
-        if isinstance(command, dict) and isinstance(command.get("id"), str) and command["id"]:
-            json_call("POST", f"/api/data-planes/{PLANE}/agent/ops/commands/{command['id']}/result",
-                      {"status": "FAILED", "message": UNSUPPORTED_COMMAND})
+        STATUS_ROOT.mkdir(parents=True, exist_ok=True)
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"Could not prepare {path}: {exc}", file=sys.stderr, flush=True)
+    return path
+
+def ship_runtime_status():
+    """Send what the Starter Tasks do now: jobs in progress, last and next run, lost connections, circuit breakers."""
+    for deployment_id, state in list(workers.items()):
+        instances = []
+        for index, process in enumerate(state.get("processes", []), 1):
+            path = STATUS_ROOT / f"{deployment_id[:8]}-{index}.json"
+            try:
+                if process.poll() is None and path.stat().st_size <= MAX_STATUS_BYTES:
+                    instances.append(json.loads(path.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                continue  # not written yet, or an application of an older Studio
+        instances = [value for value in instances if isinstance(value, dict)]
+        if instances:
+            try:
+                json_call("POST", f"/api/data-planes/{PLANE}/agent/ops/deployments/{deployment_id}/status", {"instances": instances[:100]})
+            except urllib.error.HTTPError as exc:  # deleted meanwhile: the other applications still report
+                print(f"Runtime status of {deployment_id} was refused: HTTP {exc.code}", file=sys.stderr, flush=True)
+
+def runtime_ops_sync(deployments=()):
+    """Exchange intake controls, failed jobs, commands (replay, run now) and the live state with the Control Plane."""
+    ops.sync(list(deployments), list(workers))
+    if ops.supported:
+        ship_runtime_status()
 
 noticed = set()  # local events that already ended a wait early, so that none is acted on twice
 
@@ -752,12 +852,17 @@ def main():
             return
         stopping = True
         print("Remote data-plane agent stopping; terminating managed runtime workers.", flush=True)
+        if not orphans["stopped"]:
+            stop_recorded_orphans()  # still running because the Control Plane never answered
+        ops.shutdown()
         stop_all()
+        if launch["draining"]:
+            launch["exit"] = True  # stop_many still waits for workers that were already stopping
+            return
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
-    stop_recorded_orphans()  # workers of an agent process that was killed or crashed
     print(f"Remote data-plane agent started: {PLANE}/{NAMESPACE} -> {BASE}; data teams: {', '.join(TEAM_MAPPING.values()) or 'all assigned teams'}", flush=True)
     while True:
         stage = "heartbeat"
@@ -766,14 +871,17 @@ def main():
             stage = "deployment polling"
             deployments = json_call("GET", f"/api/data-planes/{PLANE}/agent/deployments")
             stage = "deployment reconciliation"
+            accept_listing(deployments)
             reconcile(deployments)
             stage = "runtime operations"
-            runtime_ops_sync()
+            runtime_ops_sync(deployments)
         except Exception as exc:
             # Some network exceptions have an empty str(), which previously
             # produced an unhelpful "agent cycle failed:" line. Include the
             # exception class and repr so operators can act on the cause.
             print(f"agent cycle failed during {stage} [{type(exc).__name__}]: {exc!r}", file=sys.stderr, flush=True)
+            if stage != "runtime operations":
+                supervise_offline()
         wait_for_next_cycle()
 
 if __name__ == "__main__":

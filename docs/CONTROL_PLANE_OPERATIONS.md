@@ -174,7 +174,7 @@ follow-ups are never dropped.
 |---|---|---|
 | Restart when health is | `UNHEALTHY`, `UNRESPONSIVE`, `DEGRADED` | the first two |
 | For at least | How long it must stay like that | 120 seconds |
-| Restarts allowed / within | After this many the policy gives up and sends a critical `alert` | 3 in 60 minutes |
+| Restarts allowed / within | After this many without a healthy period the policy gives up and sends a critical `alert`. It tries again once this many minutes have passed since the last restart | 3 in 60 minutes |
 | Wait before the second restart | Doubles after every restart | 60 seconds |
 
 A policy covers one application, or a whole environment (Technology Team). An

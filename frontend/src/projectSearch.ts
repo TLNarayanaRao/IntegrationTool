@@ -16,7 +16,8 @@ export type SearchLocation = StudioLocation | { kind: "property"; key: string; e
   | { kind: "lookup"; name: string } | { kind: "sharedVariables"; id: string }
   | { kind: "inputMapping"; taskId: string; activityId: string; field?: InputTarget }
   | { kind: "transition"; taskId: string; id: string }
-  | { kind: "group"; taskId: string; id: string };
+  | { kind: "group"; taskId: string; id: string }
+  | { kind: "file"; path: string };
 /** The task that holds a place, or undefined when it is not in a task. */
 export const locationTask = (location: { kind: string; id?: string; taskId?: string }) => location.kind === "task" ? location.id : location.taskId;
 type SearchAsset = NamedPackageObject & { type?: string; config?: object; content?: string; source_path?: string; library_origin?: {alias: string; public: boolean} | null };
@@ -33,6 +34,7 @@ export type SearchProject = {
   shared_variables?: SharedVariable[];
   custom_functions?: { name: string; expression?: string }[];
   libraries?: { alias: string; library: { name: string; version: string } }[];
+  files?: { folder: string; name: string }[];
 };
 export type ProjectSearchRow = {
   key: string;
@@ -44,7 +46,7 @@ export type ProjectSearchRow = {
 };
 
 const assetKinds = { tasks: "task", resources: "resource", schemas: "schema" } as const;
-export const projectSearchKinds = ["Task", "Activity", "Folder", "Connection", "Schema", "Property", "Lookup Table", "Shared Variable", "Library", "Note"];
+export const projectSearchKinds = ["Task", "Activity", "Folder", "Connection", "Schema", "Property", "Lookup Table", "Shared Variable", "Library", "File", "Note"];
 const visible = (item: SearchAsset) => !item.library_origin || item.library_origin.public;
 const assetLabel = (kind: AssetReferenceTarget["kind"]) => kind === "resource" ? "Connection" : kind === "schema" ? "Schema" : "Task";
 const assetPath = (asset: SearchAsset) => `${asset.package_path || "Default"}/${asset.name}`;
@@ -99,6 +101,9 @@ export function projectSearchIndex(project: SearchProject, packages: Partial<Rec
   for (const pin of project.libraries || []) results.push({
     key: JSON.stringify(["library", pin.alias]), name: pin.library.name, kind: "Library",
     detail: `${pin.alias} · ${pin.library.version}`, location: {kind: "library", alias: pin.alias},
+  });
+  for (const file of project.files || []) results.push({
+    key: JSON.stringify(["file", file.folder, file.name]), name: file.name, kind: "File", detail: file.folder, location: {kind: "file", path: `${file.folder}/${file.name}`},
   });
   return results;
 }

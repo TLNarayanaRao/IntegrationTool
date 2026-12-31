@@ -5,7 +5,9 @@ environment. When a covered deployment stays in one of the policy's health
 statuses for ``unhealthySeconds`` it is restarted. Restarts back off (the wait
 doubles after every attempt) and stop after ``maxAttempts`` inside
 ``windowMinutes``; the policy then reports that a person is needed instead of
-restarting for ever. The counter starts again once the deployment is healthy.
+restarting for ever. While the deployment stays unhealthy every attempt counts,
+however long the waits between them are. After giving up nothing is restarted
+until ``windowMinutes`` have passed since the last attempt.
 
 It never acts on a deployment someone stopped, during a change freeze or a
 maintenance window that covers it, or while another worker operation runs.
@@ -120,7 +122,8 @@ def evaluate() -> list[dict[str, Any]]:
             covered.add(item["id"])
             entry = dict(state.get(item["id"]) or {})
             health = pc.core().deployment_health(item)
-            attempts = [value for value in entry.get("attempts") or []
+            tried = entry.get("attempts") or []
+            attempts = [value for value in tried
                         if (pc.parse_time(value) or now) > now - timedelta(minutes=policy["windowMinutes"])]
             if health["status"] == "HEALTHY":
                 if entry.get("restarted"):
@@ -129,6 +132,10 @@ def evaluate() -> list[dict[str, Any]]:
                 entry = {"attempts": attempts} if attempts else {}
             elif health["status"] in policy["statuses"]:
                 since = pc.parse_time(entry.get("since")) or now
+                if entry.get("gaveUp") and not attempts:
+                    entry.pop("gaveUp")
+                elif entry.get("episode"):  # not healthy since its last restart: the waits must not let attempts expire
+                    attempts = tried
                 entry.update(since=since.isoformat(), status=health["status"], attempts=attempts)
                 if (now - since).total_seconds() >= policy["unhealthySeconds"] and restarts < MAX_RESTARTS_PER_TICK:
                     def remember(entry=entry, key=item["id"]) -> None:
@@ -150,13 +157,12 @@ def evaluate() -> list[dict[str, Any]]:
 def _recover(item: dict[str, Any], policy: dict[str, Any], entry: dict[str, Any], health: dict[str, Any], now,
              remember: Callable[[], None]) -> dict[str, Any] | None:
     attempts = entry["attempts"]
+    if entry.get("gaveUp"):
+        return None
     if len(attempts) >= policy["maxAttempts"]:
-        if entry.get("gaveUp"):
-            return None
         entry["gaveUp"] = True
-        return _record(item, policy, "GAVE_UP", f"Still {health['status']} after {len(attempts)} restart(s) in {policy['windowMinutes']} "
-                                                f"minutes: {health.get('message') or 'no detail'}. Someone must look at it.")
-    entry.pop("gaveUp", None)
+        return _record(item, policy, "GAVE_UP", f"Still {health['status']} after {len(attempts)} restart(s): "
+                                                f"{health.get('message') or 'no detail'}. Someone must look at it.")
     if attempts:
         last = pc.parse_time(attempts[-1]) or now
         if (now - last).total_seconds() < policy["backoffSeconds"] * 2 ** (len(attempts) - 1):
@@ -169,6 +175,7 @@ def _recover(item: dict[str, Any], policy: dict[str, Any], entry: dict[str, Any]
     if (pc.deployment(item["id"]) or {}).get("state") not in {"RUNNING", "FAILED"}:
         return None  # stopped since this check began; restart would start it again
     attempts.append(now.isoformat())
+    entry["episode"] = True
     remember()  # an attempt counts even when the Control Plane ends during it
     label = f"attempt {len(attempts)} of {policy['maxAttempts']}, was {health['status']}: {health.get('message') or 'no detail'}"
     try:

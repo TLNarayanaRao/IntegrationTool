@@ -350,8 +350,8 @@ def clear_status() -> None:
 
 _AGENT_MODE: dict[str, str] = {}
 # local: Python agent with host workers (full support); kubernetes: Python agent
-# on Kubernetes; standalone: scripts/linux/remote-data-plane-agent.py. Only
-# local agents (and the Control Plane's own localhost plane) apply intake
+# on Kubernetes; standalone: scripts/linux/remote-data-plane-agent.py before it
+# could do the same (it reports local now). Only local agents (and the Control Plane's own localhost plane) apply intake
 # controls and run commands.
 AGENT_MODES = {"local", "kubernetes", "standalone"}
 

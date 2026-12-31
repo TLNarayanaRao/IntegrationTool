@@ -1,7 +1,6 @@
 # MINA Studio debugging
 
-Use the workspace breadcrumb to reveal the current project, a package, or the
-open task in Project Explorer. The **Navigate** ribbon group keeps up to 15
+Project Explorer highlights the open task, connection or package. The **Navigate** ribbon group keeps up to 15
 previous locations for the open project. **Back** and **Forward** return to
 tasks, selected activities, packages, connections, and schemas. Use **Recent
 locations** beside them to jump directly to a previous location or one still
@@ -207,7 +206,7 @@ palette to bring back a task tab. With all tabs closed, the designer offers
 to reopen the last one. Studio keeps up to 15 recently closed tabs in the
 current project for the session.
 
-In the Task Designer toolbar or the **View** menu, choose **Fit Task** to
+In the Canvas toolbar or the **View** menu, choose **Fit Task** to
 bring the whole diagram into view, or **Fit Selection** to frame the
 selected activities or transition. The zoom controls keep the center of the
 current view in place. Click the zoom percentage to return to 100%.
@@ -347,11 +346,13 @@ a connection to run its connection test using the selected profile.
 Studio starts selected tasks concurrently. Use **Execution task** near the
 ribbon to see each task's status, logs, output, and Debug controls. Debug
 commands apply to the displayed session. **Stop** ends the entire batch.
-Use separate HTTP ports and SAP program registrations for tasks with live
-listeners in a batch. For an API Blueprint whose routes share a port, launch
-one Starter Task to host the Blueprint together.
-Use each task's preview URL from the execution panel when several HTTP
-listeners are active. The URL selects the task even when listeners on
+HTTP, REST and SOAP Starter Tasks may use the same connection. Studio then
+opens the port once and sends each request to the task whose path and method
+match, as an exported application does. Each task keeps its own Debug session,
+and the canvas moves to the task that pauses on a request. Two tasks cannot
+answer the same method and path, and one port cannot be used with two host names.
+SAP program registrations must differ for each task in a batch.
+Use each task's preview URL from the execution panel when listeners on
 different ports have the same route path.
 
 To test a Subtask by itself, select it in **Run**, or choose **Run → Test

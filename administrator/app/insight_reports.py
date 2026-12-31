@@ -85,8 +85,9 @@ def _build(deployments: list[dict[str, Any]], since: datetime, until: datetime) 
     hours = max((until - since).total_seconds() / 3600, 1 / 60)
     output = []
     totals = {"jobs": 0, "failed": 0}
+    job_totals = capacity.totals_by_deployment(by_deployment, complete, [item["id"] for item in deployments], since, until)
     for item in sorted(deployments, key=lambda value: (str(value.get("application")), str(value.get("environment")))):
-        summary = capacity.totals(by_deployment.get(item["id"], []), complete, [item["id"]], since, until)
+        summary = job_totals[item["id"]]
         success = round((summary["jobs"] - summary["failed"]) * 100 / summary["jobs"], 3) if summary["jobs"] else None
         availability = slo.availability(item["id"], since, until).get("availabilityPercent")
         slo_rows = []

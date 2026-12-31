@@ -22,7 +22,7 @@ class ConcurrentCleanup(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('late', snapshot['taskOutputs']['main']['activities'])
         self.assertEqual(runtime.execution_snapshot('p')['correlationId'], 'b')
 
-    async def test_one_shot_auto_ack_closes_consumer_even_on_settlement_error(self):
+    async def test_a_receive_keeps_its_connection_unless_settlement_fails(self):
         runtime = WorkflowRuntime()
         for failure in (True, False):
             listener = Mock()
@@ -40,8 +40,9 @@ class ConcurrentCleanup(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertEqual((await receive)['body'], {'id': 42})
                 settle.assert_awaited_once_with(listener, 'd', True)
-                listener.close.assert_called_once()
-                self.assertFalse(runtime._jms_delivery_listeners)
+                # The connection has no consumer between receives, so it may stay warm.
+                self.assertEqual(listener.close.call_count, int(failure))
+                self.assertEqual(len(runtime._jms_delivery_listeners), int(not failure))
 
     def test_failed_listener_does_not_skip_other_clients_or_executor(self):
         runtime = WorkflowRuntime()

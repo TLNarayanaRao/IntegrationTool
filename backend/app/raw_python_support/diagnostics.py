@@ -14,6 +14,7 @@ from typing import Any
 
 from .command_line import build_parser
 from .deployment_values import deployment_overrides, environment_overrides, typed_override
+from . import requirements
 from .requirements import CHECKS, EXTERNAL_FILES, PATH_PROPERTIES, PATH_PROPERTY_KEYS, TYPED_OVERRIDES
 try:
     from .requirements import REQUIRED_SECRETS
@@ -184,6 +185,10 @@ def check_runtime(environment: str | None = None, settings: dict[str, str] | Non
         for key in missing_secrets(environment, overrides):
             checks.append({'name': key, 'kind': 'secret', 'ok': False, 'required': [key], 'found': None,
                            'install': f'Supply {key!r} in MINA_SECRET_VALUES or MINA_SECRET_FILE, or set MINA_PROP_{key}.'})
+        known = getattr(requirements, 'SETTING_NAMES', {}).get(environment)
+        for key in sorted(set(settings or {}) - set(known)) if known is not None else ():
+            checks.append({'name': key, 'kind': 'environment', 'ok': False, 'required': [], 'found': None,
+                           'install': f'--set names the unknown property {key!r} of environment {environment!r}. --show-config lists them.'})
         values = _path_values(environment, overrides)
         # Preflight runs without importing the engine or optional packages.
         env = environment_overrides()

@@ -65,7 +65,7 @@ class JmsSoakGateTests(unittest.TestCase):
         # for the job scope and the listener scope (project id); shutdown closes all.
         with patch('app.runtime.execute_jms',return_value={'received':False}),\
              patch('app.java_bridge.close_jms_senders') as scoped,patch('app.runtime.close_jms_senders') as close:
-            asyncio.run(runtime.messaging('jms',{'resourceId':'r','operation':'get_queue_message','maxMessages':2},ctx))
+            asyncio.run(runtime.messaging('jms',{'resourceId':'r','operation':'get_queue_message','queue':'qa','maxMessages':2},ctx))
             self.assertIsNone(runtime._jms_executor)
             runtime.close_application_senders('qa')
             scoped.assert_any_call(runtime.jms_application_scope('qa'),force=True)

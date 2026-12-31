@@ -880,7 +880,16 @@ def python_archive_resource_ids(project: dict) -> set[str]:
     return {resource['id'] for resource in resources}
 
 
-def _requirements_module(checks, external_files, profiles, required_secrets=None):
+def _setting_paths(value, path: str):
+    """Every name that --set accepts in a connection setting (as connection_probe._paths)."""
+    yield path
+    for key, item in value.items() if isinstance(value, dict) else ():
+        yield from _setting_paths(item, f'{path}.{key}')
+    for index, item in enumerate(value) if isinstance(value, list) else ():
+        yield from _setting_paths(item, f'{path}[{index}]')
+
+
+def _requirements_module(checks, external_files, profiles, required_secrets=None, resources=()):
     # Preflight must run before optional libraries are installed. Store only
     # the profile values needed to check paths, rather than importing the app.
     # Required secrets are names only: their values are supplied at deployment.
@@ -898,12 +907,17 @@ def _requirements_module(checks, external_files, profiles, required_secrets=None
                if item.get('data_type') in ('integer', 'long', 'number', 'boolean', 'json')}
         for name, values in profiles.items()
     }
+    connection_names = {name for resource in resources for field, value in (resource.get('config') or {}).items()
+                        for name in _setting_paths(value, f"resources.{resource['id']}.config.{field}")}
+    setting_names = {name: tuple(sorted({item['key'] for item in values if item.get('key')} | connection_names))
+                     for name, values in profiles.items()}
     return ('"""Generated deployment requirements for this application."""\n'
             f'CHECKS = {pformat(checks, width=100, sort_dicts=False)}\n'
             f'EXTERNAL_FILES = {pformat(external_files, width=100, sort_dicts=False)}\n'
             f'TYPED_OVERRIDES = {pformat(typed_overrides, width=100, sort_dicts=False)}\n'
             f'PATH_PROPERTIES = {pformat(path_properties, width=100, sort_dicts=False)}\n'
             f'PATH_PROPERTY_KEYS = {pformat(declared_keys, width=100, sort_dicts=False)}\n'
+            f'SETTING_NAMES = {pformat(setting_names, width=100, sort_dicts=False)}\n'
             f'REQUIRED_SECRETS = {pformat({name: sorted((required_secrets or {}).get(name, [])) for name in profiles}, width=100, sort_dicts=False)}\n').encode('utf-8')
 
 
@@ -1256,7 +1270,7 @@ results = {name: run_cases(config) for name, config in ASSETS.items() if config.
 print(json.dumps(results, ensure_ascii=False, indent=2))
 raise SystemExit(0 if results and all(result['passed'] for result in results.values()) else 1)
 """).encode()
-    files['transform_jsonl.py'] = (prefix + """import argparse, json, sys
+    files['transform_jsonl.py'] = (prefix + f"from {package}.json_exact import dumps_exact, loads_exact\n" + """import argparse, sys
 parser = argparse.ArgumentParser(description='Stream JSON Lines through a saved DataCompose without running connectors')
 parser.add_argument('--activity', required=True, choices=sorted(ASSETS))
 parser.add_argument('--batch-size', type=int, default=100)
@@ -1270,12 +1284,12 @@ def records():
         line = sys.stdin.readline(1024 * 1024 + 1)
         if not line: return
         if len(line.encode()) > 1024 * 1024: raise ValueError('JSONL record exceeds 1 MB')
-        if line.strip(): yield json.loads(line)
+        if line.strip(): yield loads_exact(line)
 try:
     for batch in execute_batches(records(), ASSETS[arguments.activity], arguments.batch_size):
         for result in batch:
             if not result['valid']: raise ValueError('; '.join(result['validationErrors']))
-            print(json.dumps(result['output'], ensure_ascii=False), flush=True)
+            print(dumps_exact(result['output'], ensure_ascii=False), flush=True)
 except Exception as error:
     print(str(error), file=sys.stderr)
     raise SystemExit(1)
@@ -1448,6 +1462,7 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]],
         'application/connection_probe.py': (support / 'connection_probe.py').read_bytes(),
         'application/health_port.py': (support / 'health_port.py').read_bytes(),
         'application/runtime_heartbeat.py': (source_root / 'runtime_heartbeat.py').read_bytes(),
+        'application/live_starters.py': (source_root / 'live_starters.py').read_bytes(),
         'application/main.py': _engine_lazy_imports(
             (support / 'engine_main.py').read_text(encoding='utf-8'),
             {'engine.sap'}, 'application').encode('utf-8'),
@@ -1502,7 +1517,8 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]],
         for number, item in enumerate(project_files, 1):
             path = f"{number:04d}{Path(item['name']).suffix if re.fullmatch(r'[.][A-Za-z0-9]{1,12}', Path(item['name']).suffix) else ''}"
             files[f'project_files/{path}'] = base64.b64decode(item['content'])
-            rows.append(f"ProjectFile(folder={item['folder']!r}, name={item['name']!r}, content=_project_file({path!r}))")
+            rows.append(f"ProjectFile(folder={item['folder']!r}, name={item['name']!r}, content=_project_file({path!r})"
+                        + (f", library_origin={item['library_origin']!r})" if item.get('library_origin') else ')'))
         file_support = ('from base64 import b64encode\nfrom functools import lru_cache\nfrom pkgutil import get_data\n'
                         'from .engine.models import ProjectFile\n\n\n@lru_cache(maxsize=None)\ndef _project_file(path):\n'
                         "    return b64encode(get_data('project_files', path)).decode('ascii')\n\n")
@@ -1556,7 +1572,8 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]],
     ).encode('utf-8')
     files.update(_transformation_tools(project, 'application.engine'))
     checks, external_files = python_archive_requirements(project, 'engine')
-    files['application/requirements.py'] = _requirements_module(checks, external_files, profiles, required_secrets)
+    files['application/requirements.py'] = _requirements_module(checks, external_files, profiles, required_secrets,
+                                                                  project.get('resources') or [])
     return _finish_python_archive(files, project, 'Engine', checks, external_files)
 
 

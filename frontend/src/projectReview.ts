@@ -418,12 +418,14 @@ export function reviewProject(project: ReviewProject, rules: ReviewRules): Revie
   /** project:/Files/a.txt is a file of the project; Run, Debug and the deployed application stop when it is gone. */
   function missingFiles() {
     const files = new Set((project.files || []).map(file => `project:/${file.folder}/${file.name}`.toLowerCase()));
-    const lost = (value: unknown): string[] => typeof value === "string" ? value.startsWith("project:/") && !value.includes("${") && !files.has(value.trim().toLowerCase()) ? [value.trim()] : []
+    const lost = (value: unknown): string[] => typeof value === "string" ? value.startsWith("project:/") && !value.startsWith("project:/Libraries/") && !value.includes("${") && !files.has(value.trim().toLowerCase()) ? [value.trim()] : []
       : value && typeof value === "object" ? Object.values(value).flatMap(lost) : [];
     const report = (paths: string[], where: string, location: SearchLocation) => paths.length && add({ level: "fix", area: "Project", title: "Project files that do not exist", where, location,
       message: `${listed([...new Set(paths)])} is not under Resources in Project Explorer.`, remedy: "Add the file, or choose another path." });
     for (const task of tasks) for (const activity of task.activities) report(lost(activity.config), place(task, activity), at(task, activity));
     for (const item of project.resources) if (!item.library_origin) report(lost(item.config), item.name, { kind: "resource", id: item.id });
+    for (const [environment, items] of Object.entries(project.properties)) for (const item of items)
+      report(lost(item.value), `${environment}.properties / ${item.key}`, { kind: "property", environment, key: item.key });
   }
 
   /** A saved suite with a step that no longer exists stops at its first problem, so nothing is tested. */

@@ -206,6 +206,17 @@ class ServiceScriptTests(unittest.TestCase):
             self.assertIn('finished its work', call('start').stdout)
             (root / 'service.pid').write_text(str(os.getpid()))  # a number another program uses
             self.assertEqual(call('status').returncode, 3)
+            # After a reboot the number can belong to another exported application.
+            other = root / 'other'
+            shutil.copytree(root / '.venv', other / '.venv', symlinks=True)
+            for name in ('service.sh', 'run.py'):
+                shutil.copy(root / name, other / name)
+            self.assertEqual(subprocess.run(['sh', str(other / 'service.sh'), 'start'], capture_output=True, timeout=30).returncode, 0)
+            number = (other / 'service.pid').read_text()
+            (root / 'service.pid').write_text(number)
+            self.assertIn('Not running', call('stop').stdout)
+            os.kill(int(number), 0)
+            self.assertIn('Stopped', subprocess.run(['sh', str(other / 'service.sh'), 'stop'], capture_output=True, text=True, timeout=30).stdout)
 
 
 if __name__ == '__main__':

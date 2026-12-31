@@ -62,7 +62,6 @@ import { booleanFieldValue } from "./fieldDefaults";
 import { fillProperties, propertyDisplay } from "./propertyNames";
 import DataNodeIcon from "./DataNodeIcon";
 import PropertyField, { PropertyPicker } from "./PropertyField";
-import ActivityIcon from "./ActivityIcon";
 import { activityReferenceName, reservedReferenceNames, newStudioId, resolveWorkspaceSubtask } from "./studioObjectName";
 import { functionExpression, mapperFunctionCatalog, mapperFunctionCategories } from "./mapper-functions";
 import {useLookups} from "./LookupResources";
@@ -1156,7 +1155,7 @@ export function activityContract(n: any): Contract {
         f("release", "SAP release"),
       ],
       longValues = {
-        ...f("longValuePolicy", "Value longer than its SAP field", "select", "Cut and warn sends the shortened value and writes a warning to the job log. Fail stops before the IDoc is sent."),
+        ...f("longValuePolicy", "Value longer than its SAP field", "select", "Cut and warn sends the shortened value and writes a warning to the job log. Fail stops before the IDoc is sent. Also applies to values that have no field in the IDoc definition."),
         options: ["Cut and warn", "Fail"],
       },
       protocol = {
@@ -1239,17 +1238,12 @@ export function activityContract(n: any): Contract {
           ...f("idocInputMode", "IDoc delivery protocol", "select"),
           options: ["tRFC", "qRFC"],
         },
-        { ...f("inputFormat", "IDoc payload format", "select"), options: ["XML", "Raw"] },
         f("queueName", "SAP queue name"),
         longValues,
       ],
       idoc_renderer: [
         resource,
         ...idoc,
-        {
-          ...f("idocInputMode", "IDoc delivery protocol", "select"),
-          options: ["tRFC", "qRFC"],
-        },
         longValues,
       ],
       rfc_bapi_listener: [
@@ -1416,17 +1410,21 @@ export function activityContract(n: any): Contract {
             ? [
                 d("rows", "SAP table rows", "array"),
                 d("fields", "Field metadata", "array"),
+                d("rowCount", "Rows returned", "number"),
               ]
             : op === "dynamic_connection"
               ? [
                   d("sessionID", "Dynamic SAP session ID"),
                   d("connected", "Connection status", "boolean"),
                   d("transactional", "Transaction mode", "boolean"),
+                  d("terminated", "Session closed", "boolean"),
                 ]
-              : [
-                  d("result", "SAP response", "object"),
-                  d("successful", "Completion status", "boolean"),
-                ],
+              : op === "reply_rfc_bapi"
+                ? [d("replied", "Reply sent", "boolean"), d("response", "Reply values", "object")]
+                : op.startsWith("idoc_ack") || op === "idoc_confirmation"
+                  ? [d("acknowledged", "Status sent", "boolean"), d("status", "SAP IDoc status"), d("idocNumber", "IDoc number")]
+                  : [...(invoke ? [d("exports", "RFC export parameters", "object"), d("changing", "RFC changing parameters", "object"), d("tables", "RFC table parameters", "object")] : []),
+                    d("TID", "Transaction ID (tRFC / qRFC)"), d("ok", "Accepted by SAP", "boolean")],
       errors: sapFaults.map(type => ({type, description: sapFaultDescriptions[type]})),
     };
   }
@@ -2881,8 +2879,6 @@ export function mappingImpactFields(node: any, task: any, tasks: any[], schemas:
 export default function ActivityEditor({
   projectId,
   node,
-  builtInName,
-  iconAsset,
   task,
   resources,
   tasks,
@@ -3071,10 +3067,6 @@ export default function ActivityEditor({
   if (tab === "configuration")
     return (
       <div className="activity-tab contract-config">
-        <div className="contract-heading activity-configuration-heading">
-          {/* The heading is the built-in activity; the user's own name is only in Display name. */}
-          <span className="activity-display-name"><SettingsTitle title={builtInName} iconAsset={iconAsset}/></span>
-        </div>
         <div className="contract-grid">
           {isSharedVariableActivity(node) && <label><span className="resource-icon-label">
             <SharedVariableIcon scope={sharedVariableScope}/>Shared variable resource
@@ -4316,10 +4308,10 @@ function InputEditor({ node, fields, mappings, set: commitSet, properties, sourc
 
   return <><div ref={root} className={`activity-tab mapping-editor resizable-mapper visual-field-mapper ${expanded ? "expanded-input-workspace" : ""}`} onDropCapture={onDropCapture} style={{ "--source-width": `${resize.width}px` } as React.CSSProperties}>
     <MemoizedDataSourcePane taskInput={taskInput} properties={properties} sources={sources} initialInputFields={initialInputFields} runtimeVariables={runtimeVariables} mappingIterationPaths={iterationPaths} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions}/><div className="source-splitter" title="Drag left or right to resize data sources" onPointerDown={resize.begin}/>
-    <section><div className="contract-heading mapping-editor-heading"><SettingsTitle title="Activity input" icon={resourceIcon}/><MappingHistoryButtons history={history}/><ExactSourceButton mappings={mappings} sources={sources} apply={setPrecise}/>{!expanded && <button type="button" className="edit-input-mapping open-mapping-draft" onClick={openDialog}><Pencil/> Edit mappings</button>}</div>{before}
-      {node.type === "xml" && node.config?.operation === "render" && <FormatCdataPicker fields={fields} expression={mappings["formatOptions.cdataElements"]} set={value => setValue("formatOptions.cdataElements", value)}/>}
+    <section><div className="contract-heading mapping-editor-heading"><SettingsTitle title="Activity input" icon={resourceIcon}/>
       {displayRows.length > 0 && <InputTargetSearch query={targetSearch.query} search={targetSearch.search} count={targetSearch.count}
-        collapseAll={() => tree.collapseAll(displayRows.filter(row => row.hasChildren).map(row => row.key))} expandAll={tree.expandAll}/>}
+        collapseAll={() => tree.collapseAll(displayRows.filter(row => row.hasChildren).map(row => row.key))} expandAll={tree.expandAll}/>}<MappingHistoryButtons history={history}/><ExactSourceButton mappings={mappings} sources={sources} apply={setPrecise}/>{!expanded && <button type="button" className="edit-input-mapping open-mapping-draft" onClick={openDialog}><Pencil/> Edit mappings</button>}</div>{before}
+      {node.type === "xml" && node.config?.operation === "render" && <FormatCdataPicker fields={fields} expression={mappings["formatOptions.cdataElements"]} set={value => setValue("formatOptions.cdataElements", value)}/>}
       <RemovedInputMappings targets={removedInputTargets} fields={rows} rules={rules} jumpKey={targetSearch.jumpKey} onRemove={rules => set(activityMappingsFromRules(rules))}/>
       <ComplexMappingNotice report={complexDrop} rules={rules} onField={targetSearch.search} onClose={() => setComplexDrop(null)}/>
       <div className="input-contract-tree"><header><Braces/><b>{node.name}</b></header>{targetSearch.rows.map(row => {
@@ -5151,8 +5143,8 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
     }
     setRepeatingDrop(null);
   };
-  return <><div ref={root} className={`activity-tab mapping-editor transform-input-editor resizable-mapper visual-field-mapper ${expanded ? "expanded-input-workspace" : ""}`} onDropCapture={onDropCapture} style={{ "--source-width": `${resize.width}px` } as React.CSSProperties}><MemoizedDataSourcePane taskInput={taskInput} properties={properties} sources={sources} runtimeVariables={runtimeVariables} mappingIterationPaths={iterationPaths} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions} coercions={config.sourceCoercions} xpathFunctions/><div className="source-splitter" title="Drag left or right to resize data sources" onPointerDown={resize.begin}><span/></div><section><div className="contract-heading mapping-editor-heading"><SettingsTitle title="Target schema mapping" /><MappingHistoryButtons history={history}/><ExactSourceButton mappings={mappings} sources={sources} apply={setPrecise}/>{!expanded && <button type="button" className="edit-input-mapping open-mapping-draft" onClick={openDialog}><Pencil/> Edit mappings </button>}{actions}</div>{before}<InputTargetSearch query={targetSearch.query} search={targetSearch.search} count={targetSearch.count}
-    collapseAll={() => tree.collapseAll(displayRows.filter(row => row.hasChildren).map(row => row.key))} expandAll={tree.expandAll}><label><input type="checkbox" checked={selectedConnectionsOnly} onChange={event => setSelectedConnectionsOnly(event.target.checked)}/> Selected connections only</label></InputTargetSearch>
+  return <><div ref={root} className={`activity-tab mapping-editor transform-input-editor resizable-mapper visual-field-mapper ${expanded ? "expanded-input-workspace" : ""}`} onDropCapture={onDropCapture} style={{ "--source-width": `${resize.width}px` } as React.CSSProperties}><MemoizedDataSourcePane taskInput={taskInput} properties={properties} sources={sources} runtimeVariables={runtimeVariables} mappingIterationPaths={iterationPaths} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions} coercions={config.sourceCoercions} xpathFunctions/><div className="source-splitter" title="Drag left or right to resize data sources" onPointerDown={resize.begin}><span/></div><section><div className="contract-heading mapping-editor-heading"><SettingsTitle title="Target schema mapping" /><InputTargetSearch query={targetSearch.query} search={targetSearch.search} count={targetSearch.count}
+    collapseAll={() => tree.collapseAll(displayRows.filter(row => row.hasChildren).map(row => row.key))} expandAll={tree.expandAll}><label><input type="checkbox" checked={selectedConnectionsOnly} onChange={event => setSelectedConnectionsOnly(event.target.checked)}/> Selected connections only</label></InputTargetSearch><MappingHistoryButtons history={history}/><ExactSourceButton mappings={mappings} sources={sources} apply={setPrecise}/>{!expanded && <button type="button" className="edit-input-mapping open-mapping-draft" onClick={openDialog}><Pencil/> Edit mappings </button>}{actions}</div>{before}
     {visualMapping && setSourceCoercions && <MapperCoercionEditor values={config.sourceCoercions || {}} schemas={schemas} sources={sources} sourcePaths={sourcePaths} mappings={mappings} update={setSourceCoercions}/>}
     {visualMapping && <MapperXPathBuilder config={config} savedSource={selectedRule?.select || selectedRule?.source} target={selected} targetType={selectedField?.type}
       apply={canApplyXPath ? source => updateRule(selected,selectedOccurrence,{source,select:selectedLoop ? source : undefined,constant:undefined}) : undefined}/>}
@@ -5509,11 +5501,11 @@ function ErrorEditor({ errors, policy, set }: any) {
     </div>
   );
 }
-function SettingsTitle({ title, iconAsset, icon }: { title: string; iconAsset?: string; icon?: React.ReactNode }) {
+function SettingsTitle({ title, icon }: { title: string; icon?: React.ReactNode }) {
   return (
     <>
       <div>
-        {icon ?? (iconAsset ? <ActivityIcon asset={iconAsset}/> : <Database />)}
+        {icon ?? <Database />}
         <span>
           <b>{title}</b>
         </span>

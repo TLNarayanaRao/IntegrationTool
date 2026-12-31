@@ -535,7 +535,7 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
         if kind == 'sap' and operation == 'idoc_parser':
             config.update({'idocType': idoc[0] if not source_is_story and idoc else '', 'idocOutputMode': 'JSON', 'parserEngine': 'Built-in', 'validateIdocType': True, 'inputMappings': {'IDoc': '${last}'}})
         if kind == 'sap' and operation == 'post_idoc':
-            config.update({'idocType': idoc[0] if not source_is_story and idoc else '', 'inputFormat': 'XML', 'idocInputMode': 'tRFC', 'inputMappings': {'payload': '${last}'}})
+            config.update({'idocType': idoc[0] if not source_is_story and idoc else '', 'idocInputMode': 'tRFC', 'inputMappings': {'payload': '${last}'}})
         if kind in ('http_listener','rest') and operation == 'receiver':
             config.update({'path':'/api/resource','methods':'GET' if source_is_story else 'GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS'})
         if kind == 'http_listener': config.update({'path':'/api/resource','method':'POST'})

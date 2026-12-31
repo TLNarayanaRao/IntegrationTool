@@ -258,11 +258,18 @@ def port_key(key: str) -> bool:
 
 
 def listener_ports(item: dict[str, Any], environment: str | None = None, package: dict[str, Any] | None = None) -> dict[int, str]:
-    """Ports a deployment listens on, from port-named properties of its environment profile."""
+    """Ports a deployment listens on: those of its Starter Tasks, or port-named properties when the package has no readable listener."""
+    from . import listeners  # noqa: PLC0415
+
     package = package if package is not None else pc.package_of(item)
     if not package:
         return {}
     output: dict[int, str] = {}
+    found = listeners.of(item, environment, package)
+    if found and all(value["port"] for value in found):
+        for value in found:
+            output.setdefault(value["port"], value["key"])
+        return output
     for entry in profile(package, environment or item.get("environment") or ""):
         if entry.get("data_type") == "password" or not port_key(str(entry["key"])):
             continue

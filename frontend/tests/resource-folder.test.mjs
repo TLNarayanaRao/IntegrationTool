@@ -124,3 +124,15 @@ test("each Resources editor asks before discarding edits and the explorer has it
   assert.match(read("main.tsx"), /item\("Test Connection"/);
   for (const label of ["Edit Table", "Find References", "Edit Variable", "Open Library"]) assert.match(read("ResourceFolders.tsx"), new RegExp(`label: "${label}"`));
 });
+
+test('renaming a variable that a mapping or script reads without ${ } is refused, not broken', () => {
+  const project = config => ({ tasks: [{ id: 't', name: 'T', activities: [{ id: 'a', name: 'a', type: 'mapper', config }], transitions: [],
+    task_variables: [{ name: 'count', data_type: 'integer', value: 1 }] }], resources: [], schemas: [], properties: {} });
+  const save = config => planTaskVariablesSave(project(config), 't', [{ name: 'total', data_type: 'integer', value: 1 }], ['count']);
+  for (const config of [{ mappings: { n: { source: 'vars.count' } } }, { script: 'return vars.count' }]) {
+    assert.match(save(config).error, /Cannot rename "count" to "total"/);
+    assert.equal(variableUsages(project(config), { kind: 'variable', taskId: 't', id: 'count' }).length, 1, 'the delete warning lists it');
+  }
+  assert.equal(save({ description: 'reads vars.count' }).error, '');
+  assert.equal(save({ text: '${vars.count}' }).project.tasks[0].activities[0].config.text, '${vars.total}');
+});

@@ -55,7 +55,7 @@ html[data-cp-theme] .desk-live.is-stale { color:var(--ops-text);background:#b882
 @media (min-width:701px) {
   .shell > aside { padding-block:6px; }
   aside nav { gap:2px; }
-  aside nav button { flex:none;height:clamp(24px,calc((100vh - 178px) / 22 - 2px),38px);padding:0 10px;font-size:13px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
+  aside nav button { flex:none;height:clamp(24px,calc((100vh - 178px) / 23 - 2px),38px);padding:0 10px;font-size:13px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
   aside .nav-label,aside nav .nav-label { margin:4px 10px 2px; }
   aside footer { padding:5px 10px 0;flex-direction:row;gap:8px;align-items:baseline; }
   aside footer small { margin-top:0; }

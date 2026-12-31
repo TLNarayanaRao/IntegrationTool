@@ -38,7 +38,9 @@ def kafka_assignment(cfg, custom, topic_count=1):
         partitions.update(dict.fromkeys(range(start, end + 1)))
     if not partitions:
         raise MinaFault('Specify a Kafka partition', fault_type='ValidationException')
-    seek = str(cfg.get('seekPosition') or ('end' if custom else 'current')).strip().lower()
+    # A starter goes on after its last committed record. Starting at the end lost every
+    # record that arrived while it was stopped (auto offset reset applies without a commit).
+    seek = str(cfg.get('seekPosition') or ('end' if custom and cfg.get('operation') != 'receive' else 'current')).strip().lower()
     positions = {'current': -1000, 'beginning': -2, 'end': -1}
     if offset not in (None, '') or seek == 'custom':
         offset = kafka_number(offset if offset not in (None, '') else cfg.get('customOffset'), 'offset', 9223372036854775807)

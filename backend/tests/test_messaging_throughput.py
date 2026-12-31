@@ -49,6 +49,7 @@ class MessagingThroughput(unittest.TestCase):
             for i in range(3)], 'count': 3}
         listener = MagicMock()
         listener.next_event = AsyncMock(side_effect=[
+            {'event': 'listening'},
             dict(native, deliveryId='batch'),
             {'event': 'settled', 'deliveryId': 'batch'},
         ])
@@ -67,17 +68,18 @@ class MessagingThroughput(unittest.TestCase):
             listener.acknowledge.assert_called_once_with('batch', True)
         with patch('app.runtime.start_jms_listener', return_value=listener) as invoke:
             asyncio.run(exercise())
-        self.assertEqual(invoke.call_args.args[1], 'qa')
-        self.assertEqual(invoke.call_args.args[-1]['clientBatchSize'], 3)
+        invoke.assert_called_once()
+        self.assertEqual(listener.receive_next.call_args.args[0], 'qa')
+        self.assertEqual(listener.receive_next.call_args.args[1]['clientBatchSize'], 3)
 
     def test_jms_request_reply_and_empty_get_remain_distinct(self):
         async def exercise():
             runtime = WorkflowRuntime(); ctx = context('jms', {'serverUrl': 'test', 'username': 'qa', 'password': 'qa'})
             with patch('app.runtime.execute_jms', return_value={'received': True, 'body': '{"reply":1}'}) as invoke:
-                value = await runtime.messaging('jms', {'resourceId': 'c', 'operation': 'request_reply'}, ctx)
+                value = await runtime.messaging('jms', {'resourceId': 'c', 'operation': 'request_reply', 'queue': 'qa'}, ctx)
                 self.assertEqual(value['body'], {'reply': 1}); self.assertEqual(invoke.call_args.args[1], 'request')
             with patch('app.runtime.execute_jms', return_value={'received': False}):
-                value = await runtime.messaging('jms', {'resourceId': 'c', 'operation': 'get_queue_message'}, ctx)
+                value = await runtime.messaging('jms', {'resourceId': 'c', 'operation': 'get_queue_message', 'queue': 'qa'}, ctx)
                 self.assertEqual(value['count'], 0); self.assertEqual(value['messages'], [])
         asyncio.run(exercise())
 

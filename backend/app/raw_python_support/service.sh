@@ -19,8 +19,14 @@ application_pid() {  # prints the process id while the application runs
     pid=$(cat "$PID_FILE")
     case $pid in ''|*[!0-9]*) return 1 ;; esac
     kill -0 "$pid" 2>/dev/null || return 1
-    # The number may belong to another program after a reboot.
-    case $(process_command "$pid") in *run.py*) echo "$pid" ;; *) return 1 ;; esac
+    # The number may belong to another program after a reboot, also to another MINA application.
+    case $(process_command "$pid") in *run.py*) ;; *) return 1 ;; esac
+    if [ -d /proc/self ]; then
+        [ "/proc/$pid/cwd" -ef . ] || return 1  # the same folder
+    else
+        case $(process_command "$pid") in *"$PWD/run.py"*) ;; *) return 1 ;; esac
+    fi
+    echo "$pid"
 }
 
 with_settings() {  # runs a command with the values of app.env, which are never evaluated
@@ -30,6 +36,8 @@ with_settings() {  # runs a command with the values of app.env, which are never 
         while IFS= read -r line || [ -n "$line" ]; do
             number=$((number + 1))
             line=$(printf '%s' "$line" | tr -d '\r')
+            # Some Windows editors start the file with a mark that hides the first name.
+            if [ "$number" -eq 1 ]; then line=${line#"$(printf '\357\273\277')"}; fi
             line=${line#"${line%%[![:space:]]*}"}  # leading blanks
             line=${line#export }
             case $line in '#'*|'') continue ;; *=*) set -- "$@" "$line" ;; *) fail "app.env: line $number is not NAME=value" ;; esac
@@ -60,7 +68,7 @@ start() {
     mkdir -p "$LOG_DIR" && chmod 700 "$LOG_DIR"
     MINA_LOG_FILE=$PWD/$LOG_DIR/application.log MINA_LOG_CONSOLE=0  # app.env may change both
     export MINA_LOG_FILE MINA_LOG_CONSOLE
-    ( with_settings nohup "$VENV_PYTHON" run.py "$@" ) \
+    ( with_settings nohup "$VENV_PYTHON" "$PWD/run.py" "$@" ) \
         </dev/null >"$LOG_DIR/console.log" 2>&1 &
     pid=$!
     echo "$pid" > "$PID_FILE"

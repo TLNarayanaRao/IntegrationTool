@@ -12,6 +12,7 @@ import hmac
 import ipaddress
 import json
 import re
+from bisect import bisect_left
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 
@@ -243,7 +244,7 @@ def _iban_span(text, match):
 
 def detect(text, detectors):
     """Non-overlapping (start, end, detector) spans; earlier detectors win."""
-    spans = []
+    spans, starts = [], []
     for name in DETECTORS:
         if name not in detectors:
             continue
@@ -253,9 +254,15 @@ def detect(text, detectors):
                 span = _iban_span(text, match)
             else:
                 span = (match.start(), match.end()) if check is None or check(match.group(0)) else None
-            if span and not any(start < span[1] and span[0] < end for start, end, _ in spans):
-                spans.append((*span, name))
-    return sorted(spans)
+            if not span:
+                continue
+            # The spans found so far are sorted and apart, so only the two neighbours can overlap.
+            place = bisect_left(starts, span[0])
+            if (place and spans[place - 1][1] > span[0]) or (place < len(starts) and starts[place] < span[1]):
+                continue
+            starts.insert(place, span[0])
+            spans.insert(place, (*span, name))
+    return spans
 
 
 # ---------------------------------------------------------------- masking
@@ -296,7 +303,7 @@ class _Masker:
         self.paths = [parse_path(item) for item in _list(config.get('maskPaths'))]
         if not self.paths and not self.detectors:
             raise MinaFault('Configure maskPaths, detectors or both', fault_type=MASK_CONFIGURATION)
-        self.counts, self.removed, self.nodes = {}, 0, 0
+        self.counts, self.removed, self.nodes, self.unread = {}, 0, 0, 0
 
     def replace(self, text):
         if self.mode == 'redact':
@@ -323,7 +330,7 @@ class _Masker:
         return self.replace(text)
 
     def text(self, value):
-        spans = detect(value, self.detectors) if len(value) <= 4 * 1024 * 1024 else []
+        spans = detect(value, self.detectors)
         if not spans:
             return value
         for _, _, name in spans:
@@ -355,6 +362,19 @@ class _Masker:
             return [item for item in items if item is not _REMOVE]
         if isinstance(value, str) and self.detectors:
             return self.text(value)
+        if isinstance(value, (bytes, bytearray)) and self.detectors:
+            try:
+                text = bytes(value).decode('utf-8')
+            except UnicodeDecodeError:
+                self.unread += 1  # A picture or archive: reported, never changed.
+                return value
+            masked = self.text(text)
+            return value if masked is text else masked if masked is _REMOVE else masked.encode('utf-8')
+        if 'card' in self.detectors and isinstance(value, (int, Decimal)) and not isinstance(value, bool):
+            # A card number sent as a JSON number. A masked one can only be text.
+            text = str(value)
+            if text.isdecimal() and valid_card(text):
+                return self.text(text)
         return value
 
 
@@ -368,7 +388,8 @@ def mask_payload(config, payload):
         result = None
     counts = {name: masker.counts[name] for name in sorted(masker.counts)}
     return {'payload': result, 'report': {'total': sum(counts.values()), 'byDetector': counts,
-                                          'removedFields': masker.removed, 'mode': masker.mode}}
+                                          'removedFields': masker.removed, 'mode': masker.mode,
+                                          **({'binaryNotChecked': masker.unread} if masker.unread else {})}}
 
 
 # ---------------------------------------------------------------- validation

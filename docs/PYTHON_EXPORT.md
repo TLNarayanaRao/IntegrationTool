@@ -134,7 +134,7 @@ The archive has what a production server needs, next to the Python code:
 | `constraints.txt` | The exact versions, including indirect packages, that Studio had installed when it built the archive |
 | `service.sh` | Runs the application in the background on Linux with your own account. No sudo and no systemd |
 | `Dockerfile` | Builds an image that runs as an ordinary user, with a health check |
-| `run_tests.py` | Runs the MYPYUnit tests that were exported with the project |
+| `run_tests.py` | Runs the test cases saved with DataCompose steps. Present when the project has a DataCompose step |
 
 ```bash
 python3 -m zipfile -e orders.pympkg orders && cd orders
@@ -302,9 +302,9 @@ Get-Content order.json | python run.py --task TASK_ID --input-file -
 
 ### Run one task over a file
 
-`python run.py --task TASK_ID --batch-file orders.jsonl --output-file results.jsonl --concurrency 8` runs the task once for every line of a JSON Lines file. Each result line has the input `line` number, a `status` (`completed` or `failed`) and the `output` or the `error`, in the order of the input. Blank lines are skipped. A failed line, or a result that JSON cannot hold, does not stop the others; the exit code is 1 if any line failed. Without `--output-file` the results go to the console. The output file is replaced if it exists. The task performs its real external writes, so running a file again repeats them.
+`python run.py --task TASK_ID --batch-file orders.jsonl --output-file results.jsonl --concurrency 8` runs the task once for every line of a JSON Lines file. Each result line has the input `line` number, a `status` (`completed` or `failed`) and the `output` or the `error`, in the order of the input. Blank lines are skipped. A failed line, or a result that JSON cannot hold, does not stop the others; the exit code is 1 if any line failed, also when it failed before a `--resume`. A slow line does not hold up the others: up to 16 finished results for each parallel line wait for it. Without `--output-file` the results go to the console. The output file is replaced if it exists. The task performs its real external writes, so running a file again repeats them.
 
-Every result is written as soon as it is ready. Add `--resume` to continue a run that was stopped: lines that already have a result in the output file are not run again. A line that was still running when the application stopped runs again, so use tasks that can safely repeat.
+Results are written in the order of the input. A result that is ready before an earlier line is kept in `results.jsonl.waiting` until its turn, and the file is removed at the end. Add `--resume` to continue a run that was stopped: lines that already have a result in one of the two files are not run again. A line that was still running when the application stopped runs again, so use tasks that can safely repeat.
 
 ### Health checks
 

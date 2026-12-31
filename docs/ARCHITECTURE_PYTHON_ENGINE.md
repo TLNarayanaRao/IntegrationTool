@@ -48,7 +48,7 @@ application.pympkg
 
 ## Control while it runs
 
-When the application runs on the Control Plane host or under a Python agent on a server, the Control Plane can pause and resume starters, limit their rate, and replay failed jobs. The application reads these controls every second from a local file. It needs no connection to the Control Plane. Applications on Kubernetes and under the standalone Linux agent do not have these controls yet.
+When the application runs on the Control Plane host or under one of the agents on a server, the Control Plane can pause and resume starters, limit their rate, and replay failed jobs. The application reads these controls every second from a local file. It needs no connection to the Control Plane. Applications on Kubernetes do not have these controls yet.
 
 ## Several instances
 

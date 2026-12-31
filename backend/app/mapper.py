@@ -472,8 +472,12 @@ def mapping_group_identity(key):
         return dict, frozenset((name, mapping_group_identity(item)) for name, item in key.items())
     if isinstance(key, (list, tuple)):
         return type(key), tuple(mapping_group_identity(item) for item in key)
+    if type(key) is float and math.isfinite(key):
+        return 'number', Decimal(str(key))  # 19.99 from JSON is the 19.99 of a NUMERIC column
     if type(key) in (int, float) or isinstance(key, Decimal):
         return 'number', key
+    if isinstance(key, (date, time)):
+        return str, _text(key)  # a DATE column and the same date in JSON, XML or a literal
     return type(key), key if isinstance(key, (bool, str, type(None), bytes)) else str(key)
 
 
@@ -667,6 +671,16 @@ def _text(value) -> str:
     return str(value)
 
 
+def _lookup_text(value, table) -> str:
+    """The key of a lookup table for a value: true finds "true"; a table with the key "True" keeps working."""
+    return _text(value) if isinstance(value, bool) and str(value) not in table else str(value)
+
+
+def _data_operand(value):
+    """A database date or time compares as its ISO text."""
+    return _text(value) if isinstance(value, (date, time)) else value
+
+
 def _copy_value(value):
     """Fast deep copy for JSON-shaped mapping values; other objects use deepcopy."""
     kind = type(value)
@@ -805,7 +819,7 @@ def _select_records(key, rows, args):
         if isinstance(value, str): return 'text'
         raise ValueError(f'{key} {label}: {path} requires a finite number or text')
 
-    compare = args[2] if len(args) == 3 else None
+    compare = _data_operand(args[2]) if len(args) == 3 else None
     ordered = mode in ('gt', 'gte', 'lt', 'lte')
     kind = scalar(compare, 'comparison') if ordered else None
     wanted = mapping_group_identity(compare) if mode in ('eq', 'ne') else None
@@ -816,6 +830,7 @@ def _select_records(key, rows, args):
         if key == 'pluck':
             selected.append(field)
             continue
+        field = _data_operand(field)
         if key == 'sortby' or ordered:
             if field is not None:
                 actual = scalar(field, f'record {i}')
@@ -830,10 +845,9 @@ def _select_records(key, rows, args):
         elif mode == 'exists': match = True
         elif mode == 'missing': match = False
         elif mode in ('eq', 'ne'): match = (mapping_group_identity(field) == wanted) == (mode == 'eq')
-        elif mode == 'gt': match = field > compare
-        elif mode == 'gte': match = field >= compare
-        elif mode == 'lt': match = field < compare
-        else: match = field <= compare
+        else:
+            left, right = _numeric_operands(field, compare, True, True)
+            match = left > right if mode == 'gt' else left >= right if mode == 'gte' else left < right if mode == 'lt' else left <= right
         if match: selected.append(row)
         elif key == 'partitionby': rest.append(row)
     if key == 'partitionby': return {'matched': selected, 'unmatched': rest}
@@ -906,14 +920,16 @@ def _decimal_math(value, args):
 def _pattern_function(key, text, args):
     try: import regex
     except ImportError as error: raise ValueError('Text pattern functions require the regex package') from error
-    pattern = str(args[0]) if args else ('' if key == 'matches' else ',')
+    if args and args[0] is None:  # a missing pattern matches nothing
+        return False if key == 'matches' else text if key == 'replace' else [text]
+    pattern = _text(args[0]) if args else ('' if key == 'matches' else ',')
     if len(pattern) > 8192: raise MappingExecutionLimit('Mapping pattern exceeds 8192 characters')
     try:
         if key == 'matches':
             return bool(regex.search(pattern, text, timeout=.1))
         if key == 'replace':
             if len(args) < 2: return text
-            replacement = str(args[1])
+            replacement = _text(args[1])
             remaining = 16 * 1024 * 1024
             def expand(match):
                 nonlocal remaining
@@ -1111,7 +1127,7 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
         args[0] = lookup_tables[table_name]
         if not isinstance(args[0], dict):
             raise ValueError(f'Lookup table {table_name!r} must be an object')
-        if key == 'requirelookup' and str(value) not in args[0]:
+        if key == 'requirelookup' and _lookup_text(value, args[0]) not in args[0]:
             raise ValueError(f'Value is missing from the required lookup table {table_name!r}.')
     if key == 'reverselookup':
         if not args or not isinstance(args[0], dict):
@@ -1123,11 +1139,11 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
         return matches[0] if matches else args[1] if len(args) > 1 else None
     if key in ('lookup', 'lookuptable'):
         if not args or not isinstance(args[0], dict): raise ValueError('lookup requires a lookup table object')
-        return args[0].get(str(value), args[1] if len(args) > 1 else None)
+        return args[0].get(_lookup_text(value, args[0]), args[1] if len(args) > 1 else None)
     if key == 'requirelookup':
-        if not args or not isinstance(args[0], dict) or str(value) not in args[0]:
+        if not args or not isinstance(args[0], dict) or _lookup_text(value, args[0]) not in args[0]:
             raise ValueError('Value is missing from the required lookup table.')
-        return args[0][str(value)]
+        return args[0][_lookup_text(value, args[0])]
     if key == 'enrich':
         if not isinstance(value, dict) or not args or not isinstance(args[0], dict): raise ValueError('enrich requires two objects')
         return {**value, **args[0]}
@@ -1311,7 +1327,7 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
         return text[max(first, 1) - 1:]
     if key in ('substringbefore', 'substringafter'):
         if not args: return ''
-        delimiter = str(args[0])
+        delimiter = _text(args[0])
         if not delimiter: return text if key == 'substringafter' else ''
         before, found, after = text.partition(delimiter)
         return (before if key == 'substringbefore' else after) if found else ''
@@ -1324,8 +1340,8 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
     if key == 'compare': return (text > _text(args[0])) - (text < _text(args[0])) if args else 0
     if key == 'translate':
         if len(args) < 2: return text
-        table, replacements = {}, str(args[1])
-        for index, char in enumerate(str(args[0])):
+        table, replacements = {}, _text(args[1])
+        for index, char in enumerate(_text(args[0])):
             table.setdefault(ord(char), replacements[index] if index < len(replacements) else None)
         return text.translate(table)
     if key in ('padleft','padright'):
@@ -2099,7 +2115,10 @@ def _is_number(value) -> bool:
 
 
 def _numeric_operands(left, right, left_quoted: bool, right_quoted: bool):
-    """Convert numeric text to Decimal when the other operand is a number."""
+    """Make operands from different sources comparable: numeric text and a number, an exact database
+    amount and a JSON number, a database date and ISO text."""
+    if type(left) is not type(right):
+        left, right = _data_operand(left), _data_operand(right)
     def convert(value, quoted):
         if quoted or not isinstance(value, str) or not _NUMERIC_TEXT.fullmatch(value.strip()):
             return None
@@ -2118,6 +2137,10 @@ def _numeric_operands(left, right, left_quoted: bool, right_quoted: bool):
         converted = convert(left, left_quoted)
         if converted is not None and (not isinstance(right, float) or math.isfinite(right)):
             return converted, as_decimal(right)
+    elif isinstance(left, Decimal) and type(right) is float and math.isfinite(right):
+        return left, as_decimal(right)
+    elif isinstance(right, Decimal) and type(left) is float and math.isfinite(left):
+        return as_decimal(left), right
     return left, right
 
 

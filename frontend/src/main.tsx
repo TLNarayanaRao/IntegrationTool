@@ -48,7 +48,7 @@ import ActivityPalette from "./ActivityPalette";
 import { defaultActivityConfig } from "./activityDefaults";
 import { planActivityRename } from "./activityRename";
 import { defaultCallTarget, recursiveCalls, taskCallers } from "./taskCalls";
-import { duplicateHttpRoutes, listenerPortConflicts } from "./httpRoutes";
+import { duplicateHttpRoutes, listenerPortConflicts, sapListenerConflicts } from "./httpRoutes";
 import { explorerMatcher, moveExplorerItem, pasteInto, pasteSource, relinkPasted, type PasteSource } from "./explorerItems";
 import { ExplorerFilter, carriesExplorerItem, droppedExplorerItem, explorerKeyDown, startExplorerDrag } from "./ExplorerTools";
 import { activityIconUrl } from "./activityIconUrl";
@@ -113,6 +113,11 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  PanelBottomClose,
+  PanelTopClose,
+  PanelTopOpen,
+  PencilRuler,
+  PanelBottomOpen,
   CirclePlay,
   ClipboardCopy,
   ClipboardPaste,
@@ -221,6 +226,8 @@ import ResourceFolders, { type ResourceTarget } from "./ResourceFolders";
 import ProjectTests, { copyTestSuite, removeTestSuite } from "./ProjectTests";
 import { folderClick, TreeBox, TreeLevel, TreeNode } from "./ExplorerTree";
 import "./explorer-tree.css";
+import "./compact-bars.css";
+import "./control-feel.css";
 import { canJoinLoop, leaveLoop, loopSetupProblem, loopSummary, loopWiringProblems, loopFrames, loopsForDrop, moveIntoLoops } from "./loopCanvas";
 import ConnectionConfig from "./ConnectionConfig";
 
@@ -1104,6 +1111,7 @@ const defaultProperties: Property[] = [
   { key: "connections.ems.jndiPassword", value: "", data_type: "password" },
   { key: "connections.ems.sslEnabled", value: false, data_type: "boolean" },
   { key: "connections.ems.sslTrustedCertificates", value: "", data_type: "string" },
+  { key: "connections.ems.sslTrustStorePassword", value: "", data_type: "password" },
   { key: "connections.ems.reconnectDelayMs", value: 5000, data_type: "integer" },
   { key: "connections.jms.provider", value: "Generic JMS 2.0", data_type: "string" },
   { key: "connections.jms.serverUrl", value: "tcp://localhost:61613", data_type: "string" },
@@ -1123,6 +1131,7 @@ const defaultProperties: Property[] = [
   { key: "connections.jms.jndiPassword", value: "", data_type: "password" },
   { key: "connections.jms.sslEnabled", value: false, data_type: "boolean" },
   { key: "connections.jms.sslTrustedCertificates", value: "", data_type: "string" },
+  { key: "connections.jms.sslTrustStorePassword", value: "", data_type: "password" },
   { key: "connections.jms.reconnectAttempts", value: 3, data_type: "integer" },
   { key: "connections.jms.reconnectDelayMs", value: 5000, data_type: "integer" },
   { key: "connections.kafka.bootstrapServers", value: "localhost:9092", data_type: "string" },
@@ -1498,11 +1507,11 @@ const uniqueActivityName = (requested: unknown, used: Set<string>, fallback = "A
   used.add(candidate.toLowerCase());
   return candidate;
 };
-const rewriteActivityReference = (value: any, from: string, to: string): any => {
-  if (from === to) return value;
-  if (typeof value === "string") return value.replace(new RegExp(`\\$\\{${from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\.|\\})`, "g"), `\${${to}`);
-  if (Array.isArray(value)) return value.map((item) => rewriteActivityReference(item, from, to));
-  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, rewriteActivityReference(item, from, to)]));
+/** `${activities.Read.output.id}` of an older or imported project is `${Read.id}` today. */
+const shortActivityReferences = (value: any, known: (id: string) => boolean): any => {
+  if (typeof value === "string") return value.replace(/\$\{activities\.([^.}]+)\.output(?:\.([^}]+))?\}/g, (whole, id, path) => known(id) ? `\${${id}${path ? `.${path}` : ""}}` : whole);
+  if (Array.isArray(value)) return value.map((item) => shortActivityReferences(item, known));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, shortActivityReferences(item, known)]));
   return value;
 };
 const rewriteBwEdgeVariables = (edge: Edge, aliases: Record<string, string>) => edge.bw_xpath
@@ -1615,18 +1624,7 @@ const normalizeProject = (value: any): Project => {
       [activity.id, aliases[activity.id]],
       [String(activity.name || ""), aliases[activity.id]],
     ]));
-    const migrate = (item: any): any => {
-      if (typeof item === "string") {
-        let migrated = item.replace(/\$\{activities\.([^.}]+)\.output(?:\.([^}]+))?\}/g, (whole, id, path) => references[id] ? `\${${references[id]}${path ? `.${path}` : ""}}` : whole);
-        Object.entries(references).forEach(([from, to]) => {
-          if (from !== to) migrated = rewriteActivityReference(migrated, from, to);
-        });
-        return migrated;
-      }
-      if (Array.isArray(item)) return item.map(migrate);
-      if (item && typeof item === "object") return Object.fromEntries(Object.entries(item).map(([key, value]) => [key, migrate(value)]));
-      return item;
-    };
+    const migrate = (item: any): any => rewriteReferences(shortActivityReferences(item, (id) => Boolean(references[id])), references);
     return {
       ...task,
       activities: separateStackedActivities(task.activities.map((activity: Node) => ({ ...activity, id: aliases[activity.id], name: aliases[activity.id], config: migrate(activity.config) }))),
@@ -1902,13 +1900,9 @@ const validateProjectDefinition = (project: Project, scope?: PackageValidationSc
   for (const conflict of listenerPortConflicts(tasks, project.resources, value => fillProperties(value, routeProperties))) issues.push({ id: `listener-port-${conflict.taskId}-${conflict.activityId}`,
     severity: "warning", category: "Listener", message: `${conflict.name} listens on port ${conflict.port}, the same as ${conflict.previous}.`,
     remedy: "Give each MLLP Receive a port of its own. Two listeners on one port cannot run on the same computer.", taskId: conflict.taskId, activityId: conflict.activityId });
-  const sapRegistrations = new Map<string, { taskId: string; activityId: string; name: string }>();
-  tasks.forEach((task) => task.activities.filter((activity) => activity.type === "sap" && activity.config.operation === "rfc_bapi_listener").forEach((activity) => {
-    const key = `${activity.config.resourceId || ""}|${String(activity.config.functionName || "").trim().toUpperCase()}`;
-    const previous = sapRegistrations.get(key);
-    if (previous && activity.config.functionName) issues.push({ id: `sap-listener-${task.id}-${activity.id}`, severity: "error", category: "SAP RFC/BAPI", message: `${activity.name} duplicates ${previous.name} for the same SAP connection and RFC/BAPI.`, remedy: "Use one listener registration for each RFC/BAPI and SAP server connection.", taskId: task.id, activityId: activity.id });
-    else sapRegistrations.set(key, { taskId: task.id, activityId: activity.id, name: activity.name });
-  }));
+  for (const conflict of sapListenerConflicts(tasks, project.resources, value => fillProperties(value, routeProperties))) issues.push({ id: `sap-listener-${conflict.taskId}-${conflict.activityId}`,
+    severity: "error", category: "SAP listener", message: `${conflict.name} uses the same SAP program ID as ${conflict.previous}.`,
+    remedy: "SAP delivers each message of a program ID to one listener. Give each SAP starter its own program ID.", taskId: conflict.taskId, activityId: conflict.activityId });
   const environments = Object.entries(project.properties).filter(([name]) => !scope || scope.environments.includes(name));
   const canonical = new Set((project.properties.local || environments[0]?.[1] || []).map((item) => item.key));
   environments.forEach(([environment, properties]) => {
@@ -2539,6 +2533,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     [helpDialog, setHelpDialog] = useState<"about" | "shortcuts" | "diagnostics" | "transports" | null>(null),
     [treeHeight, setTreeHeight] = useState(305),
     [configHeight, setConfigHeight] = useState(285),
+    // The canvas gets the whole height while the settings panel is hidden.
+    [configHidden, setConfigHidden] = useState(false),
+    // Remembered on this computer. The debug ribbon always shows while debugging.
+    [ribbonHidden, setRibbonHidden] = useState(() => localStorage.getItem("mina-ribbon-hidden") === "1"),
     [explorerWidth, setExplorerWidth] = useState(Number(localStorage.getItem("mina-explorer-width")) || 245),
     [paletteOpen, setPaletteOpen] = useState(true);
   // Leaving the project tab writes a waiting change at once. Must come before the effect that cancels it.
@@ -2961,6 +2959,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               ),
             ),
           );
+        if (configSplit.current && Math.abs(configSplit.current.y - e.clientY) > 4) setConfigHidden(false);
         if (configSplit.current)
           setConfigHeight(
             Math.max(
@@ -3093,6 +3092,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     recordNavigation(location);
   };
   const openSearchLocation = (location: SearchLocation) => {
+    setConfigHidden(false);
     setProjectSearch(null);
     if (location.kind === "property") {
       propertySearchKey.current = location.key;
@@ -3103,6 +3103,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setLookupOpen(location.name);
     } else if (location.kind === "sharedVariables") {
       setSharedVariablesOpen(location.id);
+    } else if (location.kind === "file") {
+      // The file dialog belongs to the Resources folder in Project Explorer.
+      setOpen(current => ({ ...current, Resources: true }));
+      setFilesDialog({ kind: "open", file: location.path });
     } else if (location.kind === "inputMapping") {
       openInputMapping(location.taskId, location.activityId, location.field);
     } else if (location.kind === "transition") {
@@ -3153,12 +3157,6 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   // The folder clicked last in Project Explorer is highlighted until something else is opened.
   useEffect(() => setSelectedFolder(""), [currentLocation, project.id]);
   const shownLocation = selectedFolder ? undefined : currentLocation;
-  const breadcrumbAsset = currentLocation?.kind === "resource" ? project.resources.find(item => item.id === currentLocation.id) :
-    currentLocation?.kind === "schema" ? project.schemas.find(item => item.id === currentLocation.id) : undefined;
-  const breadcrumbCategory = currentLocation?.kind === "package" ? currentLocation.category :
-    breadcrumbAsset ? currentLocation?.kind === "resource" ? "resources" : "schemas" : editorOpen ? "tasks" : undefined;
-  const breadcrumbPath = currentLocation?.kind === "package" ? currentLocation.path :
-    breadcrumbAsset ? packagePath(breadcrumbAsset.package_path) : editorOpen ? packagePath(task.package_path) : "";
   const closeTaskTabs = async (taskId: string, mode: CloseEditorsMode) => {
     const {openIds, activeTaskId} = closeTaskEditors(openTaskIds, project.active_task_id, taskId, mode);
     setTaskTabMenu(null);
@@ -3564,6 +3562,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     return navigationLabel({ kind: "task", id: taskId, activityId }) ?? navigationLabel({ kind: "task", id: taskId });
   };
   const openInputMapping = (taskId: string, activityId?: string, field?: InputTarget) => {
+    setConfigHidden(false);
     selectTask(taskId, activityId);
     setActiveTab("input");
     if (activityId && field) {
@@ -3573,6 +3572,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     }
   };
   const openTransitionConfiguration = (taskId: string, edgeId: string) => {
+    setConfigHidden(false);
     selectTask(taskId);
     setSelectedEdge(edgeId);
     setSelected("");
@@ -3582,6 +3582,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     setActiveTab("configuration");
   };
   const openFinding = ({ taskId, activityId, target }: ValidationIssue) => {
+    setConfigHidden(false);
     closeValidation();
     if (target?.kind === "properties") setPropertyEditor(target.id);
     else if (target?.kind === "packaging") setPackageOpen(true);
@@ -4020,6 +4021,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     setRuntimeState(null); setLogs([]); setExecutionOutputs({}); setEndpoints([]);
     selectTask(id); setExecutionPanelOpen(true); setMonitorMode("normal");
   };
+  // Show the task whose endpoint received a request as soon as it pauses, unless another task is being debugged.
+  const batchStatuses = useRef<Record<string, string>>({});
+  useEffect(() => {
+    const before = batchStatuses.current, tasks = executionBatch?.tasks || [];
+    batchStatuses.current = Object.fromEntries(tasks.map(item => [item.taskId, item.status]));
+    const paused = executionBatch?.mode === "debug" && batchStatuses.current[batchTaskId] === "listening"
+      && tasks.find(item => item.status === "paused" && before[item.taskId] && before[item.taskId] !== "paused");
+    if (paused) focusBatchTask(paused.taskId);
+  }, [executionBatch]);
   const runBatch = async (launches: TaskLaunch[]) => {
     const attempt = ++executionAttempt.current;
     const first = launches[0];
@@ -4713,7 +4723,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const toggleFolder = (folder: string, shown?: boolean) => setOpen(current => ({ ...current, [folder]: shown ?? !current[folder] }));
   const folderRow = (folder: string) => `tree-row${selectedFolder === folder ? " active" : ""}`;
   const setExplorerFolders = (shown: boolean) => {
-    setOpen(current => ({ ...current, ...Object.fromEntries(explorerFolders.map(folder => [folder, shown])) }));
+    setOpen(current => Object.fromEntries([...Object.keys(current), ...explorerFolders].map(folder => [folder, shown])) as typeof current);
     setCollapsedPackages(current => ({ ...Object.fromEntries(Object.entries(current).filter(([key]) => !key.startsWith(`${project.id}:`))),
       ...(shown ? {} : Object.fromEntries((["tasks", "resources", "schemas"] as const).flatMap(category => visiblePackagePaths(category).map(path => [`${project.id}:${category}:${path}`, true])))) }));
   };
@@ -4817,8 +4827,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     setOpen(current => ({...current, ...(category === "tasks" ? {Tasks:true} : category === "schemas" ? {Schemas:true} : {Resources:true, Connections:true})}));
     setObjectPackageDialog(null);
   };
+  const exportLatest = useLatestCallback(() => exportProject());
   const projectFileShortcuts = useLatestCallback((event: KeyboardEvent) => {
-      if (closed || visibleStudioElement(".viewport-modal-layer")) return;
+      if (closed) return;
+      const saveKey = (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "s";
+      if (visibleStudioElement(".viewport-modal-layer")) {
+        // Otherwise the browser saves the web page, or reloads Studio, behind the open dialog.
+        if (saveKey || (event.key === "F5" && !event.ctrlKey && !event.shiftKey)) event.preventDefault();
+        return;
+      }
       const step = debugState?.status === "paused" && debugShortcut(event);
       if (step && !eventBelongsToEditableControl(event)) {
         event.preventDefault();
@@ -4835,11 +4852,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         if (!event.repeat) openExecutionSetup(event.key === "F5" ? "run" : "debug");
         return;
       }
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s") return;
-      if (eventBelongsToEditableControl(event)) return;
+      // An editor with its own Ctrl+S (a text file) has already handled it.
+      if (!saveKey || event.defaultPrevented) return;
       event.preventDefault();
-      if (event.shiftKey) void exportProject();
-      else void save();
+      if (event.repeat) return;
+      // Some fields apply their text when they lose the focus. Tell them to apply it, and leave the cursor where it is.
+      const field = editableControlFromEvent(event);
+      if (field) flushSync(() => { field.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+      window.setTimeout(() => void (event.shiftKey ? exportLatest() : saveLatest()), 0);
   });
   useEffect(() => {
     window.addEventListener("keydown", projectFileShortcuts);
@@ -4935,11 +4955,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   ];
   const viewCommands: StudioCommand[] = [
       { label: paletteOpen ? "Hide Activity Palette" : "Show Activity Palette", detail: "Toggle the draggable activity library", icon: Activity, action: () => setPaletteOpen((value) => !value) },
-      { label: "Expand Project Explorer", detail: "Open every project folder", icon: FolderOpen, action: () => setOpen((value) => Object.fromEntries(Object.keys(value).map((key) => [key, true]))) },
-      { label: "Collapse Project Explorer", detail: "Close every project folder", icon: Folder, action: () => setOpen((value) => Object.fromEntries(Object.keys(value).map((key) => [key, false]))) },
+      { label: "Expand Project Explorer", detail: "Open every project folder", icon: FolderOpen, action: () => setExplorerFolders(true) },
+      { label: "Collapse Project Explorer", detail: "Close every project folder", icon: Folder, action: () => setExplorerFolders(false) },
       { label: "Fit Task", detail: "Show the entire task in the designer", icon: Maximize, action: () => fitCanvas(false), disabled: noTask || !canFitTask && "This task has no activities yet" },
       { label: "Fit Selection", detail: "Frame the selected activities or transition", icon: Focus, action: () => fitCanvas(true), disabled: noTask || !canFitSelection && "Select an activity or a transition first" },
       { label: overviewOpen ? "Hide Task Overview" : "Show Task Overview", detail: "A small map of the whole task; click in it to move the canvas", icon: MapIcon, action: () => showOverview(!overviewOpen), disabled: noTask },
+      { label: ribbonHidden ? "Show Ribbon" : "Hide Ribbon", detail: "The row of buttons below the menus. Every command stays in the menus and in Commands", icon: ribbonHidden ? PanelTopOpen : PanelTopClose, action: () => {
+          localStorage.setItem("mina-ribbon-hidden", ribbonHidden ? "0" : "1"); setRibbonHidden(!ribbonHidden); } },
+        { label: configHidden ? "Show Settings Panel" : "Hide Settings Panel", detail: "The settings below the canvas. Hide them to give the canvas the whole height", icon: configHidden ? PanelBottomOpen : PanelBottomClose, action: () => setConfigHidden(value => !value), disabled: noTask },
       { label: "Reset Canvas Zoom", detail: "Return designer to 100%", icon: Workflow, action: () => zoomCanvas(1), disabled: noTask },
   ];
   // The Insights menu: understand the open project and tidy it up.
@@ -4988,7 +5011,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   ];
   const windowCommands: StudioCommand[] = [
       { label: "Project Explorer", detail: "Move focus to the project tree", icon: FolderOpen, action: () => focusStudioPanel(".explorer") },
-      { label: "Task Designer", detail: "Move focus to the orchestration canvas", icon: Workflow, action: () => focusStudioPanel(".canvas"), disabled: noTask },
+      { label: "Canvas", detail: "Move focus to the canvas of the open task", icon: PencilRuler, action: () => focusStudioPanel(".canvas"), disabled: noTask },
       { label: "Configuration", detail: "Move focus to activity configuration", icon: Settings2, action: () => focusStudioPanel(".config"), disabled: noTask || executionPanelOpen && "Close the Execution panel to see the configuration" },
       { label: "Reopen Closed Task Tab", detail: lastClosedTask ? lastClosedTask.name : "No recently closed task tabs", icon: Undo2, action: reopenTaskTab, disabled: !lastClosedTask },
   ];
@@ -5088,10 +5111,6 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       return finalName;
     });
     const rewriteConfig = (value: unknown): any => {
-      if (typeof value === "string") {
-        const migrate = value.replace(/\$\{activities\.([^.}]+)\.output(?=\.|\})/g, (_match, id) => `\${${id}`);
-        return Array.from(aliases).reduce((result, [from, to]) => rewriteActivityReference(result, from, to), migrate);
-      }
       if (Array.isArray(value)) return value.map(rewriteConfig);
       if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [
         key, key === "resourceId" && typeof item === "string" && connectionIds.has(item) ? connectionIds.get(item) : rewriteConfig(item),
@@ -5100,7 +5119,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     };
     const y = target.activities.reduce((bottom, item) => Math.max(bottom, item.position.y + 140), 120);
     const activities = fragment.activities.map((item, index) => ({
-      ...item, id: names[index], name: names[index], position: { x: 80 + 190 * index, y }, config: rewriteConfig(item.config),
+      ...item, id: names[index], name: names[index], position: { x: 80 + 190 * index, y },
+      config: rewriteConfig(rewriteReferences(shortActivityReferences(item.config, () => true), Object.fromEntries(aliases))),
     }));
     const transitionIds = new Set(target.transitions.map(item => item.id.toLowerCase()));
     const insertedEdges: Edge[] = activities.map((item, index) => ({
@@ -5189,15 +5209,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           </StudioMenu>)}
         <button className="studio-commands-trigger" type="button" title="Studio Commands (Ctrl+Shift+P)" aria-label="Studio Commands"
           aria-haspopup="dialog" aria-keyshortcuts="Control+Shift+P Meta+Shift+P" onClick={() => setCommandsOpen(true)}><Search aria-hidden="true"/><span>Commands</span></button>
+        <label className="menu-environment" title="The property values that mappings, connection tests, Run and Debug use">Environment
+          <select value={project.active_environment} onChange={event => { const name = event.target.value; setProject(current => ({ ...current, active_environment: name })); }}>
+            {Object.keys(project.properties).map(name => <option key={name} value={name} disabled={!studioEnvironmentEnabled(name)}>{name.toUpperCase()}</option>)}
+          </select></label>
         <span className="menu-spacer" />
         <FontControl scope="Screen" value={screenFont} onChange={setScreenFont} />
         <ThemePicker appearance={appearance} />
       </nav>
-      <div className="studio-ribbon-stack">
-      {executionActive && <div className="studio-execution-indicator">
-        <span role="status">{executionMode === "debug" ? "Debug mode" : "Run mode"} · {executionStatusLabel}</span>
-        <button type="button" className="active-execution-stop" onClick={stopExecution} title="Stop execution"><Square aria-hidden="true"/> Stop</button>
-      </div>}
+      <div className={`studio-ribbon-stack${ribbonHidden ? " ribbon-hidden" : ""}`}>
       <StudioRibbon
         selectedCount={selectedIds.length}
         newProject={newProject}
@@ -5250,37 +5270,6 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         </select>
       </label>}
       </div>
-       <header>
-        <nav className="crumb studio-breadcrumb" aria-label="Workspace location">
-          <button type="button" onClick={workspace.savedProjects}>Projects</button><ChevronRight aria-hidden="true"/>
-          <button type="button" title={project.name} onClick={() => navigateTo({ kind: "project" })}>{project.name}</button>
-          {currentLocation?.kind !== "project" && breadcrumbCategory && breadcrumbPath && breadcrumbPath.split("/").map((part, index, parts) => {
-            const path = parts.slice(0, index + 1).join("/");
-            return <React.Fragment key={path}><ChevronRight aria-hidden="true"/>
-              <button type="button" title={path} onClick={() => navigateTo({ kind: "package", category: breadcrumbCategory, path })}>{part}</button>
-            </React.Fragment>;
-          })}
-          {breadcrumbAsset && currentLocation && <><ChevronRight aria-hidden="true"/>
-            <button type="button" className="current" title={breadcrumbAsset.name} onClick={() => navigateTo(currentLocation)}>{breadcrumbAsset.name}</button>
-          </>}
-          {!breadcrumbAsset && currentLocation?.kind !== "package" && currentLocation?.kind !== "project" && <><ChevronRight aria-hidden="true"/>
-            {editorOpen ? <button type="button" className="current" title={task.name} onClick={() => selectTask(task.id)}>{task.name}</button> : <b>No task editor open</b>}
-          </>}
-        </nav>
-        <div className="environment">
-          <small>ENVIRONMENT</small>
-          <select
-            value={project.active_environment}
-            onChange={(e) =>
-              setProject((p) => ({ ...p, active_environment: e.target.value }))
-            }
-          >
-            {Object.keys(project.properties).map((x) => (
-              <option key={x} disabled={!studioEnvironmentEnabled(x)}>{x}</option>
-            ))}
-          </select>
-        </div>
-      </header>
       <aside className="explorer">
         <div className="explorer-width-splitter" title="Drag left or right to resize Project Explorer" onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); explorerSplit.current = { x: event.clientX, width: explorerWidth }; }}><span /></div>
          <div className="pane-title">PROJECT EXPLORER</div>
@@ -5511,7 +5500,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             onToggle={name => setOpen(current => ({ ...current, [name]: !current[name] }))}/>}
         </div>
       </aside>
-      <main style={{ "--config-height": `${configHeight}px` } as React.CSSProperties}>
+      <main className={configHidden && !executionPanelOpen ? "config-hidden" : undefined}
+        style={{ "--config-height": configHidden && !executionPanelOpen ? "0px" : `${configHeight}px` } as React.CSSProperties}>
         <nav className="task-editor-tabs" aria-label="Open task editors">
           {openTaskIds.map((taskId) => {
             const openTask = project.tasks.find((item) => item.id === taskId);
@@ -5527,6 +5517,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               <button className="task-tab-close" aria-label={`Close ${openTask.name} tab`} onClick={(event) => { event.stopPropagation(); void closeTaskTabs(taskId, "one"); }}>×</button>
             </div>;
           })}
+          {executionActive && <div className="studio-execution-indicator">
+            <span role="status">{executionMode === "debug" ? "Debug mode" : "Run mode"} · {executionStatusLabel}</span>
+            <button type="button" className="active-execution-stop" onClick={stopExecution} title="Stop execution"><Square aria-hidden="true"/> Stop</button>
+          </div>}
           {!!openTaskIds.length && <button className="task-tabs-close-all" onClick={() => void closeTaskTabs(project.active_task_id, "all")}>Close All</button>}
         </nav>
         {taskTabMenu && <ViewportMenu className="task-tab-context" aria-label="Task tab commands" role="group"
@@ -5540,7 +5534,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         </ViewportMenu>}
         {editorOpen ? <><div className="canvas-toolbar">
           <span title={entryMode === "unconfigured" ? "Add a Start or event activity as the task entry point" : undefined}>
-            <Activity /> Task Designer{entryMode === "unconfigured" && <small>Add a Start or event activity as the task entry point</small>}
+            <PencilRuler aria-hidden="true"/> Canvas{entryMode === "unconfigured" && <small>Add a Start or event activity as the task entry point</small>}
           </span>
           {!task.library_origin && <button type="button" className="group-selected-button"
             onClick={() => openTaskVariables(task.id)} title="Open Task Variables in Resources"><TaskVariableIcon aria-hidden="true"/> Task Variables</button>}
@@ -5550,6 +5544,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             <Tags aria-hidden="true"/> Tracked fields{!!task.tracked_fields?.length && <span className="tracked-fields-count">{task.tracked_fields.length}</span>}</button>}
           <button className="group-selected-button" disabled={!selectedIds.length} onClick={createGroup} title="Create an executable loop from the selected activities"><Workflow/> Loops</button>
           <span className="zoom canvas-view-tools" role="group" aria-label="Canvas view">
+            <button type="button" className="config-panel-toggle" title={configHidden ? "Show the settings panel" : "Hide the settings panel and give the canvas its height"}
+              aria-label="Settings panel" aria-pressed={!configHidden} disabled={executionPanelOpen} onClick={() => setConfigHidden(!configHidden)}>{configHidden ? <PanelBottomOpen/> : <PanelBottomClose/>}</button>
             <CanvasMagnifier canvas={canvas} zoom={zoom} taskId={task.id} />
             <button type="button" className="canvas-overview-toggle" title="Task overview" aria-label="Task overview" aria-pressed={overviewOpen} onClick={() => showOverview(!overviewOpen)}><MapIcon/></button>
             <button type="button" title="Fit task" aria-label="Fit task" disabled={!canFitTask} onClick={() => fitCanvas(false)}><Maximize/></button>
@@ -5847,20 +5843,22 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         </div>
         <div
           className="config-splitter"
-          title={executionPanelOpen ? "Drag to resize execution and logs" : "Drag up or down to resize configuration"}
+          title={executionPanelOpen ? "Drag to resize execution and logs" : "Drag up or down to resize configuration. Double-click to hide or show it"}
+          onDoubleClick={() => { if (!executionPanelOpen) setConfigHidden(!configHidden); }}
           onPointerDown={(event) => {
             event.preventDefault();
             // Start from the rendered height: short windows cap the panel below the saved height.
             const panel = event.currentTarget.nextElementSibling;
             const rendered = (panel?.querySelector(":scope > .config-host > .config") || panel)?.getBoundingClientRect().height;
-            configSplit.current = { y: event.clientY, height: rendered ? Math.round(rendered) : configHeight };
+            configSplit.current = { y: event.clientY, height: configHidden && !executionPanelOpen ? 0 : rendered ? Math.round(rendered) : configHeight };
           }}
         ><span /></div>
         {executionPanelOpen ? executionConsole : <ConfigDock>{fullScreenButton => <section className="config" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
           <div className="tabs">
-            <b>
-              <Settings2 /> {edge ? "Transition" : resource ? "Connection" : node ? "Activity" : "Task"}
-            </b>
+            {/* The built-in activity; the user's own name is in Display name. */}
+            {!edge && !resource && node
+              ? <b className="config-activity-name" title={`Activity: ${builtInActivityLabel(node, canvasDefinitions)}`}>{ai(activityIconAsset(node, canvasDefinitions))}<span>{builtInActivityLabel(node, canvasDefinitions)}</span></b>
+              : <b><Settings2 /> {edge ? "Transition" : resource ? "Connection" : "Task"}</b>}
             {node ? (["configuration", "input", "map_test", "output", "advanced", "errors", "documentation"] as const).filter((tab) =>
               (tab !== "input" || !hideActivityInput) &&
               (tab !== "map_test" || ["mapper", "transform", "ai_transform", "script_transform"].includes(node.type)),
@@ -5886,8 +5884,6 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               create: task.library_origin ? undefined : createSettingProperty }}><LookupContext.Provider value={lookups}><ActivityEditor
               projectId={project.id}
               node={node}
-              builtInName={builtInActivityLabel(node, canvasDefinitions)}
-              iconAsset={activityIconAsset(node, canvasDefinitions)}
               task={task}
               inputTargetRequest={inputTarget?.projectId === project.id && inputTarget.taskId === task.id && inputTarget.activityId === node.id ? inputTarget : undefined}
               removedInputTargets={currentSampleWarnings?.issues.flatMap(issue => issue.taskId === task.id && issue.activityId === node.id && issue.target?.kind === "input" && issue.target.field?.removed ? [issue.target.field] : [])}
@@ -6083,7 +6079,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         {currentSampleWarnings && <button type="button" className="sample-mapping-warning-button" onClick={() => setSampleWarnings({ ...currentSampleWarnings, open: true })}><AlertTriangle aria-hidden="true"/> Sample mapping warnings</button>}
         {!closed && <AttentionCenter key={project.id} project={project} rules={attentionRules} open={attentionOpen} setOpen={setAttentionOpen} launch={attentionLaunch} setLaunch={setAttentionLaunch}
           locate={findingLocation} onFix={openFinding} onTestConnections={() => setConnectionTestOpen("")}/>}
-        <span className="status-environment">{project.active_environment.toUpperCase()}</span>
+        <span className="status-environment" title="Environment in use. Change it beside Commands in the menu bar.">{project.active_environment.toUpperCase()}</span>
         <RuntimeStatus work={designerWork} projectId={project.id} watching={executionActive} debugStatus={debugState?.status} debugActivities={debugActivityNames}/>
       </footer>
       <input hidden ref={bwDataFormatInput} type="file" accept=".xsd,.json,.schema,.xml,.avsc,.dataformat,.dataformatresource,.dataformatsharedresource,.zip"
@@ -8421,6 +8417,9 @@ function TaskDialog({ kind, packages, initialPackage, validateName, resources, s
 }
 const amqpTlsEnabled = (config: any) => /^(true|1|yes|on)$/i.test(String(config.sslEnabled).trim());
 
+/** What the Java client of EMS and JMS needs beside its connection settings. */
+const jmsJavaFields = [{ key: "sslTrustStorePassword", label: "Trust store password", password: true, when: (config: any) => String(config.sslEnabled) === "true", help: "Needed for a .p12 trust store." },
+  { key: "jvmMaximumHeapMb", label: "Java maximum heap (MB)", help: "Blank uses 512. Increase it for messages of about 30 MB and more." }];
 const connectionFieldSets: Record<string, any[]> = {
   trading_partner: [
     { key: "localAs2Id", label: "Local AS2 ID", help: "AS2 identifier that the partner configured for MINA." },
@@ -8764,7 +8763,7 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "queueConnectionFactory", label: "Queue connection factory", when: (config: any) => config.connectionFactoryType === "JNDI" && config.messagingStyle === "Queue/Topic" }, { key: "topicConnectionFactory", label: "Topic connection factory", when: (config: any) => config.connectionFactoryType === "JNDI" && config.messagingStyle === "Queue/Topic" },
     { key: "jndiContextFactory", label: "JNDI context factory", placeholder: "Fully qualified class name from your driver documentation", required: (config: any) => config.mode !== "memory", when: (config: any) => config.connectionFactoryType === "JNDI" }, { key: "jndiProviderUrl", label: "JNDI provider URL", required: true, when: (config: any) => config.connectionFactoryType === "JNDI" },
     { key: "jndiUsername", label: "JNDI username", when: (config: any) => config.connectionFactoryType === "JNDI", help: "Optional authentication identity for the naming provider." }, { key: "jndiPassword", label: "JNDI password", password: true, when: (config: any) => config.connectionFactoryType === "JNDI", help: "Optional naming-provider credential; required only if that provider requires it." },
-    { key: "sslEnabled", label: "Enable SSL", options: ["false", "true"] }, { key: "sslTrustedCertificates", label: "SSL trusted certificates", when: (config: any) => String(config.sslEnabled) === "true", help: "PEM file, or several separated by semicolons; a .p12 or .jks trust store also works." },
+    { key: "sslEnabled", label: "Enable SSL", options: ["false", "true"] }, { key: "sslTrustedCertificates", label: "SSL trusted certificates", when: (config: any) => String(config.sslEnabled) === "true", help: "PEM file, or several separated by semicolons; a .p12 or .jks trust store also works." }, ...jmsJavaFields,
     { key: "reconnectAttempts", label: "Reconnect attempts" }, { key: "reconnectDelayMs", label: "Reconnect delay (ms)" },
     { key: "connectionTimeoutSeconds", label: "Connection timeout (seconds)" },
   ],
@@ -8778,7 +8777,7 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "connectionFactory", label: "JNDI connection factory", required: true, when: (config: any) => config.connectionFactoryType === "JNDI" },
     { key: "jndiContextFactory", label: "JNDI initial context factory", required: true, when: (config: any) => config.connectionFactoryType === "JNDI" }, { key: "jndiProviderUrl", label: "JNDI provider URL", required: true, when: (config: any) => config.connectionFactoryType === "JNDI" },
     { key: "jndiUsername", label: "JNDI username", when: (config: any) => config.connectionFactoryType === "JNDI", help: "Optional authentication identity for the naming provider." }, { key: "jndiPassword", label: "JNDI password", password: true, when: (config: any) => config.connectionFactoryType === "JNDI", help: "Optional naming-provider credential; required only if that provider requires it." },
-    { key: "sslEnabled", label: "Enable SSL", options: ["false", "true"] }, { key: "sslTrustedCertificates", label: "Trusted certificates", when: (config: any) => String(config.sslEnabled) === "true", help: "PEM file, or several separated by semicolons; a .p12 or .jks trust store also works." },
+    { key: "sslEnabled", label: "Enable SSL", options: ["false", "true"] }, { key: "sslTrustedCertificates", label: "Trusted certificates", when: (config: any) => String(config.sslEnabled) === "true", help: "PEM file, or several separated by semicolons; a .p12 or .jks trust store also works." }, ...jmsJavaFields,
     { key: "reconnectAttempts", label: "Reconnect attempts" }, { key: "reconnectDelayMs", label: "Reconnect delay (ms)" },
     { key: "connectionTimeoutSeconds", label: "Connection timeout (seconds)" },
   ],

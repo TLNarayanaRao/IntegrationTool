@@ -116,4 +116,7 @@ def typed_override(kind: str, value: Any) -> Any:
         value = json.loads(value) if isinstance(value, str) else value
         # Reject non-finite floats, including nested values and overflowed exponents.
         json.dumps(value, allow_nan=False)
-    return value
+        return value
+    # A text or password value written without quotes, such as {"db.password": 98765432}, is
+    # still text: a number would not be hidden in the logs.
+    return property_text(value) if isinstance(value, (bool, int, float)) else value

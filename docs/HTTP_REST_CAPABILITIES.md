@@ -216,7 +216,7 @@ A call that cannot be answered returns a SOAP Fault with its HTTP status: SOAP 1
 
 **Items field** names the list in each response, such as `data.items`. The output `body` is one list with the records of all pages. `itemCount` and `pageCount` count them, and `truncated` is true when **Maximum pages** (100) or **Maximum records** (100000) stopped the reading. The other output fields describe the last response.
 
-Set **Page size** for page numbers and offsets: a shorter page then ends the reading without one more request. The activity timeout covers all pages. A next page on another server is refused, so credentials never leave the configured server. A page that repeats the previous one raises `HTTP_BAD_RESPONSE`.
+Set **Page size** for page numbers and offsets: a shorter page then ends the reading without one more request. Do not ask for more than the server allows: a server that caps pages at 100 answers a page size of 500 with 100 items, and reading then stops after the first page. Leave **Page size** empty to read until an empty page. The activity timeout covers all pages. A next page on another server is refused, so credentials never leave the configured server. A page that repeats the previous one raises `HTTP_BAD_RESPONSE`.
 
 ## Authentication
 

@@ -342,15 +342,16 @@ class ActivityPackTests(unittest.TestCase):
         })
         listener = MagicMock()
         listener.next_event = AsyncMock(side_effect=[
+            {'event': 'listening'},
             dict(bridge_output, deliveryId='delivery-42'),
             {'event': 'settled', 'deliveryId': 'delivery-42'},
         ])
         with patch('app.runtime.start_jms_listener', return_value=listener) as bridge:
             received = asyncio.run(self.runtime.execute(receiver, context))
         bridge.assert_called_once()
-        _, destination, options = bridge.call_args.args
+        self.assertTrue(bridge.call_args.args[2]['reportSettlement'])
+        destination, options, _ = listener.receive_next.call_args.args
         self.assertEqual(destination, 'orders.dev')
-        self.assertTrue(options['reportSettlement'])
         listener.acknowledge.assert_not_called()
         self.assertEqual((options['maxSessions'], options['flowLimit'], options['receiveTimeout']), (3, 25, 4500))
         self.assertEqual(received['body'], {'orderId':42})

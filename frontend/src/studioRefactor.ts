@@ -293,14 +293,19 @@ function variableWrites(activity: RActivity, name: string): string[][] {
   return paths;
 }
 
+// vars.name, vars/name, vars['name'] or $name written outside ${...}.
+const bareVariable = (name: string) => new RegExp(`(?:vars\\s*[./]\\s*|vars\\[\\s*['"]|\\$)${escapeRegExp(name)}(?![\\w-])`);
+
 /** Every place in the task that reads or writes the variable. */
 export function variableUsages(project: RefactorProject, target: VariableTarget): ContentRow[] {
   const task = project.tasks.find(item => item.id === target.taskId && visible(item));
   if (!task) return [];
-  const token = variableToken(target.id);
+  const token = variableToken(target.id), bare = bareVariable(target.id);
+  const used = (leaf: { text: string; path: string[] }) => token.test(leaf.text) ||
+    (!NOTE_KEYS.has(leaf.path[leaf.path.length - 1]) && bare.test(outsideTokens(leaf.text)));
   const rows: ContentRow[] = [];
   taskOwners(task).forEach(({ owner, value, root }, index) => {
-    const paths = leaves(value, root).filter(leaf => token.test(leaf.text)).map(leaf => leaf.path);
+    const paths = leaves(value, root).filter(used).map(leaf => leaf.path);
     if (index < (task.activities || []).length) paths.push(...variableWrites(task.activities[index], target.id));
     if (paths.length) rows.push({
       key: JSON.stringify([owner.kind, owner.where]), name: owner.name, kind: owner.kind,
@@ -556,8 +561,7 @@ export function planVariableRename<P extends RefactorProject>(project: P, target
   const rewriter: Rewriter = {
     rewrite: text => text.replace(variableToken(from, "g"), `\${vars.${to}`),
     references: text => token.test(text),
-    // vars.name, vars/name, vars['name'] or $name written outside ${...}.
-    bare: new RegExp(`(?:vars\\s*[./]\\s*|vars\\[\\s*['"]|\\$)${escapeRegExp(from)}(?![\\w-])`),
+    bare: bareVariable(from),
   };
   const changes: RefactorChange[] = [], warnings: string[] = [], blockers: string[] = [];
   const task = project.tasks.find(item => item.id === target.taskId)!;

@@ -30,12 +30,12 @@ _root = None
 _copies: dict[str, tuple[int, int]] = {}
 
 
-def folder_problem(folder: str) -> str:
+def folder_problem(folder: str, *, library=False) -> str:
     parts = folder.split('/') if isinstance(folder, str) else ['']
     if not 1 <= len(parts) <= 17 or len(folder) > 1024 or any(
             not re.fullmatch(r'[\w-]{1,64}', part) or _DEVICE.fullmatch(part) for part in parts):
         return f'Invalid folder for a project file: {folder!r}'
-    if parts[0].casefold() in RESERVED_FOLDERS:
+    if parts[0].casefold() in RESERVED_FOLDERS and not (library and parts[0] == 'Libraries'):
         return f'{parts[0]} is not a folder for files. Use Files or another folder name.'
     return ''
 
@@ -48,10 +48,12 @@ def name_problem(name: str) -> str:
     return ''
 
 
-def check_files(files, folders) -> None:
-    """Raise ValueError for a set of files that cannot be stored on every computer."""
+def check_files(files, folders, *, library=False) -> None:
+    """Raise ValueError for a set of files that cannot be stored on every computer.
+
+    ``library``: the files of a library, which can include those of the libraries it uses (Libraries/<alias>/...)."""
     for folder in [*folders, *(item.folder for item in files)]:
-        if problem := folder_problem(folder):
+        if problem := folder_problem(folder, library=library):
             raise ValueError(problem)
     if len(files) > MAX_PROJECT_FILES:
         raise ValueError(f'A project can hold at most {MAX_PROJECT_FILES:,} files')
@@ -83,6 +85,35 @@ def find_file(project, reference: str):
         if f'{item.folder}/{item.name}' == wanted:
             return item
     return next((item for item in files if f'{item.folder}/{item.name}'.casefold() == wanted.casefold()), None)
+
+
+def _holds_private_key(item) -> bool:
+    return (Path(item.name).suffix.lower() in ('.p12', '.pfx', '.jks', '.keystore', '.key', '.ppk')
+            or b'PRIVATE KEY-----' in base64.b64decode(item.content))
+
+
+def files_named_in(files, texts) -> list:
+    """The files that the texts of a library name, for publishing them with it."""
+    paths = {f'{item.folder}/{item.name}'.casefold(): item for item in files}
+    named = {}
+    for text in texts:
+        for match in re.finditer(re.escape(PREFIX), text):
+            rest = text[match.end():].casefold()
+            found = [path for path in paths if rest.startswith(path)]
+            if found:
+                named[max(found, key=len)] = True
+                continue
+            fixed = re.match(r'[^"\'`,;)}\]\r\n$]*', rest)[0]
+            if '${' in rest or fixed.endswith('/'):  # The rest of the path is only known at run time.
+                named.update((path, True) for path in paths if path.startswith(fixed))
+            elif match.start() == 0:
+                raise ValueError(f'The project has no file {text[len(PREFIX):]}. Correct the setting that names it before publishing.')
+    result = [paths[path] for path in sorted(named)]
+    for item in result:
+        if _holds_private_key(item):
+            raise ValueError(f'{item.folder}/{item.name} holds a private key and cannot be published in a library. '
+                             'Set its path through a project property, so each project uses its own key.')
+    return result
 
 
 def _remove_copies(path, owner):

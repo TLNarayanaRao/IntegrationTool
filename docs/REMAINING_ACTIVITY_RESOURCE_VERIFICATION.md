@@ -30,7 +30,7 @@ This review extends the File/FTP/SFTP and HTTP/database checks to the remaining 
 
 The Studio checks are automated designer/Help tests and backend execution paths. An interactive installed-app session and a fresh Windows installer are not part of this verification.
 
-Python Invoke executes user code in a thread. After its timeout, or when the job is stopped, MINA ends that code. A blocking call, such as a network read without its own time limit, ends only when it returns, and code that catches `BaseException` can ignore the stop. Use a separately supervised worker for untrusted or potentially nonterminating code. This review does not claim that changing garbage-collector settings makes such code safe.
+Python Invoke executes user code in a thread. The timeout starts when the code starts, not while the call waits for a free thread. After its timeout, or when the job is stopped, MINA ends that code. A blocking call, such as a network read without its own time limit, ends only when it returns, and code that catches `BaseException` can ignore the stop. Use a separately supervised worker for untrusted or potentially nonterminating code. This review does not claim that changing garbage-collector settings makes such code safe.
 
 Mapping, parsing and Excel results are materialized in memory. Their memory requirement scales with payload/result size; this check uses bounded representative payloads and does not establish constant-memory processing for arbitrarily large documents. Buffered publisher delivery and unconfirmed manual acknowledgements must also be sized and monitored for the deployment.
 

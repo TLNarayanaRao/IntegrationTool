@@ -79,25 +79,14 @@
 .contract-heading span small {
   display: block;
 }
-.activity-configuration-heading .studio-activity-icon {
+.config-activity-name .studio-activity-icon {
   flex: 0 0 22px;
   width: 22px;
   height: 22px;
   object-fit: contain;
 }
-.activity-configuration-heading span,
-.activity-display-name {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.activity-display-name small,
-.activity-display-name strong {
-  display: block;
-}
-.activity-display-name small {
-  color: var(--muted);
-  margin-bottom: 5px;
-}
+.config > .tabs > .config-activity-name { display: inline-flex; align-items: center; gap: 7px; max-width: 240px; }
+.config-activity-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .contract-heading span small {
   color: var(--muted);
   font-size: 10px;
@@ -634,13 +623,17 @@ details:not([open])>summary>.tree-disclosure:after {
 .mapping-editor-heading{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;border-bottom:1px solid var(--line)}
 .mapping-editor-heading>div{min-width:0;flex:1 1 auto;border-bottom:0!important;padding-bottom:10px}
 .mapping-editor-heading>div>:is(svg,img){flex:none}
-.activity-configuration-heading {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.activity-display-name { overflow-wrap: anywhere; }
+/* Title, field search and mapping buttons share one thin row, so more fields fit below it. */
+.mapping-editor .mapping-editor-heading{gap:4px 8px;padding:3px 8px;margin:0 0 4px}
+.mapping-editor-heading>div:first-child{flex:0 1 auto;margin:0;padding:0}
+.mapping-editor-heading>.mapper-target-search{display:flex;flex:1 1 260px;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0;margin:0;padding:0;border:0;background:none;position:static}
+.mapping-editor-heading>.mapper-target-search>input[type="search"]{flex:1 1 130px;width:auto;min-width:0;height:auto;min-height:26px;margin:0;padding:2px 8px}
+.mapping-editor-heading>.mapper-target-search>button{min-height:26px;margin:0;padding:2px 8px;white-space:nowrap}
+.activity-tab.mapping-editor.resizable-mapper>section{padding-top:4px}
+.mapping-editor-heading>.mapper-target-search input[type="checkbox"]{margin:0;min-height:0}
+.mapping-editor-heading>.edit-input-mapping{min-height:26px;margin:0;padding:2px 10px}
+.mapping-editor-heading>.mapping-history-buttons{margin-left:0;padding:0;flex:0 0 auto}
+.mapping-editor-heading>.mapping-history-buttons button{width:26px;height:26px}
 .edit-input-mapping{display:flex;align-items:center;gap:7px;flex:0 0 auto;margin:0 0 9px auto;padding:7px 11px;border:1px solid #42c9ec;border-radius:8px;color:#e8fbff;background:linear-gradient(145deg,#176682,#123b59);box-shadow:inset 0 1px #fff3,0 5px 16px #08131e80;cursor:pointer}
 .edit-input-mapping:hover{border-color:#7ee7ff;background:linear-gradient(145deg,#2083a4,#174d72);box-shadow:inset 0 1px #fff4,0 0 14px #34ccef44}.edit-input-mapping>svg{width:14px}.edit-input-mapping>small{color:#9ed6e8;font-size:8px}
 .input-mapper-backdrop{z-index:3300}.input-mapper-dialog{display:grid;grid-template-rows:auto minmax(0,1fr) auto;width:min(1720px,97vw);height:min(970px,96vh);overflow:hidden;border:1px solid #38bde6;border-radius:15px;background:#071421;box-shadow:0 32px 100px #000d,0 0 55px #128bc944}

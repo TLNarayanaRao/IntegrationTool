@@ -44,7 +44,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from .time_utils import log_timestamp
 from .compat import env_value, application_environment, worker_environment
-from . import access, activity_metric_wire, activity_metrics, library_catalog, log_files, prod_common
+from . import access, activity_metric_wire, activity_metrics, library_catalog, live_starters, log_files, prod_common
 from . import admin_account, sandbox_access, section_access
 from .deployment_health import check_workers, prepare_worker_heartbeat, worker_phase
 from .worker_process import owned_worker, process_usage, psutil, stop_recovered_worker
@@ -1160,6 +1160,11 @@ class DeploymentConfigurationRequest(BaseModel):
     healthCheckEnabled: bool | None = None
     restartOnFailure: bool | None = None
     rolling: bool = False
+
+
+class RevertConfigurationRequest(DeploymentConfigurationRequest):
+    """A revert that also changes the package version; ``starterStates`` is not part of the public API."""
+    starterStates: dict[str, str] | None = None
 
 
 class ActivityMetricsSettings(BaseModel):
@@ -2643,6 +2648,9 @@ def deployment_preflight(payload: DeploymentPreflightRequest, request: Request):
                and item.get("state") != "UNDEPLOYED" and (item.get("dataPlaneId") or item.get("machine")) == plane["id"]
                and item.get("namespace") == payload.namespace for item in deployments):
             warnings.append("This package and environment already have an active deployment in the selected namespace.")
+        found = _listeners.of({"environment": payload.environment}, payload.environment, package)
+        warnings += [value for value in (_listeners.instances_problem(found, plane["id"], payload.instances or 1), *_listeners.duplicate_endpoints(found),
+                                         _listeners.port_clash({"dataPlaneId": plane["id"]}, found, request)) if value]
         return {"ready": not missing, "missingSecrets": missing, "warnings": warnings,
                 "lookupSource": {"lookupSourceId": source["deploymentId"], "lookupSourceRevision": source["revision"]} if source else None,
                 "target": {"dataPlaneId": plane["id"], "status": plane.get("status"), "namespace": payload.namespace,
@@ -2853,6 +2861,28 @@ class ProcessPlan:
     def __init__(self, deployment_id: str, token: str, working: dict, act, finish, rollback=None):
         self.deployment_id, self.token, self.working = deployment_id, token, working
         self.act, self.finish, self.rollback = act, finish, rollback
+        self.profile_revision = profile_revision(working)
+
+
+def profile_revision(item: dict) -> int:
+    """The newest revision of the profile that ``item`` runs with; 0 before its first change."""
+    return max((value.get("revision", 0) for value in read_json(REVISIONS_FILE, [])
+                if value.get("assetType") == "package" and value.get("assetId") == item.get("packageId")
+                and value.get("teamId", TECHNOLOGY_TEAM_ID) == item.get("teamId", TECHNOLOGY_TEAM_ID)
+                and value.get("action") == "environment.update"
+                and (value.get("snapshot") or {}).get("environment") == item.get("environment")), default=0)
+
+
+def keep_later_profile(deployments: list[dict], item: dict, planned: int, result: Any) -> Any:
+    """A profile saved while the workers were replaced may not be in them: the redeploy stays pending.
+
+    Caller holds STATE_LOCK and has committed ``item``; the commit alone would mark that profile as running."""
+    if item.get("state") not in LIVE_DEPLOYMENT_STATES or profile_revision(item) <= planned:
+        return result
+    changed = {"configurationPending": True, "message": "The environment profile changed during the update; redeploy pending"}
+    item.update(changed)
+    write_json(DEPLOYMENTS_FILE, deployments)
+    return {**result, **changed} if isinstance(result, dict) and result.get("id") == item.get("id") else result
 
 
 def claim_deployment(deployments: list[dict], item: dict, original: dict, message: str) -> tuple[str, dict]:
@@ -2882,7 +2912,7 @@ def run_process_plan(result):
         if item is not None and item.get("rolloutToken") == plan.token:
             item.clear(); item.update(plan.working)
             item.pop("rolloutToken", None); item.pop("rolloutStartedAt", None)
-            return plan.finish(deployments, item, error)
+            return keep_later_profile(deployments, item, plan.profile_revision, plan.finish(deployments, item, error))
     if error is None and plan.rollback is not None:
         plan.rollback(plan.working)
     raise HTTPException(409, "The deployment changed while its workers were being updated; the new workers were stopped")
@@ -3088,6 +3118,7 @@ def start_instance(item: dict, ordinal: int) -> dict:
                 write_json(path, lookup_document(item))
             environment['MINA_LOOKUP_FILE'] = str(path.resolve())
     environment.update(prepare_worker_heartbeat(log_path))
+    environment.update(live_starters.prepare(log_path, enabled_starters))
     for hook in WORKER_ENV_HOOKS:
         environment.update(hook(item, instance_id))
     environment.update(log_environment)  # the deployment's log limits win over inherited MINA_LOG_* values
@@ -3146,6 +3177,27 @@ def wait_for_replacement(item: dict, instance: dict) -> None:
             first_signal = signal_at
         time.sleep(.2)
     raise RuntimeError(f'Replacement worker did not finish starting within {REPLACEMENT_START_SECONDS} seconds')
+
+
+class StarterRefused(RuntimeError):
+    """A running worker could not start a Starter Task; the application runs on as before."""
+
+
+def switch_local_starters(item: dict, before: dict, task_id: str) -> bool:
+    """Apply ``starterStates`` in the running workers; False when they have to restart for it."""
+    instances = item.get("instances") or []
+    if (item.get("configurationPending") or len(instances) != int(item.get("desiredInstances") or 1)
+            or not all(instance.get("log") and instance_running(instance) for instance in instances)):
+        return False
+    logs = [Path(instance["log"]) for instance in instances]
+    grace = max(instance_shutdown_grace(instance) for instance in instances)
+    if live_starters.switch(logs, live_starters.enabled_of(item.get("starterStates")), grace) != "done":
+        return False
+    problem = live_starters.errors(logs).get(task_id)
+    if problem:
+        live_starters.switch(logs, live_starters.enabled_of(before), grace)
+        raise StarterRefused(problem)
+    return True
 
 
 def roll_local_workers(item, previous, old_secrets):
@@ -3323,7 +3375,18 @@ def revert_deployment_action(deployment_id: str, payload: dict[str, Any], reques
     return run_process_plan(result)
 
 
-def rolling_revert_applicable(item: dict, instances: int | None) -> bool:
+def deployment_state_at(revisions: list[dict], selected: dict | None) -> dict[str, Any]:
+    """The configuration a deployment had at a revision. A revision stores only what its action recorded (a
+    start does not repeat the package version), so earlier revisions supply the rest."""
+    state: dict[str, Any] = {}
+    for value in revisions[:revisions.index(selected) + 1] if selected else []:
+        state.update(value.get("snapshot") or {})
+    return state
+
+
+def rolling_revert_applicable(item: dict, instances: int | None, health_checks: bool | None = None) -> bool:
+    if health_checks is False:  # a rolling redeploy waits for healthy workers
+        return False
     slots = int(item.get("desiredInstances") or 1)
     return (item.get("state") == "RUNNING" and (item.get("dataPlaneId") or item.get("machine")) == "localhost"
             and item.get("healthCheckEnabled", True) is not False and not item.get("configurationPending")
@@ -3342,11 +3405,12 @@ def apply_deployment_revert(deployment_id: str, payload: dict[str, Any], request
     selected = payload.get("revision") or payload.get("revisionId")
     revision = next((value for value in revisions if str(value.get("revision")) == str(selected) or value.get("id") == selected), None)
     if not revision: raise HTTPException(404, "Deployment revision not found")
-    snapshot = revision.get("snapshot") or {}
+    snapshot = deployment_state_at(revisions, revision)
     if snapshot.get('packageId') and snapshot['packageId'] != item.get('packageId'):
-        rolling = rolling_revert_applicable(item, snapshot.get('instances'))
+        rolling = rolling_revert_applicable(item, snapshot.get('instances'), snapshot.get('healthCheckEnabled'))
         local = (item.get("dataPlaneId") or item.get("machine")) == "localhost"
-        return DeploymentConfigurationRequest(
+        return RevertConfigurationRequest(
+            starterStates=snapshot.get('starterStates') if isinstance(snapshot.get('starterStates'), dict) else None,
             packageId=snapshot['packageId'], environment=snapshot.get('environment'),
             instances=snapshot.get('instances'), healthCheckEnabled=snapshot.get('healthCheckEnabled'),
             restartOnFailure=snapshot.get('restartOnFailure') if local else None,
@@ -3359,8 +3423,9 @@ def apply_deployment_revert(deployment_id: str, payload: dict[str, Any], request
         guard_target_environment(request, target_environment, item.get("dataPlaneId") or item.get("machine"), "moving a deployment")
     required = require_deployment_secrets(item, target_environment, "revert", package)
     was_running_locally = item.get("state") == "RUNNING" and (item.get("dataPlaneId") or item.get("machine")) == "localhost"
-    if was_running_locally:
-        plane = next((value for value in data_plane_inventory() if value["id"] == "localhost"), None)
+    if item.get("state") in LIVE_DEPLOYMENT_STATES | {"DEPLOYED"}:  # these hold slots; a start checks the others
+        machine = item.get("dataPlaneId") or item.get("machine")
+        plane = next((value for value in data_plane_inventory() if value["id"] == machine), None)
         if not plane: raise HTTPException(409, "The deployment machine is no longer registered")
         require_namespace(item.get("teamId") or TECHNOLOGY_TEAM_ID, plane, item.get("namespace", "default"))
         current_slots = int(item.get("desiredInstances") or 1)
@@ -3386,10 +3451,12 @@ def apply_deployment_revert(deployment_id: str, payload: dict[str, Any], request
             raise HTTPException(500, f"Runtime adapter failed: {error}") from error
         if target.get("state") == "RUNNING":
             adopt_package_configuration(target, package)
+            target.pop('configurationPending', None)  # the workers start again with the saved configuration
             if not was_running_locally: target["runtimeGeneration"] = uuid4().hex  # remote agents restart workers
         target.update(updatedAt=now(), lastError=None, message=f"Reverted to deployment revision {revision.get('revision')}")
         write_json(DEPLOYMENTS_FILE, all_deployments)
-        record_revision("deployment", deployment_id, "deployment.revert", {"revertedRevision": revision.get("revision"), "environment": target.get("environment"), "instances": target.get("desiredInstances"), "healthCheckEnabled": target.get("healthCheckEnabled", True), "starterStates": target.get("starterStates", {})}, actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID), detail=target["message"])
+        record_revision("deployment", deployment_id, "deployment.revert", {"revertedRevision": revision.get("revision"),
+                         **configuration_snapshot(target, target.get("environment"), False, deployment_secret_values(deployment_id))}, actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID), detail=target["message"])
         audit("deployment.revert", deployment_id, detail=target["message"], actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID))
         return {**target, "health": deployment_health(target)}
 
@@ -3428,6 +3495,7 @@ def apply_deployment_lifecycle(deployment_id: str, action: str, request: Request
         slots = int(item.get("desiredInstances") or 1)
         check_machine_capacity(plane, item["environment"], slots, reserved_by_deployment=slots if item["state"] in {"RUNNING", "DEPLOYED"} else 0)
         item["requiredSecrets"] = require_deployment_secrets(item, item["environment"], action)
+        _listeners.require_free_ports(item, request)
         item.pop("forceStop", None)
     # start also stops first: from FAILED, surviving workers were orphaned when
     # start_instances replaced the instance list.
@@ -3669,7 +3737,7 @@ def update_deployment_configuration(deployment_id: str, payload: DeploymentConfi
 def configuration_snapshot(item: dict, environment: str, rolling: bool, secret_values: dict) -> dict:
     return {"environment":environment, "instances":item["desiredInstances"], "healthCheckEnabled":item.get("healthCheckEnabled", True),
             "restartOnFailure":item.get('restartOnFailure', False), "rolling":rolling, "packageId":item['packageId'],
-            "configuredSecretKeys":sorted(secret_values)}
+            "starterStates":dict(item.get("starterStates") or {}), "configuredSecretKeys":sorted(secret_values)}
 
 
 def rolling_deployment_configuration(deployment_id: str, payload: DeploymentConfigurationRequest, request: Request):
@@ -3684,6 +3752,7 @@ def rolling_deployment_configuration(deployment_id: str, payload: DeploymentConf
     with STATE_LOCK:
         apply_deployment_configuration(deployment_id, payload, request, rollout=plan)
     working = plan["item"]
+    planned_profile = profile_revision(working)
     succeeded = roll_local_workers(working, plan["previous"], plan["oldSecrets"])
     with STATE_LOCK:
         deployments = read_json(DEPLOYMENTS_FILE, [])
@@ -3709,7 +3778,8 @@ def rolling_deployment_configuration(deployment_id: str, payload: DeploymentConf
             snapshot = configuration_snapshot(item, plan["environment"], True, plan["secretValues"])
             revision = record_revision("deployment", deployment_id, "deployment.configuration", snapshot, actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID), detail=item["message"])
             audit("deployment.configuration", deployment_id, detail=f"revision {revision['revision']}", actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID))
-            return {**item, "health":deployment_health(item), "revision":revision["revision"]}
+            return keep_later_profile(deployments, item, planned_profile,
+                                      {**item, "health":deployment_health(item), "revision":revision["revision"]})
     if succeeded:
         terminate_instances(working, force=True)
         raise HTTPException(409, "The deployment changed during the rolling redeploy; its replacement workers were stopped")
@@ -3779,13 +3849,16 @@ def apply_deployment_configuration(deployment_id: str, payload: DeploymentConfig
         require_namespace(item.get("teamId") or TECHNOLOGY_TEAM_ID, plane, item.get("namespace", "default"))
         check_machine_capacity(plane, environment, payload.instances or current_slots,
                                reserved_by_deployment=current_slots if item["state"] in LIVE_DEPLOYMENT_STATES | {"DEPLOYED"} else 0)
+    if payload.instances is not None and payload.instances > current_slots:
+        problem = _listeners.instances_problem(_listeners.of(item, environment, package), item.get("dataPlaneId") or item.get("machine") or "", payload.instances)
+        if problem: raise HTTPException(409, problem)
     if payload.instances is not None and payload.instances != current_slots:
         run_deployment_guards(item.get("teamId") or TECHNOLOGY_TEAM_ID, item, payload.instances)
     previous = copy.deepcopy(item)
     item.update(environment=environment, requiredSecrets=required, updatedAt=now())
     if upgrading:
         item.update(packageId=package_id, packageStoragePath=package.get('storagePath'), pythonSource=package.get('pythonSource'),
-                    starterStates={task_id: item.get('starterStates', {}).get(task_id, 'STARTED')
+                    starterStates={task_id: (getattr(payload, 'starterStates', None) or item.get('starterStates', {})).get(task_id, 'STARTED')
                                    for task_id in package.get('starterTaskIds', [])})
     if payload.instances is not None: item["desiredInstances"] = payload.instances
     if payload.healthCheckEnabled is not None: item["healthCheckEnabled"] = payload.healthCheckEnabled
@@ -3854,27 +3927,46 @@ def apply_starter_lifecycle(deployment_id: str, task_id: str, action: str, reque
     original = copy.deepcopy(item)
     item.setdefault("starterStates", {})[task_id] = "STARTED" if action == "start" else "STOPPED"
     local_restart = item.get("state") == "RUNNING" and (item.get("dataPlaneId") or item.get("machine")) == "localhost"
-    if item.get('state') == 'RUNNING' and not local_restart: item['runtimeGeneration'] = uuid4().hex
+    if action == "start" and item.get("state") == "RUNNING":
+        _listeners.require_free_ports(item, request, only=task_id)
+    if item.get('state') == 'RUNNING' and not local_restart: live_starters.next_generation(item)
     caller = identity(request)
+    live = {"applied": False}
 
     def finish(all_deployments: list[dict], target: dict, error: Exception | None):
+        if isinstance(error, StarterRefused):
+            target.update(starterStates=dict(original.get("starterStates") or {}), updatedAt=now(), message=f"Starter {task_id} could not start: {error}")
+            write_json(DEPLOYMENTS_FILE, all_deployments)
+            audit(f"starter.{action}", deployment_id, "failure", str(error), actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID))
+            raise HTTPException(409, f"{error} The other Starter Tasks keep running.")
         if error is not None:
             target.update(state="FAILED", updatedAt=now(), lastError=str(getattr(error, "detail", error)), message=f"Starter {task_id} {action} failed")
             write_json(DEPLOYMENTS_FILE, all_deployments)
             audit(f"starter.{action}", deployment_id, "failure", target["lastError"], actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID))
             if isinstance(error, HTTPException): raise error
             raise HTTPException(500, f"Runtime adapter failed: {error}") from error
-        target.update(updatedAt=now(), message=f"Starter {task_id} {action}ed")
+        restarted = target.get('state') == 'RUNNING' and not live["applied"] and "liveGeneration" not in target
+        if restarted:  # its workers started again with the saved configuration
+            adopt_package_configuration(target, package)
+            target.pop('configurationPending', None)
+        target.update(updatedAt=now(), message=f"Starter {task_id} {'started' if action == 'start' else 'stopped'}")
         write_json(DEPLOYMENTS_FILE, all_deployments)
         record_revision("deployment", deployment_id, f"starter.{action}", {"starterStates":target["starterStates"]}, actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID), detail=task_id)
         audit(f"starter.{action}", deployment_id, detail=task_id, actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID))
-        return {"deploymentId":deployment_id, "starterTaskId":task_id, "state":target["starterStates"][task_id], "starterStates":target["starterStates"]}
+        return {"deploymentId":deployment_id, "starterTaskId":task_id, "state":target["starterStates"][task_id], "starterStates":target["starterStates"],
+                "workersRestarted":restarted if local_restart else None}
+
+    def act(target: dict) -> None:
+        live["applied"] = switch_local_starters(target, original.get("starterStates") or {}, task_id)
+        if not live["applied"]:  # an older export, or saved configuration that waits for new workers
+            terminate_instances(target)
+            start_instances(target)
 
     if not local_restart:
         return finish(deployments, item, None)
     token, working = claim_deployment(deployments, item, original, f"Starter {task_id} {action} in progress")
-    return ProcessPlan(deployment_id, token, working, act=lambda target: (terminate_instances(target), start_instances(target)),
-                       finish=finish, rollback=lambda target: terminate_instances(target, force=True))
+    return ProcessPlan(deployment_id, token, working, act=act, finish=finish,
+                       rollback=lambda target: None if live["applied"] else terminate_instances(target, force=True))
 
 @app.get("/api/deployments/{deployment_id}/health")
 def get_deployment_health(deployment_id: str, request: Request, history: bool = False):
@@ -4296,11 +4388,7 @@ def compare_deployment(deployment_id: str, request: Request, revision: int | Non
     target = next((x for x in revisions if int(x.get("revision", 0)) == revision), None) if revision is not None else (revisions[-1] if revisions else None)
     if revision is not None and target is None: raise HTTPException(404, "Deployment revision not found")
     current = {"packageId":item.get('packageId'), "environment":item.get("environment"), "instances":item.get("desiredInstances"), "healthCheckEnabled":item.get("healthCheckEnabled", True), "restartOnFailure":item.get('restartOnFailure', False), "starterStates":item.get("starterStates", {})}
-    # A revision stores only what its action recorded (a start does not repeat the package or the health
-    # setting), so earlier revisions supply the rest; what none of them recorded is not a change.
-    previous = {}
-    for value in revisions[:revisions.index(target) + 1] if target else []:
-        previous.update(value.get("snapshot") or {})
+    previous = deployment_state_at(revisions, target)  # what no revision recorded is not a change
     return {"deploymentId":deployment_id, "current":current, "revision":target, "changes":{key:{"from":previous.get(key), "to":value} for key,value in current.items() if key in previous and previous[key] != value}}
 
 
@@ -4487,6 +4575,9 @@ _runtime_ops.install(app, sys.modules[__name__])
 # endpoint checks, usage/SLA reports). See administrator/app/observability_hub.py.
 from . import observability_hub as _observability_hub  # noqa: E402
 _observability_hub.install(app, sys.modules[__name__])
+# Application Monitoring (starter tasks and execution times per application). See administrator/app/app_monitoring.py.
+from . import app_monitoring as _app_monitoring  # noqa: E402
+_app_monitoring.install(app, sys.modules[__name__])
 # SECURITY & GOVERNANCE: /api/governance/* (scoped service accounts, credential activity and lockouts,
 # secret versions and rotation, team quotas, security posture, configuration export/import).
 # See administrator/app/governance.py.
@@ -4516,6 +4607,7 @@ _realms.install(app, sys.modules[__name__])
 # APPLICATION LOG LIMITS: /api/app-logging/defaults and /api/deployments/{id}/logging (log file size in MB and
 # files kept per worker, applied at worker start; agents get them as runtimeLogging). See administrator/app/app_logging.py.
 from . import app_logging as _app_logging  # noqa: E402
+from . import listeners as _listeners  # noqa: E402
 _app_logging.install(app, sys.modules[__name__])
 
 # OPERATIONS DESK: /api/operations/* (search, automatic recovery, unusual behaviour, shift logbook and handover,

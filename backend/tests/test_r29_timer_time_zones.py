@@ -73,12 +73,17 @@ class TimerActivityTests(unittest.IsolatedAsyncioTestCase):
     async def timer(self, **config):
         waits = []
 
+        class Clock(datetime):  # the wait checks the clock again: it is past every scheduled time afterwards
+            @classmethod
+            def now(cls, zone=None):
+                return datetime(2101, 1, 1, tzinfo=timezone.utc) if waits else datetime.now(zone)
+
         async def sleep(seconds, *_):
             waits.append(seconds)
         runtime = WorkflowRuntime()
         activity = Activity(id='t', name='Nightly', type='timer', config={'operation': 'schedule', 'runOnceOnLocalStart': False, **config})
         ctx = {'logs': [], 'input': {}, 'last': {}, 'vars': {}, 'activities': {}, 'context': {'environment': 'prod'}, '_resolvedActivityInputs': {}}
-        with patch('app.runtime.asyncio.sleep', sleep):
+        with patch('app.runtime.asyncio.sleep', sleep), patch('app.runtime.datetime', Clock):
             return await runtime._execute_activity(activity, ctx)
 
     async def test_the_engine_uses_the_zone_for_cron_and_for_a_date(self):

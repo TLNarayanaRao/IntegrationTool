@@ -1,0 +1,55 @@
+/* One hover feel for every control in the Studio: the ribbon's accent tint, accent frame and
+   soft shadow, with the same fade in and out. Change it here, not in a component's stylesheet.
+   The #control-feel in :is() matches nothing; it only makes these rules outrank the older ones. */
+body {
+  --control-fade: .16s ease;
+  --control-hover-bg: color-mix(in srgb, var(--accent) 14%, var(--panel2));
+  --control-hover-line: color-mix(in srgb, var(--accent) 55%, var(--line));
+  --control-hover-shadow: 0 3px 9px -4px #0007;
+}
+body[data-theme="mina-phoenix"] {
+  --control-hover-bg: var(--glare), var(--seasonal-hover);
+  --control-hover-shadow: var(--edge), 0 8px 18px -8px #0006;
+}
+
+@media (forced-colors: none) {
+  /* An invisible frame at rest lets the frame fade in instead of jumping. */
+  :where(button, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"], .tree-row):where(:not(:focus-visible)) {
+    outline: 1px solid transparent;
+    outline-offset: -1px;
+  }
+  :where(button, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"], .tree-row, input, select, textarea) {
+    transition: background-color var(--control-fade), border-color var(--control-fade), outline-color var(--control-fade),
+      box-shadow var(--control-fade), color var(--control-fade), filter var(--control-fade);
+  }
+
+  :is(#control-feel, button, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"], .tree-row):hover:not(:disabled, [aria-disabled="true"], .canvas-content *) {
+    border-color: var(--control-hover-line) !important;
+    box-shadow: var(--control-hover-shadow) !important;
+  }
+  :is(#control-feel, button, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"], .tree-row):hover:not(:disabled, [aria-disabled="true"], :focus-visible, .canvas-content *) {
+    outline: 1px solid var(--control-hover-line) !important;
+    outline-offset: -1px !important;
+  }
+  /* A selected, primary, delete or stop control and a colour choice keep their own colour. */
+  :is(#control-feel, button, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"], .tree-row):hover:not(:disabled, [aria-disabled="true"], .canvas-content *,
+    .active, .selected, [aria-pressed="true"], [aria-selected="true"], .primary, .emphasis, .generate-ai-design,
+    .danger, .delete-selected-activity, .delete-transition, .global-stop, .debug-stop, .active-execution-stop, .stop-ai-design, .note-color) {
+    color: var(--text) !important;
+    background: var(--control-hover-bg) !important;
+  }
+  :is(#control-feel, button):hover:not(:disabled, .canvas-content *):is(.primary, .generate-ai-design, .danger, .delete-selected-activity, .delete-transition, .global-stop, .debug-stop, .active-execution-stop, .stop-ai-design) {
+    filter: brightness(1.08);
+  }
+  /* These used to jump up under the mouse. */
+  :is(#control-feel, .launch-buttons > button, .connection-create-menu > button):hover {
+    transform: none !important;
+    translate: none !important;
+    scale: none !important;
+  }
+
+  :is(#control-feel, input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]), select, textarea):hover:not(:disabled, :focus, [aria-invalid="true"]) {
+    border-color: var(--control-hover-line) !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) { body { --control-fade: 0s; } }

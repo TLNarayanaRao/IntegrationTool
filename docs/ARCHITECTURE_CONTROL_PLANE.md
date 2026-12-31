@@ -27,7 +27,7 @@ Feature modules register themselves on the core through hooks. A feature can obs
 |---|---|---|
 | Python agent, `local` | processes on the machine | 5 seconds |
 | Python agent, `kubernetes` | a Deployment, Service and Secret for each application. No failed-job list, replay, run-now or intake controls | 5 seconds |
-| Standalone Linux agent | processes; needs only the Python standard library. No replay, run-now or intake controls | 30 seconds |
+| Standalone Linux agent | processes; needs only the Python standard library. Replay, run-now and intake controls as with the Python agent | 30 seconds |
 | No agent (localhost) | child processes of the Control Plane | direct |
 
 - The agent receives the **desired state** and makes the machine match it. A lost message or a restart therefore heals itself in the next cycle.

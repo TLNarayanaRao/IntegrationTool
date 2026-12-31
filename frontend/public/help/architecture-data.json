@@ -1,6 +1,6 @@
 {
   "version": "1.0.3",
-  "fingerprint": "20f13764f0f37b2f1d5daca77fbdebbea76ebeb2074e775c76a0cf327c63bcf0",
+  "fingerprint": "f6b8699423ca16bdacb6ec9d2e44504840cfd7bbfea75d2f363a72da8c05744f",
   "counts": {
     "activities": 215,
     "groups": 15,
@@ -1340,7 +1340,7 @@
           "blocks": [
             {
               "kind": "p",
-              "text": "When the application runs on the Control Plane host or under a Python agent on a server, the Control Plane can pause and resume starters, limit their rate, and replay failed jobs. The application reads these controls every second from a local file. It needs no connection to the Control Plane. Applications on Kubernetes and under the standalone Linux agent do not have these controls yet."
+              "text": "When the application runs on the Control Plane host or under one of the agents on a server, the Control Plane can pause and resume starters, limit their rate, and replay failed jobs. The application reads these controls every second from a local file. It needs no connection to the Control Plane. Applications on Kubernetes do not have these controls yet."
             }
           ]
         },
@@ -1487,7 +1487,7 @@
                 ],
                 [
                   "Standalone Linux agent",
-                  "processes; needs only the Python standard library. No replay, run-now or intake controls",
+                  "processes; needs only the Python standard library. Replay, run-now and intake controls as with the Python agent",
                   "30 seconds"
                 ],
                 [

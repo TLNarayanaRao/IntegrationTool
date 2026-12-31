@@ -145,7 +145,7 @@ original Java or Python class is kept as `cause`.
 
 | Type | Raised when | Code |
 | --- | --- | --- |
-| `SAP_CONFIGURATION` | Invalid activity or connection settings, bgRFC, missing JCo library | e.g. `BGRFC_UNSUPPORTED`, `QUEUE_NAME`, `JCO_LIBRARY` |
+| `SAP_CONFIGURATION` | Invalid activity or connection settings, bgRFC, missing JCo library | e.g. `BGRFC_UNSUPPORTED`, `QUEUE_NAME`, `JCO_LIBRARY`, `LISTENER_IN_USE` |
 | `SAP_CONNECTION` | The JCo worker or destination could not start or be reached | `WORKER_STARTUP`, JCo group |
 | `SAP_LOGON` | `JCO_ERROR_LOGON_FAILURE` and other logon errors | JCo group |
 | `SAP_COMMUNICATION` | `JCO_ERROR_COMMUNICATION`, protocol, network or cancelled calls | JCo group |
@@ -156,11 +156,17 @@ original Java or Python class is kept as `cause`.
 | `SAP_SESSION` | Dynamic Connection session missing, duplicated or over the limit | `SESSION_NOT_FOUND`, `SESSION_EXISTS`, `SESSION_LIMIT` |
 | `SAP_LISTENER` | Reply without a listener request, a second reply, or a failed reply | `NO_LISTENER_REQUEST`, `ALREADY_REPLIED`, `REPLY_FAILED` |
 | `SAP_IDOC_PARSE` | Malformed, missing or mismatched IDoc in Parser/Converter; IDoc XML with a DTD or entity declaration | e.g. `MALFORMED_XML`, `IDOC_TYPE_MISMATCH`, `MISSING_IDOC`, `XML_DTD_NOT_ALLOWED` |
-| `SAP_IDOC_RENDER` | The IDoc cannot be rendered or posted as EDI_DC40/EDI_DD40 | e.g. `SDATA_LENGTH`, `MULTIPLE_IDOCS`, `MALFORMED_XML` |
+| `SAP_IDOC_RENDER` | The IDoc cannot be rendered or posted as EDI_DC40/EDI_DD40 | e.g. `SDATA_LENGTH`, `UNKNOWN_FIELD`, `MULTIPLE_IDOCS`, `MALFORMED_XML` |
 
 Fault details carry `jcoGroup`, `jcoKey`, the SAP message class, number and
 type, and the tRFC TID when present. Listener start-up faults occur before a
 job exists, so no Catch sees them.
+
+**One listener per program ID.** SAP delivers every message of a program ID to one listener. A second starter task with the same program ID and gateway stops with `LISTENER_IN_USE`, and the project check in the Studio reports it. Use one starter task and branch on the IDoc type, or register a program ID for each task.
+
+**Values without a field.** A value whose segment or field is missing from the IDoc definition is not sent. **Cut and warn** names it in the job log. **Fail** stops with `UNKNOWN_FIELD`. Fetch the IDoc definition again with its extension type when a customer segment is missing.
+
+**Closing a session.** Dynamic Connection needs the session ID to close a session. If the session is gone and **Commit before termination** is on, it reports `SESSION_NOT_FOUND`, because nothing was committed. A running call never counts as idle time.
 
 ## Flat IDoc and messaging modes
 

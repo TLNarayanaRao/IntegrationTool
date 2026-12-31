@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const web=name=>fs.readFileSync(path.join(path.dirname(__dirname),'web',name),'utf8');
 function context(hash,{hidden=[],session={}}={}){
-  const listeners={},log=[],views=['home','reliability','production','audit'];
+  const listeners={},log=[],views=['home','reliability','production','audit','applicationMonitoring'];
   const c=vm.createContext({setTimeout:fn=>fn(),location:{hash},log,listeners,state:{view:'home',session},
     pageMeta:Object.fromEntries(views.map(view=>[view,['',view,'']])),q:()=>({textContent:'Page'}),
     history:{pushState:(a,b,link)=>{log.push(['push',link]);c.location.hash=link},replaceState:(a,b,link)=>{log.push(['replace',link]);c.location.hash=link}}});
@@ -13,7 +13,7 @@ function context(hash,{hidden=[],session={}}={}){
   const buttons=views.map(view=>({dataset:{view},hidden:hidden.includes(view),click(){c.state.view=view;vm.runInContext('render()',c)}}));
   c.document={title:'',addEventListener:(name,fn)=>{listeners[name]=fn},querySelectorAll:selector=>selector.startsWith('#nav')?buttons:[]};
   const names=['ih:IH','gov:GOV','prod:PROD','rops:ROPS','chg:CHG','apim:APIM','dlv:DLV','rel:REL','opd:OPD'];
-  vm.runInContext(names.map(pair=>{const [a,b]=pair.split(':');return `const ${a}={tab:'first'},${b}_RENDER={first(){},second(){}};`}).join('')+'function render(){log.push(["render",state.view])}',c);
+  vm.runInContext(names.map(pair=>{const [a,b]=pair.split(':');return `const ${a}={tab:'first'},${b}_RENDER={first(){},second(){}};`}).join('')+'const am={selected:""},amLink={get tab(){return am.selected},set tab(id){am.selected=id}};function render(){log.push(["render",state.view])}',c);
   vm.runInContext(web('deep-links.js'),c);
   return {c,run:code=>vm.runInContext(code,c),listeners,log};
 }
@@ -46,6 +46,14 @@ test('changing the page or tab updates the address and Back returns',()=>{
   c.location.hash='#/production/first';listeners.popstate();
   assert.equal(run('prod.tab'),'first');
   assert.match(c.document.title,/MINA Control Plane/);
+});
+
+test('an opened application is part of the address, and Back returns to the list',()=>{
+  const id='1f0c9a52-7b1e-4c55-9d3a-0b8f6c1d2e3f',{c,run,listeners}=context(`#/applicationMonitoring/${id}`);
+  run(signedIn);
+  assert.equal(run('am.selected'),id);assert.equal(c.location.hash,`#/applicationMonitoring/${id}`);
+  c.location.hash='#/applicationMonitoring';listeners.popstate();
+  assert.equal(run('am.selected'),'');assert.equal(c.state.view,'applicationMonitoring');
 });
 
 test('unknown, malformed and hidden pages are ignored',()=>{

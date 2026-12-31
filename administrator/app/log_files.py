@@ -222,9 +222,9 @@ def signature(path: Path) -> tuple:
 
 
 def instance_files(directory: Path, instance_prefix: str) -> list[Path]:
-    """Log, console capture, heartbeat, launch marker and rotated files of ``<prefix>-<n>`` worker instances."""
+    """Log, console capture, heartbeat, launch marker, Starter Task choice and rotated files of ``<prefix>-<n>`` worker instances."""
     pattern = re.compile(re.escape(instance_prefix) + r"-[0-9]+(?:\.log|" + re.escape(CONSOLE_SUFFIX) +
-                         r")(?:\.[0-9]{1,4}|\.rotating)?|" + re.escape(instance_prefix) + r"-[0-9]+\.(?:heartbeat|launched)")
+                         r")(?:\.[0-9]{1,4}|\.rotating)?|" + re.escape(instance_prefix) + r"-[0-9]+\.(?:heartbeat|launched|starters|starters-status)")
     try:
         return [path for path in Path(directory).iterdir() if pattern.fullmatch(path.name) and not path.is_dir()]
     except OSError:

@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ import httpx
 from .bootstrap import extract_python_package, MAX_ARCHIVE_BYTES
 from .runtime_ops import AgentRuntimeOps
 from ..app.activity_metric_wire import MAX_BATCHES_PER_LOG, read_batch
-from ..app import api_policy_wire, log_files
+from ..app import api_policy_wire, live_starters, log_files
 from ..app.compat import env_value, required_env, application_environment, worker_environment
 from ..app.deployment_health import check_workers, prepare_worker_heartbeat
 from ..app.worker_process import process_usage, psutil
@@ -116,6 +117,7 @@ class PythonAgent:
         self._operations_logged_at: float | None = None
         self.processes: dict[str, list[subprocess.Popen]] = {}
         self.local_revisions: dict[str, str] = {}
+        self.local_starters: dict[str, list[str]] = {}  # the Starter Tasks that the workers run
         self.crashes: dict[str, int] = {}
         self.restart_at: dict[str, float] = {}
         self.started_at: dict[str, float] = {}
@@ -267,6 +269,7 @@ class PythonAgent:
         graceful, forced = [], []
         for deployment_id, force in requests.items():
             self.local_revisions.pop(deployment_id, None)
+            self.local_starters.pop(deployment_id, None)
             grace = self.shutdown_grace.pop(deployment_id, None)
             if cap is not None:
                 grace = min(cap, shutdown_grace(grace))
@@ -373,10 +376,25 @@ class PythonAgent:
         return self._revision({
             'packageId': item.get('packageId'), 'packageRevision': item.get('packageRevision'),
             'environment': item.get('environment'),
-            'secrets': item.get('secrets') or {}, 'starterStates': item.get('starterStates') or {},
+            'secrets': item.get('secrets') or {},
             'instances': item.get('desiredInstances') or 1,
-            'runtimeGeneration': item.get('runtimeGeneration'),
+            'runtimeGeneration': live_starters.base_generation(item),
         })
+
+    async def _switch_starters(self, item: dict) -> bool:
+        """Apply a changed choice of Starter Tasks in the running workers; False when they have to restart for it."""
+        deployment_id = item['id']
+        enabled = live_starters.enabled_of(item.get('starterStates'))
+        known = self.local_starters.get(deployment_id)
+        if known is not None and sorted(known) == sorted(enabled):
+            return True
+        directory = self._deployment_dir(deployment_id)
+        logs = [directory / f'instance-{index + 1}.log' for index in range(len(self.processes[deployment_id]))]
+        # Running jobs of a stopped Starter Task may take a while; the next cycle looks again.
+        state = await asyncio.to_thread(live_starters.switch, logs, enabled, self.shutdown_grace.get(deployment_id), 3)
+        if state == 'done':
+            self.local_starters[deployment_id] = enabled
+        return state != 'restart'
 
     def _package_key(self, item: dict) -> str | None:
         """Identity of the package content; None when the Control Plane sends no revision."""
@@ -443,10 +461,11 @@ class PythonAgent:
         revision = self._local_revision(item)
         unchanged = (current and self.local_revisions.get(deployment_id) == revision
                      and len(current) == int(item.get('desiredInstances') or 1))
-        if unchanged and all(process.poll() is None for process in current):
+        crashed = unchanged and any(process.poll() is not None for process in current)
+        if unchanged and not crashed and await self._switch_starters(item):
             await self._report_local(item, current)
             return
-        if unchanged:
+        if crashed:
             # A worker exited. Restarting on every poll was a hot crash loop
             # (re-downloading the package each time) that also hid the crash
             # from the Control Plane. Back off, then give up and report FAILED.
@@ -539,7 +558,7 @@ class PythonAgent:
             for index in range(max(1, int(item.get('desiredInstances') or 1))):
                 log_file = directory / f'instance-{index+1}.log'
                 capture, log_environment = self._prepare_logs(log_file, limits, engine_logs)
-                worker_env = {**environment, **prepare_worker_heartbeat(log_file),
+                worker_env = {**environment, **prepare_worker_heartbeat(log_file), **live_starters.prepare(log_file, enabled),
                               **self.ops.worker_environment(directory, index + 1), **log_environment}
                 with capture.open('ab') as handle:
                     # Each worker leads its own process group so a stop request
@@ -557,6 +576,7 @@ class PythonAgent:
             LOG.warning('Could not record worker pids for %s: %s', deployment_id, error)
         self.started_at[deployment_id] = self._clock()
         self.local_revisions[deployment_id] = revision
+        self.local_starters[deployment_id] = enabled
         await asyncio.sleep(.25)
         failed = [process.returncode for process in instances if process.poll() is not None]
         if failed:
@@ -571,7 +591,9 @@ class PythonAgent:
             usage = {}
             if alive:
                 try:
-                    usage = process_usage(psutil.Process(process.pid), threads=True, thread_limit=16)
+                    worker = psutil.Process(process.pid)
+                    usage = {**process_usage(worker, threads=True, thread_limit=16),
+                             'startedAt': datetime.fromtimestamp(worker.create_time(), timezone.utc).isoformat(timespec='seconds')}
                 except (psutil.Error, OSError, TypeError, ValueError):
                     pass
             rows.append({'id': f'{deployment_id[:8]}-{index}', 'pid': process.pid, 'state': 'RUNNING' if alive else 'FAILED', **usage})
@@ -583,7 +605,7 @@ class PythonAgent:
         checks = [(f'{deployment_id[:8]}-{index}', process.poll() is None, directory / f'instance-{index}.log')
                   for index, process in enumerate(instances, 1)]
         rows = self._worker_rows(deployment_id, instances)
-        health = check_workers(checks)
+        health = live_starters.with_errors(check_workers(checks), [log for _id, _alive, log in checks])
         await self._report(item, state='FAILED' if health['status'] == 'UNHEALTHY' else 'RUNNING',
                            message=health['message'], health=health['status'], instances=rows, health_details=health,
                            logs=self._local_logs(deployment_id, len(instances)))

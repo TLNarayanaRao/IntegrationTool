@@ -13,13 +13,25 @@ This guide explains when a message counts as processed, and what happens when a 
 | MQTT Receive | **Auto** acknowledges on receipt | Loses the message |
 | MQTT Receive set to **After job succeeds** | Acknowledges when the job succeeds | Gets the message again |
 
+**Requests.** An EMS or JMS request that waits for a reply is held until **Reply** answers it. A job without a **Reply** activity acknowledges the request when it succeeds.
+
+**EMS and JMS batches.** With **Maximum messages** above 1, a receiver in **Auto** acknowledges the messages when the batch is complete. Messages of an unfinished batch go back to the queue when the application stops.
+
 MQTT Receive also offers **Client**, which waits for **Confirm Message**. Both later modes need **Quality of service** 1, a **Client ID** and **Clean session** off, because the broker otherwise forgets the message when the connection closes. **MINA Review** reports a receiver without them.
 
 Kafka **Enable auto commit** and Pub/Sub **Acknowledge on receipt** switch back to acknowledging before the job ends. New Kafka receivers have auto commit off. A project saved earlier keeps its own setting, so turn it off there if no record may be lost. A Debug session acknowledges on receipt.
 
+A Kafka record or Pub/Sub message that cannot be read, for example because it is not valid JSON, no longer holds up the messages before it. Pub/Sub gets it back at once and the log names it. A Kafka receiver that commits after the job stops at the record and reports it until you correct the deserializer or move the offset.
+
+**Long jobs and Pub/Sub.** MINA extends the acknowledgement deadline from the third second, so a job may run longer than the deadline of the subscription. In Debug this applies to **Client** mode.
+
 A message that always fails is delivered again and again. Set a delivery limit or a dead-letter destination on the broker, or handle the error in the task.
 
 **Running jobs at the same time.** Set **Consumer count** (Kafka), **Session count** (EMS and JMS) or **Jobs at the same time** (Pub/Sub). The limit is 32. With 1, messages are processed in order. On TIBCO EMS, also lower the queue's **prefetch** on the server when jobs are slow, because EMS gives each session several messages in advance.
+
+**Shared subscriptions with several sessions.** A broker accepts a **Client ID** once at a time, so MINA leaves it out when a shared subscription uses more than one session. The subscription name then identifies the subscription. If you raise **Session count** above 1 on an existing durable shared subscription that has a Client ID, the broker creates a new subscription: empty and remove the old one first.
+
+**Receives inside a job.** An EMS or JMS receive in the middle of a task holds a message only while it waits. Up to four connections stay open for parallel jobs. The receive timeout starts when the connection is ready.
 
 **Kafka and Avro.** Choose **Avro Schema** as the serializer or deserializer and set the Schema Registry URL on the connection. MINA reads and writes the Confluent format. It uses registered schemas and does not register new ones.
 
@@ -39,9 +51,19 @@ Kafka advances each partition only through consecutive confirmed deliveries in t
 
 **Split Records** accepts a whole batch size from 1 through 10,000. A blank size defaults to 100. **Sleep** accepts a finite nonnegative duration in milliseconds, seconds or minutes. Message and correlation keys can include the number zero.
 
+## Large messages and certificates of EMS and JMS
+
+A message of about 30 MB or more can exceed the memory of the Java connector. The activity then reports that the connector ran out of memory. Increase **Java maximum heap (MB)** on the connection; blank uses 512.
+
+A `.p12` trust store needs its **Trust store password** on the connection. PEM files and `.jks` stores work without one.
+
 ## Partitions, offsets and memory mode
 
 Messaging activities evaluate the input mapping once. Expression-like text inside the resulting message stays literal. In-memory AMQP queues are isolated by connection. Unconfirmed client deliveries return to that queue when the workflow ends. RabbitMQ, AMQP 1.0 and Azure Service Bus deliveries do the same.
+
+Kafka Receive with custom partitions continues after its last committed record. **Auto offset reset** decides where it starts when nothing is committed yet. Kafka Get with custom partitions starts at **Seek position**.
+
+Kafka headers, Pub/Sub attributes, JMS properties and advanced client properties must be JSON objects. Text that is not valid JSON stops the activity. Entries without a value are left out, and true, false, lists and objects are sent as JSON text.
 
 Kafka Send accepts a mapped partition ID, including zero. Kafka Get accepts a partition and an absolute offset. Mapped values override configured ranges and seek positions. An offset alone uses the configured partitions or partition zero. Current uses the consumer group's stored position. Custom ranges allow up to 10,000 assignments across topics. The first record supplies the batch metadata. Use messages for individual records. Memory mode consumes queued records and cannot replay previously removed records.
 

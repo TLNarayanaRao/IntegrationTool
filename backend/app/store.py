@@ -252,6 +252,10 @@ def save_project(project: Project, *, enforce_names: bool = False, expected_revi
     previous_properties = previous.get('properties', {})
     project = transform_passwords(project, password_cipher(), previous=previous_properties)
     metadata = project.model_dump(exclude={'tasks','resources','process'})
+    if project.files and not (own := [item.model_dump() for item in project.files if not item.library_origin]):
+        metadata.pop('files', None)
+    elif project.files:
+        metadata['files'] = own
     if project.libraries:
         metadata['schemas'] = [item.model_dump() for item in project.schemas if not item.library_origin]
         metadata['custom_functions'] = [item.model_dump() for item in project.custom_functions if not item.library_origin]
