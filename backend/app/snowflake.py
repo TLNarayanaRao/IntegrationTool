@@ -7,7 +7,7 @@ import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
-from .sql_bindings import replace_positional
+from .sql_bindings import expand_in_lists, replace_positional
 
 logger = logging.getLogger(__name__)
 
@@ -292,6 +292,7 @@ def _query_bindings(statement: str, parameters: Any, prepared: Any = None) -> tu
     from .sql_bindings import SQL_BIND_TOKENS
     if parameters in (None, "", [], {}):
         return replace_positional(statement, lambda: "%s"), []
+    statement, parameters, prepared = expand_in_lists(statement, parameters, prepared)
     if isinstance(parameters, dict) and re.search(r"(?<!%)%\([A-Za-z_][A-Za-z0-9_]*\)s", statement):
         return statement, parameters  # already pyformat-named
     legacy_markers = bool(re.search(r"(?<!%)%s", statement))

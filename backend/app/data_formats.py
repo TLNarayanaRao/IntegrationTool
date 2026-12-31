@@ -1272,7 +1272,11 @@ class DataFormats:
                 else: names = fields
                 if not names: raise ValueError('Parse Data requires header fields or configured field names')
                 if len(names)>10000: raise ValueError('Data layout exceeds 10000 columns')
-                if any(not str(name).strip() for name in names): raise ValueError('Data header field names must not be empty')
+                if header and not resume and not self.as_bool(cfg.get('strictColumns')):
+                    # Many exports end every line with a separator ("id,name,"): that is no column.
+                    while len(names) > 1 and not str(names[-1]).strip(): names = names[:-1]
+                empty = next((number for number, name in enumerate(names, 1) if not str(name).strip()), None)
+                if empty: raise ValueError(f'Data header field names must not be empty (column {empty})')
                 if len(set(names)) != len(names): raise ValueError('Data field names must be unique')
                 if header and fields and self.as_bool(cfg.get('strictColumns')) and set(names) != set(fields):
                     raise ValueError('Header fields do not match configured field names')

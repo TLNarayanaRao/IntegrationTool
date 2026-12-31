@@ -4,7 +4,7 @@ import json
 import math
 import re
 
-from .mapper import _function_arguments, active_mapping_rules, flatten_schema
+from .mapper import _function_arguments, active_mapping_rules, flatten_schema, quoted_literal
 from .mapper_xml import XSL, etree, parse_xml, saved_xpath_function_aliases, xpath_function_aliases
 from .mapper_document_xslt import NAMES as DOCUMENT_FUNCTIONS, NS as DOCUMENT_NAMESPACES, install as install_document_functions, literal as document_literal
 
@@ -118,7 +118,7 @@ def _predicate(condition, select):
 
 def _quoted_literal(value):
     try:
-        return _literal(ast.literal_eval(value))
+        return _literal(quoted_literal(value))
     except (ValueError, SyntaxError) as exc:
         raise ValueError('Invalid quoted string in generated binding') from exc
 

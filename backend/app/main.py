@@ -1093,6 +1093,8 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                         if timer_delay: await asyncio.sleep(timer_delay)
                     elif activity.type == 'file':
                         await asyncio.sleep(max(.1, float(resolved_config.get('pollInterval', 1) or 1)))
+                    elif activity.type == 'sap' and isinstance(output, dict) and output.get('mock'):
+                        await asyncio.sleep(.1)  # a mock connection always has an event
                     continue
                 try:
                     result = await runtime.run(task, output, resources, properties, activity.id, item, event_output=output,
@@ -1278,6 +1280,8 @@ async def _continuous_sap_event_loop(item: Project, task, activity, environment:
                 await _write_runtime_logs(item, environment, result.logs)
                 if ack_error is not None:
                     raise ack_error
+                if isinstance(output, dict) and output.get('mock'):
+                    await asyncio.sleep(.1)  # a mock connection always has an event; as in the exported engine
                 if worker_count == 1 and result.status != 'completed' and not delivery_id:
                     await asyncio.sleep(retry_delay)  # the broker redelivers the IDoc at once
                     retry_delay = min(30.0, retry_delay * 2)
@@ -2710,7 +2714,7 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
     for value in properties:
         if secret_property(value): value['value'] = ''
     sensitive = re.compile(r'(password|passwd|secret|token|private.?key|credential|service.?account)', re.I)
-    runtime_reference = re.compile(r'\$\{(?:input|last|activities|vars|context|attributes)(?:[./][\w:-]+|\[\d+\])*\}')
+    runtime_reference = re.compile(r'\$\{(?:input|last|activities|vars|context|attributes)(?:[./][\w:-]+|\[(?:-?\d+|\*)\])*\}')
 
     def named_receipt(path, key, expression):
         """Allow an exact handle reference to an activity in the same task."""

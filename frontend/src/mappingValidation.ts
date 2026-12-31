@@ -34,7 +34,8 @@ function fieldMissing(paths: readonly string[], index: PathIndex, path: string):
   if (!open) return true;
   for (let end = path.lastIndexOf("."); end > 0; end = path.lastIndexOf(".", end - 1)) {
     const parent = path.slice(0, end);
-    if (index.prefixes.has(parent)) return index.parents.has(parent) || !open.has(parent);
+    // "parent.*" marks a list with known fields that can hold more, such as the columns of a CSV header.
+    if (index.prefixes.has(parent)) return !open.has(`${parent}.*`) && (index.parents.has(parent) || !open.has(parent));
   }
   return true;
 }
@@ -65,9 +66,9 @@ export function validateMapping(value: unknown, fieldType: string, paths: string
   if (stack.length) return "Close the expression's brackets and parentheses.";
   for (const match of unquoted.matchAll(/\$\{([^}]*)\}/g)) {
     const path = match[1].trim();
-    // Names in any script, emojis, #text, @attributes and Q~namespace~name keys are valid backend fields; [-1] is the last item.
+    // Names in any script, emojis, #text, @attributes and Q~namespace~name keys are valid backend fields; [-1] is the last item and [*] every item.
     // Spaces and signs such as & are only accepted in the name of a field that exists, so that a formula inside ${} is still found.
-    if (!/^(?:[\w@#%~:-]|[^\x00-\x7F\s])+(?:\.(?:[\w@#%~:-]|[^\x00-\x7F\s])+|\[-?\d+\])*$/u.test(path) && !pathIndex(paths).prefixes.has(path.replace(/\[-?\d+\]/g, ""))) return "Enter a valid source field path inside ${…}.";
+    if (!/^(?:[\w@#%~:-]|[^\x00-\x7F\s])+(?:\.(?:[\w@#%~:-]|[^\x00-\x7F\s])+|\[(?:-?\d+|\*)\])*$/u.test(path) && !pathIndex(paths).prefixes.has(path.replace(/\[-?\d+\]/g, ""))) return "Enter a valid source field path inside ${…}.";
     const root = path.split(/[.[]/)[0];
     // ${connections.name} is the short form of a property. Validate Project names the ones no environment has.
     if (["properties", "connections", "vars", "context", "tasks"].includes(root)) continue;
@@ -75,10 +76,10 @@ export function validateMapping(value: unknown, fieldType: string, paths: string
     const index = pathIndex(paths);
     if (root === "activities") {
       const activityRoot = path.split('.').slice(0, 3).join('.');
-      if (index.parents.has(activityRoot) && fieldMissing(paths, index, path.replace(/\[-?\d+\]/g, ""))) return `Source field not found: ${path}.`;
+      if (index.parents.has(activityRoot) && fieldMissing(paths, index, path.replace(/\[(?:-?\d+|\*)\]/g, ""))) return `Source field not found: ${path}.`;
       continue;
     }
-    const normalized = path.replace(/\[-?\d+\]/g, "").replace(/\.\d+(?=\.|$)/g, "");
+    const normalized = path.replace(/\[(?:-?\d+|\*)\]/g, "").replace(/\.\d+(?=\.|$)/g, "");
     const candidates = index.roots.get(root) || 0;
     if (!candidates) return `Unknown mapping source: ${root}.`;
     if (candidates > 1 && fieldMissing(paths, index, normalized)) return `Source field not found: ${path}.`;

@@ -259,8 +259,20 @@ continue to bind by SQL name.
 Objects and lists are written as JSON text. A mapped value that does not match its
 declared type raises `InvalidSQLTypeException`. Percent signs in SQL text, as in
 `LIKE '%x%'` or `DATE_FORMAT(d,'%Y')`, can be written normally for every driver.
-Declared decimal values retain decimal precision in native Oracle, SQL Server,
-MySQL/MariaDB and Java JDBC bindings rather than passing through a binary float.
+Declared decimal values retain decimal precision for every database except SQLite,
+which has no exact decimal type, rather than passing through a binary float.
+
+**Lists.** Map a list to a parameter inside `IN (...)`, as in
+`WHERE id IN (:ids)`, and every value gets its own marker. The declared type
+applies to each value. An empty list finds no rows. `NOT IN (:ids)` with an empty
+list stops with an error, because the database would also find nothing. Batch
+records do not expand lists.
+
+**Oracle dates.** Declare a parameter as `date`, `timestamp` or `datetime` and map
+ISO text such as `2026-01-02T03:04:05`. The activity sends a date, whatever date
+format the Oracle session uses. Text is sent unchanged when the statement converts
+it with `TO_DATE` or `TO_TIMESTAMP`. A value with an offset, such as `Z`, needs
+**Database server time zone**.
 
 **JDBC Metadata** reads a shared connection's catalog and exposes the driver,
 tables and column metadata as activity output. Map an optional schema override.

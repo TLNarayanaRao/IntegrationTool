@@ -23,7 +23,7 @@ const split = (path: string): [string, string] => {
   return [root, path.slice(root.length)];
 };
 /** Array positions are not part of a schema path. */
-const fieldPath = (rest: string) => rest.replace(/\[\d+\]/g, "").split(".").filter(part => part && !/^\d+$/.test(part)).join(".");
+const fieldPath = (rest: string) => rest.replace(/\[(?:-?\d+|\*)\]/g, "").split(".").filter(part => part && !/^\d+$/.test(part)).join(".");
 const holds = (source: TraceSource, field: string) => !field || source.fields.some(item => item.key === field || item.key.startsWith(field + "."));
 
 /** Start hands this input field on unchanged. */
@@ -87,7 +87,7 @@ export function traceExpression(expression: string, sources: TraceSource[]): str
 
 /** The same path without array positions, as the Data panel lists it. */
 export const dataPanelPath = (expression: string) =>
-  expression.slice(2, -1).replace(/\[\d+\]/g, "").split(".").filter((part, index) => !index || !/^\d+$/.test(part)).join(".");
+  expression.slice(2, -1).replace(/\[(?:-?\d+|\*)\]/g, "").split(".").filter((part, index) => !index || !/^\d+$/.test(part)).join(".");
 
 export type MappingLink = { target: string; source: string };
 

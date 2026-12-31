@@ -7,7 +7,7 @@ type Task = Project['tasks'][number];
 type Field = { path: string; type?: string; repeating?: boolean; minOccurs?: string; maxOccurs?: string };
 
 function indexedPath(path: string) {
-  return path.trim().replace(/\[\d+\]/g, '').replace(/\.\d+(?=\.|$)/g, '');
+  return path.trim().replace(/\[(?:-?\d+|\*)\]/g, '').replace(/\.\d+(?=\.|$)/g, '');
 }
 
 function fieldChanges(before: Field[], after: Field[]) {

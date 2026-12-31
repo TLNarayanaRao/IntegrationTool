@@ -85,7 +85,11 @@ Declared field names and types are matched by name when a CSV header is in a
 different order. Under **Require exact record fields**, headers must contain
 the declared names, with no missing/extra fields; a different order is allowed.
 Without strict mode, legacy unmatched headers retain positional type fallback.
-Empty or duplicate field/header names are rejected. Header names remain case
+Empty or duplicate field/header names are rejected. A separator at the end of the
+header line (`id,name,`) is not a column, unless exact record fields are required.
+Without a schema, the names in **Field names** (or in the shared Data Format)
+appear under `records` in the Output tab and the mapping trees. A header can hold
+more columns than that, so mappings to other `records` fields are accepted. Header names remain case
 sensitive. This prevents an integer type intended for `id` being applied to
 the `name` column merely because the source changed column order.
 

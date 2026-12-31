@@ -304,7 +304,8 @@ def recommend(source_schema: Any, target_schema: Any, threshold: float = 0.7, we
     return result
 
 def _path_tokens(text: str) -> tuple[str, tuple[tuple[str, bool, int | None], ...]]:
-    """Prepare path tokens and literal dotted-key candidates."""
+    """Prepare path tokens and literal dotted-key candidates. ``orders[*].id`` means every order, as ``orders.id`` does."""
+    text = text.replace('[*]', '')
     tokens = []
     for name, index in re.findall(r'([^\.\[\]]+)|\[(-?\d+)\]', text):
         tokens.append((name or index, bool(index)))
@@ -415,6 +416,16 @@ def is_loop_focus_expression(text):
     return isinstance(text, str) and _FOCUS_PATH.fullmatch(text.strip()) is not None
 
 
+def _nested_leaves(values):
+    """All values of nested lists: the prices of all lines of all orders. A parent without children adds nothing."""
+    result = []
+    for item in values:
+        if isinstance(item, (list, tuple)):
+            result += _nested_leaves(item) if any(isinstance(child, (list, tuple)) for child in item) else item
+        elif item is not None: result.append(item)
+    return result
+
+
 @lru_cache(maxsize=512)
 def _record_source(selection):
     # These functions retain whole records, even when they reorder or discard rows.
@@ -454,7 +465,7 @@ def mapping_collection_path(expression, enclosing='', *, group_source='', allow_
     reference = re.fullmatch(r'\$\{([^}]+)\}', selection)
     if reference:
         return reference[1]
-    if allow_bare and re.fullmatch(r'[\w@#%~:\x80-\U0010ffff-]+(?:\[\d+\]|\.[\w@#%~:\x80-\U0010ffff-]+)*', selection):
+    if allow_bare and re.fullmatch(r'[\w@#%~:\x80-\U0010ffff-]+(?:\[(?:-?\d+|\*)\]|\.[\w@#%~:\x80-\U0010ffff-]+)*', selection):
         return selection
     return ''
 
@@ -1254,6 +1265,7 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
         return len(value) if isinstance(value, (list, tuple, set)) and not args else len(args) + 1
     if key in ('min','max','sum','average','avg'):
         values = value if not args and isinstance(value, (list, tuple, set)) else [value, *args]
+        if any(isinstance(item, (list, tuple)) for item in values): values = _nested_leaves(values)
         numeric = _numeric_values(values)
         if key == 'min': return min(numeric, default=None)
         if key == 'max': return max(numeric, default=None)
@@ -2016,11 +2028,28 @@ _NUMBER_LITERAL = re.compile(r'[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?')
 _REFERENCE = re.compile(r'\$\{[^}]+\}')
 
 
+_ONE_TEXT = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')""", re.DOTALL)
+_LINE_BREAKS = {'\n': '\\n', '\r': '\\r', '\\\n': '\\\\\\n', '\\\r': '\\\\\\r'}
+
+
+def quoted_literal(text):
+    """The value of a quoted constant. It may span several lines, as typed in a text area, and a backslash
+    sequence that is no escape, as in "C:\\Users", is kept as written."""
+    try:
+        return ast.literal_eval(text)
+    except (SyntaxError, ValueError):
+        if not _ONE_TEXT.fullmatch(text): raise
+    try:
+        return ast.literal_eval(re.sub(r'\\.|[\r\n]', lambda part: _LINE_BREAKS.get(part[0], part[0]), text, flags=re.DOTALL))
+    except (SyntaxError, ValueError):
+        return text[1:-1]
+
+
 def _literal(text: str):
     """Classify a mapping literal: ('value', v) for an immutable constant, ('eval', None) for a
     quoted literal that must be evaluated each time (it may build a mutable value), else ('', None)."""
     if len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'"):
-        try: value = ast.literal_eval(text)
+        try: value = quoted_literal(text)
         except (SyntaxError, ValueError): return 'value', text[1:-1]
         return ('value', value) if isinstance(value, str) else ('eval', None)
     lowered = text.lower()
@@ -2402,7 +2431,7 @@ def validate_mapping_rules(mappings: Any, schema: Any = None, input_types: dict 
             if not syntax(text, label): return
             if text[:1] in ('"', "'"):
                 try:
-                    parsed = ast.literal_eval(text)
+                    parsed = quoted_literal(text)
                     quoted = isinstance(parsed, str)
                 except (SyntaxError, ValueError):
                     errors.append(f'{label}: close the string with matching single or double quotes')
@@ -2710,7 +2739,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             kind, literal = (_cached_literal if len(text) <= 256 else _literal)(text)
             if kind == 'value': return literal
             if kind == 'eval':
-                try: return ast.literal_eval(text)
+                try: return quoted_literal(text)
                 except (SyntaxError, ValueError): return text[1:-1]
             if text.startswith(('{', '[')):
                 try: return json.loads(text, parse_float=_exact_json_float)

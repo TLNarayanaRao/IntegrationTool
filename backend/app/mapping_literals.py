@@ -1,11 +1,11 @@
 """Literal syntax shared by generic Input mappings and standalone Python code."""
-import ast
 import copy
 import json
 import math
 import re
 from decimal import Decimal
 from typing import Any
+from .mapper import quoted_literal
 
 # Unquoted numbers become numbers only when that loses nothing: identifiers
 # with leading zeros (00012345), an explicit "+", or formatted decimals such as
@@ -17,7 +17,7 @@ def parse_literal(value):
     if not isinstance(value, str): return value, False
     text = value.strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'"):
-        return ast.literal_eval(text), True
+        return quoted_literal(text), True
     if text in ('true', 'false', 'null'): return json.loads(text), True
     if _NUMBER.fullmatch(text):
         if not any(char in text for char in '.eE'):

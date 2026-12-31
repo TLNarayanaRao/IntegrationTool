@@ -2323,6 +2323,18 @@ function variableContractFields(field: DataField, type: string, fields: DataFiel
     ...fields.map(child => ({...child, key: `${field.key}.${child.key}`}))];
 }
 
+/** The columns named in the configuration, or in the shared Data Format, of a Data activity without a schema. */
+function flatColumnFields(config: any, schemas: any[]): DataField[] {
+  let format = config || {};
+  if (format.dataFormatId) {
+    const asset = schemas.find(item => item.id === format.dataFormatId) ?? schemas.find(item => item.name === format.dataFormatId);
+    try { format = { ...format, ...JSON.parse(asset?.content || "{}").dataFormat }; } catch { return []; }
+  }
+  if (format.nestedRecords) return [];
+  const split = (value: unknown) => (Array.isArray(value) ? value : String(value || "").split(",")).map(item => String(item).trim());
+  const types = split(format.fieldTypes);
+  return split(format.fields).flatMap((name, index) => name ? [d(`records.${name}`, name, types[index] || "string")] : []);
+}
 function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: any[], resources: any[] = [], sharedVariables: SharedVariable[] = []): Contract {
   const contract = activityContract(node);
   const shared = sharedVariables.length ? selectedSharedVariable(node, sharedVariables) : undefined;
@@ -2427,6 +2439,10 @@ function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: a
     const documentFields = parsing && node.config?.includeStructuredDocument
       ? [d("structuredDocument", "Structured document", "object"),
         ...schemaFields.map(field => ({...field, key: `structuredDocument.${field.key}`}))] : [];
+    if (!schemaFields.length && node.type === "flat") {
+      const columns = flatColumnFields(node.config, schemas);
+      if (columns.length) return parsing ? {...contract, output: [...contract.output, ...columns, ...documentFields]} : {...contract, input: [...contract.input, ...columns]};
+    }
     if (!schemaFields.length) return documentFields.length ? {...contract, output: [...contract.output, ...documentFields]} : contract;
     const flatLeaves = schemaFields.filter((field) => !schemaFields.some((candidate) => candidate.key.startsWith(`${field.key}.`)));
     let nestedRecordFields: DataField[] = [];
@@ -3459,7 +3475,7 @@ function JdbcDesigner({ config, resource, properties, setConfig }: any) {
   };
   const sqlBox = useRef<HTMLTextAreaElement>(null);
   const configuredParameters = Array.isArray(config.preparedParameters) ? config.preparedParameters : [];
-  const sqlTokens = /--[^\r\n]*|\/\*[\s\S]*?\*\/|\$(?<tag>[A-Za-z_][A-Za-z0-9_]*|)\$[\s\S]*?\$\k<tag>\$|\bq'\[[\s\S]*?\]'|\bq'\{[\s\S]*?\}'|\bq'\([\s\S]*?\)'|\bq'<[\s\S]*?>'|\bq'(?<delimiter>[^\s'])[\s\S]*?\k<delimiter>'|'(?:''|\\[\s\S]|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|(?<!:):(?<name>[A-Za-z_][A-Za-z0-9_]*)|(?<position>(?<!\?)\?(?![|&?]))/gi;
+  const sqlTokens = /--[^\r\n]*|\bESCAPE\s+'\\'|\/\*[\s\S]*?\*\/|\$(?<tag>[A-Za-z_][A-Za-z0-9_]*|)\$[\s\S]*?\$\k<tag>\$|\bq'\[[\s\S]*?\]'|\bq'\{[\s\S]*?\}'|\bq'\([\s\S]*?\)'|\bq'<[\s\S]*?>'|\bq'(?<delimiter>[^\s'])[\s\S]*?\k<delimiter>'|'(?:''|\\[\s\S]|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|(?<!:):(?<name>[A-Za-z_][A-Za-z0-9_]*)|(?<position>(?<!\?)\?(?![|&?]))/gi;
   const updateSql = (sql: string) => {
     const tokens = [...sql.matchAll(sqlTokens)];
     const named = tokens.flatMap(token => token.groups?.name ? [token.groups.name] : []);
@@ -3935,8 +3951,11 @@ export function mappingCompletionPaths(sources: any[] = [], extraPaths: string[]
     if (source.activity.type === "start" && !config?.outputSchema && source.inputFields?.length === 0)
       return [root, "context.properties", ...(source.callProperties || []).map(name => `context.properties.${name}`)];
     const fields = dataTreeRows(source.fields);
+    // The header of the file can name more columns than the configuration.
+    if (source.activity.type === "flat" && config?.header && !config.strictColumns)
+      for (const list of [`${root}.records.*`, `activities.${source.activity.id}.output.records.*`, "last.records.*"]) open.add(list);
     for (const field of source.fields) {
-      if (!["xml", "json", "object", "any"].includes(String(field.type || "").toLowerCase()) || source.fields.some(other => other.key.startsWith(field.key + "."))) continue;
+      if (!["xml", "json", "object", "any", "array"].includes(String(field.type || "").toLowerCase()) || source.fields.some(other => other.key.startsWith(field.key + "."))) continue;
       open.add(`${root}.${field.key}`); open.add(`activities.${source.activity.id}.output.${field.key}`);
       if (source.distance === 1) open.add(`last.${field.key}`);
     }

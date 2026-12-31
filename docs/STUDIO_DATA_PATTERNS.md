@@ -197,7 +197,13 @@ activity runs independently.
 Select a loop’s gear icon and choose **Show data and functions** to inspect
 task input, variables from enclosing loops, the current loop variables,
 and earlier activity outputs. Use one-based bracket indexes to select a
-specific item, for example `${Parse-Orders.orders.order[1].id}`.
+specific item, for example `${Parse-Orders.orders.order[1].id}`. `[*]` stands for
+every item: `orders[*].id` and `orders.id` are the same. `sum`, `min`, `max` and
+`avg` also accept values from nested lists, such as the price of every line of
+every order: `sum(${Parse-Orders.orders.lines.price})`.
+
+A quoted constant can span several lines. A backslash starts an escape such as
+`\n` or `\t`; write `\\` for a backslash itself, as in `"C:\\temp"`.
 
 These examples are subtasks so each can be tested independently. To deploy
 one, call it from a Starter Task in your project. Use the engine-backed Python

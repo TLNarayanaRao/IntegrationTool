@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .java_bridge import JavaBridgeError, invoke as invoke_java, start_jdbc_worker
 from .jdbc_pool import PoolExhausted, pool as session_pool, reusable as session_reusable
-from .sql_bindings import SQL_BIND_TOKENS as _SQL_BIND_TOKENS, replace_positional as _positional_sql
+from .sql_bindings import SQL_BIND_TOKENS as _SQL_BIND_TOKENS, expand_in_lists as _expand_in_lists, replace_positional as _positional_sql
 
 _POSTGRES = {"postgresql", "postgres"}
 _DUPLICATE_RESULT = 'Duplicate JDBC result column name. Give each selected column a unique alias.'
@@ -912,7 +912,7 @@ def _coerce_parameter(value: Any, data_type: str, driver: str = "") -> Any:
 def _typed_value(value: Any, data_type: str, driver: str = "") -> Any:
     if value is None: return None
     kind = str(data_type or "string").lower()
-    if kind=='decimal' and driver in ('java','oracle','mysql','mariadb','sqlserver','mssql'):
+    if kind=='decimal' and driver in ('java','oracle','mysql','mariadb','sqlserver','mssql','db2','databricks','snowflake'):  # a float keeps 15 digits only
         from decimal import Decimal
         return Decimal(str(value))
     if driver in _POSTGRES:
@@ -921,7 +921,11 @@ def _typed_value(value: Any, data_type: str, driver: str = "") -> Any:
         from psycopg.types.json import Json, Jsonb
 
         if kind == "decimal": return Decimal(str(value))
-        if kind == "date": return date.fromisoformat(str(value))
+        if kind == "date":
+            text = str(value).strip()
+            # A DATE column of another database arrives as a date with a time.
+            try: return date.fromisoformat(text)
+            except ValueError: return datetime.fromisoformat(text).date()
         if kind == "time": return time.fromisoformat(str(value))
         if kind in ("timestamp", "datetime"): return datetime.fromisoformat(str(value))
         if kind in ("json", "jsonb"):
@@ -1000,7 +1004,10 @@ def _query_window(config):
 
 def _json_text(values, driver):
     """Bind an undeclared object as JSON text. PostgreSQL adapts lists to arrays."""
+    from decimal import Decimal
+
     def text(value):
+        if driver == "db2" and isinstance(value, Decimal): return format(value, "f")  # its driver binds no Decimal; Db2 converts text exactly
         if isinstance(value, dict) or isinstance(value, list) and driver not in _POSTGRES:
             return dumps_exact(value, ensure_ascii=False, separators=(",", ":"), default=str)
         return value
@@ -1139,6 +1146,49 @@ def _overridden_connection(connection_config, config, connection):
     return result
 
 
+def _expanded_lists(config):
+    """A list for a parameter inside IN (...) gets one marker per value."""
+    if config.get('operation') == 'call' or _as_bool(config.get('batchUpdate')) and config.get('records') is not None:
+        return config
+    parameters, statement = config.get('parameters'), _statement_text(config)
+    keep = [token.group('name') for token in _SQL_BIND_TOKENS.finditer(str(config.get('InsertStatement') or '')) if token.group('name')]
+    try: sql, values, prepared = _expand_in_lists(statement, parameters, config.get('preparedParameters'), keep)
+    except ValueError as exc: raise JdbcAdapterError(str(exc), 'InvalidInputException') from exc
+    if values is parameters: return config
+    return {**config, 'sql': sql, 'statement': sql, 'SqlStatement': None, 'SqlUpdateStatement': None, 'parameters': values, 'preparedParameters': prepared}
+
+
+def _oracle_time(value, kind):
+    """Oracle reads a text date with the format of its session (DD-MON-RR), so bind the date itself."""
+    if kind not in ('date', 'timestamp', 'datetime') or not isinstance(value, str): return value
+    try: moment = datetime.fromisoformat(value.strip())
+    except ValueError: return value  # written in the format of the session
+    if moment.tzinfo is not None:
+        raise JdbcAdapterError('A timestamp with a time zone offset needs the Database server time zone of the activity, so that Oracle stores the right time', 'InvalidInputException')
+    return moment
+
+
+def _oracle_times(values, kinds, statement=''):
+    """Text dates as dates. A statement that converts them itself (TO_DATE) keeps the text."""
+    if re.search(r'\bTO_(?:DATE|TIMESTAMP(?:_TZ)?)\s*\(', _code_only(statement), re.IGNORECASE): return values
+    if isinstance(values, dict): return {name: _oracle_time(value, kinds.get(name)) for name, value in values.items()}
+    if isinstance(values, (list, tuple)):
+        order = list(kinds.values())
+        return [_oracle_time(value, order[index] if index < len(order) else None) for index, value in enumerate(values)]
+    return values
+
+
+def _oracle_input_sizes(cursor, records):
+    """A datetime is sent as DATE, which has no fractions of a second; ask for TIMESTAMP where there are some."""
+    def fraction(value): return isinstance(value, datetime) and value.microsecond
+    if not any(fraction(value) for row in records for value in (row.values() if isinstance(row, dict) else row or ())): return
+    import oracledb
+    if isinstance(records[0], dict):
+        cursor.setinputsizes(**{name: oracledb.DB_TYPE_TIMESTAMP for name in records[0] if any(fraction(row.get(name)) for row in records)})
+    else:
+        cursor.setinputsizes(*(oracledb.DB_TYPE_TIMESTAMP if any(fraction(row[index]) for row in records) else None for index in range(len(records[0]))))
+
+
 def _server_zone(config):
     name = str(config.get('ServerTimeZone') or '').strip()
     if not name:
@@ -1236,7 +1286,7 @@ def execute(connection_config: dict, config: dict, connection=None, manage_trans
             raise JdbcAdapterError('SQLite JDBC Metadata supports the main schema', 'InvalidInputException')
         return metadata({**connection_config, 'schema': schema} if schema else connection_config)
     zone = _server_zone(config)
-    config = _zoned_parameters(connection_config, config, zone)
+    config = _zoned_parameters(connection_config, _expanded_lists(config), zone)
     if isinstance(connection,JdbcConnection):
         with connection._mina_lock:result = _execute(connection_config,config,connection,manage_transaction)
     else:
@@ -1320,6 +1370,7 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
             if driver not in _POSTGRES and not hasattr(cursor, "callproc"):
                 raise JdbcAdapterError("The selected database adapter does not support stored procedures", "JDBCSQLException")
             parameters,call_definitions = _call_parameters(config,driver)
+            if driver == 'oracle': parameters = _oracle_times(parameters, _parameter_types(config))
             if isinstance(parameters, dict):
                 ordered_names = [name for name in _parameter_types(config) if name in parameters]
                 declared_names = set(ordered_names)
@@ -1368,6 +1419,7 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
 
         def bind(statement, values, legacy_batch=False):
             values = _json_text(_empty_as_null(values, config), driver)
+            if driver == 'oracle' and declared: values = _oracle_times(values, declared, statement)
             if isinstance(values, dict) and (declared or (driver == 'sqlite' and legacy_batch)):
                 if statement not in positions_by_sql:
                     positions_by_sql[statement] = _position_markers(statement)
@@ -1386,8 +1438,10 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
             statements = [(bind(sql, row), bind(fallback, row)) for row in rows]
             count = 0
             for (statement, bindings), (insert, insert_bindings) in statements:
+                if driver == 'oracle': _oracle_input_sizes(cursor, [bindings])
                 cursor.execute(statement, bindings)
                 if cursor.rowcount == 0:
+                    if driver == 'oracle': _oracle_input_sizes(cursor, [insert_bindings])
                     cursor.execute(insert, insert_bindings)
                 count = -2 if count < 0 or cursor.rowcount < 0 else count + cursor.rowcount
             if manage_transaction:
@@ -1398,9 +1452,11 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
             statement = bound[0][0]
             if any(item[0] != statement for item in bound):
                 raise JdbcAdapterError("Batch records must use the same SQL parameter style", "InvalidInputException")
+            if driver == 'oracle': _oracle_input_sizes(cursor, [bindings for _, bindings in bound])
             cursor.executemany(statement, [bindings for _, bindings in bound])
         else:
             sql, parameters = bind(sql, _parameters(config, driver))
+            if driver == 'oracle' and parameters: _oracle_input_sizes(cursor, [parameters])
             if (driver in _POSTGRES or driver in _FORMAT_DRIVERS) and not parameters:
                 cursor.execute(sql)
             else:

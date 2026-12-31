@@ -426,7 +426,7 @@ class DebugManager:
             return self.runtime.resolve('${' + expression + '}', ctx)
         raise ValueError('Not an expression: use ${...}, a comparison, a function call or a path such as vars.name')
 
-    _EXPRESSION_PATH = re.compile(r'([A-Za-z_][\w-]*)(?:\.[^.\s\[\]]+|\[-?\d+\])*')
+    _EXPRESSION_PATH = re.compile(r'([A-Za-z_][\w-]*)(?:\.[^.\s\[\]]+|\[(?:-?\d+|\*)\])*')
     _EXPRESSION_ROOTS = frozenset({'input', 'last', 'vars', 'context', 'properties', 'activities', 'tasks',
                                    'attributes', 'connections'})
 

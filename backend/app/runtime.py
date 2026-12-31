@@ -1,5 +1,5 @@
 from __future__ import annotations
-import ast, asyncio, base64, copy, hashlib, importlib.util, json, logging, math, os, re, shlex, socket, sqlite3, sys, threading, traceback, uuid
+import asyncio, base64, copy, hashlib, importlib.util, json, logging, math, os, re, shlex, socket, sqlite3, sys, threading, traceback, uuid
 from datetime import datetime, timezone
 from collections import deque
 from itertools import count
@@ -21,7 +21,7 @@ from .snowflake import snowflake_adapter
 from .jdbc import jdbc_adapter
 from .amqp import amqp_adapter, receive_message as receive_amqp_message
 from .java_bridge import JavaBridgeError, execute_jms, close_jms_senders, start_jms_listener, settle_jms_delivery, jms_message_body
-from .mapping_literals import call_properties, mapped_boundary, merge_mapped_input, parse_literal
+from .mapping_literals import call_properties, mapped_boundary, merge_mapped_input, parse_literal, quoted_literal
 from .runtime_lookups import snapshot as lookup_snapshot
 from .mapper import LookupIndex, active_mapping_rules
 from .xml_names import translate_xml_order
@@ -4534,7 +4534,7 @@ class WorkflowRuntime(DataFormats):
         literal, parsed = parse_literal(text)
         if parsed: return literal
         if len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'"):
-            return ast.literal_eval(text)
+            return quoted_literal(text)
         if re.fullmatch(r'[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?', text):
             # Same literal rules as DataCompose: identifiers keep leading zeros
             # and a decimal no float can hold stays an exact Decimal.
@@ -4655,7 +4655,7 @@ class WorkflowRuntime(DataFormats):
             filled = fill_properties(value, ctx.get('properties'))
             if filled is not value: return self._property_file(filled, ctx)
         if isinstance(value, str) and value.startswith('${') and value.endswith('}'):
-            if '[' in value and re.search(r'\[\d+\]', value):
+            if '[' in value and re.search(r'\[(?:-?\d+|\*)\]', value):
                 exists, selected = self.input_mapping_source(value, ctx, omit_missing=True)
                 return selected if exists else ''
             path = value[2:-1].split('.')
@@ -4680,7 +4680,7 @@ class WorkflowRuntime(DataFormats):
         # password that starts and ends with a quote must not be unquoted or
         # have its backslash escapes interpreted.
         if strip_quotes and isinstance(value, str) and len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
-            try: return ast.literal_eval(value)
+            try: return quoted_literal(value)
             except (SyntaxError, ValueError): return value[1:-1]
         return value
 
