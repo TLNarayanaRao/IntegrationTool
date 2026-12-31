@@ -136,6 +136,9 @@ async def invalid_request(request: Request, error: RequestValidationError):
     """422 also when the refused value itself (1e999, a lone surrogate) cannot be written back as JSON."""
     try:
         return await request_validation_exception_handler(request, error)
+    except RecursionError:
+        # Newer Python parsers read a body nested thousands of levels deep; older ones refuse it with this answer.
+        return JSONResponse(status_code=400, content={"detail": "There was an error parsing the body"})
     except ValueError:
         detail = [{"type": item.get("type"), "loc": [part if isinstance(part, int) else ascii(part)[1:-1] for part in item.get("loc", ())],
                    "msg": str(item.get("msg")).encode("ascii", "replace").decode()} for item in error.errors()]

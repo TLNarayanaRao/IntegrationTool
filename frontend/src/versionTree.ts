@@ -103,9 +103,9 @@ function taskActions(before: Dict, after: Dict) {
 
 const PROJECT_LISTS: Record<string, [label: string, noun: string]> = {
   test_suites: ["MYPYUnit tests", "Test suite"], custom_functions: ["Custom functions", "Function"], libraries: ["Integration libraries", "Library"],
-  shared_variables: ["Shared variables", "Shared variable"], lookup_tables: ["Lookup tables", "Lookup table"],
+  shared_variables: ["Shared variables", "Shared variable"], lookup_tables: ["Lookup tables", "Lookup table"], files: ["Files", "File"],
 };
-const PROJECT_NAMES: Record<string, string> = { name: "Application name", object_packages: "Folders", active_environment: "Selected environment" };
+const PROJECT_NAMES: Record<string, string> = { name: "Application name", object_packages: "Folders", file_folders: "File folders", active_environment: "Selected environment" };
 
 /** An activity's id is its name, so a rename is listed as one removal and one addition. Pair those that are otherwise the same activity. */
 function pairRenames(rows: VersionChange[]) {

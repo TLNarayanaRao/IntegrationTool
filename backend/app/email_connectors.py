@@ -628,7 +628,7 @@ def _capabilities(client):
     return {str(item).upper() for item in getattr(client, 'capabilities', ()) or ()}
 
 
-def receive(cfg, resource_type, connection):
+def receive(cfg, resource_type, connection, stopping=None):
     settings = _settings(resource_type, connection, IMAP_RESOURCE, cfg)
     security = _security(settings, ('ssl', 'starttls'), 'ssl')
     port = _integer(settings, 'port', 993 if security == 'ssl' else 143, 1, 65535)
@@ -696,6 +696,9 @@ def receive(cfg, resource_type, connection):
             messages.append(parsed)
         # Only now change the mailbox: a failure above leaves every message there.
         for index, parsed in enumerate(messages):
+            if stopping is not None and stopping.is_set():
+                # The job was stopped and nobody gets these messages: they stay as they are for the next receive.
+                raise _fault('The job was stopped while it received email', 'EMAIL_RECEIVE', 'STOPPED')
             try:
                 parsed['postAction'] = _apply(client, parsed['uid'], action, target, capabilities)
             except (RuntimeFault, imaplib.IMAP4.error, OSError):
@@ -794,11 +797,11 @@ def check_connection(resource_type, connection):
         return {'ok': False, 'message': str(_transport_fault(error, 'EMAIL_SEND'))}
 
 
-def execute(operation, cfg, payload, resource_type=None, connection=None):
+def execute(operation, cfg, payload, resource_type=None, connection=None, stopping=None):
     if operation == 'email_send':
         return send(cfg, resource_type, connection)
     if operation == 'email_receive':
-        return receive(cfg, resource_type, connection)
+        return receive(cfg, resource_type, connection, stopping)
     if operation == 'email_parse':
         return parse(cfg, payload)
     raise _invalid(f'Unsupported email operation {operation}')

@@ -1,0 +1,17 @@
+.runtime-modal.explorer-file-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(880px, calc(100vw - 24px));
+  height: min(680px, calc(100dvh - 24px));
+  max-height: calc(100dvh - 24px);
+}
+.explorer-file-dialog > :is(header, footer) { flex: none; }
+.explorer-file-dialog > main { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0; overflow: auto; }
+.explorer-file-dialog > footer { flex-wrap: wrap; }
+.explorer-file-dialog button svg { width: 14px; height: 14px; vertical-align: -2px; }
+.explorer-file-path { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.explorer-file-path button { padding: 4px 9px; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.explorer-file-path code { min-width: 0; overflow-wrap: anywhere; }
+.explorer-file-image { flex: none; max-height: 45vh; overflow: auto; text-align: center; }
+.explorer-file-image img { max-width: 100%; }
+.explorer-file-dialog textarea { flex: 1 0 140px; width: 100%; box-sizing: border-box; font: 12px/1.5 ui-monospace, Consolas, monospace; resize: none; white-space: pre; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }

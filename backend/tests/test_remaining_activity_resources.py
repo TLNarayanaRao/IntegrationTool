@@ -72,7 +72,7 @@ class RemainingActivityResources(unittest.TestCase):
         with patch('app.runtime.close_jms_senders', side_effect=RuntimeError('bridge stopped')):
             runtime.close_publishers()
         pubsub.transport.close.assert_called_once()
-        kafka.flush.assert_called_once_with(3)
+        kafka.flush.assert_called_once()
         executor.shutdown.assert_called_once()
         self.assertFalse(runtime._publishers)
 

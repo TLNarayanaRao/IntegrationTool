@@ -35,6 +35,7 @@ MAX_RANGE_DAYS = 92
 COLUMNS = ("Application", "Environment", "Deployment ID", "Team", "Data plane", "State", "Jobs", "Failed jobs", "Success %",
            "p50 ms", "p95 ms", "p99 ms", "Jobs per hour", "Availability %", "Open failed jobs", "Activity timing",
            "SLOs", "SLO result")
+MAX_ATTEMPTS = 3  # of one scheduled report that the end of the Control Plane interrupts every time
 _RUN_LOCK = threading.Lock()
 
 
@@ -177,7 +178,7 @@ def generate(schedule: dict[str, Any], *, now: datetime | None = None, trigger: 
     path.write_text(text, encoding="utf-8")
     entry = {"id": identifier, "scheduleId": schedule.get("id"), "name": schedule.get("name"), "teamId": schedule.get("teamId"),
              "technology": bool(schedule.get("technology")), "since": report["since"], "until": report["until"],
-             "generatedAt": report["generatedAt"], "trigger": trigger, "by": by, "totals": report["totals"], "bytes": len(text.encode())}
+             "generatedAt": report["generatedAt"], "scheduledFor": now.isoformat() if trigger == "schedule" else None, "trigger": trigger, "by": by, "totals": report["totals"], "bytes": len(text.encode())}
     with pc.core().STATE_LOCK:
         values = stored_reports() + [entry]
         dropped = values[:-MAX_STORED] if len(values) > MAX_STORED else []
@@ -201,8 +202,26 @@ def generate(schedule: dict[str, Any], *, now: datetime | None = None, trigger: 
     return entry
 
 
+def _interrupted(value: dict[str, Any]) -> datetime | None:
+    """The run a stopped or killed Control Plane left unfinished; None when there is none to repeat."""
+    running = value.pop("running", None)  # set only while tick() holds _RUN_LOCK, so nobody works on it now
+    started = pc.parse_time(running.get("at")) if isinstance(running, dict) else None
+    if started is None or any(entry.get("scheduleId") == value.get("id") and entry.get("scheduledFor") == running["at"]
+                              for entry in stored_reports()):
+        return None
+    attempts = int(running.get("attempts") or 1)
+    if attempts >= MAX_ATTEMPTS:
+        value.update(lastStatus="FAILED", lastError=f"The Control Plane stopped {attempts} times while it made this report")
+        return None
+    value["running"] = {"at": running["at"], "attempts": attempts + 1}
+    return started
+
+
 def tick(now: datetime | None = None) -> int:
-    """Generate every due scheduled report once; returns the number generated."""
+    """Generate every due scheduled report once; returns the number generated.
+
+    A run is noted before it starts. One that a stop of the Control Plane interrupted
+    is made again, for its original period, instead of being left out."""
     now = now or pc.utcnow()
     if not _RUN_LOCK.acquire(blocking=False):
         return 0
@@ -212,18 +231,26 @@ def tick(now: datetime | None = None) -> int:
             values = schedules()
             for value in values:
                 if not value.get("enabled", True):
+                    changed = value.pop("running", None) is not None or changed
                     continue
+                if "running" in value:
+                    changed = True
+                    interrupted = _interrupted(value)
+                    if interrupted is not None:
+                        due.append((dict(value), interrupted))
+                        continue
                 scheduled = pc.parse_time(value.get("nextRunAt"))
                 if scheduled is None or scheduled <= now:
                     value["nextRunAt"] = next_run(value, now).isoformat()
                     changed = True
                     if scheduled is not None:
-                        due.append(dict(value))
+                        value["running"] = {"at": now.isoformat(), "attempts": 1}
+                        due.append((dict(value), now))
             if changed:
                 pc.save(SCHEDULES_FILE, values)
-        for value in due:
+        for value, moment in due:
             try:
-                entry = generate(value, now=now)
+                entry = generate(value, now=moment)
                 status, error = "GENERATED", None
             except Exception as failure:  # a broken report must not stop the others
                 entry, status, error = None, "FAILED", pc.text(str(failure), 300)
@@ -231,6 +258,7 @@ def tick(now: datetime | None = None) -> int:
                 values = schedules()
                 for stored in values:
                     if stored.get("id") == value.get("id"):
+                        stored.pop("running", None)
                         stored.update(lastRunAt=now.isoformat(), lastStatus=status, lastError=error,
                                       lastReportId=entry["id"] if entry else stored.get("lastReportId"))
                 pc.save(SCHEDULES_FILE, values)

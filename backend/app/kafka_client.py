@@ -85,6 +85,15 @@ class BrokerErrors:
             self.refused = str(error)
 
 
+def store_offsets(consumer, messages) -> None:
+    """Let auto commit pass these records, now that the receive hands them over."""
+    for message in {(item.topic(), item.partition()): item for item in messages}.values():  # the last one of each partition
+        try:
+            consumer.store_offsets(message=message)
+        except Exception as error:  # e.g. the partition moved to another consumer, which reads the records again
+            _LOG.warning('Kafka offset %s of %s was not stored: %s', message.offset(), message.topic(), error)
+
+
 class KafkaSession:
     """One consumer that stays in its group for as long as the starter runs.
 
@@ -101,8 +110,10 @@ class KafkaSession:
     TICK_SECONDS = 1.0
     IDLE_SECONDS = 90.0
 
-    def __init__(self, consumer, topics, assignment=None, topic_partition=None, tracked=True, errors=None):
+    def __init__(self, consumer, topics, assignment=None, topic_partition=None, tracked=True, errors=None,
+                 stores_offsets=False):
         self._consumer = consumer
+        self._stores_offsets = stores_offsets  # auto commit passes only the records given to hand_over()
         self._errors = errors or BrokerErrors()
         self._topic_partition = topic_partition
         self._tracked = tracked
@@ -138,6 +149,13 @@ class KafkaSession:
             for offset, state in (self._ledger.pop(key, None) or {}).items():
                 if state == 'open':
                     self._lost.add((*key, offset))
+        if partitions:
+            # The client remembers the pause of a long job. Without this, a partition that
+            # comes back later stays silent until the application restarts.
+            try:
+                consumer.resume(partitions)
+            except Exception:
+                _LOG.warning('Could not resume Kafka partitions before they moved', exc_info=True)
         gone = {(part.topic, part.partition) for part in partitions}
         self._backlog = deque(item for item in self._backlog if (item.topic(), item.partition()) not in gone)
 
@@ -208,6 +226,15 @@ class KafkaSession:
             raise
         finally:
             self._last_receive = monotonic()
+
+    def hand_over(self, messages, rest=()) -> None:
+        """Auto commit: the job gets `messages`; `rest` stays for the next receive."""
+        with self._lock:
+            if self.closed:
+                return
+            self._backlog.extendleft(reversed(rest))
+            if self._stores_offsets:
+                store_offsets(self._consumer, messages)
 
     def _check_brokers(self):
         """Nothing was received: is the topic empty, or did the client report lost brokers?"""

@@ -214,21 +214,33 @@ def _rabbit_message(method, props, body, activity):
 
 
 async def receive_message(config, activity):
-    """Release a managed delivery if its awaiting workflow is cancelled."""
-    operation = asyncio.to_thread(amqp_adapter.get, config, activity)
-    if not (_rabbit_receiver(config, activity) or _as_bool(activity.get("confirmOnSuccess"))):
-        return await operation
-    pending = asyncio.create_task(operation)
+    """Return a delivery to its queue if the awaiting workflow is cancelled."""
+    abandoned = threading.Event()
+    automatic = str(activity.get("acknowledgeMode") or "Auto").strip().lower() in ("auto", "automatic")
+    # Without a client acknowledgement the receiving thread itself must know that nobody takes the message.
+    managed = _rabbit_receiver(config, activity) or _as_bool(activity.get("confirmOnSuccess"))
+    options = {"abandoned": abandoned} if automatic and not managed else {}
+    pending = asyncio.create_task(asyncio.to_thread(amqp_adapter.get, config, activity, **options))
     try:
-        return await asyncio.shield(pending)
+        await asyncio.wait((pending,))
+        return pending.result()
     except asyncio.CancelledError:
-        try:
-            _, callback = await pending
-            if release := getattr(callback, 'release', None):
-                await asyncio.to_thread(release)
-        except Exception:
-            # A broken client connection already releases any unsettled delivery.
-            pass
+        abandoned.set()
+
+        async def give_back():
+            try:
+                _, callback = await pending
+                if release := getattr(callback, 'release', None):
+                    await asyncio.to_thread(release)
+            except Exception:
+                # A broken client connection already releases any unsettled delivery.
+                pass
+        cleanup = asyncio.create_task(give_back())
+        while not cleanup.done():  # also after a second cancellation, for example by Stop
+            try:
+                await asyncio.wait((cleanup,))
+            except asyncio.CancelledError:
+                pass
         raise
 
 
@@ -288,7 +300,9 @@ def _azure_client(config: dict):
 def _azure_receiver(client, config: dict, activity: dict, receive_mode):
     entity_type = str(activity.get("entityType") or config.get("entityType") or "Queue")
     entity_name = _address(config, activity)
-    options = {"receive_mode": receive_mode, "prefetch_count": int(activity.get("prefetchCount") or 20)}
+    # Each receive opens a receiver and takes one message. Any others fetched in advance
+    # would stay locked, and reach the dead-letter queue after a few receives.
+    options = {"receive_mode": receive_mode, "prefetch_count": 0}
     if entity_type == "Topic":
         subscription = str(activity.get("subscriptionName") or config.get("entitySubscriberName") or "").strip()
         if not subscription:
@@ -488,16 +502,18 @@ def _settlement(resources, acknowledge):
     return settle
 
 
-def get(config: dict, activity: dict) -> tuple[dict | None, Any]:
+def get(config: dict, activity: dict, *, abandoned=None) -> tuple[dict | None, Any]:
+    """One message. ``abandoned`` is set when the job was stopped: Auto then leaves the message on the queue."""
     with ExitStack() as resources:
         broker = str(config.get("brokerType") or "Qpid-1-0")
         client_ack = str(activity.get("acknowledgeMode") or "Auto").strip().lower() not in ("auto", "automatic")
         if broker == "AzureSB-1-0":
             try:
                 from azure.servicebus import ServiceBusReceiveMode
-                mode = ServiceBusReceiveMode.PEEK_LOCK if client_ack else ServiceBusReceiveMode.RECEIVE_AND_DELETE
+                # Auto completes the message after it has arrived. The service's own "receive and
+                # delete" mode forgets a message even when the connection breaks on the way here.
                 client = resources.enter_context(_azure_client(config))
-                receiver = resources.enter_context(_azure_receiver(client, config, activity, mode))
+                receiver = resources.enter_context(_azure_receiver(client, config, activity, ServiceBusReceiveMode.PEEK_LOCK))
                 messages = receiver.receive_messages(max_message_count=1, max_wait_time=float(activity.get("receiveTimeoutSeconds") or 1))
                 if not messages:
                     return None, None
@@ -513,8 +529,19 @@ def get(config: dict, activity: dict) -> tuple[dict | None, Any]:
                 output = {"UserProperties": dict(message.application_properties or {}), "MessageProperties": {"deliveryMode": True, "messageID": str(message.message_id or ""), "expiration": message.expires_at_utc.isoformat() if message.expires_at_utc else None, "contentType": message.content_type, "correlationID": str(message.correlation_id or ""), "type": message.subject, "sessionId": message.session_id}, "body": str(message), "messageId": str(message.message_id or uuid.uuid4()), "deliveryCount": message.delivery_count, "lockToken": str(message.lock_token or "")}
                 if client_ack:
                     owned = resources.pop_all()
-                    settle.release = owned.close
-                return output, settle if client_ack else None
+                    def release():
+                        # Closing the connection alone keeps the message locked until its lock ends.
+                        try:
+                            receiver.abandon_message(message)
+                        finally:
+                            owned.close()
+                    settle.release = release
+                    return output, settle
+                if abandoned is not None and abandoned.is_set():
+                    receiver.abandon_message(message)
+                    return None, None
+                receiver.complete_message(message)
+                return output, None
             except AmqpAdapterError:
                 raise
             except Exception as exc:
@@ -541,7 +568,9 @@ def get(config: dict, activity: dict) -> tuple[dict | None, Any]:
         except Exception as exc: raise AmqpAdapterError(str(exc), "AMQPPluginException") from exc
         output = {"UserProperties": message.properties or {}, "MessageProperties": {"deliveryMode": bool(message.durable), "messageID": str(message.id or ""), "expiration": int(message.ttl * 1000), "priority": message.priority, "contentType": message.content_type, "correlationID": str(message.correlation_id or "")}, "body": message.body, "messageId": str(message.id or uuid.uuid4())}
         callback = _settlement(resources, lambda dead: receiver.reject() if dead else receiver.accept()) if client_ack else None
-        if not client_ack: receiver.accept()
+        if not client_ack:
+            if abandoned is not None and abandoned.is_set(): return None, None  # closing returns it to the queue
+            receiver.accept()
         return output, callback
 
 

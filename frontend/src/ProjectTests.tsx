@@ -2,7 +2,7 @@
 import { useState, type MouseEvent } from "react";
 import { ClipboardCopy, FlaskConical, FolderOpen, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import ViewportMenu from "./ViewportMenu";
-import { TreeBox, TreeLevel, TreeNode } from "./ExplorerTree";
+import { folderClick, TreeBox, TreeLevel, TreeNode } from "./ExplorerTree";
 import { askToDelete } from "./deletePrompt";
 import type { ProjectTestSuites } from "./mypyUnitProjectSuites";
 
@@ -19,8 +19,8 @@ export function copyTestSuite(suites: ProjectTestSuites, name: string): ProjectT
   return { ...suites, [copy]: structuredClone(suites[name]) };
 }
 
-export default function ProjectTests({ suites, open, matches, toggle, readOnly, onOpen, onChange }: {
-  suites: ProjectTestSuites; open: boolean; matches?: (...text: (string | undefined)[]) => boolean; toggle: () => void; readOnly: boolean;
+export default function ProjectTests({ suites, open, matches, toggle, selected, select, readOnly, onOpen, onChange }: {
+  suites: ProjectTestSuites; open: boolean; matches?: (...text: (string | undefined)[]) => boolean; toggle: () => void; selected: boolean; select: () => void; readOnly: boolean;
   /** Opens a suite; an empty name starts a new one. */
   onOpen: (name: string) => void; onChange: (apply: (suites: ProjectTestSuites) => ProjectTestSuites) => void;
 }) {
@@ -31,7 +31,7 @@ export default function ProjectTests({ suites, open, matches, toggle, readOnly, 
     <button type="button" disabled={disabled} onClick={() => { setMenu(null); run(); }}><Icon/><span><b>{label}</b><small>{detail}</small></span></button>;
   const suite = menu?.suite, full = Object.keys(suites).length >= 32;
   return <TreeNode>
-    <button type="button" className="tree-row" aria-expanded={open} data-explorer-root="tests" title="MYPYUnit suites of this project. Right-click to create one" onClick={toggle} onContextMenu={context()}>
+    <button type="button" className={`tree-row${selected ? " active" : ""}`} aria-expanded={open} data-explorer-root="tests" title="MYPYUnit suites of this project. Right-click to create one" onClick={folderClick(select, toggle)} onContextMenu={context()}>
       <TreeBox open={open}/><FlaskConical aria-hidden="true"/> Tests <small>{names.length}</small>
     </button>
     {open && <TreeLevel>

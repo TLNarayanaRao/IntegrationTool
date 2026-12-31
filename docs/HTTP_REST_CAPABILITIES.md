@@ -1,6 +1,6 @@
 # REST APIs and shared HTTP connections
 
-Use **HTTP Client Connection** for HTTP Request / REST Invoke and **HTTP Server Connection** for HTTP Listener / REST Receiver. These presets create reusable HTTP resources with explicit client/server roles. Existing HTTP resources continue to work; choose a role when editing them. A server resource cannot be used for an outbound request, and a client resource cannot host a listener.
+Use **HTTP Client Connection** for HTTP Request / REST Invoke and **HTTP Server Connection** for HTTP Listener / REST Receiver. These presets create reusable HTTP resources with explicit client/server roles. Studio no longer creates the older **HTTP Connection** that had both roles. Projects that contain one keep working: its **Connection role** is `both`, and you can leave it or choose `client` or `server` when all activities that use it need the same role. A server resource cannot be used for an outbound request, and a client resource cannot host a listener.
 
 ## MINA API Blueprint: load YAML and host an API
 

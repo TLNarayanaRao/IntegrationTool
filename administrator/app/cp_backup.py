@@ -22,15 +22,17 @@ import json
 import logging
 import re
 import sqlite3
+import time
 import zipfile
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
-from . import audit_ledger, rollouts
+from . import audit_ledger, notifications, rollouts
 from . import prod_common as pc
 
 FORMAT = "mina-control-plane-backup"
@@ -41,6 +43,8 @@ TEMPORARY = re.compile(r"\.[0-9a-f]{32}\.tmp")
 LOG = logging.getLogger(__name__)
 MAX_RESTORE_BYTES = 2 * 1024 * 1024 * 1024
 LOOP = {"lastRun": None}
+FIRST_DELAY_SECONDS = 60  # an overdue scheduled backup, after the start of the Control Plane
+RETRY_SECONDS = 3600  # after a failed one, unless the interval is shorter
 SQLITE_SIDE_FILES = ("-journal", "-wal", "-shm")  # belong to a running transaction, may vanish at any time
 
 
@@ -120,8 +124,18 @@ def snapshot(include_packages: bool, actor: str, reason: str) -> dict[str, Any]:
     directory.mkdir(parents=True, exist_ok=True)
     name = f"control-plane-{pc.utcnow().strftime('%Y%m%dT%H%M%S%fZ')}-{reason}.zip"
     temporary = directory / f".{name}.tmp"
-    manifest = write_backup(temporary, include_packages, actor)
-    temporary.replace(directory / name)
+    for leftover in directory.glob(".control-plane-*.zip.tmp"):  # of a Control Plane that was killed meanwhile
+        try:
+            if time.time() - leftover.stat().st_mtime > 3600:
+                leftover.unlink()
+        except OSError:
+            pass
+    try:
+        manifest = write_backup(temporary, include_packages, actor)
+        temporary.replace(directory / name)
+    except BaseException:  # a full disk must not be filled further by every attempt
+        temporary.unlink(missing_ok=True)
+        raise
     keep = pc.env_int("MINA_ADMIN_BACKUP_KEEP", 7, 1)
     for stale in sorted(directory.glob("control-plane-*.zip"))[:-keep]:
         stale.unlink(missing_ok=True)
@@ -205,13 +219,23 @@ def restore(archive: zipfile.ZipFile, manifest: dict[str, Any], actor: str) -> d
         unreadable = unreadable_secrets(archive, manifest)
         safety = snapshot(False, actor, "pre-restore")
         written = 0
-        for name in manifest["files"]:
-            target = root / PurePosixPath(name)
-            if not target.resolve().is_relative_to(root.resolve()):
-                raise HTTPException(400, f"Unsafe path in backup: {name[:120]}")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            temporary = target.with_name(f".{target.name}.restore")
-            temporary.write_bytes(archive.read(name))
+        staged: list[tuple[str, Path, Path]] = []
+        try:  # everything is on disk before the first file is replaced: a full disk must not leave half of the old state
+            for name in manifest["files"]:
+                target = root / PurePosixPath(name)
+                if not target.resolve().is_relative_to(root.resolve()):
+                    raise HTTPException(400, f"Unsafe path in backup: {name[:120]}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                temporary = target.with_name(f".{target.name}.restore")
+                staged.append((name, target, temporary))
+                temporary.write_bytes(archive.read(name))
+        except BaseException as error:
+            for _name, _target, temporary in staged:
+                temporary.unlink(missing_ok=True)
+            if isinstance(error, OSError):
+                raise HTTPException(507, f"The backup could not be written ({error.strerror or error}); nothing was restored") from error
+            raise
+        for name, target, temporary in staged:
             if name.endswith(".sqlite3"):
                 for suffix in SQLITE_SIDE_FILES:  # a journal of the old database would damage the restored one
                     target.with_name(target.name + suffix).unlink(missing_ok=True)
@@ -228,16 +252,43 @@ def restore(archive: zipfile.ZipFile, manifest: dict[str, Any], actor: str) -> d
             "next": "Restart the Control Plane so background workers reload the restored state."}
 
 
+def first_delay(interval: float) -> float:
+    """Seconds until the next scheduled backup, counted from the newest one and not from the start:
+    a Control Plane restarted more often than the interval never made any."""
+    newest = max((path.name for path in backups_dir().glob("control-plane-*-scheduled.zip")), default="")
+    match = re.match(r"control-plane-(\d{8}T\d{6})", newest)
+    if not match:
+        return min(interval, FIRST_DELAY_SECONDS)
+    age = (pc.utcnow() - datetime.strptime(match.group(1), "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)).total_seconds()
+    return min(interval, max(FIRST_DELAY_SECONDS, interval - age))
+
+
+def scheduled_backup() -> bool:
+    """One scheduled backup. Channels that receive "backup" are told the result; a failure that goes on is told once."""
+    try:
+        result = snapshot(False, "scheduler", "scheduled")
+    except Exception as error:
+        LOG.exception("Scheduled Control Plane backup failed")
+        if LOOP["lastRun"] != "FAILED":
+            notifications.notify("backup", "Control Plane backup failed", severity="critical",
+                                 text=f"The scheduled backup could not be written: {type(error).__name__}: {error}")
+        LOOP["lastRun"] = "FAILED"
+        return False
+    LOOP["lastRun"] = "CREATED"
+    notifications.notify("backup", "Control Plane backup created", text="The scheduled backup of the Control Plane state is complete.",
+                         fields={"Backup": result["name"], "Files": result["files"]})
+    return True
+
+
 async def loop() -> None:
     hours = pc.env_int("MINA_ADMIN_BACKUP_INTERVAL_HOURS", 0, 0)
     if not hours:
         return
+    delay = first_delay(hours * 3600)
     while True:
-        await asyncio.sleep(hours * 3600)
-        try:
-            await asyncio.to_thread(snapshot, False, "scheduler", "scheduled")
-        except Exception:
-            LOG.exception("Scheduled Control Plane backup failed")
+        await asyncio.sleep(delay)
+        done = await asyncio.to_thread(scheduled_backup)
+        delay = hours * 3600 if done else min(hours * 3600, RETRY_SECONDS)
 
 
 def register(router: APIRouter) -> None:

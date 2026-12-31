@@ -38,6 +38,8 @@ import type { ProjectSource } from "./ProjectSourceDialog";
 import { pathAfterRemoval, removePackage } from "./packageRemoval";
 import { askToDelete } from "./deletePrompt";
 import { pickLocalFiles, projectFileExtensions, projectPickerTypes } from "./projectFiles";
+import ExplorerFiles, { type FilesDialog } from "./ExplorerFiles";
+import { fileBytes, fileFolders, type ProjectFile } from "./resourceFiles";
 import IntegrationLibraries, { type LibraryDialogMode, type LibraryOrigin, type LibraryPin } from "./IntegrationLibraries";
 import { followRenamedActivities, toggleBreakpointRules, type DebugBreakpointPhase, type DebugBreakpointRule } from "./debugBreakpoints";
 import { liveRules, loadDebugProfile, saveDebugProfile } from "./debugProfileStore";
@@ -217,7 +219,7 @@ import ResourceVendorIcon from "./ResourceVendorIcon";
 import SampleGallery from "./SampleGallery";
 import ResourceFolders, { type ResourceTarget } from "./ResourceFolders";
 import ProjectTests, { copyTestSuite, removeTestSuite } from "./ProjectTests";
-import { TreeBox, TreeLevel, TreeNode } from "./ExplorerTree";
+import { folderClick, TreeBox, TreeLevel, TreeNode } from "./ExplorerTree";
 import "./explorer-tree.css";
 import { canJoinLoop, leaveLoop, loopSetupProblem, loopSummary, loopWiringProblems, loopFrames, loopsForDrop, moveIntoLoops } from "./loopCanvas";
 import ConnectionConfig from "./ConnectionConfig";
@@ -435,6 +437,9 @@ export type Project = {
   process?: any;
   libraries?: LibraryPin[];
   test_suites?: ProjectTestSuites;
+  /** Resources > Files and the user's own folders beside it. */
+  files?: ProjectFile[];
+  file_folders?: string[];
 };
 
 class StudioErrorBoundary extends Component<React.PropsWithChildren, { error: Error | null }> {
@@ -968,7 +973,6 @@ const defaultProperties: Property[] = [
   { key: "connections.http.port", value: 8080, data_type: "integer" },
   { key: "connections.http.basePath", value: "", data_type: "string" },
   { key: "connections.http.scheme", value: "http", data_type: "string" },
-  { key: "connections.http.connectorMode", value: "both", data_type: "string" },
   { key: "connections.http.authentication", value: "None", data_type: "string" },
   { key: "connections.http.bearerToken", value: "", data_type: "password" },
   { key: "connections.http.tlsEnabled", value: false, data_type: "boolean" },
@@ -2018,6 +2022,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       Kafka: true,
       "GCP Pub/Sub": true,
     }),
+    [selectedFolder, setSelectedFolder] = useState(""),
+    [filesDialog, setFilesDialog] = useState<FilesDialog | null>(null),
     [menu, setMenu] = useState<any>(null),
     [taskDialog, setTaskDialog] = useState<{ kind: "starter" | "subtask"; path?: string } | null>(null),
     [connectionDialog, setConnectionDialog] = useState<{ kind: ConnectionKind; select?: (resource: Resource) => void; path?: string } | null>(null),
@@ -3144,6 +3150,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     upLabel: navigationUp ? `Open called task ${navigationUp.name}` : "Select a Call Sub Task to open its target",
   };
   const currentLocation = navigation.entries[navigation.index];
+  // The folder clicked last in Project Explorer is highlighted until something else is opened.
+  useEffect(() => setSelectedFolder(""), [currentLocation, project.id]);
+  const shownLocation = selectedFolder ? undefined : currentLocation;
   const breadcrumbAsset = currentLocation?.kind === "resource" ? project.resources.find(item => item.id === currentLocation.id) :
     currentLocation?.kind === "schema" ? project.schemas.find(item => item.id === currentLocation.id) : undefined;
   const breadcrumbCategory = currentLocation?.kind === "package" ? currentLocation.category :
@@ -3752,7 +3761,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     }
     if (!destination || typeof destination === "string") throw new Error("Choose a browser folder for the project.");
     const folder = destination;
-    const write = async (parts: string[], value: string) => {
+    const write = async (parts: string[], value: string | Uint8Array<ArrayBuffer>) => {
       let directory = folder;
       for (const part of parts.slice(0, -1)) directory = await directory.getDirectoryHandle(part, { create: true });
       const file = await directory.getFileHandle(parts[parts.length - 1], { create: true }), writable = await file.createWritable();
@@ -3775,13 +3784,19 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const schemaPaths = schemaParts.map(parts => parts.join("/"));
     const pathsWithMetadata = schemaPaths.flatMap(path => [path.toLowerCase(), `${path.toLowerCase()}.meta.json`]);
     const propertyPaths = Object.keys(saved.properties).map((environment) => `properties/${environment}.json`);
-    const paths = [...pathsWithMetadata, ...taskPaths, ...resourcePaths, ...propertyPaths];
+    const filePaths = (saved.files || []).map(item => `resources/${item.folder}/${item.name}`);
+    const paths = [...pathsWithMetadata, ...taskPaths, ...resourcePaths, ...propertyPaths, ...filePaths];
     if (new Set(paths.map(path => path.toLowerCase())).size !== paths.length)
       throw new Error("Two project objects resolve to the same folder file name.");
     const testFiles = (await import("./projectFolder")).testSuiteFiles(saved.test_suites);
     await folder.getDirectoryHandle("tests", { create: true }); // every project has a Tests folder
+    for (const path of fileFolders(saved)) { // and a Files folder
+      let directory = folder;
+      for (const part of ["resources", ...path.split("/")]) directory = await directory.getDirectoryHandle(part, { create: true });
+    }
+    await Promise.all((saved.files || []).map((item, index) => write(filePaths[index].split("/"), fileBytes(item))));
     await Promise.all(testFiles.map(item => write(item.path.split("/"), JSON.stringify(item.content, null, 2))));
-    const metadata: any = { ...saved, tasks: undefined, resources: undefined, schemas: undefined, properties: undefined, packaging: undefined, process: undefined, test_suites: undefined, layout: { version: 1, tests: testFiles.map(item => item.path), tasks: taskPaths, resources: resourcePaths, schemas: schemaPaths, properties: propertyPaths, packaging: "packaging/packaging.json" } };
+    const metadata: any = { ...saved, tasks: undefined, resources: undefined, schemas: undefined, properties: undefined, packaging: undefined, process: undefined, test_suites: undefined, files: undefined, layout: { version: 1, tests: testFiles.map(item => item.path), files: filePaths, tasks: taskPaths, resources: resourcePaths, schemas: schemaPaths, properties: propertyPaths, packaging: "packaging/packaging.json" } };
     await Promise.all(saved.tasks.map((item: any) => write(["tasks", `${item.id}.json`], JSON.stringify(item, null, 2))));
     await Promise.all(saved.resources.map((item: any) => write(["resources", "connections", `${item.id}.json`], JSON.stringify(item, null, 2))));
     await Promise.all(saved.schemas.map(async (item, index) => {
@@ -4693,8 +4708,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     return paths.length ? paths : [DEFAULT_PACKAGE];
   };
   const inExplorer = explorerMatcher(explorerFilter);
-  const explorerFolders = ["Tasks", "Resources", "Connections", "Libraries", "LookupTables", "SharedVariables", "TaskVariables", "Packaging", "Schemas", "Properties", "Tests"];
+  const explorerFolders = ["Tasks", "Resources", "Connections", "Libraries", "LookupTables", "SharedVariables", "TaskVariables", "Packaging", "Schemas", "Properties", "Tests", ...fileFolders(project).map(folder => `files:${folder}`)];
   const explorerOpen = (folder: string) => !!inExplorer || !!open[folder];
+  const toggleFolder = (folder: string, shown?: boolean) => setOpen(current => ({ ...current, [folder]: shown ?? !current[folder] }));
+  const folderRow = (folder: string) => `tree-row${selectedFolder === folder ? " active" : ""}`;
   const setExplorerFolders = (shown: boolean) => {
     setOpen(current => ({ ...current, ...Object.fromEntries(explorerFolders.map(folder => [folder, shown])) }));
     setCollapsedPackages(current => ({ ...Object.fromEntries(Object.entries(current).filter(([key]) => !key.startsWith(`${project.id}:`))),
@@ -4706,6 +4723,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     schemas: project.schemas.filter(item => !item.library_origin && (!inExplorer || inExplorer(packagePath(item.package_path), item.name))),
   };
   const explorerEnvironments = Object.keys(project.properties).filter(name => !inExplorer || inExplorer(`${name}.properties`));
+  const explorerFiles = (project.files || []).filter(item => !inExplorer || inExplorer(item.folder, item.name));
   const explorerSuites = Object.keys(project.test_suites || {}).filter(name => !inExplorer || inExplorer(name));
   const libraryConnections = project.resources.filter(item => item.library_origin?.public && (!inExplorer || inExplorer(item.name, item.type))).map(item =>
     <button type="button" key={item.id} className="tree-row" title={`${item.name} · Imported from library ${item.library_origin!.alias} ${item.library_origin!.version} · Read only`}
@@ -4732,14 +4750,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     category,
     accepts: (event: React.DragEvent) => carriesExplorerItem(event, category),
     onDropItem: (event: React.DragEvent, path: string) => moveInExplorer(category, droppedExplorerItem(event, category, project.id), path),
-    selectedPath: currentLocation?.kind === "package" && currentLocation.category === category ? currentLocation.path : undefined,
+    selectedPath: shownLocation?.kind === "package" && shownLocation.category === category ? shownLocation.path : undefined,
     paths: inExplorer ? packagePaths([], explorerItems[category], false) : visiblePackagePaths(category),
     isCollapsed: (path: string) => !inExplorer && !!collapsedPackages[`${project.id}:${category}:${path}`],
     toggle: (path: string) => {
       const key = `${project.id}:${category}:${path}`;
       setCollapsedPackages(current => ({...current, [key]: !current[key]}));
-      recordNavigation({ kind: "package", category, path });
     },
+    onSelect: (path: string) => { setSelectedFolder(""); recordNavigation({ kind: "package", category, path }); },
     onMenu: (event: React.MouseEvent, path: string) => setMenu({type: category, path, x: event.clientX, y: event.clientY}),
   });
   const removeObjectPackage = async (category: PackageCategory, path: string) => {
@@ -5269,13 +5287,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         <ExplorerFilter query={explorerFilter} onQuery={setExplorerFilter} tree={explorerTree}
           onExpand={() => setExplorerFolders(true)} onCollapse={() => { setExplorerFilter(""); setExplorerFolders(false); }}/>
         <div ref={explorerTree} className="tree project-tree" style={{ height: treeHeight }}
+          onClickCapture={event => { const row = (event.target as Element).closest(".tree-row"); if (row && !row.hasAttribute("aria-expanded")) setSelectedFolder(""); }}
+          onDragOver={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.dataTransfer.dropEffect = "none"; } }}
           onKeyDown={event => explorerKeyDown(event, {
             rename: item => explorerRename(item.type, item.id), renameProject: () => setRenameOpen(true),
             remove: item => void explorerRemove(item.type, item.id), copy: item => explorerCopy(item.type, item.id),
             duplicate: (item, target) => explorerDuplicate(item.type, item.id, target.root, target.path), paste: target => explorerPaste(target.root, target.path),
           })}>
-          {inExplorer && ![...Object.values(explorerItems), explorerEnvironments, explorerSuites].some(items => items.length) &&
-            <p className="explorer-filter-empty" role="status">No task, connection, schema, environment or test matches “{explorerFilter.trim()}”.</p>}
+          {inExplorer && ![...Object.values(explorerItems), explorerEnvironments, explorerSuites, explorerFiles].some(items => items.length) &&
+            <p className="explorer-filter-empty" role="status">No task, connection, file, schema, environment or test matches “{explorerFilter.trim()}”.</p>}
           <div className="explorer-application">
             <button
               className="tree-row application-row"
@@ -5294,11 +5314,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           <TreeLevel>
           <TreeNode>
           <button
-            className="tree-row"
+            className={folderRow("Tasks")}
             aria-expanded={explorerOpen("Tasks")}
             data-explorer-root="tasks"
             title="Right-click to create a task"
-            onClick={() => setOpen((o) => ({ ...o, Tasks: !o.Tasks }))}
+            onClick={folderClick(() => setSelectedFolder("Tasks"), () => toggleFolder("Tasks"))}
             onContextMenu={(e) => {
               e.preventDefault();
               setMenu({ type: "tasks", x: e.clientX, y: e.clientY });
@@ -5333,10 +5353,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           </TreeNode>
           <TreeNode>
           <button
-            className="tree-row"
+            className={folderRow("Resources")}
             aria-expanded={explorerOpen("Resources")}
             data-explorer-root="resources-root"
-            onClick={() => setOpen((o) => ({ ...o, Resources: !o.Resources }))}
+            onClick={folderClick(() => setSelectedFolder("Resources"), () => toggleFolder("Resources"))}
             onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "resources-root", x: e.clientX, y: e.clientY }); }}
           >
             <TreeBox open={explorerOpen("Resources")}/>
@@ -5346,13 +5366,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             <TreeLevel>
               <TreeNode>
               <button
-                className="tree-row"
+                className={folderRow("Connections")}
                 aria-expanded={explorerOpen("Connections")}
                 data-explorer-root="resources"
                 title="Right-click to create a shared connection"
-                onClick={() =>
-                  setOpen((o) => ({ ...o, Connections: !o.Connections }))
-                }
+                onClick={folderClick(() => setSelectedFolder("Connections"), () => toggleFolder("Connections"))}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setMenu({ type: "resources", x: e.clientX, y: e.clientY });
@@ -5364,7 +5382,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               {explorerOpen("Connections") &&
                 <PackageTree {...packageTreeProps("resources")} items={explorerItems.resources} renderItem={r => (
                   <button
-                    className={`tree-row ${selectedResource === r.id || (currentLocation?.kind === "resource" && currentLocation.id === r.id) ? "active" : ""}`}
+                    className={`tree-row ${!selectedFolder && selectedResource === r.id || (shownLocation?.kind === "resource" && shownLocation.id === r.id) ? "active" : ""}`}
                     key={r.id}
                     data-navigation-key={locationKey({ kind: "resource", id: r.id })}
                     data-explorer-package={packagePath(r.package_path)}
@@ -5380,18 +5398,21 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                 )}>{libraryConnections}</PackageTree>}
               </TreeNode>
               <ResourceFolders project={project} open={open} matches={inExplorer} readOnly={executionActive}
-                toggle={key => setOpen(current => ({...current, [key]: !current[key]}))}
+                toggle={toggleFolder} selected={selectedFolder} select={setSelectedFolder}
                 onLibraries={openLibraries} onLookups={setLookupOpen} onSharedVariables={setSharedVariablesOpen}
                 onTaskVariables={openTaskVariables} onReferences={target => setProjectSearch({target})} onOpenReference={openDeleteReference}
                 onChange={apply => setProject(current => apply(current))}/>
+              <ExplorerFiles project={project} matches={inExplorer || undefined} readOnly={executionActive} open={open} toggle={toggleFolder} selected={selectedFolder} select={setSelectedFolder}
+                dialog={filesDialog} setDialog={setFilesDialog} onChange={apply => setProject(current => apply(current))} onOpenReference={openDeleteReference} onDownload={browserDownload}
+                notify={(level, message) => level === "WARN" ? explorerWarning(message) : setLogs(current => [...current, { level, message }])}/>
             </TreeLevel>
           )}
           </TreeNode>
           <TreeNode>
           <button
-            className="tree-row"
+            className={folderRow("Packaging")}
             aria-expanded={explorerOpen("Packaging")}
-            onClick={() => setOpen((o) => ({ ...o, Packaging: !o.Packaging }))}
+            onClick={folderClick(() => setSelectedFolder("Packaging"), () => toggleFolder("Packaging"))}
             onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "packaging", x: e.clientX, y: e.clientY }); }}
           >
             <TreeBox open={explorerOpen("Packaging")}/>
@@ -5407,11 +5428,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           </TreeNode>
           <TreeNode>
           <button
-            className="tree-row"
+            className={folderRow("Schemas")}
             aria-expanded={explorerOpen("Schemas")}
             data-explorer-root="schemas"
             title="Right-click to create a schema"
-            onClick={() => setOpen((o) => ({ ...o, Schemas: !o.Schemas }))}
+            onClick={folderClick(() => setSelectedFolder("Schemas"), () => toggleFolder("Schemas"))}
             onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "schemas", x: e.clientX, y: e.clientY }); }}
           >
             <TreeBox open={explorerOpen("Schemas")}/>
@@ -5420,7 +5441,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           {explorerOpen("Schemas") &&
             <PackageTree {...packageTreeProps("schemas")} items={explorerItems.schemas} renderItem={s => (
               <button
-                className={`tree-row ${currentLocation?.kind === "schema" && currentLocation.id === s.id ? "active" : ""}`}
+                className={`tree-row ${shownLocation?.kind === "schema" && shownLocation.id === s.id ? "active" : ""}`}
                 key={s.id}
                 data-navigation-key={locationKey({ kind: "schema", id: s.id })}
                 data-explorer-package={packagePath(s.package_path)}
@@ -5436,13 +5457,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           </TreeNode>
           <TreeNode>
           <button
-            className="tree-row"
+            className={folderRow("Properties")}
             aria-expanded={explorerOpen("Properties")}
             data-explorer-root="properties"
             title="Right-click to create an environment"
-            onClick={() =>
-              setOpen((o) => ({ ...o, Properties: !o.Properties }))
-            }
+            onClick={folderClick(() => setSelectedFolder("Properties"), () => toggleFolder("Properties"))}
             onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "properties", x: e.clientX, y: e.clientY }); }}
           >
             <TreeBox open={explorerOpen("Properties")}/>
@@ -5467,7 +5486,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             ))}</TreeLevel>}
           </TreeNode>
           {(!inExplorer || explorerSuites.length > 0) && <ProjectTests suites={project.test_suites || {}} open={explorerOpen("Tests")} matches={inExplorer} readOnly={executionActive}
-            toggle={() => setOpen(o => ({ ...o, Tests: !o.Tests }))} onOpen={openTestSuite} onChange={changeTestSuites}/>}
+            toggle={() => toggleFolder("Tests")} selected={selectedFolder === "Tests"} select={() => setSelectedFolder("Tests")} onOpen={openTestSuite} onChange={changeTestSuites}/>}
           </TreeLevel>
         </div>
         <div
@@ -5930,7 +5949,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       {functionReference && <FunctionReferenceDialog onClose={() => setFunctionReference(false)}/>}
         {callMapOpen && <CallMapDialog tasks={project.tasks} onClose={() => setCallMapOpen(false)}
         onOpen={(id, activityId) => { setCallMapOpen(false); selectTask(id, activityId); }}/>}
-      {connectionTestOpen !== null && <ConnectionTestDialog key={connectionTestOpen} autoTest={connectionTestOpen} connections={project.resources} properties={project.properties} active={project.active_environment}
+      {connectionTestOpen !== null && <ConnectionTestDialog key={connectionTestOpen} autoTest={connectionTestOpen} connections={project.resources} files={project.files} properties={project.properties} active={project.active_environment}
         environments={Object.keys(project.properties).filter(studioEnvironmentEnabled)} typeLabel={item => item.type.toUpperCase().replace(/_/g, " ")}
         missingFields={missingConnectionFields} onClose={() => setConnectionTestOpen(null)}
         onEdit={(id, environment) => {
@@ -6083,6 +6102,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             openLibrary: (alias: string) => openLibraries("install", alias),
             references: (kind: AssetReferenceTarget["kind"], id: string) => setProjectSearch({ target: { kind, id } }),
             activityReferences: (id: string) => setProjectSearch({ target: { kind: "activity", taskId: task.id, id } }),
+            newResourceFolder: () => setFilesDialog({ kind: "folder", parent: "" }),
             newObjectPackage: (category: PackageCategory) => setObjectPackageDialog({category, parent:menu.path}),
             renameObjectPackage: (category: PackageCategory) => {
               const path = menu.path;
@@ -6189,6 +6209,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           requireInitialRole={!!connectionDialog.select}
           validateName={(name: string) => workspaceNameConflict(project, name, packagePath(connectionDialog.path))}
           properties={project.properties[project.active_environment] || []}
+          projectFiles={project.files}
           {...connectionDialogProps(["http_client", "http_server"].includes(connectionDialog.kind) ? "http" : connectionDialog.kind === "jboss" ? "jms" : connectionDialog.kind, true)}
           onSapSchemaFetched={(idoc: any) => upsertSapIdocSchema(idoc)}
           onClose={() => setConnectionDialog(null)}
@@ -6207,6 +6228,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           navigation={navigationActions}
           type={editingConnection.type}
           {...connectionDialogProps(editingConnection.type)}
+          projectFiles={project.files}
           initial={editingConnection}
           validateName={(name: string) => workspaceNameConflict(project, name, packagePath(editingConnection.package_path), {category:"resources",id:editingConnection.id})}
           reviewEnvironment={connectionReviewProfile?.id === editingConnection.id ? connectionReviewProfile.environment : undefined}
@@ -8124,7 +8146,7 @@ function ProjectWelcome({ createProject, buildProject, importProject, importFrom
       onImport={importProject}
       onTryTool={onTryTool}
     />}
-    {createOpen && <ModalLayer className="modal-backdrop home-create-backdrop" onEscape={() => setCreateOpen(false)} onMouseDown={(event) => event.target === event.currentTarget && setCreateOpen(false)}><form className="home-create-dialog" role="dialog" aria-modal="true" aria-label="Create MINA project" onSubmit={submitCreate}><header><span><IntegrationApplicationIcon/><b>Create MINA project</b></span><button type="button" aria-label="Close create project" onClick={() => setCreateOpen(false)}>×</button></header><main><div className="create-project-mark"><IntegrationApplicationIcon/><span><b>New application</b><small>A clean integration workspace with enterprise defaults</small></span></div><label>Application name<input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="Customer Order Integration" required/></label><section><b>Project Explorer will include</b><div><span><Network aria-hidden="true"/>Tasks</span><span><Boxes/>Resources</span><span><Package/>Packaging</span><span><CodeXml/>Schemas</span><span><PropertiesIcon aria-hidden="true"/>Properties</span><span><FlaskConical/>Tests</span></div></section></main><footer><button type="button" onClick={() => setCreateOpen(false)}>Cancel</button><button className="primary" type="submit" disabled={!name.trim()}><IntegrationApplicationIcon/> Create project</button></footer></form></ModalLayer>}
+    {createOpen && <ModalLayer className="modal-backdrop home-create-backdrop" onEscape={() => setCreateOpen(false)} onMouseDown={(event) => event.target === event.currentTarget && setCreateOpen(false)}><form className="home-create-dialog" role="dialog" aria-modal="true" aria-label="Create MINA project" onSubmit={submitCreate}><header><span><IntegrationApplicationIcon/><b>Create MINA project</b></span><button type="button" aria-label="Close create project" onClick={() => setCreateOpen(false)}>×</button></header><main><div className="create-project-mark"><IntegrationApplicationIcon/><span><b>New application</b><small>A clean integration workspace with enterprise defaults</small></span></div><label>Application name<input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="Customer Order Integration" required/></label><section><b>Project Explorer will include</b><div><span><Network aria-hidden="true"/>Tasks</span><span><Boxes/>Resources</span><span><FolderOpen/>Files</span><span><Package/>Packaging</span><span><CodeXml/>Schemas</span><span><PropertiesIcon aria-hidden="true"/>Properties</span><span><FlaskConical/>Tests</span></div></section></main><footer><button type="button" onClick={() => setCreateOpen(false)}>Cancel</button><button className="primary" type="submit" disabled={!name.trim()}><IntegrationApplicationIcon/> Create project</button></footer></form></ModalLayer>}
   </div>;
 }
 function Context({
@@ -8138,7 +8160,6 @@ function Context({
   close,
 }: any) {
   const connectionChoices: Record<string, { label: string; description: string }> = {
-    http: { label: "HTTP Connection", description: "Legacy combined listener / client" },
     http_client: {label:"HTTP Client Connection",description:"Outbound REST / HTTP, pooling, TLS and authentication"},
     http_server: {label:"HTTP Server Connection",description:"HTTP / REST services, workers, TLS and authentication"},
     ftp: { label: "FTP Connection", description: "File transfer over FTP" },
@@ -8217,7 +8238,7 @@ function Context({
       item("Find References", "Show configured usages in this project", Search, () => actions.references(menu.type, menu.id))}
     {["task", "resource", "schema", "property"].includes(menu.type) && item("Copy", "Copy this explorer item", ClipboardCopy, () => actions.copy(menu.type, menu.id))}
     {["task", "resource", "schema", "property"].includes(menu.type) && item("Duplicate", "Add a copy next to this item", Plus, () => actions.duplicate(menu.type, menu.id, targetFolder, menu.path))}
-    {["tasks", "resources", "resources-root", "schemas", "properties"].includes(targetFolder) && item("Paste", actions.canPaste(targetFolder) ? `Paste into ${menu.path || targetFolder}` : "Copy an item of this kind first", ClipboardPaste, () => actions.paste(targetFolder, menu.path), !actions.canPaste(targetFolder))}
+    {["tasks", "resources", "resources-root", "schemas", "properties"].includes(targetFolder) && item("Paste", actions.canPaste(targetFolder) ? `Paste into ${menu.path || (targetFolder === "resources" ? "Connections" : targetFolder)}` : "Copy an item of this kind first", ClipboardPaste, () => actions.paste(targetFolder, menu.path), !actions.canPaste(targetFolder))}
     {["application", "task", "resource", "schema", "property"].includes(menu.type) && <>
       {item("Rename", "Change the displayed name", Settings2, () => actions.rename(menu.type, menu.id))}
       {item("Remove", "Remove from this project", Trash2, () => actions.remove(menu.type, menu.id))}
@@ -8235,7 +8256,8 @@ function Context({
       role="group" aria-label={menu.type === "resources" ? "Connection commands" : "Project Explorer commands"}
       x={menu.x} y={menu.y} close={close}
     >
-      {["tasks", "resources", "resources-root", "schemas"].includes(menu.type) &&
+      {menu.type === "resources-root" && item("New Package", "Create a folder directly under Resources", Folder, actions.newResourceFolder)}
+      {["tasks", "resources", "schemas"].includes(menu.type) &&
         item("New Package", menu.path ? `Create a package inside ${menu.path}` : "Create a top-level package", Folder, () => actions.newObjectPackage(targetFolder))}
       {menu.path && ["tasks", "resources", "schemas"].includes(menu.type) &&
         item("Rename Package", "Rename this folder and keep its contents", Settings2, () => actions.renameObjectPackage(targetFolder))}
@@ -8281,7 +8303,6 @@ function Context({
             [
               "http_client",
               "http_server",
-              "http",
               "ftp",
               "sftp",
               "ems",
@@ -8554,7 +8575,7 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "clientKeyPassword", label: "Private key password", password: true, when: amqpTlsEnabled },
   ],
   http: [
-    { key: "connectorMode", label: "Connection role", options: ["client", "server", "both"] },
+    { key: "connectorMode", label: "Connection role", options: ["client", "server", "both"], help: (config: any) => config.connectorMode === "both" ? "An older connection that serves listeners and also calls other systems. It keeps working. New connections have one role." : "" },
     { key: "openApiDocument", label: "MINA API Blueprint contract (JSON / YAML)", multiline: true, help: "API Blueprint stores one validated contract on this dedicated server connection. Operation tasks select their operation IDs. Re-import when adding operations; editing a contract does not replace existing business mappings.", when: (config: any) => !!config.apiBlueprintId },
     { key: "scheme", label: "Protocol", options: ["http", "https"] },
     { key: "host", label: "Default host" },
@@ -8846,7 +8867,7 @@ function connectionDefaults(type: string) {
   for (const field of connectionFieldSets[type] || []) {
     values[field.key] = defaults.get(`${prefix}.${field.key}`) ?? "";
   }
-  if (type === "http") Object.assign(values, { connectorMode: "both", scheme: "http", host: "localhost", port: 8080, authentication: "None", defaultConfidentiality: "false", tlsEnabled: "false", clientAuthentication: "none", tlsVersion: "TLSv1.2", verifyTls: "true", httpVersion: "1.1", connectionTimeoutMs: 30000, socketTimeoutMs: 60000, writeTimeoutMs: 60000, poolTimeoutMs: 30000, maximumTotalConnections: 200, maximumConnectionsPerHost: 20, idleConnectionTimeoutMs: 40000, minimumQtpThreads: 10, maximumQtpThreads: 75, maxQueueSize: 100, acceptQueueSize: 128, readTimeoutMs: 30000, maxHeaderBytes: 65536, maxRequestBodyBytes: 67108864, maxResponseBodyBytes: 67108864, activityTimeoutSeconds: 180, oauthTimeoutSeconds: 30, jwtLifetimeSeconds: 300, jwtClockSkewSeconds: 30, hmacClockSkewSeconds: 300, hmacKeyId: "default", ldapTimeoutSeconds: 10, ldapSearchFilter: "(uid={username})" });
+  if (type === "http") Object.assign(values, { connectorMode: "client", scheme: "http", host: "localhost", port: 8080, authentication: "None", defaultConfidentiality: "false", tlsEnabled: "false", clientAuthentication: "none", tlsVersion: "TLSv1.2", verifyTls: "true", httpVersion: "1.1", connectionTimeoutMs: 30000, socketTimeoutMs: 60000, writeTimeoutMs: 60000, poolTimeoutMs: 30000, maximumTotalConnections: 200, maximumConnectionsPerHost: 20, idleConnectionTimeoutMs: 40000, minimumQtpThreads: 10, maximumQtpThreads: 75, maxQueueSize: 100, acceptQueueSize: 128, readTimeoutMs: 30000, maxHeaderBytes: 65536, maxRequestBodyBytes: 67108864, maxResponseBodyBytes: 67108864, activityTimeoutSeconds: 180, oauthTimeoutSeconds: 30, jwtLifetimeSeconds: 300, jwtClockSkewSeconds: 30, hmacClockSkewSeconds: 300, hmacKeyId: "default", ldapTimeoutSeconds: 10, ldapSearchFilter: "(uid={username})" });
   if (type === "sap") Object.assign(values, { mode: "external", release: "current", connectionType: "dedicated", maximumConnections: 8, outboundWorkerCount: 2, poolCapacity: 1, peakLimit: 1, connectionExpirationMilliseconds: 600000, outboundPoolIdleSeconds: 1800, maximumOutboundPools: 16, maxPendingEvents: 16, jvmInitialHeapMb: 64, jvmMaximumHeapMb: 512, ackTimeoutSeconds: 300 });
   if (type === "sap_tid") Object.assign(values, { mode: "active", storageFile: "data/sap-tids.properties" });
   if (type === "trading_partner") Object.assign(values, { encryptOutbound: "true", requireEncryption: "true", timeoutSeconds: 30, receiptMode: "synchronous", reconciliationBackend: "sqlite", reconciliationLeaseSeconds: 300 });

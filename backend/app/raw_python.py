@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import base64
 import functools
 import json
 import keyword
@@ -77,6 +78,8 @@ def _syntax_problem(body, name):
 def _finish_python_archive(files, project, kind, checks, external_files):
     files.update({'run.py': _PYTHON_LAUNCHER, '__main__.py': _PYTHON_LAUNCHER})
     for name, body in files.items():
+        if name.startswith('project_files/'):
+            continue  # Resources > Files: data of any type
         if not name.endswith('.py'):
             raise ValueError(f'Python archive contains a non-Python application file: {name}')
         if problem := _syntax_problem(body, name):
@@ -1423,6 +1426,8 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]],
     from the archive; preflight reports those not supplied at deployment.
     """
     project = dict(_link_invoke_sources(_normalize_transform_project(project)))
+    project_files = project.pop('files', None) or []
+    project.pop('file_folders', None)
     if project.get('lookup_tables'):
         project['lookup_tables'] = {name: {env: entries for env, entries in layers.items()
                                            if env == '*' or env in (profiles or {'local': []})}
@@ -1489,11 +1494,24 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]],
     profile_lines = ',\n        '.join(
         f'{name!r}: [{", ".join(_python_call("EnvironmentProperty", value, ("key", "value", "data_type")) for value in values)}]'
         for name, values in profiles.items())
+    file_support = file_models = ''
+    if project_files:
+        # The files stay ordinary files in the archive. They are read from the package, which also works in a zipped application.
+        rows = []
+        files['project_files/__init__.py'] = b'"""Files of the project (Resources > Files)."""\n'
+        for number, item in enumerate(project_files, 1):
+            path = f"{number:04d}{Path(item['name']).suffix if re.fullmatch(r'[.][A-Za-z0-9]{1,12}', Path(item['name']).suffix) else ''}"
+            files[f'project_files/{path}'] = base64.b64decode(item['content'])
+            rows.append(f"ProjectFile(folder={item['folder']!r}, name={item['name']!r}, content=_project_file({path!r}))")
+        file_support = ('from base64 import b64encode\nfrom functools import lru_cache\nfrom pkgutil import get_data\n'
+                        'from .engine.models import ProjectFile\n\n\n@lru_cache(maxsize=None)\ndef _project_file(path):\n'
+                        "    return b64encode(get_data('project_files', path)).decode('ascii')\n\n")
+        file_models = '        files=[' + ',\n            '.join(rows) + '],\n'
     project_header = _python_call('Project', project_fields, ('id', 'name', 'description', 'packaging', 'active_environment', 'active_task_id', 'shared_variables', 'lookup_tables'), 4).rsplit('\n', 1)[0] + '\n'
     files['application/project.py'] = (
         '"""Typed Python application assembly; no Mina descriptor is loaded."""\n'
         'from .engine.models import CustomFunction, EnvironmentProperty, Project, SchemaAsset, SharedResource\n'
-        + '\n'.join(task_imports) + '\n\n'
+        + '\n'.join(task_imports) + '\n\n' + file_support +
         f'DEFAULT_ENVIRONMENT = {default_environment!r}\n'
         f'EVENT_IDS = {event_ids!r}\n'
         f'PACKAGED_ENVIRONMENTS = {tuple(profiles) or (default_environment,)!r}\n\n'
@@ -1501,6 +1519,7 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]],
         f'    return {project_header}'
         f'        resources=[{resources}],\n'
         f'        schemas=[{schemas}],\n'
+        + file_models +
         f'        custom_functions=[{functions}],\n'
         f'        properties={{ {profile_lines} }},\n'
         '        tasks=[\n            ' + ',\n            '.join(task_calls) + ',\n        ],\n    )\n'

@@ -251,14 +251,24 @@ def safe_zip_extract(blob, destination):
             if destination.resolve() not in target.parents and target != destination.resolve(): raise RuntimeError("Unsafe package path")
         archive.extractall(destination)
 
-def signal_worker(worker, force=False):
-    """SIGTERM (drain) or SIGKILL to the worker's process group; whether it was sent.
-
-    The runtime starts Java/JCo bridge children. Terminating only the Python
-    parent leaves those children orphaned and the SAP Program ID remains owned
-    after an application stop. Every worker is started in its own process group
-    so the full runtime tree can be cleaned up safely."""
+def _is_shell(pid):
     try:
+        return Path(f"/proc/{int(pid)}/comm").read_text(encoding="utf-8", errors="replace").strip() in worker_shutdown.SHELLS
+    except (OSError, TypeError, ValueError):
+        return False
+
+def signal_worker(worker, force=False):
+    """SIGTERM (drain) to the worker or SIGKILL to its process group; whether it was sent.
+
+    The runtime starts Java/JCo bridge children and external commands. A running
+    job still needs them, so SIGTERM goes to the worker only ("leader") and what
+    is left of its group is ended after the worker (WorkerStop.sweep): an orphaned
+    bridge keeps the SAP Program ID. A shell does not pass signals on, so a
+    worker started by one gets SIGTERM for the whole group."""
+    try:
+        if os.name == "posix" and not force and not _is_shell(worker.pid):
+            os.kill(worker.pid, signal.SIGTERM)
+            return "leader"
         if os.name == "posix":
             os.killpg(worker.pid, signal.SIGKILL if force else signal.SIGTERM)
         else:
@@ -273,7 +283,9 @@ class AgentWorkerStop(worker_shutdown.WorkerStop):
     """A worker stop whose signals go through signal_worker."""
     def interrupt(self):
         self.snapshot()
-        return signal_worker(self.process, False) is not False
+        sent = signal_worker(self.process, False)
+        self.asked = sent == "leader"  # sweep() ends the rest of the group later
+        return sent is not False
     def kill(self):
         self.forced = True
         signal_worker(self.process, True)
@@ -400,10 +412,17 @@ def start(deployment):
     # Download (the only Control Plane call) before stopping anything: a
     # network or Control Plane failure must leave the current workers running.
     blob = package_update(deployment)
+    if blob is not None:
+        try:
+            stage_package(deployment, blob)
+        except Exception as exc:
+            if not is_transient(exc):  # a damaged package; a full disk keeps the current workers running
+                stop(deployment_id)
+            raise
     stop(deployment_id)
     try:
         if blob is not None:
-            install_package(deployment, blob)
+            install_package(deployment)
         _start_instances(deployment)
     except Exception:
         stop(deployment_id)
@@ -429,24 +448,32 @@ def package_update(deployment):
         return download_package(deployment_id)
     return None
 
-def install_package(deployment, blob):
-    """Extract into a staging directory and swap it in only when complete, so
-    an interrupted extraction (full disk, crash) is never started later."""
-    deployment_id = deployment["id"]
-    package_dir = APP_ROOT / deployment_id
-    staging = APP_ROOT / f".{deployment_id}.staging"
-    marker = APP_ROOT / f".{deployment_id}.package-revision"
+def stage_package(deployment, blob):
+    """Extract beside the installed package, while its workers still run."""
+    staging = APP_ROOT / f".{deployment['id']}.staging"
     if staging.exists(): shutil.rmtree(staging)
-    marker.unlink(missing_ok=True)
     try:
         safe_zip_extract(blob, staging)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
+
+def install_package(deployment):
+    """Swap in the completely extracted package, so an interrupted extraction
+    (full disk, crash) is never started later."""
+    deployment_id = deployment["id"]
+    package_dir = APP_ROOT / deployment_id
+    staging = APP_ROOT / f".{deployment_id}.staging"
+    marker = APP_ROOT / f".{deployment_id}.package-revision"
+    marker.unlink(missing_ok=True)
     if package_dir.exists(): shutil.rmtree(package_dir)
     staging.rename(package_dir)
     if deployment.get("packageRevision"):
         marker.write_text(str(deployment["packageRevision"]), encoding="utf-8")
+
+# A stop signal between starting a worker and listing it would leave that worker
+# running without an agent; the signal handler waits for the end of this step.
+launch = {"active": False, "signal": None}
 
 def _start_instances(deployment):
     deployment_id = deployment["id"]
@@ -481,17 +508,21 @@ def _start_instances(deployment):
         capture, log_environment = prepare_worker_logs(log, deployment.get("runtimeLogging"), package_dir / "application")
         env.update(log_environment)
         handle = capture.open("ab")
+        launch["active"] = True
         try:
             process = subprocess.Popen(
                 command_parts, cwd=package_dir, env=env,
                 stdout=handle, stderr=subprocess.STDOUT,
                 start_new_session=(os.name == "posix"),
             )
+            processes.append(process)
         finally:
+            launch["active"] = False
             # The child owns the duplicated descriptor; the agent must not
             # keep every worker log file open for its entire lifetime.
             handle.close()
-        processes.append(process)
+        if launch["signal"] is not None:
+            signal.raise_signal(launch["signal"])
 
 def report(deployment, error=None, pending=None):
     """Report workers to the Control Plane. ``pending`` reports a scheduled crash restart (RUNNING, DEGRADED)."""
@@ -715,6 +746,9 @@ def main():
     def shutdown(_signum, _frame):
         nonlocal stopping
         if stopping:
+            return
+        if launch["active"]:
+            launch["signal"] = _signum
             return
         stopping = True
         print("Remote data-plane agent stopping; terminating managed runtime workers.", flush=True)

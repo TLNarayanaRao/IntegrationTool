@@ -1,4 +1,4 @@
-import asyncio, io, json, os, socket, sys, tarfile, traceback, zipfile
+import asyncio, base64, io, json, os, socket, sys, tarfile, traceback, zipfile
 import re
 import platform
 import logging
@@ -45,7 +45,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
 import zlib
 from pydantic import BaseModel, Field, StrictInt, ValidationError
-from .models import AIBuildAssetInspection, AIBuildRequest, CONTINUOUS_EVENT_OPERATIONS, DebugAction, DebugInputCasesRequest, DebugRequest, LibraryPin, ProcessDefinition, Project, RunRequest, SharedResource, SubtaskInputRequest, SubtaskRunRequest, PackagePath, effective_event_activities, find_subtask, mcp_tool_tasks, transport_placeholder_message
+from .models import AIBuildAssetInspection, AIBuildRequest, CONTINUOUS_EVENT_OPERATIONS, DebugAction, DebugInputCasesRequest, DebugRequest, LibraryPin, ProcessDefinition, Project, ProjectFile, RunRequest, SharedResource, SubtaskInputRequest, SubtaskRunRequest, PackagePath, effective_event_activities, find_subtask, mcp_tool_tasks, transport_placeholder_message
 from . import integration_libraries as libraries
 from . import execution_history
 from . import project_locks
@@ -689,7 +689,7 @@ def _project_log_directory(item: Project, environment: str) -> str:
     return str(_environment_values(item, environment).get('runtime.logDirectory') or '').strip()
 
 def _resolved_resource_config(item: Project, activity, properties: dict) -> dict:
-    context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}}
+    context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item}
     resource_id = runtime.resolve(activity.config.get('resourceId'), context)
     resource = next((value for value in item.resources if value.id == resource_id), None)
     if not resource: return {}
@@ -710,7 +710,7 @@ def _http_listener_members(item,task,event):
 async def _start_http_listener(item,task,event,environment,debug_handler=None):
     from .http_server import serve
     resources={value.id:value for value in item.resources};properties=_environment_values(item,environment)
-    context={'properties':properties,'input':{},'last':{},'vars':{},'context':{}}
+    context={'properties':properties,'input':{},'last':{},'vars':{},'context':{},'project':item}
     members=_http_listener_members(item,task,event)
     routes=[((selected.id,starter.id),{**_resolved_resource_config(item,starter,properties),'_httpScope':item.id},runtime.resolve(starter.config,context)) for selected,starter in members]
     by_task={selected.id:selected for selected,_ in members}
@@ -901,7 +901,7 @@ def _is_continuous_event(activity) -> bool:
 
 def _event_subscription(item: Project, task, activity, environment: str) -> dict:
     properties = _environment_values(item, environment)
-    context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}}
+    context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item}
     config = runtime.resolve(activity.config, context)
     resource = next((value for value in item.resources if value.id == config.get('resourceId')), None)
     resource_config = _resolved_resource_config(item, activity, properties)
@@ -1140,9 +1140,9 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
             # the persistent Java/JCo process. Close it when a Debug session
             # ends so a restarted session cannot share the old stdout stream.
             try:
-                cfg = runtime.resolve(activity.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}})
+                cfg = runtime.resolve(activity.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item})
                 resource = resources.get(cfg.get('resourceId'))
-                if resource: cfg = {**runtime.resolve(resource.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}}), **cfg}
+                if resource: cfg = {**runtime.resolve(resource.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item}), **cfg}
                 sap_adapter.stop_listener(cfg)
             except Exception:
                 pass
@@ -1165,9 +1165,9 @@ async def _continuous_sap_event_loop(item: Project, task, activity, environment:
     properties = _environment_values(item, environment)
     sap_config = {}
     try:
-        configured = runtime.resolve(activity.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}})
+        configured = runtime.resolve(activity.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item})
         resource = resources.get(configured.get('resourceId'))
-        sap_config = {**(runtime.resolve(resource.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}}) if resource else {}), **configured}
+        sap_config = {**(runtime.resolve(resource.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item}) if resource else {}), **configured}
         worker_count = max(1, min(64, int(sap_config.get('maxConcurrentIdocs') or sap_config.get('maximumConnections') or sap_config.get('connectionCount') or 8)))
     except (TypeError, ValueError):
         worker_count = 8
@@ -1306,7 +1306,7 @@ def _start_continuous_listener(item: Project, task, activity, environment: str, 
         # avoids two reader threads competing for one inbound event stream
         # when Debug is stopped and started quickly.
         properties = _environment_values(item, environment)
-        context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}}
+        context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item}
         cfg = runtime.resolve(activity.config, context)
         resource = next((value for value in item.resources if value.id == cfg.get('resourceId')), None)
         if resource: cfg = {**runtime.resolve(resource.config, context), **cfg}
@@ -1314,7 +1314,7 @@ def _start_continuous_listener(item: Project, task, activity, environment: str, 
     receivers = 1
     if not debug_session_id and (activity.type in ('kafka', 'pubsub', 'ems', 'jms') or activity.config.get('operation') == 'mllp_receive'):
         receivers = runtime.listener_worker_count(activity.type, runtime.resolve(
-            activity.config, {'properties': _environment_values(item, environment), 'input': {}, 'last': {}, 'vars': {}, 'context': {}}))
+            activity.config, {'properties': _environment_values(item, environment), 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item}))
     listener = asyncio.create_task(
         _parallel_event_loops(item, task, activity, environment, receivers) if receivers > 1
         else _continuous_event_loop(item, task, activity, environment, debug_session_id)
@@ -2307,6 +2307,8 @@ def export_project(project_id: str):
         # Readable copies of the Tests folder; project.json has the suites that an import reads.
         for number, (name, suite) in enumerate(item.test_suites.items(), 1):
             archive.writestr(f"tests/{number:02d}-{re.sub(r'[^A-Za-z0-9_-]+', '-', name).strip('-')[:60] or 'suite'}.test.json", json.dumps({'name': name, 'suite': suite}, indent=2))
+        for file in item.files:
+            archive.writestr(f'resources/{file.folder}/{file.name}', base64.b64decode(file.content))
         for environment, values in item.properties.items(): archive.writestr(f'environments/{environment}.json', json.dumps([value.model_dump() for value in values], indent=2))
         archive.writestr('packaging.json', json.dumps(item.packaging, indent=2))
         _check_archive_paths(archive.namelist())
@@ -2755,8 +2757,9 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
         return value
     sanitized_project = item.model_dump(exclude={'test_suites'})
     sanitized_project.pop('libraries', None)
+    packaged_files = {key: sanitized_project.pop(key) for key in ('files', 'file_folders') if key in sanitized_project}
     sanitized_project['properties'] = {environment: properties}
-    sanitized_project = scrub(sanitized_project)
+    sanitized_project = {**scrub(sanitized_project), **packaged_files}
     sanitized_project['properties'] = {environment: properties}
     sanitized_resources = [scrub(resource.model_dump(), f'resources.{resource.id}') for resource in item.resources]
     secret_keys = sorted(set(secret_keys))
@@ -3781,9 +3784,21 @@ async def describe_wsdl(data: WsdlRequest):
         raise HTTPException(400, str(error)) from None
 
 
+class ConnectionTestRequest(SharedResource):
+    # The files that the settings name (project:/Files/...).
+    project_files: list[ProjectFile] = Field(default_factory=list, max_length=100)
+
+
 @app.post('/api/connections/test')
-async def test_connection(resource: SharedResource):
-    cfg = resource.config
+async def test_connection(resource: ConnectionTestRequest):
+    from types import SimpleNamespace
+    from .project_files import PREFIX, resolve_file
+    try:
+        cfg = {key: resolve_file(value, SimpleNamespace(files=resource.project_files)) if isinstance(value, str) and value.startswith(PREFIX) else value
+               for key, value in resource.config.items()}
+    except ValueError as error:
+        return {'ok': False, 'message': str(error)}
+    resource.config = cfg
     if resource.type == 'trading_partner':
         from .trading_partner import validate_profile
         try:
@@ -4297,7 +4312,7 @@ def download_http_collection(project_id: str, environment: str='local', task_id:
     events=effective_event_activities(selected.activities,selected.transitions)
     event=next((value for value in events if value.type in ('rest','http_listener') and value.config.get('operation') in INBOUND_OPERATIONS),None)
     if not event:raise HTTPException(400,'Select a hosted HTTP or REST process')
-    properties=_environment_values(item,environment);context={'properties':properties,'input':{},'last':{},'vars':{},'context':{}}
+    properties=_environment_values(item,environment);context={'properties':properties,'input':{},'last':{},'vars':{},'context':{},'project':item}
     routes=[((task.id,starter.id),listener_config(_resolved_resource_config(item,starter,properties),runtime.resolve(starter.config,context))) for task,starter in _http_listener_members(item,selected,event)]
     base=public_base(routes[0][1]);spec=generate_openapi(routes,base,item.name)
     return JSONResponse(postman_collection(spec,base),headers={'Content-Disposition':'attachment; filename="MINA-API.postman_collection.json"','Cache-Control':'no-store'})
@@ -4740,7 +4755,7 @@ async def _invoke_listener(project_id: str, listener_path: str, request: Request
     def configured_listener(activity):
         from .http_server import listener_config
         connection={**_resolved_resource_config(item,activity,properties),'_httpScope':item.id}
-        configured=runtime.resolve(activity.config,{'properties':properties,'input':{},'last':{},'vars':{},'context':{}})
+        configured=runtime.resolve(activity.config,{'properties':properties,'input':{},'last':{},'vars':{},'context':{},'project':item})
         return listener_config(connection,configured)
     from .api_docs import methods_for
     from .http_listener import decompressed, soap_input, wsdl_document, wsdl_requested
@@ -4766,11 +4781,11 @@ async def _invoke_listener(project_id: str, listener_path: str, request: Request
     properties = {prop.key: prop.value for prop in item.properties.get(environment, [])}
     listener_cfg = _resolved_resource_config(item, listener, properties)
     from .http_transport import HTTPFault, authorize, boolean, number
-    listener_cfg = {**listener_cfg, '_httpScope':item.id, **runtime.resolve(listener.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}})}
+    listener_cfg = {**listener_cfg, '_httpScope':item.id, **runtime.resolve(listener.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item})}
     if listener.type != 'soap':
         from .http_server import ListenerApp, listener_config,server_tls
         if server_tls(effective) and request.url.scheme!='https':return JSONResponse({'detail':'This connection requires HTTPS. Use the configured HTTPS endpoint.'},status_code=400)
-        try:cfg=listener_config(listener_cfg,runtime.resolve(listener.config,{'properties':properties,'input':{},'last':{},'vars':{},'context':{}}))
+        try:cfg=listener_config(listener_cfg,runtime.resolve(listener.config,{'properties':properties,'input':{},'last':{},'vars':{},'context':{},'project':item}))
         except HTTPFault as error:return JSONResponse({'detail':str(error)},status_code=error.status)
         async def handle_preview(metadata,payload):
             task_id,listener_id=metadata

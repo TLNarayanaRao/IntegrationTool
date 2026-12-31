@@ -23,7 +23,7 @@ import re
 import threading
 import time
 from datetime import datetime, time as clock_time, timedelta, timezone, tzinfo
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
@@ -202,6 +202,9 @@ def evaluate() -> list[dict[str, Any]]:
             covered.add(item["id"])
             phase = "open" if is_open(value, now) else "closed"
             entry = dict(state.get(item["id"]) or {})
+            if entry.pop("stopping", None) and item.get("state") != "RUNNING":
+                # The Control Plane ended while it closed this one. It is ours to start again.
+                entry.update(phase="closed", stopped=True)
             version = value.get("updatedAt") or value.get("createdAt")
             if (entry.get("timetableId"), entry.get("version")) != (value["id"], version):
                 # New or edited: remember where we are and wait for the next change.
@@ -213,7 +216,9 @@ def evaluate() -> list[dict[str, Any]]:
             if entry["phase"] == phase:
                 entry.pop("waiting", None)  # what it waited for has passed
             if entry["phase"] != phase and actions < MAX_ACTIONS_PER_TICK:
-                done = _change(item, value, entry, phase)
+                def remember(entry=entry, key=item["id"]) -> None:
+                    pc.save(STATE_FILE, {**state, key: dict(entry)})
+                done = _change(item, value, entry, phase, remember)
                 if done:
                     output.append(done)
                     actions += 1
@@ -227,7 +232,8 @@ def evaluate() -> list[dict[str, Any]]:
         return output
 
 
-def _change(item: dict[str, Any], value: dict[str, Any], entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
+def _change(item: dict[str, Any], value: dict[str, Any], entry: dict[str, Any], phase: str,
+            remember: Callable[[], None]) -> dict[str, Any] | None:
     current = pc.deployment(item["id"]) or item
     if phase == "closed":
         if current.get("state") != "RUNNING":
@@ -239,8 +245,11 @@ def _change(item: dict[str, Any], value: dict[str, Any], entry: dict[str, Any], 
             entry["waiting"] = reason
             return None
         entry.pop("waiting", None)
-        entry["phase"] = phase
+        entry["stopping"] = True
+        remember()  # a stop waits for work in progress; the end of the Control Plane meanwhile must not lose whose stop it was
         problem = _act(current, value, "stop")
+        entry.pop("stopping")
+        entry["phase"] = phase
         if problem:
             return _record(item, value, "STOP_FAILED", f"{problem}. It keeps running until the next closing time.")
         entry["stopped"] = True

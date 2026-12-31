@@ -67,11 +67,11 @@ The **File** menu also has **Create Integration Library**, **Import Integration 
 
 ## Project Explorer
 
-The explorer is a tree. A line joins every folder and item to the folder it belongs to, and the **+** or **−** box in front of a folder opens or closes it.
+The explorer is a tree. A line joins every folder and item to the folder it belongs to, and the **+** or **−** box in front of a folder opens or closes it. A click on the name of a folder only selects it; what is open stays open.
 
 Open a Studio menu with a click or the Down Arrow. Right-click an item in Project Explorer, a task tab, or the canvas for its commands. Menus stay in front and shift inside the window near an edge. If the full list exceeds the window height, scroll inside the menu or use the arrow keys, Home, and End to reach a command. Press Enter to activate the command or Escape to close the menu.
 
-Type in **Find in explorer…** above the tree to show only the tasks, connections, schemas, properties and test suites whose name or package contains every word you enter. The two buttons beside the box expand or collapse all folders. Select a row to use the keyboard:
+Type in **Find in explorer…** above the tree to show only the tasks, connections, files, schemas, properties and test suites whose name or package contains every word you enter. The two buttons beside the box expand or collapse all folders. Select a row to use the keyboard:
 
 - **Up**, **Down**, **Home** and **End** move between rows. **Right** opens a folder and **Left** closes it.
 - **F2** renames the item and **Delete** removes it after the reference check. **Ctrl+C**, **Ctrl+V** and **Ctrl+D** copy, paste and duplicate it.
@@ -85,7 +85,7 @@ Right-click a task and choose **Task Details** to edit its description and to se
 | Folder | Content | Right-click commands |
 | --- | --- | --- |
 | **Tasks** | Sub Tasks and Starter Tasks in packages | **Create Task**, **New Package**, **Run Task**, **Debug Task**, **Validate**, **Task Details** |
-| **Resources** | Connections, libraries, lookup tables, shared and task variables | **Test Connection**, **Test All Connections** and the create commands |
+| **Resources** | Connections, libraries, lookup tables, shared and task variables, files, and your own folders | **New Package**, **Test All Connections** and the create commands of each folder |
 | **Packaging** | The deployment package of the project | **Configure Package**, **Rename Package** |
 | **Schemas** | XSD, JSON Schema, Avro, samples and other documents | **New Schema**, **Import Schema or Data Format**, **Infer Schema from Sample** |
 | **Properties** | One entry for each environment | **New Environment**, **Duplicate** |
@@ -98,6 +98,8 @@ Most items also have **Find References**, **Copy**, **Duplicate**, **Paste**, **
 ### Packages
 
 Tasks, shared connections, and schemas belong to packages. Right-click their category or an existing package and choose **New Package** to create a top-level or nested folder. Choose the package when creating an item. **Default** is available for each category. Right-click an existing item and choose **Move to Package** to organize it without changing its references. Studio replaces spaces with hyphens in object names.
+
+A new package belongs to the folder you right-click. **New Package** on **Connections** creates a folder for connections. **New Package** on **Resources** creates a folder beside **Connections** and **Files**, for files of any type; see [Files](#files).
 
 To rename a package, right-click the folder under **Tasks**, **Resources → Connections**, or **Schemas** and choose **Rename Package**. Its nested folders and items move with it, keeping task, connection, and schema references intact. Under **Packaging**, right-click the deployment artifact and choose **Rename Package** to update its name for future exports while keeping its version and settings. Save the project to keep these changes.
 
@@ -215,13 +217,31 @@ in the flow.
 
 ## Resources
 
-**Resources** in Project Explorer holds **Connections**, **Libraries**, **Lookup Tables**, **Shared Variables** and **Task Variables**. The number beside each folder counts its items. Click an item to open it. Right-click it for its commands, such as **Find References**. Project Search also finds libraries, lookup tables and variables by name. Studio offers to show where an item is used instead of removing it while something depends on it; for connections it warns first.
+**Resources** in Project Explorer holds **Connections**, **Libraries**, **Lookup Tables**, **Shared Variables**, **Task Variables** and **Files**. The number beside each folder counts its items. Click an item to open it. Right-click it for its commands, such as **Find References**. Project Search also finds libraries, lookup tables and variables by name. Studio offers to show where an item is used instead of removing it while something depends on it; for connections it warns first.
 
 **Connections.** Right-click **Connections** to create a connection or to choose **Test All Connections**. Right-click a connection for **Test Connection**, **Duplicate** and **Rename**. A setting bound to an environment property shows the property's value and cannot be typed over; choose **Enter a value instead** to remove the binding. For PostgreSQL, a **JDBC URL** takes the place of Host, Port and Database name. Leave it blank to use those fields. **Test Connection** checks the unsaved settings with the active environment's values, and **Stop test** ends a slow one. FTP and SFTP tests sign in and open the working directory. Kafka tests use the same certificates and client properties as the activities. An SAP TID test checks that the storage file's folder exists and is writable. Closing a dialog with unsaved changes asks before discarding them.
 
 **Lookup Tables.** Use **Rename** to change a table's name and every expression that uses it, or **Duplicate** to copy a table with its environment overrides. Select **Replace existing keys** before an import that should update entries. A row in an environment layer shows the common value it overrides. An entry you typed must be added or cleared before **Save tables**.
 
 **Libraries.** Open an installed library to see its contents and where the project uses it. When the catalog has a newer release, **Update to** opens the version review for it. **Delete from catalog** removes a release you published or imported from this Studio; projects that use it keep their copy, and libraries supplied with Studio cannot be deleted. To publish again, open **Create a library** and choose the library under **Start from**. Studio fills in its exports and the next version number.
+
+### Files
+
+Every project has a **Files** folder for files of any type: templates, certificates, sample messages, images, spreadsheets, scripts. You can create any number of folders in it.
+
+1. Right-click **Files** and choose **Add Files…** or **Add a Folder…**, or drop files from your computer on the folder. A file with a name that is already there gets a number, such as `rates-2.csv`.
+2. Click the file and choose **Copy path**. The path looks like `project:/Files/Templates/welcome.html`.
+3. Paste it into a file path setting of an activity or a connection, for example **File path** of Read File or a certificate file of an HTTP connection.
+
+The same path works in Run, Debug, Test Connection, deployment packages, the Python export and applications on Linux, because the file travels with the project. While the application runs it reads a private copy, so activities can read a project file but not write, rename or delete it. Copy it to another folder first if a task must change it. A path that arrives in a message is never read as a project file.
+
+- Click a text file to edit it, or an image to see it. **Download** saves any file on your computer, and **Replace Content…** loads a new version under the same name.
+- **Rename**, **Move to Folder…** and dragging a file to another folder also update the settings that use it. **Delete** first lists the activities and connections that use the file. **Insights > MINA Review** reports paths to files that do not exist.
+- The files of a project can be 10 MB together, and at most 1,000. Keep larger files on a server and read them by path.
+- An Integration Library does not contain files. Add the files that its tasks read to the project that uses the library, under the same path.
+- Files are stored in the project as they are. Do not keep passwords or private keys here if others can open the project; use password properties for them.
+
+A project folder on disk keeps them as normal files under `resources/Files` and `resources/<your folder>`. Add files in Studio: a file that you copy there with another program is not part of the project.
 
 ### The connection window
 

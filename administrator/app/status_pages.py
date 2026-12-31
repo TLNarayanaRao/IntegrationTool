@@ -246,6 +246,34 @@ def with_uptime(view: dict[str, Any], days: int = UPTIME_DAYS) -> dict[str, Any]
     return view
 
 
+def renamed_components(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> dict[str, str]:
+    """{old name: new name} of components that kept their applications and got another name."""
+    names = {value["name"] for value in after}
+    gone = [value for value in before if value["name"] not in names]
+    known = {value["name"] for value in before}
+    output = {}
+    for value in after:
+        if value["name"] in known:
+            continue
+        match = next((old for old in gone if set(old.get("applications") or []) == set(value.get("applications") or [])), None)
+        if match is not None:
+            gone.remove(match)
+            output[match["name"]] = value["name"]
+    return output
+
+
+def rename_components(page: dict[str, Any], renamed: dict[str, str]) -> None:
+    """Uptime history and notices follow a component to its new name. The caller holds _LOCK and saves the page."""
+    for notice in page.get("notices") or []:
+        notice["components"] = [renamed.get(name, name) for name in notice.get("components") or []]
+    stored = uptime()
+    series = stored.get(page["id"])
+    if series:
+        moved = {new: series.pop(old) for old, new in renamed.items() if old in series}
+        series.update(moved)
+        pc.save(UPTIME_FILE, stored)
+
+
 # ----------------------------------------------------------------- notices
 
 def _notices(page: dict[str, Any], days: int = 14) -> list[dict[str, Any]]:
@@ -410,9 +438,14 @@ def register(router: APIRouter, app: FastAPI) -> None:
 
     @router.put("/status-pages/{page_id}")
     def update_page(page_id: str, payload: PageRequest, request: Request):
-        with pc.core().STATE_LOCK:
+        with _LOCK, pc.core().STATE_LOCK:  # in the order of sample(), which drops the history of unknown names
             identity, values, page = _writable(request, page_id)
+            everything = pc.deployments()
+            before = components_of(page, everything)
             page.update(_check_page(payload, identity), updatedAt=pc.stamp())
+            renamed = renamed_components(before, components_of(page, everything))
+            if renamed:
+                rename_components(page, renamed)
             _save(values)
         pc.audit("status-page.update", page_id, page["name"], identity=identity, team_id=page.get("teamId"))
         return public_record(page)

@@ -3,7 +3,7 @@
 import { useState, type MouseEvent, type ReactNode } from "react";
 import { BookOpen, Download, LibraryBig, Plus, Search, Settings2, Table2, Trash2, Upload } from "lucide-react";
 import ViewportMenu from "./ViewportMenu";
-import { TreeBox, TreeLevel, TreeNode } from "./ExplorerTree";
+import { folderClick, TreeBox, TreeLevel, TreeNode } from "./ExplorerTree";
 import { SharedVariableIcon, TaskVariableIcon } from "./VariableIcons";
 import { sharedVariableKey } from "./sharedVariableResources";
 import type { SharedConnection } from "./SharedConnectionSelect";
@@ -23,8 +23,8 @@ type FolderProject = {
 };
 type Command = { label: string; detail: string; icon: ReactNode; run: () => void; disabled?: boolean };
 
-export default function ResourceFolders<P extends FolderProject>({ project, open: saved, matches, toggle, readOnly, onLibraries, onLookups, onSharedVariables, onTaskVariables, onReferences, onOpenReference, onChange }: {
-  project: P; open: Record<string, boolean | undefined>; matches?: (...text: (string | undefined)[]) => boolean; toggle: (folder: string) => void; readOnly: boolean;
+export default function ResourceFolders<P extends FolderProject>({ project, open: saved, matches, toggle, selected, select, readOnly, onLibraries, onLookups, onSharedVariables, onTaskVariables, onReferences, onOpenReference, onChange }: {
+  project: P; open: Record<string, boolean | undefined>; matches?: (...text: (string | undefined)[]) => boolean; toggle: (folder: string) => void; selected: string; select: (folder: string) => void; readOnly: boolean;
   onLibraries: (mode: LibraryDialogMode, alias?: string) => void; onLookups: (table: string) => void;
   onSharedVariables: (id: string) => void; onTaskVariables: (taskId?: string, name?: string) => void;
   onReferences: (target: Target) => void; onOpenReference: (location: RefactorLocation) => void; onChange: (apply: (project: P) => P) => void;
@@ -44,6 +44,7 @@ export default function ResourceFolders<P extends FolderProject>({ project, open
   });
   // While the explorer is filtered, only folders with a match are listed, and they are open.
   const keep = <T,>(items: T[], text: (item: T) => (string | undefined)[]) => matches ? items.filter(item => matches(...text(item))) : items;
+  const row = (folder: string) => `tree-row${selected === folder ? " active" : ""}`;
   const chevron = (folder: string) => <TreeBox open={!!open[folder]}/>;
   const tables = project.lookup_tables || {};
   const pins = keep(project.libraries || [], pin => [pin.library.name, pin.alias]), shared = keep(project.shared_variables || [], variable => [variable.name]);
@@ -60,10 +61,10 @@ export default function ResourceFolders<P extends FolderProject>({ project, open
   const manageTask: Command = { label: "Manage Task Variables", detail: "Add and edit variables", icon: <Plus/>, disabled: !owners.length, run: () => onTaskVariables() };
 
   return <>
-    {listed("Libraries") && <TreeNode><button type="button" className="tree-row" aria-expanded={!!open.Libraries} onClick={() => toggle("Libraries")}
+    {listed("Libraries") && <TreeNode><button type="button" className={row("Libraries")} aria-expanded={!!open.Libraries} onClick={folderClick(() => select("Libraries"), () => toggle("Libraries"))}
       onContextMenu={context("Libraries", [importLibrary,
         { label: "Create Integration Library", detail: "Publish Subtasks, connections and schemas", icon: <LibraryBig/>, run: () => onLibraries("publish") }])}>
-      {chevron("Libraries")}<LibraryBig/> Libraries <small>{pins.length}</small>
+      {chevron("Libraries")}<LibraryBig/><span className="explorer-item-name">Libraries</span><small>{pins.length}</small>
     </button>
     {open.Libraries && <TreeLevel>
       {!matches && <TreeNode><button type="button" className="tree-row" title="Import Integration Library" onClick={() => onLibraries("install")}>
@@ -77,9 +78,9 @@ export default function ResourceFolders<P extends FolderProject>({ project, open
       </button></TreeNode>)}
     </TreeLevel>}
     </TreeNode>}
-    {listed("LookupTables") && <TreeNode><button type="button" className="tree-row" aria-expanded={!!open.LookupTables} onClick={() => toggle("LookupTables")}
+    {listed("LookupTables") && <TreeNode><button type="button" className={row("LookupTables")} aria-expanded={!!open.LookupTables} onClick={folderClick(() => select("LookupTables"), () => toggle("LookupTables"))}
       onContextMenu={context("Lookup Tables", [manageTables])}>
-      {chevron("LookupTables")}<Table2/> Lookup Tables <small>{names.length}</small>
+      {chevron("LookupTables")}<Table2/><span className="explorer-item-name">Lookup Tables</span><small>{names.length}</small>
     </button>
     {open.LookupTables && <TreeLevel>
       {!matches && <TreeNode><button type="button" className="tree-row" onClick={() => onLookups("")}>
@@ -95,9 +96,9 @@ export default function ResourceFolders<P extends FolderProject>({ project, open
       </button></TreeNode>)}
     </TreeLevel>}
     </TreeNode>}
-    {listed("SharedVariables") && <TreeNode><button type="button" className="tree-row" aria-expanded={!!open.SharedVariables} onClick={() => toggle("SharedVariables")}
+    {listed("SharedVariables") && <TreeNode><button type="button" className={row("SharedVariables")} aria-expanded={!!open.SharedVariables} onClick={folderClick(() => select("SharedVariables"), () => toggle("SharedVariables"))}
       onContextMenu={context("Shared Variables", [manageShared])}>
-      {chevron("SharedVariables")}<SharedVariableIcon/> Shared Variables <small>{shared.length}</small>
+      {chevron("SharedVariables")}<SharedVariableIcon/><span className="explorer-item-name">Shared Variables</span><small>{shared.length}</small>
     </button>
     {open.SharedVariables && <TreeLevel>
       {!matches && <TreeNode><button type="button" className="tree-row" onClick={() => onSharedVariables("")}>
@@ -116,9 +117,9 @@ export default function ResourceFolders<P extends FolderProject>({ project, open
       })}
     </TreeLevel>}
     </TreeNode>}
-    {listed("TaskVariables") && <TreeNode><button type="button" className="tree-row" aria-expanded={!!open.TaskVariables} onClick={() => toggle("TaskVariables")}
+    {listed("TaskVariables") && <TreeNode><button type="button" className={row("TaskVariables")} aria-expanded={!!open.TaskVariables} onClick={folderClick(() => select("TaskVariables"), () => toggle("TaskVariables"))}
       onContextMenu={context("Task Variables", [manageTask])}>
-      {chevron("TaskVariables")}<TaskVariableIcon aria-hidden="true"/> Task Variables <small>{variables.length}</small>
+      {chevron("TaskVariables")}<TaskVariableIcon aria-hidden="true"/><span className="explorer-item-name">Task Variables</span><small>{variables.length}</small>
     </button>
     {open.TaskVariables && <TreeLevel>
       {!matches && <TreeNode><button type="button" className="tree-row" disabled={!owners.length} onClick={() => onTaskVariables()}>

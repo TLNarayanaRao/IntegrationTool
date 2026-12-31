@@ -41,7 +41,7 @@ Kafka advances each partition only through consecutive confirmed deliveries in t
 
 ## Partitions, offsets and memory mode
 
-Messaging activities evaluate the input mapping once. Expression-like text inside the resulting message stays literal. In-memory AMQP queues are isolated by connection. Unconfirmed client deliveries return to that queue when the workflow ends.
+Messaging activities evaluate the input mapping once. Expression-like text inside the resulting message stays literal. In-memory AMQP queues are isolated by connection. Unconfirmed client deliveries return to that queue when the workflow ends. RabbitMQ, AMQP 1.0 and Azure Service Bus deliveries do the same.
 
 Kafka Send accepts a mapped partition ID, including zero. Kafka Get accepts a partition and an absolute offset. Mapped values override configured ranges and seek positions. An offset alone uses the configured partitions or partition zero. Current uses the consumer group's stored position. Custom ranges allow up to 10,000 assignments across topics. The first record supplies the batch metadata. Use messages for individual records. Memory mode consumes queued records and cannot replay previously removed records.
 

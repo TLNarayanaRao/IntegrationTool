@@ -77,7 +77,7 @@ undo_updated() {  # uses the variables of deploy_app
 }
 
 deploy_app() {
-  local app_dir="$1" env_file app release_id remote_dir secrets_file host before answer position updated=() previous=() quoted=()
+  local app_dir="$1" env_file app release_id remote_dir secrets_file host before answer position rc updated=() previous=() quoted=()
   env_file="$app_dir/deploy-$ENVIRONMENT.env"
   [[ -f "$env_file" ]] || die "$env_file not found; was the app exported for $ENVIRONMENT?"
   # Values were written with shlex.quote by mina_export.py.
@@ -123,10 +123,16 @@ deploy_app() {
     if [[ -n "$secrets_file" ]]; then
       quoted+=(--secrets "$remote_dir/secrets.json")
     fi
-    if remote "$host" "$(printf '%q ' "${quoted[@]}"); rc=\$?; rm -rf '$remote_dir'; exit \$rc"; then
+    rc=0
+    remote "$host" "$(printf '%q ' "${quoted[@]}"); rc=\$?; rm -rf '$remote_dir'; exit \$rc" || rc=$?
+    if ((rc == 0)); then
       updated+=("$host"); previous+=("$before")
     else
-      echo "ERROR: $app failed on $host (that host kept or restored its previous release)" >&2
+      case "$rc" in
+        255) echo "ERROR: the connection to $host was lost while $app was installed. The installation continues there, so the host may run $release_id or ${before:-nothing}; check it with app-linux.sh status $app" >&2 ;;
+        4) echo "ERROR: $app failed on $host and its previous release could not be restored; check that host" >&2 ;;
+        *) echo "ERROR: $app failed on $host (that host kept or restored its previous release)" >&2 ;;
+      esac
       undo_updated
       return 1
     fi

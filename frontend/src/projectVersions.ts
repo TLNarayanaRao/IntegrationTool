@@ -1,5 +1,6 @@
 // Compare a saved project version with the project open in Studio: a
 // task/activity-level change list plus a line diff of each changed object.
+import type { ProjectFile } from "./resourceFiles";
 type Item = { id: string; name?: string; [key: string]: unknown };
 type VersionTask = Item & { activities?: Item[]; transitions?: Item[]; groups?: Item[]; library_origin?: unknown };
 export type VersionProject = {
@@ -18,6 +19,7 @@ export type DiffLine = { type: "same" | "add" | "remove"; text: string };
 const IGNORED_PROJECT_KEYS = new Set(["tasks", "resources", "schemas", "properties", "active_task_id", "process", "updated_at", "revision"]);
 const canonical = (value: unknown): string => JSON.stringify(value ?? null, (_key, item) =>
   item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : item);
+const contentMark = (content: string) => { let mark = 0; for (let index = 0; index < content.length; index++) mark = Math.imul(mark ^ content.charCodeAt(index), 16777619); return (mark >>> 0).toString(16).padStart(8, "0"); };
 const own = <T extends Item>(items: T[] | undefined) => (items || []).filter(item => !item.library_origin);
 const SECRET = /pass(word|phrase|wd)|secret|token|credential|private.?key|api.?key/i;
 const HIDDEN = "••••••";
@@ -79,9 +81,11 @@ export function diffProjects(version: VersionProject, current: VersionProject): 
       key: `property:${environment}:${key}`, kind: "Property", name: key, where: `${environment}.properties`, change, before: shown(old, next?.data_type === "password" ? { ...next, value: undefined } : undefined), after: shown(next, old) }));
   }
   const keys = new Set([...Object.keys(version), ...Object.keys(current)].filter(key => !IGNORED_PROJECT_KEYS.has(key)));
+  // The size and a mark of the content, not megabytes of Base64.
+  const shown = (key: string, value: unknown) => key !== "files" || !Array.isArray(value) ? value : (value as ProjectFile[]).map(file => { const path = `${file.folder}/${file.name}`; return { id: path, name: path, bytes: Math.floor(file.content.replace(/=+$/, "").length * 3 / 4), content: contentMark(file.content) }; });
   for (const key of [...keys].sort()) {
     if (canonical(version[key]) !== canonical(current[key])) add({ key: `project:${key}`, kind: "Project setting", name: key, where: "Project",
-      change: !(key in version) ? "added" : !(key in current) ? "removed" : "changed", before: version[key], after: current[key] });
+      change: !(key in version) ? "added" : !(key in current) ? "removed" : "changed", before: shown(key, version[key]), after: shown(key, current[key]) });
   }
   return changes;
 }

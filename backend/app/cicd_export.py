@@ -232,7 +232,7 @@ def unasked_secrets(document: dict, profile: str) -> list[str]:
     Only a password with a value counts as a required secret, so without a word here the application would be
     deployed without it and fail at its first use.
     """
-    used = json.dumps({key: value for key, value in document.items() if key not in ('properties', 'test_suites')}, ensure_ascii=False)
+    used = json.dumps({key: value for key, value in document.items() if key not in ('properties', 'test_suites', 'files')}, ensure_ascii=False)
     return sorted(str(row['key']) for row in (document.get('properties') or {}).get(profile) or [] if isinstance(row, dict) and row.get('key')
                   and row.get('data_type') == 'password' and row.get('value') in (None, '')
                   and re.search(rf"(?<![\w.-])(?:properties\.)?{re.escape(str(row['key']))}(?![\w.-])", used))

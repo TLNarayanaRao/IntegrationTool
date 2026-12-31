@@ -5,7 +5,7 @@ import { locationKey } from "./studioNavigation";
 
 export const DEFAULT_PACKAGE = "Default";
 export type PackageCategory = "tasks" | "resources" | "schemas";
-import { TreeBox, TreeLevel, TreeNode } from "./ExplorerTree";
+import { folderClick, TreeBox, TreeLevel, TreeNode } from "./ExplorerTree";
 export type PackageCatalog = Partial<Record<PackageCategory, string[]>>;
 type PackageItem = { id: string; package_path?: string };
 const packagePattern = /^[\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+){0,15}$/u;
@@ -30,13 +30,14 @@ export function renamedPackagePath(path: string, from: string, to: string) {
 
 export const artifactNamePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
-export function PackageTree<T extends PackageItem>({ paths, items, isCollapsed, toggle, onMenu, renderItem, category, selectedPath, accepts, onDropItem, children: extra }: {
+export function PackageTree<T extends PackageItem>({ paths, items, isCollapsed, toggle, onSelect, onMenu, renderItem, category, selectedPath, accepts, onDropItem, children: extra }: {
   paths: string[];
   items: T[];
   /** More rows of this folder, below its packages. */
   children?: ReactNode[];
   isCollapsed: (path: string) => boolean;
   toggle: (path: string) => void;
+  onSelect: (path: string) => void;
   onMenu: (event: MouseEvent, path: string) => void;
   renderItem: (item: T) => ReactNode;
   category: PackageCategory;
@@ -78,7 +79,7 @@ export function PackageTree<T extends PackageItem>({ paths, items, isCollapsed, 
       <button type="button" className={`tree-row explorer-package-row${path === selectedPath ? " active" : ""}`}
         aria-expanded={expanded} aria-current={path === selectedPath ? "location" : undefined} title={path}
         data-navigation-key={locationKey({ kind: "package", category, path })}
-        onClick={() => toggle(path)} onContextMenu={event => { event.preventDefault(); onMenu(event, path); }}>
+        onClick={folderClick(() => onSelect(path), () => toggle(path))} onContextMenu={event => { event.preventDefault(); onMenu(event, path); }}>
         <TreeBox open={expanded}/>{expanded ? <FolderOpen/> : <Folder/>}
         <span className="explorer-item-name">{path.slice(path.lastIndexOf("/") + 1)}</span>
       </button>

@@ -638,7 +638,7 @@ def _listener_context(project, task, resources, properties, environment: str) ->
 async def _receive_forever(project, task, event, environment: str) -> None:
     resources = {item.id: item for item in project.resources}
     properties = _properties(project, environment)
-    context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}}
+    context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': project}
     cfg = RUNTIME.resolve(event.config, context)
     sap = event.type == 'sap'
     resource = resources.get(cfg.get('resourceId')) if sap else None
@@ -718,8 +718,12 @@ async def _receive_forever(project, task, event, environment: str) -> None:
                     transport = {'deliveryId': delivery_id, 'listenerKey': listener_key,
                                  'functionName': output.get('functionName'), 'operation': event.config.get('operation'),
                                  'invocationProtocol': output.get('invocationProtocol')}
-                if _stopping():
+                if _stopping() and (context['_deliveryScope'] or delivery_id or event.type in ('timer', 'file')):
+                    if delivery_id:  # SAP sends it again
+                        sap_adapter.acknowledge_idoc(listener_key, delivery_id, False)
+                        transport['completed'] = True
                     return  # received while shutting down: released (redelivered) below
+                # A message that was acknowledged on receipt exists only here: its job still runs, within the shutdown time.
                 try:
                     result = await _job(_run_job(task, output, resources, properties, event.id, project,
                                                  event_output=output, transport=transport,
@@ -799,7 +803,7 @@ async def _serve_http(project, listeners, environment: str) -> None:
     from .engine.http_server import serve
     from .runtime_heartbeat import mark_ready
     resources = {item.id: item for item in project.resources}; properties = _properties(project, environment)
-    context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}}
+    context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': project}
     routes=[]
     port = (os.environ.get('MINA_HTTP_PORT') or '').strip()
     if port and not (port.isascii() and port.isdigit() and 1 <= int(port[:6]) <= 65535):

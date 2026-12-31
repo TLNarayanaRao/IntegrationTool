@@ -52,8 +52,9 @@ LOCK_WAIT_SECONDS=900
 # shellcheck disable=SC1090
 [[ -f "$CONF_FILE" ]] && source "$CONF_FILE"
 
-log() { printf '[mina-app-install] %s\n' "$*"; }
-die() { printf '[mina-app-install] ERROR: %s\n' "$1" >&2; exit "${2:-1}"; }  # die MESSAGE [EXIT_CODE]
+# Nobody may be reading any more (the SSH connection was lost): that must not end a change halfway.
+log() { printf '[mina-app-install] %s\n' "$*" || true; }
+die() { printf '[mina-app-install] ERROR: %s\n' "$1" >&2 || true; exit "${2:-1}"; }  # die MESSAGE [EXIT_CODE]
 
 [[ $EUID -eq 0 ]] || die "run as root (sudo)"
 command -v systemctl >/dev/null || die "systemd is required"
@@ -99,10 +100,16 @@ staged() {  # Only files the deploy user put in the staging directory are accept
   printf '%s' "$real"
 }
 
-switch_link() {  # Atomic symlink replacement.
-  local target="$1" link="$2"
-  ln -sfn -- "$target" "$link.new"
-  mv -Tf -- "$link.new" "$link"
+stage_link() {  # Prepare the replacement of a link; a link that is right already needs none.
+  rm -f -- "$2.new" || return 1
+  [[ "$(readlink -- "$2" 2>/dev/null || true)" == "$1" ]] || ln -sfn -- "$1" "$2.new"
+}
+use_link() { [[ ! -L "$1.new" ]] || mv -Tf -- "$1.new" "$1"; }  # atomic
+
+set_previous() {  # Written aside and renamed: a full disk must not leave an empty file, that is no way back.
+  if printf '%s' "$1" > "$APP_ROOT/previous.new" && mv -Tf -- "$APP_ROOT/previous.new" "$APP_ROOT/previous"; then return 0; fi
+  rm -f -- "$APP_ROOT/previous.new" || true
+  return 1
 }
 
 only_one() {  # Two changes of one application at the same time would mix their releases and configuration.
@@ -119,7 +126,8 @@ current_release() { [[ -L "$APP_ROOT/current" ]] && basename "$(readlink -- "$AP
 
 service_healthy() {
   local deadline restarts_before restarts stable_since now
-  deadline=$((SECONDS + HEALTH_TIMEOUT))
+  # Less time than the service must be stable could never succeed: every release would be rolled back.
+  deadline=$((SECONDS + (HEALTH_TIMEOUT > STABLE_SECONDS + 5 ? HEALTH_TIMEOUT : STABLE_SECONDS + 5)))
   restarts_before="$(systemctl show -p NRestarts --value "$UNIT" 2>/dev/null || echo 0)"
   stable_since=""
   while ((SECONDS < deadline)); do
@@ -145,8 +153,14 @@ activate() {  # activate RELEASE_ID : point both links at a release and restart 
   # Returns non-zero instead of exiting, so callers can roll back when systemd refuses the start.
   local id="$1"
   [[ -d "$APP_ROOT/releases/$id" && -d "$APP_CONFIG/$id" ]] || return 4
-  switch_link "releases/$id" "$APP_ROOT/current"
-  switch_link "$id" "$APP_CONFIG/current"
+  # set -e does not apply here. Both links are prepared before one is changed: on a full disk the old
+  # release used to be restarted and reported as the new one.
+  if ! { stage_link "releases/$id" "$APP_ROOT/current" && stage_link "$id" "$APP_CONFIG/current"; }; then
+    rm -f -- "$APP_ROOT/current.new" "$APP_CONFIG/current.new" || true
+    return 5
+  fi
+  use_link "$APP_ROOT/current" || return 5
+  use_link "$APP_CONFIG/current" || return 5
   systemctl daemon-reload || return 5
   systemctl enable --quiet "$UNIT" || return 5
   # A release that crash-looped leaves the unit at its start limit (StartLimitBurst); without this a
@@ -160,7 +174,17 @@ deactivate() {  # A failed release with nothing to fall back to must not become 
   rm -f -- "$APP_ROOT/current" "$APP_CONFIG/current"
 }
 
-record() { printf '%s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "${SUDO_USER:-root}" >> "$APP_ROOT/history.log"; }
+record() {  # A full disk must not stop a rollback because its history line cannot be written.
+  printf '%s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "${SUDO_USER:-root}" >> "$APP_ROOT/history.log" \
+    || log "WARNING: could not write $APP_ROOT/history.log"
+}
+
+clean_up() {  # Staged secrets and whatever an install did not finish are removed whatever happens.
+  [[ -z "${STAGED_SECRETS:-}" ]] || rm -f -- "$STAGED_SECRETS" || true
+  [[ -z "${STAGED_CONFIG:-}" ]] || rm -rf -- "$STAGED_CONFIG" || true
+  # Half-unpacked releases used disk space and counted as kept releases.
+  if [[ -n "${INCOMPLETE:-}" && "$(current_release)" != "$(basename "$INCOMPLETE")" ]]; then rm -rf -- "$INCOMPLETE" || true; fi
+}
 
 prune() {
   local keep_current keep_previous id index=0
@@ -173,7 +197,7 @@ prune() {
     if [[ "$id" == "$keep_current" || "$id" == "$keep_previous" ]]; then continue; fi
     if ((index > KEEP_RELEASES)); then
       log "pruning release $id"
-      rm -rf -- "${APP_ROOT:?}/releases/$id" "${APP_CONFIG:?}/$id"
+      rm -rf -- "${APP_ROOT:?}/releases/$id" "${APP_CONFIG:?}/$id" "${APP_CONFIG:?}/$id.bak" "${APP_CONFIG:?}/$id.new"
     fi
   done < <(ls -1t -- "$APP_ROOT/releases" 2>/dev/null)
 }
@@ -182,10 +206,9 @@ do_install() {
   [[ "$RELEASE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$ ]] || die "invalid --release-id"
   [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || die "invalid --sha256"
   [[ "$PROFILE" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || die "invalid --profile"
-  local archive runtime secrets="" release config previous earlier report rc
+  local archive runtime secrets="" release config previous earlier report rc restored=false
   local -a pins=()
-  # Staged secrets are removed whatever happens.
-  trap 'rm -f -- "${STAGED_SECRETS:-}"' EXIT
+  trap clean_up EXIT
   archive="$(staged "$ARCHIVE")"
   runtime="$(staged "$RUNTIME_ENV")"
   if [[ -n "$SECRETS" ]]; then secrets="$(staged "$SECRETS")"; STAGED_SECRETS="$secrets"; fi
@@ -201,6 +224,7 @@ do_install() {
     log "release $RELEASE_ID already unpacked; reusing it"
   else
     rm -rf -- "$release"
+    INCOMPLETE="$release"
     install -d -m 0755 "$release"
     log "unpacking $(basename "$archive") into $release"
     "$PYTHON_BIN" -m zipfile -e "$archive" "$release"
@@ -216,11 +240,13 @@ do_install() {
     chown -R root:root "$release"
     chmod -R u=rwX,go=rX "$release"
     printf '%s' "$SHA256" > "$release/.mina-release"
+    INCOMPLETE=""
   fi
 
   # The new configuration is staged next to the release's config and swapped in
   # only after the preflight passes.
   rm -rf -- "$config.new"
+  STAGED_CONFIG="$config.new"
   install -d -m 0750 -o root -g "$SERVICE_GROUP" "$config.new"
   install -m 0640 -o root -g "$SERVICE_GROUP" "$runtime" "$config.new/runtime.env"
   printf 'MINA_DATA_DIR=%s\n' "$STATE_ROOT/$APP" >> "$config.new/runtime.env"
@@ -233,7 +259,8 @@ do_install() {
   rm -f -- "$archive" "$runtime"
 
   previous="$(current_release)"
-  if [[ "$previous" == "$RELEASE_ID" ]] && systemctl is-active --quiet "$UNIT" \
+  # $config.bak is left when an install was interrupted before the service took over the new configuration.
+  if [[ "$previous" == "$RELEASE_ID" && ! -d "$config.bak" ]] && systemctl is-active --quiet "$UNIT" \
      && cmp -s "$config.new/runtime.env" "$config/runtime.env" && cmp -s "$config.new/secrets.json" "$config/secrets.json"; then
     rm -rf -- "$config.new"
     log "$APP $RELEASE_ID is already running with the same configuration; nothing to do"
@@ -259,12 +286,14 @@ for item in data.get("failures", []):
     die "preflight failed for $APP $RELEASE_ID (exit $rc); the running release was not changed" 2
   fi
 
-  # Same release redeployed with new configuration: keep the old one to restore.
-  rm -rf -- "$config.bak"
-  if [[ -d "$config" ]]; then mv -T -- "$config" "$config.bak"; fi
-  mv -T -- "$config.new" "$config"
   earlier="$(cat "$APP_ROOT/previous" 2>/dev/null || true)"
-  if [[ -n "$previous" && "$previous" != "$RELEASE_ID" ]]; then printf '%s' "$previous" > "$APP_ROOT/previous"; fi
+  if [[ -n "$previous" && "$previous" != "$RELEASE_ID" ]]; then
+    set_previous "$previous" || die "could not write $APP_ROOT/previous (is the disk full?); the running release was not changed"
+  fi
+  # Same release redeployed with new configuration: keep the old one to restore. One that an interrupted
+  # install left is the last configuration that worked, so it stays.
+  if [[ -d "$config.bak" ]]; then rm -rf -- "$config"; elif [[ -d "$config" ]]; then mv -T -- "$config" "$config.bak"; fi
+  mv -T -- "$config.new" "$config"
   log "activating $RELEASE_ID (previous: ${previous:-none})"
   if activate "$RELEASE_ID" && service_healthy; then
     rm -rf -- "$config.bak"
@@ -276,9 +305,12 @@ for item in data.get("failures", []):
   log "start or health check failed; recent log:"
   journalctl -u "$UNIT" -n 40 --no-pager >&2 || true
   record failed "$RELEASE_ID"
-  if [[ "$previous" == "$RELEASE_ID" && -d "$config.bak" ]]; then
+  if [[ -d "$config.bak" ]]; then
     log "restoring the previous configuration of $RELEASE_ID"
     rm -rf -- "$config"; mv -T -- "$config.bak" "$config"
+    restored=true
+  fi
+  if [[ "$previous" == "$RELEASE_ID" && "$restored" == true ]]; then
     activate "$RELEASE_ID" || die "restoring the previous configuration failed" 4
     record rollback "$RELEASE_ID"
     if service_healthy; then log "previous configuration restored"; else log "WARNING: previous configuration is not healthy either"; fi
@@ -286,7 +318,7 @@ for item in data.get("failures", []):
     log "rolling back to $previous"
     activate "$previous" || die "rollback to $previous failed" 4
     # Without this a later rollback would "return" to the release that runs already, and report success.
-    if [[ -n "$earlier" && "$earlier" != "$previous" ]]; then printf '%s' "$earlier" > "$APP_ROOT/previous"; else rm -f -- "$APP_ROOT/previous"; fi
+    if [[ -z "$earlier" || "$earlier" == "$previous" ]] || ! set_previous "$earlier"; then rm -f -- "$APP_ROOT/previous"; fi
     record rollback "$previous"
     if service_healthy; then log "rolled back to $previous"; else log "WARNING: $previous is not healthy either"; fi
   else
@@ -297,15 +329,19 @@ for item in data.get("failures", []):
 }
 
 do_rollback() {
-  local current target
+  local current target rc=0
   current="$(current_release)"
   target="${TO:-$(cat "$APP_ROOT/previous" 2>/dev/null || true)}"
   [[ -n "$target" ]] || die "no previous release recorded for $APP; pass --to RELEASE_ID" 4
   [[ "$target" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$ ]] || die "invalid --to"
-  [[ -d "$APP_ROOT/releases/$target" ]] || die "release $target is not installed" 4
+  [[ -d "$APP_ROOT/releases/$target" && -d "$APP_CONFIG/$target" ]] || die "release $target is not installed" 4
   log "rolling back $APP from ${current:-none} to $target"
-  activate "$target" || die "rollback failed" 4
-  if [[ -n "$current" && "$current" != "$target" ]]; then printf '%s' "$current" > "$APP_ROOT/previous"; fi
+  activate "$target" || rc=$?
+  # Also when the service refused to start: the links point at the target then, and this is the way back.
+  if [[ -n "$current" && "$current" != "$target" && "$(current_release)" == "$target" ]]; then
+    set_previous "$current" || log "WARNING: could not write $APP_ROOT/previous; return with --to $current"
+  fi
+  if ((rc != 0)); then die "rollback failed; $(current_release) is the selected release now" 4; fi
   record rollback "$target"
   if service_healthy; then log "$UNIT is healthy on $target"; else die "$UNIT is not healthy after rollback" 3; fi
 }
@@ -380,7 +416,8 @@ do_stop() {
   log "$UNIT is stopped and stays stopped after a reboot"
 }
 
-case "$ACTION" in install|start|restart|stop|rollback|remove) only_one ;; esac
+# A lost connection must not end a change between two steps; it runs to its end on this host.
+case "$ACTION" in install|start|restart|stop|rollback|remove) trap '' HUP PIPE; only_one ;; esac
 case "$ACTION" in
   install) do_install ;;
   start|restart) do_start "$ACTION" ;;

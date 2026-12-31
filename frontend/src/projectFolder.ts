@@ -11,7 +11,7 @@ export function testSuiteFiles(suites: Record<string, unknown> = {}): { path: st
 }
 
 /** Reads a structured project folder chosen in a browser. The desktop app does the same in electron/main.cjs (readProjectFolder). */
-export type FolderFile = { webkitRelativePath: string; text: () => Promise<string> };
+export type FolderFile = { webkitRelativePath: string; text: () => Promise<string>; arrayBuffer?: () => Promise<ArrayBuffer> };
 type Json = Record<string, any>;
 
 const list = (value: unknown): string[] => Array.isArray(value) ? value : [];
@@ -51,7 +51,15 @@ export async function readProjectFolder(files: FolderFile[]): Promise<{ name: st
     return { id: meta.id || file.replace(/\.[^.]*$/, "").replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^-+|-+$/g, "") || "item", name: meta.name || file, content,
       source_path: meta.source_path || "", package_path: meta.package_path || "Default", ...(meta.sample === true ? { sample: true } : {}) };
   }));
+  // Files of any type: resources/<folder>/<name>.
+  const base64Of = list(layout?.files).length ? (await import("./resourceFiles")).base64Of : undefined;
+  const contents = await Promise.all(list(layout?.files).map(async path => {
+    const parts = typeof path === "string" ? path.replaceAll("\\", "/").split("/") : [], file = byPath.get(parts.join("/"));
+    if (parts[0] !== "resources" || parts.length < 3 || parts.some(part => !part || part === "." || part === "..")) throw new Error("Invalid file path in project.json.");
+    if (!file?.arrayBuffer) throw new Error(`Missing file: ${path}`);
+    return { folder: parts.slice(1, -1).join("/"), name: parts[parts.length - 1], content: base64Of!(new Uint8Array(await file.arrayBuffer())) };
+  }));
   const packaging = layout?.packaging ? await readJson(layout.packaging, "packaging") : {};
   const suites = Object.fromEntries(tests.filter(item => item.name && item.suite).map(item => [String(item.name), item.suite]));
-  return { name, project: { ...metadata, ...(tests.length ? { test_suites: suites } : {}), tasks, resources, schemas, properties, packaging }, codeFiles: codeFiles(tasks) };
+  return { name, project: { ...metadata, ...(tests.length ? { test_suites: suites } : {}), ...(contents.length ? { files: contents } : {}), tasks, resources, schemas, properties, packaging }, codeFiles: codeFiles(tasks) };
 }

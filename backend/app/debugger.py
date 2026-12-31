@@ -625,7 +625,7 @@ class DebugManager:
         self.runtime.mark_deliveries_ended(scope)
         if succeeded:
             try:
-                await self.runtime.confirm_auto_deliveries(scope)
+                await self.runtime._run_to_end(self.runtime.confirm_auto_deliveries(scope))
             except Exception as error:
                 state['logs'].append({'time': log_timestamp(), 'level': 'ERROR', 'kind': 'connector',
                                       'message': f'Message confirmation failed; the message may be redelivered: {error}',

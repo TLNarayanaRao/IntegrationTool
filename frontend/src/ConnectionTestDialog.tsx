@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import ModalLayer from "./ModalLayer";
+import type { ProjectFile } from "./resourceFiles";
 import { checkConnections, type CheckedConnection, type ConnectionCheck } from "./connectionChecks";
 import "./environment-compare.css";
 
@@ -8,8 +9,8 @@ import "./environment-compare.css";
 type Result = ConnectionCheck & { tested: CheckedConnection };
 const labels = { waiting: "Not tested", testing: "Testing", ok: "Connected", failed: "Failed", incomplete: "Not set up", stopped: "Stopped" };
 
-export default function ConnectionTestDialog({ connections, properties, environments, active, typeLabel, missingFields, autoTest, onEdit, onClose }: {
-  connections: CheckedConnection[]; properties: Record<string, { key: string; value: unknown }[]>; environments: string[]; active: string;
+export default function ConnectionTestDialog({ connections, files, properties, environments, active, typeLabel, missingFields, autoTest, onEdit, onClose }: {
+  connections: CheckedConnection[]; files?: ProjectFile[]; properties: Record<string, { key: string; value: unknown }[]>; environments: string[]; active: string;
   typeLabel: (connection: CheckedConnection) => string; missingFields: (connection: CheckedConnection) => string[];
   /** Test this connection as soon as the dialog opens. */
   autoTest?: string;
@@ -28,7 +29,7 @@ export default function ConnectionTestDialog({ connections, properties, environm
     const tested = new Map(selected.map(item => [item.id, item]));
     await checkConnections(selected, properties[environment] || [], missingFields, (id, check) => {
       if (run.current === controller) setChecks(current => ({ ...current, [id]: { ...check, tested: tested.get(id)! } }));
-    }, controller.signal);
+    }, controller.signal, 4, files);
     if (run.current === controller) setRunning(false);
   };
   const first = useRef(connections.filter(item => item.id === autoTest));

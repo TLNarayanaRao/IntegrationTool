@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 from time import perf_counter, monotonic
-from concurrent.futures import ThreadPoolExecutor, Future as ConcurrentFuture
+from concurrent.futures import ThreadPoolExecutor, Future as ConcurrentFuture, wait as wait_futures
 from .models import Activity, GroupDefinition, ProcessDefinition, Project, RunResult, Transition, effective_event_activities, find_schema, find_subtask, transport_placeholder_message
 from .group_execution import MULTI_ROUTE_GROUPS, ROUTED_GROUPS, iteration_items, partition_routes, scope_fault_action, scope_variables
 from .flow_intake import CronScheduleError, next_cron_time, schedule_zone
@@ -31,6 +31,7 @@ from .message_state import operate as mediation_operation
 from .observability import inject_messaging, instrument, messaging_carrier, trace_fields
 from .google_pubsub import create_client as create_pubsub_client, project_id as pubsub_project_id, publisher_batch_delay
 from .time_utils import log_timestamp
+from .project_files import PREFIX as PROJECT_FILE, refuse_changes, resolve_file
 from .data_formats import DataFormats
 from .json_exact import dumps_exact, loads_exact
 from .faults import MinaFault, RuntimeFault, configured_fault
@@ -136,6 +137,7 @@ class WorkflowRuntime(DataFormats):
     kafka_delivery_failures = 0
     STEP_LIMIT = 100000
     pubsub_delivery_failures = 0
+    PUBLISH_FLUSH_SECONDS = 10.0  # how long a stop waits for queued Kafka and Pub/Sub sends
 
     def __init__(self):
         self.activity_circuits = ActivityCircuits()
@@ -143,6 +145,7 @@ class WorkflowRuntime(DataFormats):
         self._memory_delivery_order = count()
         self._kafka_offsets = {}
         self._pending_receives = set()
+        self._pubsub_pending: set[ConcurrentFuture] = set()  # queued publishes without a result yet
         self.acknowledgements: dict[str, dict] = {}
         self.shared_variables = SharedVariables()
         self.group_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -182,6 +185,34 @@ class WorkflowRuntime(DataFormats):
         from functools import partial
         context = contextvars.copy_context()
         return asyncio.get_running_loop().run_in_executor(worker, partial(context.run, function, *args))
+
+    @staticmethod
+    async def _run_to_end(work, limit: float = 30.0):
+        """Await cleanup that a cancellation must not cut short, then report that cancellation.
+
+        A job can be cancelled twice: a route timeout and Stop, or a second stop
+        signal. The second one used to end the cleanup of the first, so a lock,
+        a database session or a delivery stayed open. After ``limit`` seconds the
+        cleanup goes on without its caller.
+        """
+        task = asyncio.ensure_future(work)
+        cancelled, loop, deadline = None, asyncio.get_running_loop(), None
+        while not task.done():
+            try:
+                await asyncio.wait((task,), timeout=None if deadline is None else max(0.0, deadline - loop.time()))
+            except asyncio.CancelledError as error:
+                cancelled = cancelled or error
+            if cancelled is not None:
+                deadline = deadline or loop.time() + limit
+                if loop.time() >= deadline:
+                    break
+        if cancelled is None:
+            return task.result()
+        def report(done):
+            if not done.cancelled() and done.exception() is not None:
+                logging.getLogger(__name__).error('The cleanup of a cancelled job failed', exc_info=done.exception())
+        task.add_done_callback(report)
+        raise cancelled
 
     def active_activities(self, project_id: str) -> list[dict]:
         return [{key: value for key, value in activity.items() if key != 'since'} for activity in self._active_activity.values() if activity['projectId'] == project_id]
@@ -382,13 +413,26 @@ class WorkflowRuntime(DataFormats):
             self._publisher_operation_locks.clear()
             self._initialized_transactional_publishers.clear()
         for poller in pollers: poller.close()
+        # Queued sends were already reported as published. Give all clients together
+        # some time to deliver them, and name what could not be delivered.
+        log = logging.getLogger(__name__)
+        publishers = [client for key, client in clients if not key.startswith(('kafka:', 'pubsub-receive:'))]
+        for client in publishers:
+            try: client.stop()  # sends the open batches, but does not wait for them
+            except Exception: pass
+        deadline = monotonic() + self.PUBLISH_FLUSH_SECONDS
+        if publishers and (pending := list(self._pubsub_pending)):
+            undelivered = len(wait_futures(pending, timeout=self.PUBLISH_FLUSH_SECONDS).not_done)
+            if undelivered: log.error('%d queued Pub/Sub message(s) were not delivered before the connection closed', undelivered)
+        for client in publishers:
+            try: client.transport.close()
+            except Exception: pass
         for key, client in clients:
             try:
-                if key.startswith('kafka:'): client.flush(3)
+                if key.startswith('kafka:'):
+                    if undelivered := client.flush(max(1.0, deadline - monotonic())):
+                        log.error('%d queued Kafka record(s) were not delivered before the connection closed', undelivered)
                 elif key.startswith('pubsub-receive:'): client.close()
-                else:
-                    try: client.stop()
-                    finally: client.transport.close()
             except Exception: pass
 
     async def _publish_kafka_isolated(self, publish):
@@ -504,7 +548,8 @@ class WorkflowRuntime(DataFormats):
             raise RuntimeError('; '.join(errors))
 
     async def release_delivery_scope(self, scope):
-        await self.release_unconfirmed({'ackIds': tuple(scope)})
+        if tokens := tuple(token for token in tuple(scope or ()) if token in self.acknowledgements):
+            await self._run_to_end(self.release_unconfirmed({'ackIds': tokens}))
 
     async def release_unconfirmed(self, delivery):
         handles = self.acknowledgement_handles(delivery)
@@ -853,12 +898,15 @@ class WorkflowRuntime(DataFormats):
             try:
                 state['connection'] = await asyncio.shield(opening)
             except asyncio.CancelledError:
-                try:
-                    late_connection = await opening
-                    await self._transaction_call(worker, late_connection.close)
-                except Exception:
-                    logging.getLogger(__name__).exception('Cancelled JDBC session failed to open or close')
-                worker.shutdown(wait=False)
+                async def close_late():
+                    try:
+                        late_connection = await opening
+                        await self._transaction_call(worker, late_connection.close)
+                    except Exception:
+                        logging.getLogger(__name__).exception('Cancelled JDBC session failed to open or close')
+                    finally:
+                        worker.shutdown(wait=False)
+                await self._run_to_end(close_late())
                 raise
             except BaseException:
                 worker.shutdown(wait=False)
@@ -905,12 +953,8 @@ class WorkflowRuntime(DataFormats):
                     if worker is not None:
                         settling.add_done_callback(lambda _done, worker=worker: worker.shutdown(wait=False))
                     try:
-                        await asyncio.shield(settling)
+                        await self._run_to_end(settling)
                     except asyncio.CancelledError:
-                        try:
-                            await settling
-                        except Exception:
-                            logging.getLogger(__name__).exception('Cancelled JDBC transaction cleanup failed')
                         raise
                     except MinaFault:
                         raise
@@ -944,6 +988,17 @@ class WorkflowRuntime(DataFormats):
             else:
                 ctx['context']['group'] = state['previousGroup']
         self.log(ctx['logs'], 'DEBUG', f'Loop {"completed" if success else "failed"}: {plan["group"].name}', kind='group', groupId=plan['group'].id, groupType=plan['group'].type, iteration=state.get('iteration', 0))
+
+    async def _unwind_groups(self, ctx: dict, plans: dict[str, dict]) -> None:
+        """Roll back and release every open group of a failed or cancelled job, innermost first."""
+        if not ctx.get('groupStack'):
+            return
+        async def unwind():
+            while ctx.get('groupStack'):
+                state = ctx['groupStack'].pop()
+                try: await self._finish_group(state, plans[state['id']], ctx, False)
+                except Exception: pass
+        await self._run_to_end(unwind())
 
     async def enter_group_boundaries(self, activity_id: str, ctx: dict, plans: dict[str, dict]) -> str | list[Transition] | None:
         """The activity to run next: ``activity_id`` itself once all its groups are open, or where execution moved to."""
@@ -1618,7 +1673,17 @@ class WorkflowRuntime(DataFormats):
                 # ran, so a failed confirm does not fail it: it is logged and the
                 # message may be redelivered (at-least-once).
                 try:
-                    await self.confirm_auto_deliveries(delivery_scope)
+                    # A Stop must not cut this short: a receipt that is taken but neither
+                    # confirmed nor released stays with this application.
+                    settling = asyncio.ensure_future(self.confirm_auto_deliveries(delivery_scope))
+                    await self._run_to_end(settling)
+                except asyncio.CancelledError:
+                    if not settling.done() or settling.cancelled() or settling.exception() is not None: raise
+                    # The work is done and confirmed. Return the result, so that the job is
+                    # reported as completed, and let the Stop take effect at the caller's next await.
+                    stopped = asyncio.current_task()
+                    stopped.uncancel()
+                    stopped.cancel()
                 except Exception as exc:
                     logging.getLogger(__name__).error('Message confirmation failed after job %s completed; the message may be redelivered: %s', run_id, exc)
                     self.log(logs, 'ERROR', f'Message confirmation failed; the message may be redelivered: {exc}',
@@ -1632,16 +1697,10 @@ class WorkflowRuntime(DataFormats):
             # Cancellation must unwind JDBC transaction groups and critical
             # sections just like a failed execution. Without this path a
             # Debug Stop could leave a connection or lock alive on Windows.
-            while context.get('groupStack'):
-                state = context['groupStack'].pop()
-                try: await self._finish_group(state, group_plans[state['id']], context, False)
-                except Exception: pass
+            await self._unwind_groups(context, group_plans)
             raise
         except Exception as exc:
-            while context.get('groupStack'):
-                state = context['groupStack'].pop()
-                try: await self._finish_group(state, group_plans[state['id']], context, False)
-                except Exception: pass
+            await self._unwind_groups(context, group_plans)
             self.log(logs, 'ERROR', self.error_text(exc), current.id)
             if branch_output is not None:
                 branch_output['error'] = exc
@@ -2190,6 +2249,8 @@ class WorkflowRuntime(DataFormats):
                 if isinstance(command, str) and '${properties.' not in command and '${connections.' not in command and command.startswith(('"', "'")):
                     literal_keys.add(key)
         resolve_settings = self._resolve_sap_settings if activity.type == 'sap' else self.resolve
+        if activity.type == 'file':
+            refuse_changes(activity.config)
         tables = self.lookup_scope(ctx)
         if activity.config.get('lookupTables'):
             tables = {**tables, **activity.config['lookupTables']}
@@ -2235,6 +2296,11 @@ class WorkflowRuntime(DataFormats):
         if execution_scope: cfg['_executionScope'] = execution_scope
         mapped_input = self.map_input_values(activity.config.get('inputMappings', {}), local)
         merge_mapped_input(cfg, mapped_input, activity.config.get('inputMappings') or {})
+        for key, rule in (activity.config.get('inputMappings') or {}).items():
+            # Only a path written in the mapping itself; incoming data never selects a project file.
+            if (isinstance(mapped_input.get(key), str) and mapped_input[key].startswith(PROJECT_FILE) and PROJECT_FILE in str(rule)
+                    and re.search(r'(?:path|file|filename)$', key, re.I) and 'project' in ctx):
+                cfg[key] = resolve_file(mapped_input[key], ctx['project'])
         if activity.type in ('start', 'end', 'json'): cfg['_mappedInput'] = mapped_input
         for key, value in ctx.get('_debugInputOverrides', {}).get(activity.id, {}).items():
             self.assign_path(cfg, key, value)
@@ -2416,6 +2482,9 @@ class WorkflowRuntime(DataFormats):
                 args = (shared.type if shared else None, self.resolve(shared.config, ctx) if shared else None)
                 if operation.startswith('email_'):
                     from .email_connectors import execute
+                    if operation == 'email_receive':
+                        stopping = threading.Event()
+                        return await self._receive_batch(lambda: execute(operation, cfg, None, *args, stopping), ctx, False, stopping)
                     return await asyncio.to_thread(execute, operation, cfg, cfg.get('payload', ctx['last']), *args)
                 if operation == 'graphql_invoke':
                     from .graphql_connector import execute
@@ -2610,7 +2679,7 @@ class WorkflowRuntime(DataFormats):
                                        fault_type='ACKNOWLEDGEMENT_NOT_FOUND')
                 return {'confirmed': False, 'count': 0, 'ackIds': [], 'technologies': []}
             try:
-                return await self.confirm_messages(handles, owner=self._memory_owner(ctx) if ctx.get('project') is not None else None)
+                return await self._run_to_end(self.confirm_messages(handles, owner=self._memory_owner(ctx) if ctx.get('project') is not None else None))
             except MinaFault: raise
             except Exception as exc:  # the broker rejected the settle
                 raise MinaFault(str(exc), fault_type='ACKNOWLEDGEMENT_FAILED') from exc
@@ -2836,7 +2905,9 @@ class WorkflowRuntime(DataFormats):
                         token = self.register_acknowledgement('amqp', message.get('messageId', ''),
                             lambda: settle(callback), (lambda: settle(release)) if release else None)
                         # Dead Letter uses the provider's separate reject operation.
-                        self.acknowledgements[token].update(deadLetter=callback, amqpResource=resource.id, workflowManaged=getattr(callback, 'workflow_managed', False))
+                        # A delivery that the job does not confirm goes back to its queue, and its connection closes, for every broker.
+                        self.acknowledgements[token].update(deadLetter=callback, amqpResource=resource.id,
+                                                            workflowManaged=release is not None or getattr(callback, 'workflow_managed', False))
                         message['settlementToken'] = token; message['ackId'] = token
                         if (scope := ctx.get('_deliveryScope')) is not None:
                             self.track_delivery(scope, message, managed=self.as_bool(cfg.get('confirmOnSuccess')))
@@ -3204,9 +3275,22 @@ class WorkflowRuntime(DataFormats):
             if not waiters:
                 self._jms_waiters.pop(key, None)
 
-    async def _receive_batch(self, receive, ctx, manual):
+    async def _receive_batch(self, receive, ctx, manual, abandoned=None):
         if not manual:
-            return await asyncio.to_thread(receive)
+            # The thread of a cancelled receive goes on until its poll returns. It
+            # must not acknowledge messages that nobody gets any more.
+            poll = asyncio.create_task(asyncio.to_thread(receive))
+            try:
+                await asyncio.wait({poll})
+                return poll.result()
+            except asyncio.CancelledError:
+                if abandoned is not None: abandoned.set()
+                self._pending_receives.add(poll)
+                def finished(done):
+                    self._pending_receives.discard(done)
+                    if not done.cancelled(): done.exception()
+                poll.add_done_callback(finished)
+                raise
         # Cancelling an await cannot interrupt a blocking SDK poll. Keep the
         # result alive until we can release any late manual deliveries.
         poll = asyncio.create_task(asyncio.to_thread(receive))
@@ -3484,7 +3568,7 @@ class WorkflowRuntime(DataFormats):
             from .kafka_payload import KafkaBatch, decode_kafka_value, encode_kafka_value
             try: from confluent_kafka import Consumer, Producer, TopicPartition
             except ImportError: raise RuntimeError('External Kafka mode requires confluent-kafka')
-            from .kafka_client import BrokerErrors, DeliveryPoller, KafkaSession, kafka_connection_settings, kafka_headers
+            from .kafka_client import BrokerErrors, DeliveryPoller, KafkaSession, kafka_connection_settings, kafka_headers, store_offsets
             common = {**kafka_connection_settings(rcfg), 'request.timeout.ms': int(rcfg.get('requestTimeoutMilliseconds', 30000) or 30000), 'reconnect.backoff.ms': int(rcfg.get('reconnectBackoffMilliseconds', 50) or 50), 'retry.backoff.ms': int(rcfg.get('retryBackoffMilliseconds', 100) or 100), 'socket.keepalive.enable': True, **mapping(rcfg.get('clientProperties'))}
             def is_avro(field):
                 return str(cfg.get(field) or '').strip().lower() == 'avro schema'
@@ -3515,7 +3599,12 @@ class WorkflowRuntime(DataFormats):
                 elif listening:
                     # A Debug starter acknowledges on receive (see _settles_after_job).
                     consumer_cfg['enable.auto.commit'] = True
-                topics = [item.strip() for item in str(destination).split(';') if item.strip()]
+                # The client otherwise counts a record as processed as soon as it is
+                # polled, also when this receive then fails or is stopped.
+                stores_offsets = 'enable.auto.offset.store' not in consumer_cfg
+                consumer_cfg.setdefault('enable.auto.offset.store', False)
+                abandoned = threading.Event()
+                topics =[item.strip() for item in str(destination).split(';') if item.strip()]
                 def topic_partitions(assignment):
                     partitions, offset = assignment
                     return [TopicPartition(topic, partition, offset) for topic in topics for partition in sorted(partitions)]
@@ -3524,16 +3613,24 @@ class WorkflowRuntime(DataFormats):
                     def open_session():
                         errors = BrokerErrors()
                         return KafkaSession(Consumer({'error_cb': errors, **consumer_cfg}), topics, topic_partitions(assignment) if assignment else None,
-                                            TopicPartition, tracked=manual_ack, errors=errors)
+                                            TopicPartition, tracked=manual_ack, errors=errors, stores_offsets=stores_offsets)
                     session = self._listener_client(ctx, 'kafka', [consumer_cfg, destination, assignment and sorted(assignment[0]), assignment and assignment[1]], open_session)
                     native_messages = session.receive(max(1, min(10000, int(cfg.get('maxMessages') or 1))), max(0.0, float(cfg.get('timeout') or 1)),
                                                       max(0.0, float(cfg.get('assignmentTimeout', 10) or 0)))
+                    messages = []
                     try:
-                        messages = [kafka_record(message) for message in native_messages]
+                        for message in native_messages:
+                            messages.append(kafka_record(message))
                     except BaseException:
                         for message in native_messages:
                             session.settle(message, False)
-                        raise
+                        if manual_ack: raise
+                        if not messages:  # report the bad record and go on after it
+                            session.hand_over(native_messages[:1], native_messages[1:])
+                            raise
+                    if not manual_ack:
+                        taken = 0 if abandoned.is_set() else len(messages)
+                        session.hand_over(native_messages[:taken], native_messages[taken:])
                     if manual_ack:
                         for item, native_message in zip(messages, native_messages):
                             item['ackId'] = self.register_acknowledgement('kafka', item['id'],
@@ -3543,7 +3640,7 @@ class WorkflowRuntime(DataFormats):
                                 self.acknowledgements[item['ackId']]['autoConfirm'] = True
                     return kafka_batch_output(destination, messages)
                 if listening:
-                    return await self._receive_batch(listen_kafka, ctx, manual_ack)
+                    return await self._receive_batch(listen_kafka, ctx, manual_ack, abandoned)
                 def receive_kafka():
                     consumer = Consumer(consumer_cfg)
                     handed_off = False
@@ -3581,10 +3678,19 @@ class WorkflowRuntime(DataFormats):
                             if error:
                                 error_type = getattr(importlib.import_module('confluent_kafka'), 'KafkaError', None)
                                 if error_type is not None and error.code() == error_type._PARTITION_EOF: break
+                                if messages: break  # hand over what was read; the next receive reports the error
                                 raise RuntimeError(str(error))
                             if message:
-                                item = kafka_record(message)
+                                try:
+                                    item = kafka_record(message)
+                                except Exception:
+                                    if manual_ack: raise
+                                    if messages: break  # the next receive starts at this record and reports it
+                                    if stores_offsets: store_offsets(consumer, [message])  # never stuck on one bad record
+                                    raise
                                 messages.append(item); native_messages.append(message)
+                        if stores_offsets and not abandoned.is_set():
+                            store_offsets(consumer, native_messages)
                         if manual_ack:
                             batch = KafkaBatch(consumer, native_messages)
                             for item, native_message in zip(messages, native_messages):
@@ -3597,7 +3703,7 @@ class WorkflowRuntime(DataFormats):
                         return kafka_batch_output(destination, messages)
                     finally:
                         if not handed_off: consumer.close()
-                return await self._receive_batch(receive_kafka, ctx, manual_ack)
+                return await self._receive_batch(receive_kafka, ctx, manual_ack, abandoned)
             partition_id = kafka_number(cfg.get('partitionId'), 'partition') if custom_partition else -1
             if is_avro('valueSerializer') or is_avro('keySerializer'):
                 registry = schema_registry()
@@ -3714,8 +3820,14 @@ class WorkflowRuntime(DataFormats):
                             producer, one_shot = self._publisher('kafka', producer_cfg, create_producer)
                             async_confirmation = wait_for_delivery and not one_shot
                             produce_record(wait_for_delivery and not async_confirmation)
-                finally:
+                except BaseException:
                     if one_shot: producer.flush(3)
+                    raise
+                if one_shot:
+                    # This producer is dropped now, with every record it still holds.
+                    limit = max(3.0, float(cfg.get('publishTimeout') or float(rcfg.get('requestTimeoutMilliseconds') or 30000) / 1000))
+                    if producer.flush(limit) and not completed.is_set():
+                        raise TimeoutError(f'Kafka publish timed out after {limit:g} seconds waiting for broker acknowledgement')
                 if delivered.get('error'): raise RuntimeError(delivered['error'])
                 confirmed_now = completed.is_set() and not delivered.get('error')
                 # Without waitForDelivery the record is only enqueued: report that
@@ -3788,6 +3900,7 @@ class WorkflowRuntime(DataFormats):
                             record.get('id'))
                         return base64.b64encode(raw).decode('ascii')
 
+                abandoned = threading.Event()
                 def receive_pubsub():
                     # TLS and authentication cost far more than a pull: a starter keeps
                     # one subscriber client, and pulls inside jobs share a cached one.
@@ -3842,10 +3955,20 @@ class WorkflowRuntime(DataFormats):
                                     if native_ack_id not in unsettled:
                                         return
                                     unsettled.discard(native_ack_id)
-                                try:
+                                def answer(client):
                                     request = {'subscription': path, 'ack_ids': [native_ack_id]}
-                                    if confirm: subscriber.acknowledge(request=request)
-                                    else: subscriber.modify_ack_deadline(request={**request, 'ack_deadline_seconds': 0})
+                                    if confirm: client.acknowledge(request=request)
+                                    else: client.modify_ack_deadline(request={**request, 'ack_deadline_seconds': 0})
+                                try:
+                                    try:
+                                        answer(subscriber)
+                                    except Exception:
+                                        if receiver is None or not receiver.closed: raise
+                                        # The starter stopped before its last message was settled. Without an
+                                        # answer Pub/Sub holds that message back until the ack deadline.
+                                        extra = open_subscriber()
+                                        try: answer(extra)
+                                        finally: extra.close()
                                 finally:
                                     with settlement_lock:
                                         pending['count'] -= 1
@@ -3853,10 +3976,10 @@ class WorkflowRuntime(DataFormats):
                                     if closed:
                                         all_settled.set()
                                         if owned: subscriber.close()
-                            if deferred_ack and native_ack_ids:
-                                # The triggering message is held for the whole job:
-                                # keep extending its ack deadline so Pub/Sub does not
-                                # redeliver it while the job is still running.
+                            if native_ack_ids and (deferred_ack or ctx.get('_deliveryScope') is not None):
+                                # The message is held until the job confirms it or
+                                # ends: keep extending its ack deadline so Pub/Sub
+                                # does not redeliver it while the job is running.
                                 interval = max(1.0, float(cfg.get('ackExtensionIntervalSeconds', 20) or 20))
                                 extension = int(max(10, min(600, float(cfg.get('ackDeadlineSeconds') or rcfg.get('ackDeadlineSeconds') or 60))))
                                 limit = perf_counter() + max(interval, float(cfg.get('maxAckExtensionSeconds', 3600) or 3600))
@@ -3880,12 +4003,14 @@ class WorkflowRuntime(DataFormats):
                                     self.acknowledgements[record['ackId']]['autoConfirm'] = True
                             handed_off = bool(native_ack_ids)
                         else:
-                            if received: subscriber.acknowledge(request={'subscription':path,'ack_ids':native_ack_ids})
+                            if received and abandoned.is_set():  # stopped: hand the messages back at once
+                                subscriber.modify_ack_deadline(request={'subscription': path, 'ack_ids': native_ack_ids, 'ack_deadline_seconds': 0})
+                            elif received: subscriber.acknowledge(request={'subscription':path,'ack_ids':native_ack_ids})
                         first = messages[0] if messages else {}
                         return {'subscription':path,'MessageID':first.get('messageId'),'PublishTime':first.get('publishTime'),'Data':first.get('data'),'Attributes':first.get('attributes',{}),'OrderingKey':first.get('orderingKey', ''),'DeliveryAttempt':first.get('deliveryAttempt'),'AckID':first.get('ackId'),'ackId':first.get('ackId'),'ackIds':[m['ackId'] for m in messages if m.get('ackId')],'messages':messages,'count':len(messages)}
                     finally:
                         if owned and not handed_off: subscriber.close()
-                return await self._receive_batch(receive_pubsub, ctx, manual_ack)
+                return await self._receive_batch(receive_pubsub, ctx, manual_ack, abandoned)
             publish_timeout = max(1.0, float(cfg.get('publishTimeout', 60) or 60))
             # Execution bookkeeping changes on every job and must never be
             # part of the publisher fingerprint. Including it prevented gRPC
@@ -3946,6 +4071,9 @@ class WorkflowRuntime(DataFormats):
                         except Exception:
                             resume_ordering()
                             raise
+                        if isinstance(publish_future, ConcurrentFuture):
+                            self._pubsub_pending.add(publish_future)  # close_publishers waits for these
+                            publish_future.add_done_callback(self._pubsub_pending.discard)
                         if ordering_key and hasattr(publish_future, 'add_done_callback'):
                             publish_future.add_done_callback(resume_ordering)
                         enqueue_completed = perf_counter()
@@ -4415,6 +4543,8 @@ class WorkflowRuntime(DataFormats):
             # A step that did not run on this branch has no output yet: empty, like
             # ${activities.X.output...}, never the reference text itself.
             if self.pending_step(path[0], ctx): return ''
+        if isinstance(value, str) and value.startswith(PROJECT_FILE) and ctx.get('project') is not None:
+            return resolve_file(str(fill_properties(value, ctx.get('properties'))), ctx['project'])
         if isinstance(value, str) and re.fullmatch(r'[\w:-]+\(.*\)', value.strip(), re.S):
             return self.evaluate_function_expression(value, ctx)
         if isinstance(value, str) and ('${properties.' in value or '${connections.' in value):

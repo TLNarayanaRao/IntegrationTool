@@ -1,4 +1,5 @@
 """Read the same Git-tracked Studio project in packaging and MYPYUnit."""
+import base64
 import json
 from pathlib import PurePosixPath
 
@@ -33,7 +34,7 @@ def read_project(path):
             raise ValueError('A file in the project folder layout is outside the project')
         return target
 
-    def read(relative):
+    def read_bytes(relative):
         nonlocal remaining, files
         files += 1
         if files > MAX_IMPORT_FILES:
@@ -43,7 +44,10 @@ def read_project(path):
         remaining -= len(value)
         if remaining < 0:
             raise ValueError('Project folder exceeds the configured size limit')
-        return value.decode('utf-8-sig')
+        return value
+
+    def read(relative):
+        return read_bytes(relative).decode('utf-8-sig')
 
     def entries(group):
         paths = layout.get(group, [])
@@ -81,5 +85,9 @@ def read_project(path):
     tests = [object_file(relative) for relative in entries('tests')]
     if tests:
         definition['test_suites'] = {str(item['name']): item['suite'] for item in tests if item.get('name') and isinstance(item.get('suite'), dict)}
+    if 'files' in layout:
+        # Files of any type under resources/, for example resources/Files/Templates/invoice.xsl.
+        definition['files'] = [{'folder': '/'.join(PurePosixPath(relative).parts[1:-1]), 'name': PurePosixPath(relative).name,
+                                'content': base64.b64encode(read_bytes(relative)).decode('ascii')} for relative in entries('files')]
     return {**definition, 'tasks': tasks, 'resources': [object_file(relative) for relative in entries('resources')],
             'schemas': schemas, 'properties': properties, 'packaging': object_file(layout['packaging'])}

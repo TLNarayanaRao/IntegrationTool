@@ -7,6 +7,8 @@ import "./explorer-tools.css";
 export type ExplorerRow = { type: "task" | "resource" | "schema" | "property" | "test"; id: string };
 export type ExplorerTarget = { root: string; path?: string };
 
+/** A click on a folder only selects it, so the keyboard uses its + or − box too. */
+const toggleRow = (row: HTMLElement) => row.querySelector<HTMLElement>(".tree-box")?.click();
 const rowsOf = (tree: Element | null) => [...tree?.querySelectorAll<HTMLButtonElement>("button.tree-row:not(:disabled)") || []];
 
 export function ExplorerFilter({ query, onQuery, tree, onExpand, onCollapse }: {
@@ -66,8 +68,8 @@ export function explorerKeyDown(event: KeyboardEvent<HTMLElement>, act: {
     else if (key === "ArrowUp") run = () => rows[index - 1]?.focus();
     else if (key === "Home") run = () => rows[0]?.focus();
     else if (key === "End") run = () => rows[rows.length - 1]?.focus();
-    else if (key === "ArrowRight") run = () => expanded === "false" ? row.click() : expanded === "true" ? rows[index + 1]?.focus() : undefined;
-    else if (key === "ArrowLeft") run = () => expanded === "true" ? row.click()
+    else if (key === "ArrowRight") run = () => expanded === "false" ? toggleRow(row) : expanded === "true" ? rows[index + 1]?.focus() : undefined;
+    else if (key === "ArrowLeft") run = () => expanded === "true" ? toggleRow(row)
       : rows.slice(0, index).reverse().find(entry => entry.hasAttribute("aria-expanded") && depth(entry) < depth(row))?.focus();
     else if (key === "F2") run = () => item ? act.rename(item) : row.dataset.navigationKey === "project" ? act.renameProject() : undefined;
     else if (key === "Delete" || key === "Backspace") run = () => item && act.remove(item);

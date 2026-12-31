@@ -15,12 +15,14 @@ const propertyBindingKey = (value: unknown) => typeof value === "string"
   ? value.match(/^\$\{(?:properties\.([^}]+)|(connections\.[^}]+))\}$/)?.slice(1).find(Boolean) : undefined;
 const propertyExpression = (key: string) => `\${properties.${key}}`;
 
-export default function SharedConnectionDialog({ type, fields, defaults, propertyPrefix, newProperties, initial, initialRole, initialProvider, requireInitialRole, validateName, properties, onClose, onCreate, onSapSchemaFetched, navigation, reviewEnvironment }: any) {
+export default function SharedConnectionDialog({ type, fields, defaults, propertyPrefix, newProperties, initial, initialRole, initialProvider, requireInitialRole, validateName, properties, projectFiles, onClose, onCreate, onSapSchemaFetched, navigation, reviewEnvironment }: any) {
   const testOutputRef = useRef<HTMLDivElement>(null);
   const idocBrowserRef = useRef<HTMLElement>(null);
   const snowflakeBrowserRef = useRef<HTMLElement>(null);
   const [draft, setDraft] = useState<any>(() => {
     const value = initial ? structuredClone(initial) : { id: `${type}-${Date.now()}`, type, name: type === "trading_partner" ? "Trading Partner" : `${type === "sap" ? "SAP ECC" : type.toUpperCase()} Connection`, config: { ...defaults } };
+    // Studio once made connections for both directions; the runtime still treats a missing role that way.
+    if (type === "http" && !value.config.connectorMode) value.config.connectorMode = "both";
     if (!initial && initialRole) { value.config.connectorMode = initialRole; value.name = `HTTP ${initialRole === "client" ? "Client" : "Server"} Connection`; }
     if (!initial && initialProvider) { value.config = applyJmsProvider(value.config, initialProvider); value.name = "JBoss MQ Connection"; }
     // The old design-time memory/external selector is no longer part of real
@@ -188,7 +190,7 @@ export default function SharedConnectionDialog({ type, fields, defaults, propert
     testRun.current = controller;
     report("CONNECTION TEST", "Testing connection…", null);
     setTesting(true);
-    const result = await testConnection(runtimeResource(), controller.signal);
+    const result = await testConnection(runtimeResource(), controller.signal, projectFiles);
     if (testRun.current !== controller) return;
     setTesting(false);
     setStatusTitle(result.state === "ok" ? "CONNECTION SUCCEEDED" : result.state === "stopped" ? "TEST STOPPED" : "CONNECTION FAILED");
@@ -237,7 +239,7 @@ export default function SharedConnectionDialog({ type, fields, defaults, propert
         const help = typeof field.help === "function" ? field.help(resolvedConfig) : field.help;
         const textValue = typeof value === "string" ? value : JSON.stringify(value, null, 2);
         const propertyPicker = <button type="button" title={`Browse properties for ${field.label}`} aria-label={`Browse properties for ${field.label}`} onClick={() => { setTarget(field.key); setPropertySearch(""); }}><PropertiesIcon aria-hidden="true"/></button>;
-        const options: string[] | undefined = field.options?.filter((option: string) => type !== "http" || field.key !== "authentication" || resolvedConfig.connectorMode === "both" || (resolvedConfig.connectorMode === "server" ? ["None","Basic","Bearer","OAuth2","JWT","HMAC","API Key","LDAP","Certificate"] : ["None","Basic","Digest","NTLM","Bearer","OAuth2","JWT","HMAC","API Key","AWS Signature V4","Certificate"]).includes(option));
+        const options: string[] | undefined = field.options?.filter((option: string) => type !== "http" || (field.key === "connectorMode" && (option !== "both" || original.config.connectorMode === "both")) || field.key !== "connectorMode" && (field.key !== "authentication" || resolvedConfig.connectorMode === "both" || (resolvedConfig.connectorMode === "server" ? ["None","Basic","Bearer","OAuth2","JWT","HMAC","API Key","LDAP","Certificate"] : ["None","Basic","Digest","NTLM","Bearer","OAuth2","JWT","HMAC","API Key","AWS Signature V4","Certificate"]).includes(option)));
         const selectValue = binding ? String(draft.config[field.key]) : String(value);
         return <label className={required ? "connection-field-required" : "connection-field-optional"} key={`${field.key}-${field.label}`}>
           {title}<span className={`property-field-wrap${options ? " has-options" : ""}${field.multiline ? " multiline" : ""}`}>

@@ -4,6 +4,7 @@ from unicodedata import category, normalize
 from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, JsonValue, PrivateAttr, field_validator, model_validator
 from .transform_compat import normalize_transform_activity
+from .project_files import check_files
 from .variable_state import matches_task_variable_type
 from .flow_intake import CONTINUOUS_EVENT_OPERATIONS as CONTINUOUS_EVENT_OPERATIONS, graph_starters, starter_mode
 
@@ -98,6 +99,12 @@ class SchemaAsset(BaseModel):
     sample: bool = False
     package_path: PackagePath = 'Default'
     library_origin: dict[str, Any] | None = None
+
+class ProjectFile(BaseModel):
+    """A file of any type under Resources; settings name it as project:/<folder>/<name>."""
+    folder: str
+    name: str
+    content: str = Field(default='', repr=False)  # Base64
 
 def find_schema(schemas, reference: str) -> SchemaAsset | None:
     """Stable IDs win even when an earlier file has that display name."""
@@ -370,6 +377,9 @@ class Project(BaseModel):
     active_task_id: str = ''
     test_suites: dict[str, dict[str, JsonValue]] = Field(
         default_factory=dict, max_length=32, exclude_if=lambda value: not value)
+    files: list[ProjectFile] = Field(default_factory=list, exclude_if=lambda value: not value)
+    # Folders the user made, so that an empty one is kept. "Files" itself always exists.
+    file_folders: list[str] = Field(default_factory=list, max_length=1000, exclude_if=lambda value: not value)
     # Retained in exported JSON for compatibility with projects created before Tasks.
     process: ProcessDefinition | None = None
 
@@ -392,6 +402,12 @@ class Project(BaseModel):
         if total > 4 * 1024 * 1024:
             raise ValueError('Saved MYPYUnit suites exceed 4 MiB per project')
         return suites
+
+    @model_validator(mode='after')
+    def validate_files(self):
+        if self.files or self.file_folders:
+            check_files(self.files, self.file_folders)
+        return self
 
     def bind_memory_connections(self):
         # Direct callers can pass a prepared resource without the project.

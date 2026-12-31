@@ -1,4 +1,5 @@
 // Test every shared connection with the values of one environment.
+import type { ProjectFile } from "./resourceFiles";
 import { fillProperties, propertyReferences } from "./propertyNames";
 
 export type CheckedConnection = { id: string; name: string; type: string; package_path?: string; library_origin?: unknown; config: Record<string, any> };
@@ -31,12 +32,18 @@ export function connectionMessage(output: any, fallback: string): string {
   return String(output?.message || (typeof detail === "string" ? detail : "") || fallback);
 }
 
-export async function testConnection(resource: CheckedConnection, signal: AbortSignal): Promise<ConnectionCheck> {
+/** The files that the settings name (project:/…); the test runs without the project. */
+const filesNamedIn = (config: Record<string, unknown>, files: ProjectFile[] = []) => {
+  const named = new Set(Object.values(config).filter(value => typeof value === "string" && value.startsWith("project:/")).map(value => String(value).toLowerCase()));
+  return named.size ? files.filter(file => named.has(`project:/${file.folder}/${file.name}`.toLowerCase())) : [];
+};
+
+export async function testConnection(resource: CheckedConnection, signal: AbortSignal, files?: ProjectFile[]): Promise<ConnectionCheck> {
   const controller = new AbortController(), stop = () => controller.abort();
   signal.addEventListener("abort", stop);
   const timeout = setTimeout(stop, connectionTimeout(resource.config));
   try {
-    const response = await fetch("/api/connections/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(resource), signal: controller.signal });
+    const response = await fetch("/api/connections/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...resource, project_files: filesNamedIn(resource.config, files) }), signal: controller.signal });
     const output = await response.json();
     return { state: response.ok && output.ok !== false ? "ok" : "failed",
       message: connectionMessage(output, response.ok ? "Connected" : `Studio returned ${response.status}`) };
@@ -51,7 +58,7 @@ export async function testConnection(resource: CheckedConnection, signal: AbortS
 
 /** A few at a time, so one slow server does not hold up the others. */
 export async function checkConnections(resources: CheckedConnection[], properties: { key: string; value: unknown }[],
-  missingFields: (resource: any) => string[], report: (id: string, check: ConnectionCheck) => void, signal: AbortSignal, limit = 4) {
+  missingFields: (resource: any) => string[], report: (id: string, check: ConnectionCheck) => void, signal: AbortSignal, limit = 4, files?: ProjectFile[]) {
   const pending = [...resources];
   const worker = async () => {
     for (let resource = pending.shift(); resource; resource = pending.shift()) {
@@ -63,7 +70,7 @@ export async function checkConnections(resources: CheckedConnection[], propertie
         continue;
       }
       report(resource.id, { state: "testing", message: "Testing…" });
-      report(resource.id, await testConnection(resolved.resource, signal));
+      report(resource.id, await testConnection(resolved.resource, signal, files));
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, resources.length) }, worker));

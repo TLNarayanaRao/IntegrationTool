@@ -87,21 +87,44 @@ def alive(pid_file, *needles):
 
 def rotate(log):
     """Copy and truncate, so the program keeps writing to the same (append mode) file."""
+    fresh = log.with_name(log.name + '.new')
     try:
         if log.stat().st_size < LOG_LIMIT_BYTES:
             return
+        shutil.copyfile(log, fresh)  # first: on a full disk the older copies must stay
         for number in range(LOG_COPIES - 1, 0, -1):
             older = log.with_name(f'{log.name}.{number}')
             if older.exists():
                 os.replace(older, log.with_name(f'{log.name}.{number + 1}'))
-        shutil.copyfile(log, log.with_name(log.name + '.1'))
+        os.replace(fresh, log.with_name(log.name + '.1'))
         os.truncate(log, 0)
     except OSError as error:
+        try:
+            fresh.unlink(missing_ok=True)
+        except OSError:
+            pass
         note(f'log rotation failed: {error}')
 
 
+def say(message, stream=None):
+    """Print, but never fail: a full disk or a closed terminal must not end the supervisor."""
+    try:
+        print(message, file=stream or sys.stdout, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
 def note(message):
-    print(f'{time.strftime("%Y-%m-%d %H:%M:%S")} [mina] {message}', flush=True)
+    say(f'{time.strftime("%Y-%m-%d %H:%M:%S")} [mina] {message}')
+
+
+def write_pid(path, pid):
+    """Whether the PID file was written (a full disk: the caller tries again)."""
+    try:
+        path.write_text(str(pid), encoding='ascii')
+        return True
+    except OSError:
+        return False
 
 
 def supervise(command, env, log, child_pid, on_ready, stop_wait):
@@ -125,8 +148,8 @@ def supervise(command, env, log, child_pid, on_ready, stop_wait):
             message = f'WARNING: {error}'
         if child.poll() is not None or state['stop']:
             return
-        print(message, flush=True)
         state['ready'] = True
+        say(message)
         # The terminal may be closed from now on.
         with open(log, 'ab') as output:
             os.dup2(output.fileno(), 1)
@@ -139,7 +162,7 @@ def supervise(command, env, log, child_pid, on_ready, stop_wait):
             # Own session: Ctrl+C or a closed terminal reaches this supervisor only.
             child = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
         state['child'] = child
-        child_pid.write_text(str(child.pid), encoding='ascii')
+        recorded = write_pid(child_pid, child.pid)
         if state['stop']:
             child.terminate()
         if not state['ready']:
@@ -151,6 +174,7 @@ def supervise(command, env, log, child_pid, on_ready, stop_wait):
                 break
             except subprocess.TimeoutExpired:
                 rotate(log)
+                recorded = recorded or write_pid(child_pid, child.pid)
                 if state['stop']:
                     stopping = stopping or time.monotonic()
                     if time.monotonic() - stopping > stop_wait:
@@ -162,7 +186,7 @@ def supervise(command, env, log, child_pid, on_ready, stop_wait):
             return 0
         if not state['ready']:
             tail = log.read_bytes()[-2000:].decode('utf-8', 'replace').strip()
-            print(f'ERROR: it stopped during start (exit code {code}). Last lines of {log}:\n{tail}', file=sys.stderr, flush=True)
+            say(f'ERROR: it stopped during start (exit code {code}). Last lines of {log}:\n{tail}', sys.stderr)
             return 1
         failures = 1 if time.monotonic() - started > 600 else failures + 1
         delay = min(300, 2 ** failures)
@@ -222,6 +246,11 @@ def install_software(home, context, upgrade=False):
             print('NOTE: MinaLinuxSetup.zip next to this script is a different version. The installed version is '
                   'used; stop MINA and run "upgrade" to install the new one.', flush=True)
             return False
+        for pid_file, program in ((home.run / 'control-plane.pid', 'administrator/run_admin.py'),
+                                  *((path, 'scripts/linux/remote-data-plane-agent.py') for path in home.root.glob('agent/*/agent.pid'))):
+            pid = alive(pid_file, home.software / program)  # also when its supervisor was killed
+            if pid:
+                raise ValueError(f'MINA is still running (PID {pid}). Stop it before the upgrade.')
         held = []
         for path in home.run.glob('*.lock'):
             handle = lock(path)

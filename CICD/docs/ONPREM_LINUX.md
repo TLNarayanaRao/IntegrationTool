@@ -128,6 +128,17 @@ journalctl -u mina-app@orders -n 200           # application log (JSON when MINA
 sudo systemctl stop mina-app@orders            # stop (in-flight jobs get MINA_SHUTDOWN_GRACE_SECONDS)
 ```
 
+**Stopping.** The stop signal goes to the application only, not to the commands and Java processes it
+started, so a request that uses one can finish. The application stops accepting work and waits at most
+`MINA_SHUTDOWN_GRACE_SECONDS` (30 by default, use at most 300). systemd ends whatever is left after
+330 seconds. Hosts prepared before 31 December 2026 need `bootstrap-host.sh` once more for this unit
+file; running applications use it from their next stop.
+
+**An interrupted deployment.** When the SSH connection is lost during a change, the change continues on
+the host: check it with `status` before you repeat it. When the installer itself was ended, repeat the
+deployment; it does not take the unfinished one for a completed one. A full disk ends the deployment
+with exit 5.
+
 From the runner, on every host: `MINA_LINUX_HOSTS=... CICD/linux/app-linux.sh restart orders`. From
 GitHub: **MINA apps operate** (see [OPERATIONS.md](OPERATIONS.md)). Hosts prepared before December
 2026 need `bootstrap-host.sh` once more for `start`, `stop`, `restart` and `logs`.

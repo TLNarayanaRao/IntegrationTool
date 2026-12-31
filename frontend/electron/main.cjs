@@ -555,6 +555,15 @@ const writeProjectJson = (filePath, value) => {
   fs.renameSync(temporary, filePath);
 };
 
+/** resources/<folder>/<name> of a file under Resources; a name may contain two dots, but not be "..". */
+const projectFilePath = (value) => {
+  const parts = typeof value === 'string' ? value.split('/') : [];
+  if (parts[0] !== 'resources' || parts.length < 3 || parts.some(part => !part || part === '.' || part === '..' || /[\\:*?"<>|\u0000-\u001f]/.test(part))) {
+    throw new Error('Invalid file path in project.json.');
+  }
+  return parts.join(path.sep);
+};
+
 const readProjectFolder = (folderPath) => {
   const descriptorPath = path.join(folderPath, 'project.json');
   if (!fs.existsSync(descriptorPath)) throw new Error('The selected folder does not contain project.json.');
@@ -596,6 +605,13 @@ const readProjectFolder = (folderPath) => {
       ...(meta.sample === true ? { sample: true } : {}) };
   });
   const tests = (Array.isArray(layout.tests) ? layout.tests : []).map(item => readJson(item, 'test suite')).filter(item => item.name && item.suite);
+  // Files of any type: resources/<folder>/<name>.
+  const files = (Array.isArray(layout.files) ? layout.files : []).map((relative) => {
+    const target = path.join(folderPath, projectFilePath(relative));
+    if (!fs.existsSync(target) || !fs.statSync(target).isFile()) throw new Error(`Missing file: ${relative}`);
+    const parts = relative.split('/');
+    return { folder: parts.slice(1, -1).join('/'), name: parts.at(-1), content: fs.readFileSync(target).toString('base64') };
+  });
   const packaging = layout.packaging ? readJson(layout.packaging, 'packaging') : {};
   const tasks = taskFiles.map((item) => readJson(item, 'task'));
   tasks.forEach((task) => (task.activities || []).forEach((activity) => {
@@ -604,6 +620,7 @@ const readProjectFolder = (folderPath) => {
   }));
   const project = { ...metadata, layout: undefined, tasks, resources: resourceFiles.map((item) => readJson(item, 'resource')), schemas, properties, packaging };
   delete project.layout;
+  if (files.length) project.files = files;
   if (tests.length) project.test_suites = Object.fromEntries(tests.map(item => [String(item.name), item.suite]));
   return { path: folderPath, name: path.basename(folderPath), project, kind: 'folder' };
 };
@@ -639,7 +656,9 @@ const writeProjectFolderContents = (folderPath, options = {}, isAllowedArtifact 
     for (let index = 2; testFiles.some(item => item.toLowerCase() === file.toLowerCase()); index++) file = `tests/${base}-${index}.test.json`;
     testFiles.push(file);
   }
-  const savedPaths = [...taskFiles, ...resourceFiles, ...propertyFiles, ...schemaFiles, ...schemaFiles.map(relative => `${relative}.meta.json`)].map(relative => relative.toLowerCase());
+  const files = Array.isArray(project.files) ? project.files : [];
+  const filePaths = files.map(item => `resources/${item.folder}/${item.name}`);
+  const savedPaths = [...filePaths, ...taskFiles, ...resourceFiles, ...propertyFiles, ...schemaFiles, ...schemaFiles.map(relative => `${relative}.meta.json`)].map(relative => relative.toLowerCase());
   if (new Set(savedPaths).size !== savedPaths.length) throw new Error('Two project objects resolve to the same folder file name.');
   for (const [category, root] of Object.entries(packageRoots)) {
     for (const packagePath of project.object_packages?.[category] || []) {
@@ -687,10 +706,15 @@ const writeProjectFolderContents = (folderPath, options = {}, isAllowedArtifact 
     activity.config.artifactPath = target;
     activity.config.projectArtifact = relative.replaceAll('\\', '/');
   }));
-  const metadata = { ...project, tasks: undefined, resources: undefined, schemas: undefined, properties: undefined, packaging: undefined, process: undefined, test_suites: undefined,
-    layout: { format: 'mina-folder-project', version: 1, tasks: taskFiles, resources: resourceFiles, schemas: schemaFiles, properties: propertyFiles, tests: testFiles, packaging: 'packaging/packaging.json' } };
+  const metadata = { ...project, tasks: undefined, resources: undefined, schemas: undefined, properties: undefined, packaging: undefined, process: undefined, test_suites: undefined, files: undefined,
+    layout: { format: 'mina-folder-project', version: 1, tasks: taskFiles, resources: resourceFiles, schemas: schemaFiles, properties: propertyFiles, tests: testFiles, files: filePaths, packaging: 'packaging/packaging.json' } };
   // Every project has a Tests folder, also before its first suite.
   fs.mkdirSync(path.join(folderPath, 'tests'), { recursive: true });
+  // And a Files folder. Folders without files are kept too.
+  for (const folder of ['Files', ...(project.file_folders || []), ...files.map(item => item.folder)]) {
+    fs.mkdirSync(path.dirname(path.join(folderPath, projectFilePath(`resources/${folder}/file`))), { recursive: true });
+  }
+  files.forEach((item, index) => fs.writeFileSync(path.join(folderPath, projectFilePath(filePaths[index])), Buffer.from(item.content || '', 'base64')));
   Object.entries(project.test_suites || {}).forEach(([name, suite], index) => writeProjectJson(path.join(folderPath, testFiles[index]), { name, suite }));
   tasks.forEach((item, index) => writeProjectJson(path.join(folderPath, taskFiles[index]), item));
   resources.forEach((item, index) => writeProjectJson(path.join(folderPath, resourceFiles[index]), item));

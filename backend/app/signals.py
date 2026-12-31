@@ -85,7 +85,13 @@ async def wait(cfg):
         _waiting.setdefault(key, deque()).append(waiter)
     try:
         signal = await asyncio.wait_for(future, timeout=timeout) if timeout else await future
+    except asyncio.CancelledError:
+        if future.done() and not future.cancelled():
+            _return(key, future.result())  # it arrived while this job was being stopped
+        raise
     except asyncio.TimeoutError:
+        if future.done() and not future.cancelled():
+            return _received(key, future.result(), started)  # it arrived at the last moment
         raise SignalFault(f'No notification for signal {key[1]!r} within {timeout:g} s', 'SIGNAL_TIMEOUT',
                           {'signalKey': key[1], 'timeoutSeconds': timeout}) from None
     finally:
@@ -106,11 +112,30 @@ def _received(key, signal, started):
             'waitedMs': round((time.monotonic() - started) * 1000, 3)}
 
 
-def _deliver(loop, future, signal):
+def _deliver(key, loop, future, signal):
     def resolve():
         if not future.done():
             future.set_result(signal)
+        else:
+            _return(key, signal)  # the wait timed out or its job stopped at this moment
     loop.call_soon_threadsafe(resolve)
+
+
+def _return(key, signal):
+    """Give a notification that its waiter did not take to the next waiter, or keep it."""
+    if signal['retain'] <= 0:
+        return
+    with _lock:
+        queue = _waiting.get(key)
+        while queue:
+            loop, future = queue.popleft()
+            if not future.done() and not loop.is_closed():
+                _deliver(key, loop, future, signal)
+                break
+        else:
+            _stored.setdefault(key, deque()).appendleft({**signal, 'expires': time.monotonic() + signal['retain']})
+        if queue is not None and not queue:
+            _waiting.pop(key, None)
 
 
 def notify(cfg, payload):
@@ -118,7 +143,7 @@ def notify(cfg, payload):
     retain = _seconds(cfg, 'retainSeconds', 300, MAX_WAIT_SECONDS)
     broadcast = str(cfg.get('broadcast', '')).strip().lower() in ('true', '1', 'yes', 'on') or cfg.get('broadcast') is True
     message = deepcopy(cfg['message'] if 'message' in cfg and cfg.get('message') not in (None, '') else payload)
-    signal = {'message': message, 'notifiedAt': _now()}
+    signal = {'message': message, 'notifiedAt': _now(), 'retain': 0 if broadcast else retain}
     delivered = 0
     with _lock:
         queue = _waiting.get(key)
@@ -126,7 +151,7 @@ def notify(cfg, payload):
             loop, future = queue.popleft()
             if future.done() or loop.is_closed():
                 continue
-            _deliver(loop, future, deepcopy(signal) if broadcast else signal)
+            _deliver(key, loop, future, deepcopy(signal) if broadcast else signal)
             delivered += 1
             if not broadcast:
                 break

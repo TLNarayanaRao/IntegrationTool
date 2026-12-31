@@ -1,7 +1,7 @@
 {
   "id":"sample-outbound-rest-client","name":"Sample - Outbound REST Client","description":"Configure the HTTP base URL property, then invoke and map an external API.","active_environment":"local","active_task_id":"main",
   "properties":{"local":[{"key":"connections.partnerApi.baseUrl","value":"https://api.example.com","data_type":"string"}]},
-  "resources":[{"id":"partner-api","type":"http","name":"Partner API","config":{"baseUrl":"${properties.connections.partnerApi.baseUrl}","connectTimeout":10,"readTimeout":30,"verifyTls":true}}],
+  "resources":[{"id":"partner-api","type":"http","name":"Partner API","config":{"connectorMode":"client","baseUrl":"${properties.connections.partnerApi.baseUrl}","connectTimeout":10,"readTimeout":30,"verifyTls":true}}],
   "tasks":[{"id":"main","name":"Get Partner Order","kind":"starter","activities":[
     {"id":"start","type":"start","name":"Start","position":{"x":45,"y":160},"config":{}},
     {"id":"request","type":"http","name":"Get Order","position":{"x":250,"y":160},"config":{"operation":"request","requestModel":"tree","resourceId":"partner-api","method":"GET","path":"/orders/{orderId}","inputMappings":{"RestInputRequest.Config.URIParameters.orderId":"${input.orderId}"},"headers":{"Accept":"application/json"},"expectedStatus":"200-299"}},

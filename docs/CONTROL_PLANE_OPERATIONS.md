@@ -329,3 +329,23 @@ when daylight saving time starts or ends. Blank keeps a fixed number of hours pe
 - When the server was down, planned changes that are due run in the order of their planned times.
 - A replay or manual run that still waits is cancelled when its application is moved to another machine.
 - One application or command that the Control Plane refuses no longer holds up the other applications of an agent.
+
+## Restarts of the Control Plane and of agents
+
+- **Scheduled reports.** A report that a restart interrupted is made again for the same period, at most
+  three times.
+- **Scheduled backups** count from the newest scheduled backup, not from the start of the Control Plane.
+  One that is overdue is made about a minute after the start. A failed one is tried again within the hour.
+  Channels that receive `backup` get the result.
+- **Restore.** All files are prepared before the first one is replaced. When the disk is full, nothing is restored.
+- **Operating hours.** An application that was being stopped when the Control Plane ended is still started
+  at opening time.
+- **Automatic recovery.** A restart that the end of the Control Plane interrupted counts as an attempt.
+- **One local agent per state directory.** A second one ends with a message that names the directory; give it
+  its own `MINA_AGENT_STATE_DIR`.
+- **Undeploy.** The agent deletes the secrets it stored for the deployment.
+- **Kubernetes.** A pod waits 5 seconds before it stops, so that no new request is sent to it. Pods restart
+  once, one after the other, after the agent is upgraded to this version.
+
+**Renaming a status page component** keeps its uptime history and its notices as long as its applications
+stay the same in that edit. Changing the name and the applications together starts a new history.

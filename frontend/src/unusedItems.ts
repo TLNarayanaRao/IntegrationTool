@@ -25,7 +25,7 @@ export function unusedItems(project: SearchProject): UnusedRow[] {
     ...schemas.map(item => ({ owner: `schema:${item.id}`, text: JSON.stringify(item) })),
     { owner: "properties", text: JSON.stringify(project.properties || {}) },
     { owner: "project", text: JSON.stringify(Object.fromEntries(Object.entries(project as unknown as Record<string, unknown>)
-      .filter(([key]) => !["tasks", "resources", "schemas", "properties", "active_task_id", "object_packages"].includes(key)))) },
+      .filter(([key]) => !["tasks", "resources", "schemas", "properties", "active_task_id", "object_packages", "files"].includes(key)))) },
   ];
   const mentioned = (needle: string, self: string) => texts.some(entry => entry.owner !== self && entry.text.includes(needle));
 

@@ -4,8 +4,12 @@ Runtime workers (backend/run_deployment.py and the exported engine) stop intake
 on SIGTERM, SIGINT or Ctrl+Break, give running jobs MINA_SHUTDOWN_GRACE_SECONDS
 (default 30) to finish, and exit 0. Stopping a worker therefore:
 
-1. asks it to stop: SIGTERM to its process group on POSIX; Ctrl+Break to its
-   process group on Windows (through console_break.py, see there why);
+1. asks it to stop: SIGTERM on POSIX; Ctrl+Break to its process group on
+   Windows (through console_break.py, see there why). On POSIX only the worker
+   itself is asked: its Java bridge and command processes would end at once, and
+   the running jobs need them. They get SIGTERM when the worker has ended. (A
+   JVM only prints its threads on Ctrl+Break.) Behind a shell the whole group is
+   asked, because a shell does not pass the signal on;
 2. waits for its grace period plus STOP_MARGIN_SECONDS;
 3. kills the whole process tree of anything still running and waits
    FORCE_WAIT_SECONDS more.
@@ -37,10 +41,11 @@ except ImportError:  # the standalone Linux agent may run without psutil
 GRACE_VARIABLE = "MINA_SHUTDOWN_GRACE_SECONDS"
 DEFAULT_SHUTDOWN_GRACE_SECONDS = 30.0
 MAX_SHUTDOWN_GRACE_SECONDS = 300.0
-STOP_MARGIN_SECONDS = 5.0
+STOP_MARGIN_SECONDS = 15.0  # a runtime flushes queued Kafka and Pub/Sub sends for up to 10 s, then closes its clients
 FORCE_WAIT_SECONDS = 5.0
 POLL_SECONDS = 0.1
 MAX_PARALLEL_SIGNALS = 16
+SHELLS = {"sh", "bash", "dash", "ash", "ksh", "zsh"}
 _PROCESS_ERRORS = (OSError,) + ((psutil.Error,) if psutil is not None else ())
 
 
@@ -112,6 +117,7 @@ class WorkerStop:
         self.label = label or str(process.pid)
         self.tree: list = []
         self.forced = False
+        self.asked = self.swept = False
         self.outcome = None  # graceful | forced | stuck
 
     def _leader_alive(self) -> bool:
@@ -157,7 +163,8 @@ class WorkerStop:
         if os.name == "nt":
             return send_console_break(self.pid)
         try:
-            if self.group:
+            if self.group and self._is_shell():
+                self.swept = True
                 os.killpg(self.pid, signal.SIGTERM)
             else:
                 os.kill(self.pid, signal.SIGTERM)
@@ -165,7 +172,36 @@ class WorkerStop:
             return True
         except OSError:
             return False
+        self.asked = True
         return True
+
+    def _is_shell(self) -> bool:
+        try:
+            return Path(f"/proc/{self.pid}/comm").read_text(encoding="utf-8", errors="replace").strip() in SHELLS
+        except OSError:
+            return False
+
+    def sweep(self) -> None:
+        """POSIX: the worker ended; ask what is left of its process group to end too.
+
+        Includes processes it started after the stop request, which snapshot() did not see."""
+        if not self.asked or self.swept or not self.group or self._leader_alive():
+            return
+        self.swept = True
+        if psutil is not None:
+            known = {child.pid for child in self.tree}
+            for child in psutil.process_iter():
+                try:
+                    if child.pid not in known and os.getpgid(child.pid) == self.pid:
+                        self.tree.append(child)
+                except _PROCESS_ERRORS:
+                    pass
+            if not any(_running(child) for child in self.tree):
+                return
+        try:
+            os.killpg(self.pid, signal.SIGTERM)
+        except OSError:
+            pass
 
     def kill(self) -> None:
         self.forced = True
@@ -227,6 +263,7 @@ def stop_workers(stops, force: bool = False, *, clock=time.monotonic, sleep=time
     while deadlines:
         current = clock()
         for stop, deadline in list(deadlines.items()):
+            stop.sweep()
             if not stop.alive():
                 stop.outcome = "forced" if stop.forced else "graceful"
                 del deadlines[stop]

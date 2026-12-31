@@ -158,7 +158,7 @@ def _while_in_use(operation, attempts=8):
 
 
 def _read_summary(descriptor):
-    return json.loads(_while_in_use(lambda: descriptor.read_text(encoding='utf-8-sig'), attempts=3))
+    return json.loads(_while_in_use(lambda: descriptor.read_text(encoding='utf-8-sig'), attempts=6))
 
 
 def _replace_bytes(path, encoded):
@@ -416,7 +416,8 @@ def list_project_summaries() -> list[dict[str, Any]]:
     # Without the store lock, so that a long list does not hold up the saves of other users. Each file is
     # replaced as a whole, so it is never read half-written.
     summaries = {}
-    for descriptor in list(PROJECTS_DIR.glob('*/project.json')):
+    # Not glob('*/project.json'): on Windows that skips a file which a save replaces at that moment.
+    for descriptor in [folder / 'project.json' for folder in PROJECTS_DIR.glob('*')]:
         try:
             item = _read_summary(descriptor)
             if item.get('id') != descriptor.parent.name or not isinstance(item.get('name'), str):

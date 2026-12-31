@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import time
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,7 @@ STABLE_WORKER_SECONDS = 300
 MAX_LOG_BYTES = max(1, int(env_value('MINA_AGENT_MAX_LOG_MB', '50'))) * 1024 * 1024
 SHUTDOWN_GRACE_SECONDS = max(1.0, float(env_value('MINA_AGENT_SHUTDOWN_SECONDS', '30')))
 MAX_RECONNECT_SECONDS = 60.0
+PRE_STOP_SECONDS = 5  # Kubernetes: time until no new requests are routed to a stopping pod
 
 
 class DeploymentFailure(RuntimeError):
@@ -145,12 +147,14 @@ class PythonAgent:
         # until they end, then be orphaned when the agent is killed: stop their
         # process trees and let the jobs report UNKNOWN before the client closes.
         ops = getattr(self, 'ops', None)
-        if ops is not None and ops.running:
-            await asyncio.to_thread(stop_running_jobs)
-            try: await ops.drain(10.0)
-            except Exception: LOG.warning('Could not report jobs stopped by the agent shutdown')
-        await self.client.aclose()
-        self._stop_all()
+        try:
+            if ops is not None and ops.running:
+                await asyncio.to_thread(stop_running_jobs)
+                try: await ops.drain(10.0)
+                except Exception: LOG.warning('Could not report jobs stopped by the agent shutdown')
+            await self.client.aclose()
+        finally:
+            self._stop_all()  # also when a second stop signal arrives meanwhile: no worker may be left behind
 
     def _stop_all(self):
         """Agent shutdown: every worker drains in parallel (see _stop_many).
@@ -319,6 +323,14 @@ class PythonAgent:
             LOG.warning('Stopping %s orphaned worker process(es) of deployment %s', len(stops), deployment_id)
         return stops
 
+    def _forget_undeployed(self, keep: set[str]) -> None:
+        """Delete the decrypted secrets of deployments that were undeployed, deleted or moved away.
+
+        Logs, failed jobs and local state stay. A new start writes the file again."""
+        for path in self.settings.state_dir.glob('*/.deployment-secrets.json'):
+            if path.parent.name not in keep and path.parent.name not in self.processes:
+                path.unlink(missing_ok=True)
+
     def _stop_orphans(self, keep: set[str]) -> None:
         """Stop recorded workers of deployments that are no longer listed for this agent."""
         orphaned = {path.parent.name: False for path in self.settings.state_dir.glob('*/workers.json')
@@ -463,35 +475,51 @@ class PythonAgent:
         directory = self._deployment_dir(deployment_id)
         work = directory / 'package'
         installed = self._installed_manifest(item, work)
+        staging = directory / 'package.new'
+        secret_file = directory / '.deployment-secrets.json'
+        secret_staging = directory / '.deployment-secrets.json.new'
         if installed is None:
             # Download before stopping anything: a Control Plane or network
             # failure here must leave the current workers running.
             package, digest = await self._package(item)
-        self._stop_local(deployment_id)
         try:
+            # Unpacked and written next to the running version, which is stopped only
+            # when everything is there: a full disk used to end it without a successor.
             if installed is not None:
                 manifest = installed  # crash restart: same package, no download needed
             else:
-                self._package_marker(work).unlink(missing_ok=True)
-                if work.exists():
-                    shutil.rmtree(work)
-                manifest = extract_python_package(package, work, digest)
-                key = self._package_key(item)
-                if key:
-                    self._package_marker(work).write_text(key, encoding='utf-8')
+                if staging.exists():
+                    shutil.rmtree(staging)
+                manifest = extract_python_package(package, staging, digest)
+            directory.mkdir(parents=True, exist_ok=True)
+            secret_staging.unlink(missing_ok=True)
+            with open(os.open(secret_staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as handle:
+                handle.write(json.dumps(item.get('secrets') or {}))
+            if manifest.get('applicationId') == item.get('applicationId'):
+                self._stop_local(deployment_id)
+                if installed is None:
+                    self._package_marker(work).unlink(missing_ok=True)
+                    if work.exists():
+                        shutil.rmtree(work)
+                    staging.replace(work)
+                    key = self._package_key(item)
+                    if key:
+                        self._package_marker(work).write_text(key, encoding='utf-8')
+                secret_staging.replace(secret_file)
         except OSError as error:
             if error.errno == errno.ENOSPC:
                 # A full disk is a host condition, not a broken package: keep
                 # the desired state and retry once space is freed.
                 raise RuntimeError(f'Data-plane disk is full; cannot install the package in {directory}') from error
             raise DeploymentFailure(f'Deployment package cannot be installed: {error}') from error
-        except ValueError as error:
+        except (ValueError, zipfile.BadZipFile) as error:
             raise DeploymentFailure(f'Deployment package cannot be installed: {error}') from error
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+            try: secret_staging.unlink(missing_ok=True)
+            except OSError: pass
         if manifest.get('applicationId') != item.get('applicationId'):
             raise DeploymentFailure('Deployment application identity does not match package')
-        secret_file = directory / '.deployment-secrets.json'
-        secret_file.write_text(json.dumps(item.get('secrets') or {}), encoding='utf-8')
-        if os.name != 'nt': secret_file.chmod(0o600)
         enabled = [task for task, state in (item.get('starterStates') or {}).items() if state != 'STOPPED']
         environment = {**worker_environment(), 'MINA_DEPLOYMENT_ID': deployment_id,
                        'MINA_ENVIRONMENT': item['environment'], 'MINA_SECRET_FILE': str(secret_file),
@@ -705,7 +733,11 @@ class PythonAgent:
             'raise SystemExit(int(Path("application/runtime_heartbeat.py").is_file() and '
             '(not marker.is_file() or time.time()-marker.stat().st_mtime>=30 or marker.read_text()=="starting")))'
         )
+        # Kubernetes routes requests to a stopping pod for a moment and kills it after 30 s by default, which
+        # is also the engine's own grace period: wait before the signal, and leave time to finish after it.
+        grace = shutdown_grace(secret_values.get(GRACE_VARIABLE))
         pod = {'metadata': {'labels': labels}, 'spec': {
+            'terminationGracePeriodSeconds': int(PRE_STOP_SECONDS + grace + 15),
             'securityContext': {'runAsNonRoot': True, 'runAsUser': 10001, 'fsGroup': 10001},
             'volumes': volumes,
             'initContainers': [{'name': 'package-fetch', 'image': self.settings.image,
@@ -716,6 +748,7 @@ class PythonAgent:
             'containers': [{'name': 'python-runtime', 'image': self.settings.image,
                             'command': ['python', '-m', 'application.main', '--environment', item['environment']],
                             'workingDir': '/work',
+                            'lifecycle': {'preStop': {'exec': {'command': ['python', '-c', f'import time; time.sleep({PRE_STOP_SECONDS})']}}},
                             'env': common_env + [{'name': 'MINA_SECRET_FILE', 'value': '/run/mina/secrets.json'},
                                                  {'name': 'FABRIC_SECRET_FILE', 'value': '/run/mina/secrets.json'},
                                                  {'name': 'MINA_WORKER_HEARTBEAT_FILE', 'value': heartbeat_file},
@@ -815,6 +848,7 @@ class PythonAgent:
                     state.pop(deployment_id, None)
             try:
                 self._stop_orphans(keep=seen)  # workers left by an earlier agent process
+                self._forget_undeployed({item['id'] for item in deployments if item.get('state') != 'UNDEPLOYED'})
             except OSError:
                 LOG.exception('Orphaned worker cleanup failed')
         else:
@@ -894,8 +928,37 @@ class PythonAgent:
             await asyncio.sleep(delay)
 
 
+def lock_state_dir(state_dir: Path):
+    """One local agent per state directory: a second one would stop the first one's workers as
+    orphans, and the first would start them again, without end. The lock ends with the process."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    handle = open(state_dir / '.agent.lock', 'a+b')
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        handle.close()
+        if error.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+            LOG.warning('%s cannot be locked: %s', state_dir, error)  # some network file systems have no locks
+            return None
+        raise SystemExit(f'Another data-plane agent already uses {state_dir}. Stop it first, or give this one its own MINA_AGENT_STATE_DIR.')
+    return handle
+
+
 async def _main():
     settings = Settings.from_environment()
+    lock = lock_state_dir(settings.state_dir) if settings.mode == 'local' else None
+    try: await _run_agent(settings)
+    finally:
+        if lock is not None: lock.close()
+
+
+async def _run_agent(settings: Settings):
     agent = PythonAgent(settings)
     task = asyncio.current_task()
     if os.name != 'nt' and task is not None:

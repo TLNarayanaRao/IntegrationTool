@@ -334,7 +334,7 @@ class DeploymentWorkerReleasesRuntimeResources(unittest.TestCase):
         with patch.object(run_deployment, 'run_deployment', application), \
                 patch.object(main.sap_adapter, 'close_all', lambda: closed.append('sap')):
             asyncio.run(run_deployment.run_until_stopped(Path('unused'), 'local'))
-        self.assertEqual(Producer.flushed, [3])
+        self.assertEqual(len(Producer.flushed), 1)  # the time left of WorkflowRuntime.PUBLISH_FLUSH_SECONDS
         self.assertNotIn('kafka:r16', main.runtime._publishers)
         self.assertEqual(closed, ['sap'])
 

@@ -53,7 +53,8 @@ def _clean_project(project: dict) -> dict:
         raise ValueError('Send a MINA project with a tasks list.')
     if sum(len(t.get('activities') or []) for t in project['tasks'] if isinstance(t, dict)) > MAX_ACTIVITIES:
         raise ValueError(f'The project has more than {MAX_ACTIVITIES} activities; explain one task at a time.')
-    return redact_value(scrub_credentials(project))
+    # The content of project files is never sent to a model.
+    return redact_value(scrub_credentials({key: value for key, value in project.items() if key != 'files'}))
 
 
 def _tasks(project: dict) -> list[dict]:

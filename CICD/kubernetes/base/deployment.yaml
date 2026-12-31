@@ -72,6 +72,11 @@ spec:
           ports:
             - name: http
               containerPort: 8787
+          # Requests are still routed to a stopping pod for a moment; the engine refuses new ones at once.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["python", "-I", "-c", "import time; time.sleep(5)"]
           startupProbe:
             exec:
               command: ["python", "-I", "/opt/mina-health/healthcheck.py"]

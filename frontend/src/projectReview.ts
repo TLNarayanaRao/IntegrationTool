@@ -27,7 +27,7 @@ type Connection = { id: string; name: string; type: string; config: Config; pack
 type Field = { key: string; label: string; password?: boolean; when?: (config: any) => boolean };
 export type ReviewProject = {
   id: string; name: string; active_environment: string; tasks: Task[]; resources: Connection[]; schemas: { id: string; name: string; package_path?: string }[];
-  properties: Record<string, EnvironmentProperty[]>; test_suites?: Record<string, any>;
+  properties: Record<string, EnvironmentProperty[]>; test_suites?: Record<string, any>; files?: { folder: string; name: string }[];
 };
 export type ReviewRules = AttentionRules<any> & { connectionFields: (type: string) => Field[] };
 
@@ -415,6 +415,17 @@ export function reviewProject(project: ReviewProject, rules: ReviewRules): Revie
     }
   }
 
+  /** project:/Files/a.txt is a file of the project; Run, Debug and the deployed application stop when it is gone. */
+  function missingFiles() {
+    const files = new Set((project.files || []).map(file => `project:/${file.folder}/${file.name}`.toLowerCase()));
+    const lost = (value: unknown): string[] => typeof value === "string" ? value.startsWith("project:/") && !value.includes("${") && !files.has(value.trim().toLowerCase()) ? [value.trim()] : []
+      : value && typeof value === "object" ? Object.values(value).flatMap(lost) : [];
+    const report = (paths: string[], where: string, location: SearchLocation) => paths.length && add({ level: "fix", area: "Project", title: "Project files that do not exist", where, location,
+      message: `${listed([...new Set(paths)])} is not under Resources in Project Explorer.`, remedy: "Add the file, or choose another path." });
+    for (const task of tasks) for (const activity of task.activities) report(lost(activity.config), place(task, activity), at(task, activity));
+    for (const item of project.resources) if (!item.library_origin) report(lost(item.config), item.name, { kind: "resource", id: item.id });
+  }
+
   /** A saved suite with a step that no longer exists stops at its first problem, so nothing is tested. */
   function brokenTests() {
     const steps = new Map(project.tasks.map(task => [task.id, new Set(task.activities.map(item => item.id))]));
@@ -430,6 +441,7 @@ export function reviewProject(project: ReviewProject, rules: ReviewRules): Revie
   }
 
   function tests() {
+    missingFiles();
     brokenTests();
     const cases = Object.values(project.test_suites || {}).flatMap(suite => Array.isArray(suite?.cases) ? suite.cases : []).map(item => String(item?.task ?? ""));
     const untested = tasks.filter(task => !cases.includes(task.id) && !cases.includes(task.name));

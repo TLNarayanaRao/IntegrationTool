@@ -688,14 +688,14 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
         candidate = row.get('resource') if row and activity['type'] != 'http_response' else None
         if candidate:
             mode = ''
-            if not source_is_story and candidate == 'http':
+            if candidate == 'http':
                 mode = 'server' if pair in HTTP_ENTRIES else 'client'
             resource_id = f'ai-{candidate}-{mode + "-" if mode else ""}connection'
             if existing_event and resource_id == existing_event.config.get('resourceId'):
                 resource_id += '-new'
             activity['config']['resourceId'] = resource_id
             settings = {'connectorMode': mode} if mode else {}
-            if mode == 'server':
+            if mode == 'server' and not source_is_story:
                 settings.update(host='127.0.0.1', port=8080, scheme='http')
             resources[resource_id] = {'id': resource_id, 'type': candidate, 'name': f'{candidate.upper()} {mode or ""} Connection'.replace('  ', ' '), 'config': settings}
     resources = list(resources.values())

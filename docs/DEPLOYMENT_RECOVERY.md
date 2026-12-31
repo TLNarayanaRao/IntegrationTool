@@ -18,6 +18,8 @@ Control Plane reports missed heartbeats as unresponsive and leaves those process
 | Stop, rolling redeploy, SIGTERM | No new work is accepted. Running jobs get 30 seconds (`MINA_SHUTDOWN_GRACE_SECONDS`) to finish, then they are cancelled |
 | HTTP request during the stop | Status 503 with `Retry-After` |
 | Message that is not acknowledged yet | The broker delivers it again. Use **Message Receipt** or **Deduplicate** when it must not take effect twice |
+| Message acknowledged on receipt whose job is running or about to start | The job gets the same 30 seconds. The message is lost if the job is cancelled after that |
+| Message sent to Kafka or Pub/Sub without waiting for delivery | Gets up to 10 seconds to reach the broker. The log shows how many did not |
 | Open JDBC transaction | Rolled back |
 | Job, application and cache variables in memory | Lost |
 | Receipts, watermarks, message stores, SAP transaction IDs | Kept in the data folder of the application |

@@ -18,7 +18,7 @@ import logging
 import threading
 import time
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -131,7 +131,9 @@ def evaluate() -> list[dict[str, Any]]:
                 since = pc.parse_time(entry.get("since")) or now
                 entry.update(since=since.isoformat(), status=health["status"], attempts=attempts)
                 if (now - since).total_seconds() >= policy["unhealthySeconds"] and restarts < MAX_RESTARTS_PER_TICK:
-                    done = _recover(item, policy, entry, health, now)
+                    def remember(entry=entry, key=item["id"]) -> None:
+                        pc.save(STATE_FILE, {**state, key: dict(entry)})
+                    done = _recover(item, policy, entry, health, now, remember)
                     if done:
                         output.append(done)
                         restarts += done["result"] != "GAVE_UP"
@@ -145,7 +147,8 @@ def evaluate() -> list[dict[str, Any]]:
         return output
 
 
-def _recover(item: dict[str, Any], policy: dict[str, Any], entry: dict[str, Any], health: dict[str, Any], now) -> dict[str, Any] | None:
+def _recover(item: dict[str, Any], policy: dict[str, Any], entry: dict[str, Any], health: dict[str, Any], now,
+             remember: Callable[[], None]) -> dict[str, Any] | None:
     attempts = entry["attempts"]
     if len(attempts) >= policy["maxAttempts"]:
         if entry.get("gaveUp"):
@@ -166,6 +169,7 @@ def _recover(item: dict[str, Any], policy: dict[str, Any], entry: dict[str, Any]
     if (pc.deployment(item["id"]) or {}).get("state") not in {"RUNNING", "FAILED"}:
         return None  # stopped since this check began; restart would start it again
     attempts.append(now.isoformat())
+    remember()  # an attempt counts even when the Control Plane ends during it
     label = f"attempt {len(attempts)} of {policy['maxAttempts']}, was {health['status']}: {health.get('message') or 'no detail'}"
     try:
         pc.core().lifecycle(item["id"], "restart", pc.service_request(policy.get("owner") or {}))
