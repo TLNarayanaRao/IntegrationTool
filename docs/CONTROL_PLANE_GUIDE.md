@@ -190,7 +190,7 @@ The Technology Team manages the teams here. People of a delivery team see their 
 - the level for each area: no access, view or manage
 - optionally the first access key and its role
 
-The key is shown once. **Access keys** lists, creates and revokes keys. A key ends after 90 days unless you choose another time. **Edit access & machines** changes the areas and namespaces. **Delete team** works when the team owns nothing.
+The key is shown once. **Access keys** lists, creates and revokes keys. A key ends after 90 days unless you choose another time. **Edit access & machines** changes the areas and namespaces. **Delete team** works when the team owns nothing. The ID of a deleted team cannot be used again.
 
 ## Access control and directory realms
 
@@ -320,7 +320,7 @@ Each failed job is kept with its error and its input, at most 2,000 per applicat
 
 - **Details** shows the error and the input.
 - **Replay** runs the job again, optionally with a changed input. Select several rows to replay up to 100 per deployment.
-- **Mark resolved** closes jobs that were handled elsewhere. **Discard** closes them and deletes the input.
+- **Mark resolved** closes jobs that were handled elsewhere. Their input is kept until the 30 days end. **Discard** closes them and deletes the input.
 - **Dead letters only** shows open jobs that came from messages.
 
 A replay repeats all steps of the job. Check first whether the first attempt already changed the target system.
@@ -347,7 +347,7 @@ Limits how much work a starter accepts, without a restart. The limits apply to e
 | Golden records | Data from the Match Golden Record activity that needs a decision: approve, link, reject or merge |
 | Runbooks | Steps for operators, and safe actions: pause or resume intake, restart, replay failed jobs. A runbook can start by itself when an alert fires, with a cool-down and a limit per hour. **Dry run** changes nothing |
 | Capacity | Load of each machine, and jobs, errors, latency and queue of each deployment, for 15 minutes to 7 days. Search, or choose **Needs attention only** |
-| Command queue | Replays and manual runs on their way to the agents. Cancel a command that is still **QUEUED** |
+| Command queue | Replays and manual runs on their way to the agents. Cancel a command that is still **QUEUED**. It is cancelled by itself when the application is undeployed or moved to another machine |
 
 A command waits 15 minutes for the agent and then expires. **UNKNOWN** means that the agent restarted while the job ran. It is never repeated by itself: check the target system.
 
@@ -373,6 +373,7 @@ A command waits 15 minutes for the agent and then expires. **UNKNOWN** means tha
 
 - **Stop at the first failed action** is on by default.
 - During a freeze a planned change waits. After **Not after** it expires.
+- Changes that became due while the server was down run in the order of their planned times.
 - **Emergency execution** (Technology Team) works during a freeze. It needs a reason and is audited.
 
 ### Policy defaults

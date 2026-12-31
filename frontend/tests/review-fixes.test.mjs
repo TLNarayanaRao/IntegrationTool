@@ -29,7 +29,7 @@ test('+ still adds a branch where there is no single plain next step', async () 
   assert.equal(add([]), undefined);
   assert.equal(add([edge('a', 'b'), edge('a', 'c')]), undefined);
   assert.equal(add([edge('a', 'b', 'success_condition', { condition: 'true' })]), undefined);
-  assert.equal(add([edge('a', 'b')], [{ id: 'loop', member_activity_ids: ['b'] }]), undefined, 'the loop boundary is not crossed');
+  assert.deepEqual(add([edge('a', 'b')], [{ id: 'loop', member_activity_ids: ['b'] }]).groups[0].member_activity_ids, ['b'], 'before a loop the step stays outside it');
   assert.deepEqual(add([edge('a', 'b')], [{ id: 'loop', member_activity_ids: ['a', 'b'] }]).groups[0].member_activity_ids, ['a', 'b', 'n']);
   assert.ok(insertNextStep({ activities, transitions: [edge('a', 'b'), edge('b', 'a')] }, 'a', step('n', 240), 'new'), 'a cycle ends');
 });

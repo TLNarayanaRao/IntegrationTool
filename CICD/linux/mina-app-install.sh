@@ -183,6 +183,7 @@ do_install() {
   [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || die "invalid --sha256"
   [[ "$PROFILE" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || die "invalid --profile"
   local archive runtime secrets="" release config previous earlier report rc
+  local -a pins=()
   # Staged secrets are removed whatever happens.
   trap 'rm -f -- "${STAGED_SECRETS:-}"' EXIT
   archive="$(staged "$ARCHIVE")"
@@ -205,9 +206,12 @@ do_install() {
     "$PYTHON_BIN" -m zipfile -e "$archive" "$release"
     log "creating virtual environment and installing requirements"
     "$PYTHON_BIN" -m venv "$release/.venv"
+    # The exact versions the application was built with. Archives of older MINA versions have no such file.
+    if [[ -f "$release/constraints.txt" ]]; then pins=(-c "$release/constraints.txt"); fi
     # shellcheck disable=SC2086
     "$release/.venv/bin/python" -m pip install --disable-pip-version-check --no-input --quiet \
-      -r "$release/requirements.txt" $PIP_ARGS
+      -r "$release/requirements.txt" ${pins[@]+"${pins[@]}"} $PIP_ARGS \
+      || die "the packages of $APP $RELEASE_ID could not be installed; the running release was not changed. Check the message above, the package index (PIP_INDEX_URL) and that $PYTHON_BIN is the Python version that built the archive, then deploy again"
     "$release/.venv/bin/python" -m compileall -q "$release/application" "$release/run.py" >/dev/null || true
     chown -R root:root "$release"
     chmod -R u=rwX,go=rX "$release"

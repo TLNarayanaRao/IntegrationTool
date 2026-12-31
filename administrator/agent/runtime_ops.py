@@ -24,8 +24,11 @@ import logging
 import os
 import sys
 import time
+from collections.abc import Awaitable
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 from ..app.compat import application_environment, env_value, worker_environment
 from ..app.job_runner import run_job_process
@@ -34,6 +37,7 @@ LOG = logging.getLogger('mina.agent.ops')
 MAX_PARALLEL = 4
 MAX_JOURNAL = 1000
 UPLOAD_BATCH = 50
+UPLOAD_BYTES = 8 * 1024 * 1024  # of failed-job files in one request; a proxy may refuse a larger body
 
 
 class AgentRuntimeOps:
@@ -103,18 +107,28 @@ class AgentRuntimeOps:
                     except (OSError, ValueError) as error:
                         LOG.warning('Could not write intake controls for %s: %s', deployment_id, error)
             for deployment_id in list(self.agent.processes):
-                await self._upload_failed_jobs(deployment_id)
-                await self._post_status(deployment_id)
+                await self._alone(self._upload_failed_jobs(deployment_id), f'failed jobs of {deployment_id}')
+                await self._alone(self._post_status(deployment_id), f'status of {deployment_id}')
         for command in document.get('commands') or []:
-            await self._handle(command, by_id.get(command.get('deploymentId')))
+            await self._alone(self._handle(command, by_id.get(command.get('deploymentId'))), f'command {command.get("id")}')
+
+    @staticmethod
+    async def _alone(work: Awaitable[None], label: str) -> None:
+        """A refused request concerns one application or command: the others go on. A lost connection ends the sync."""
+        try:
+            await work
+        except httpx.TransportError:
+            raise
+        except Exception as error:
+            LOG.warning('Runtime operations: %s could not be exchanged: %s: %s', label, type(error).__name__, error)
 
     async def _upload_failed_jobs(self, deployment_id: str) -> None:
         directory = self.ops_dir(deployment_id) / 'failed'
         if not directory.is_dir():
             return
         files = sorted(directory.glob('*.json'))[:UPLOAD_BATCH * 4]
-        for start in range(0, len(files), UPLOAD_BATCH):
-            batch, jobs = files[start:start + UPLOAD_BATCH], []
+        for batch in self._batches(files):
+            jobs = []
             for path in batch:
                 try:
                     # NaN and Infinity cannot be sent; one such record must not stop the others.
@@ -131,6 +145,21 @@ class AgentRuntimeOps:
             for path, job in zip(batch, jobs):
                 if isinstance(job, dict) and job.get('id') in accepted:
                     path.unlink(missing_ok=True)
+
+    @staticmethod
+    def _batches(files: list[Path]) -> list[list[Path]]:
+        output, size = [], 0
+        for path in files:
+            try:
+                length = path.stat().st_size
+            except OSError:
+                length = 0
+            if not output or len(output[-1]) >= UPLOAD_BATCH or size + length > UPLOAD_BYTES:
+                output.append([])
+                size = 0
+            output[-1].append(path)
+            size += length
+        return output
 
     async def _post_status(self, deployment_id: str) -> None:
         directory = self.ops_dir(deployment_id)

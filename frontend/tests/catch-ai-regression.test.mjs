@@ -178,7 +178,7 @@ test('existing Catch nodes, groups, unset Catch All and Unicode types',()=>{
 });
 
 test('Studio wiring: one undoable change, read-only tasks refused, dialog rules',()=>{
- const create=main.slice(main.indexOf('const createExceptionHandlers'),main.indexOf('const deleteSelectedActivity'));
+ const create=main.slice(main.indexOf('const createExceptionHandlers'),main.indexOf('const removeLoop'));
  assert.equal((create.match(/mutateTask\(/g)||[]).length,1,'Build Catch applies one undoable mutation');
  assert(create.includes('if (catchAIUnavailable)'),'library or closed tasks are refused before claiming success');
  assert(main.includes('Library tasks are read-only. Build Catch can change only tasks in this project.'));

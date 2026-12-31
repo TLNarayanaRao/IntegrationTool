@@ -14,5 +14,6 @@
     ],"transitions":[
       {"id":"e1","source":"start","target":"parse","type":"success"},{"id":"e2","source":"parse","target":"map","type":"success"},{"id":"e3","source":"map","target":"render","type":"success"},{"id":"e4","source":"render","target":"end","type":"success"}
     ]
-  }]
+  }],
+  "test_suites": {"Smoke tests": {"cases": [{"name": "Mediate Order completes", "task": "main", "input": {}, "expected": {"content": "{\n  \"orderId\": \"A-100\",\n  \"customerName\": \"Ada\",\n  \"total\": 42.5\n}", "jsonString": "{\n  \"orderId\": \"A-100\",\n  \"customerName\": \"Ada\",\n  \"total\": 42.5\n}"}, "mocks": [], "verify": []}]}}
 }

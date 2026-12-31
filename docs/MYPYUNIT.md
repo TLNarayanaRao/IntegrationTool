@@ -2,7 +2,7 @@
 
 Open **Runtime → MYPYUnit** on the Studio ribbon, or choose **Run → MYPYUnit** from the menu. In **Visual editor**, add or duplicate a case, choose its task and expected status, and fill in Start input. Use **Edit fields** or **Edit items** to build nested payloads with typed values, or **Edit as JSON** to paste a whole message. For XSD-based Start inputs, select XML and paste the XML document. Expand **Mocks** to select activities by name and return data, raise a fault or define an ordered sequence of outcomes. Expand **Assertions** to check exact output, field values, or whether a field is present. A field path such as `/orders/0/id` points to the first order's ID. **Invocation counts and order** verifies skipped branches, retries and paths into called tasks.
 
-**Save in project** stores the suite under **Suite name**. Use Studio **Save** to write the project, then reopen MYPYUnit and select it from **Project suite**. You can keep up to 32 named suites in a Studio project folder, exported project JSON or `.mpackage`. Open an existing suite to update it or enter a new name to save a copy. **Remove saved suite** removes the project entry. You can keep unfinished cases and check them with **Validate suite** before CI. Use synthetic fixture values because test inputs and mocks are stored in the source project. Production deployment and Python runtime archives exclude the suites.
+**Save in project** stores the suite under **Suite name**. Use Studio **Save** to write the project, then open it from the **Tests** folder of Project Explorer, or select it from **Project suite** in MYPYUnit. You can keep up to 32 named suites in a Studio project folder, exported project JSON or `.mpackage`. Open an existing suite to update it or enter a new name to save a copy. **Remove saved suite** removes the project entry. You can keep unfinished cases and check them with **Validate suite** before CI. Use synthetic fixture values because test inputs and mocks are stored in the source project. Production deployment and Python runtime archives exclude the suites.
 
 **Suite JSON** opens the same suite as text for reviewing or pasting existing definitions. Use **Load a suite** to open a standalone file. Studio keeps an edited draft when you close and reopen MYPYUnit in the same project tab. Use **Save suite** to download a standalone JSON copy.
 
@@ -116,7 +116,7 @@ From the repository root, using the Python environment with MINA’s backend dep
 python scripts/ci/test-project.py path/to/studio-project --project-suite "Order routing" --mock-only --report mypyunit-results.json --junit mypyunit-results.xml
 ```
 
-The project path can point to its folder, exported JSON or `.mpackage`. Give the suite name as displayed in Studio. Standalone suite files still work as a second positional argument:
+The project path can point to its folder, exported JSON or `.mpackage`. In a folder, the suites are read from its `tests` files. Give the suite name as displayed in Studio. Standalone suite files still work as a second positional argument:
 
 ```powershell
 python scripts/ci/test-project.py frontend/public/samples/mypyunit-order-routing.json frontend/public/samples/mypyunit-order-routing-suite.json --mock-only --report mypyunit-results.json --junit mypyunit-results.xml

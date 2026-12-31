@@ -12,7 +12,7 @@ Studio is a web application with a local Python server. The desktop app puts bot
 | Preload bridge | The only way from the page to the operating system. It offers named functions and checks the sender |
 | Studio page | Runs in the Chromium sandbox with context isolation, without Node.js |
 | Health guard | Checks the runtime every 5 seconds. After 5 failed checks in at least 25 seconds, or a crash, it restarts the runtime on the same port. Open projects and unsaved changes stay. At most 3 restarts in 10 minutes |
-| Project lock | A small lock file beside a shared project. One Studio at a time can have it open, also across computers |
+| Project lock | A small lock file in the workspace for every open project, and one beside a shared project folder or file. One Studio window at a time can have a project open, also across computers |
 | Life line | When Studio closes or crashes, the runtime and its child processes end |
 
 ## Designer

@@ -537,5 +537,6 @@
         }
       ]
     }
-  ]
+  ],
+  "test_suites": {"Smoke tests": {"cases": [{"name": "Exchange-Invoice completes", "task": "Exchange-Invoice", "input": {}, "expected": {"invoiceId": "INV-2026-0042", "signatureValid": true, "contentDigest": "sha256:7d64616a36abedd1d8c87d5baf1c264e530fbc6f4fde5506a331479219fa6de0", "envelopeAlgorithm": "A256GCM", "schemaValid": true, "validationErrors": []}, "mocks": [], "verify": []}, {"name": "Detect-Tampering completes", "task": "Detect-Tampering", "input": {}, "expected": {"tamperedSignatureValid": false, "originalDigest": "sha256:7d64616a36abedd1d8c87d5baf1c264e530fbc6f4fde5506a331479219fa6de0", "tamperedDigest": "sha256:94724fbb872c6b792e8bb70475282d93b78aa9e68e7d779f2f322354e98796ea", "decryptionFault": "DECRYPTION_FAILED", "decryptionMessage": "Decryption failed: wrong key, wrong associated data or a modified envelope"}, "mocks": [], "verify": []}]}}
 }

@@ -77,5 +77,9 @@ def read_project(path):
     for relative in entries('properties'):
         profile = object_file(relative)
         properties[profile['environment']] = profile['values']
+    # Older Studios kept the suites in project.json; since the Tests folder each suite has its own file.
+    tests = [object_file(relative) for relative in entries('tests')]
+    if tests:
+        definition['test_suites'] = {str(item['name']): item['suite'] for item in tests if item.get('name') and isinstance(item.get('suite'), dict)}
     return {**definition, 'tasks': tasks, 'resources': [object_file(relative) for relative in entries('resources')],
             'schemas': schemas, 'properties': properties, 'packaging': object_file(layout['packaging'])}

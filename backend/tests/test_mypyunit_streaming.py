@@ -190,7 +190,8 @@ class MypyUnitAndStreamingTests(unittest.TestCase):
         payload = {**fixture, 'test_suites': {'Order routing': suite}}
         project = Project.model_validate(payload)
         self.assertEqual(Project.model_validate_json(project.model_dump_json()).test_suites, payload['test_suites'])
-        self.assertNotIn('test_suites', Project.model_validate(fixture).model_dump())
+        without = {key: value for key, value in fixture.items() if key != 'test_suites'}
+        self.assertNotIn('test_suites', Project.model_validate(without).model_dump())
         with self.assertRaisesRegex(ValueError, 'suite names must be unique'):
             Project.model_validate({**payload, 'test_suites': {'Smoke': suite, 'smoke': suite}})
 

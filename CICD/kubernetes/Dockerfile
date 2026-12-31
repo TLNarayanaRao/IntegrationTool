@@ -6,8 +6,9 @@
 #
 #   docker build -f CICD/kubernetes/Dockerfile -t REGISTRY/orders:1.4.0-<sha12> <context>
 #
-# The archive's own requirements.txt is installed; nothing from the MINA
-# checkout is copied into the image. Applications that need the Java bridge
+# The archive's own requirements.txt is installed, in the exact versions of its
+# constraints.txt, so building the same archive again gives the same packages.
+# Nothing from the MINA checkout is copied into the image. Applications that need the Java bridge
 # (JMS/EMS, SAP JCo, Java JDBC) should use deploy/Dockerfile.application with
 # the MINA runtime image instead (see CICD/docs/KUBERNETES.md).
 ARG PYTHON_IMAGE=python:3.11-slim-bookworm
@@ -19,7 +20,8 @@ WORKDIR /build
 COPY application.pympkg /build/application.pympkg
 RUN python -m zipfile -e /build/application.pympkg /opt/mina-app \
     && python -m venv /opt/venv \
-    && /opt/venv/bin/python -m pip install --no-cache-dir -r /opt/mina-app/requirements.txt \
+    && if [ -f /opt/mina-app/constraints.txt ]; then set -- -c /opt/mina-app/constraints.txt; fi \
+    && /opt/venv/bin/python -m pip install --no-cache-dir -r /opt/mina-app/requirements.txt "$@" \
     && /opt/venv/bin/python -m compileall -q /opt/mina-app/application /opt/mina-app/run.py
 
 FROM ${PYTHON_IMAGE}

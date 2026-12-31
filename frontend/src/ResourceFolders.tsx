@@ -1,9 +1,9 @@
 // Libraries, Lookup Tables, Shared Variables and Task Variables in Project
 // Explorer, with the context menu of each row.
 import { useState, type MouseEvent, type ReactNode } from "react";
-import { BookOpen, ChevronDown, ChevronRight, Download, LibraryBig, Plus, Search, Settings2, ShieldCheck, Table2, Trash2, Upload } from "lucide-react";
-import ResourceVendorIcon from "./ResourceVendorIcon";
+import { BookOpen, Download, LibraryBig, Plus, Search, Settings2, Table2, Trash2, Upload } from "lucide-react";
 import ViewportMenu from "./ViewportMenu";
+import { TreeBox, TreeLevel, TreeNode } from "./ExplorerTree";
 import { SharedVariableIcon, TaskVariableIcon } from "./VariableIcons";
 import { sharedVariableKey } from "./sharedVariableResources";
 import type { SharedConnection } from "./SharedConnectionSelect";
@@ -23,11 +23,11 @@ type FolderProject = {
 };
 type Command = { label: string; detail: string; icon: ReactNode; run: () => void; disabled?: boolean };
 
-export default function ResourceFolders<P extends FolderProject>({ project, open: saved, matches, toggle, readOnly, onLibraries, onLookups, onSharedVariables, onTaskVariables, onReferences, onOpenReference, onTest, onChange }: {
+export default function ResourceFolders<P extends FolderProject>({ project, open: saved, matches, toggle, readOnly, onLibraries, onLookups, onSharedVariables, onTaskVariables, onReferences, onOpenReference, onChange }: {
   project: P; open: Record<string, boolean | undefined>; matches?: (...text: (string | undefined)[]) => boolean; toggle: (folder: string) => void; readOnly: boolean;
   onLibraries: (mode: LibraryDialogMode, alias?: string) => void; onLookups: (table: string) => void;
   onSharedVariables: (id: string) => void; onTaskVariables: (taskId?: string, name?: string) => void;
-  onReferences: (target: Target) => void; onOpenReference: (location: RefactorLocation) => void; onTest: (id: string) => void; onChange: (apply: (project: P) => P) => void;
+  onReferences: (target: Target) => void; onOpenReference: (location: RefactorLocation) => void; onChange: (apply: (project: P) => P) => void;
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number; title: string; commands: Command[] } | null>(null);
   const context = (title: string, commands: Command[]) => (event: MouseEvent) => {
@@ -44,7 +44,7 @@ export default function ResourceFolders<P extends FolderProject>({ project, open
   });
   // While the explorer is filtered, only folders with a match are listed, and they are open.
   const keep = <T,>(items: T[], text: (item: T) => (string | undefined)[]) => matches ? items.filter(item => matches(...text(item))) : items;
-  const chevron = (folder: string) => open[folder] ? <ChevronDown/> : <ChevronRight/>;
+  const chevron = (folder: string) => <TreeBox open={!!open[folder]}/>;
   const tables = project.lookup_tables || {};
   const pins = keep(project.libraries || [], pin => [pin.library.name, pin.alias]), shared = keep(project.shared_variables || [], variable => [variable.name]);
   const names = keep(Object.keys(tables).sort((a, b) => a.localeCompare(b)), name => [name]);
@@ -60,81 +60,73 @@ export default function ResourceFolders<P extends FolderProject>({ project, open
   const manageTask: Command = { label: "Manage Task Variables", detail: "Add and edit variables", icon: <Plus/>, disabled: !owners.length, run: () => onTaskVariables() };
 
   return <>
-    {open.Connections && keep(project.resources.filter(item => item.library_origin?.public), item => [item.name, item.type]).map(item => (
-      <button type="button" key={item.id} className="tree-row indent3"
-        title={`${item.name} · Imported from library ${item.library_origin!.alias} ${item.library_origin!.version} · Read only`}
-        onClick={() => onLibraries("install", item.library_origin!.alias)}
-        onContextMenu={context(item.name, [libraryCommand(item.library_origin!.alias), references({ kind: "resource", id: item.id }),
-          { label: "Test Connection", detail: "Check it with an environment's values", icon: <ShieldCheck/>, run: () => onTest(item.id) }])}>
-        <ResourceVendorIcon type={item.type} role={item.config?.connectorMode}/>
-        <span className="explorer-item-name">{item.name}</span>
-        <small className="task-variable-owner-name">Library · {item.library_origin!.alias}</small>
-      </button>
-    ))}
-    {listed("Libraries") && <button type="button" className="tree-row indent2" aria-expanded={!!open.Libraries} onClick={() => toggle("Libraries")}
+    {listed("Libraries") && <TreeNode><button type="button" className="tree-row" aria-expanded={!!open.Libraries} onClick={() => toggle("Libraries")}
       onContextMenu={context("Libraries", [importLibrary,
         { label: "Create Integration Library", detail: "Publish Subtasks, connections and schemas", icon: <LibraryBig/>, run: () => onLibraries("publish") }])}>
       {chevron("Libraries")}<LibraryBig/> Libraries <small>{pins.length}</small>
-    </button>}
-    {open.Libraries && <>
-      {!matches && <button type="button" className="tree-row indent3" title="Import Integration Library" onClick={() => onLibraries("install")}>
+    </button>
+    {open.Libraries && <TreeLevel>
+      {!matches && <TreeNode><button type="button" className="tree-row" title="Import Integration Library" onClick={() => onLibraries("install")}>
         <Download/><span className="explorer-item-name">Import Integration Library</span>
-      </button>}
-      {pins.map(pin => <button type="button" key={pin.alias} className="tree-row indent3"
+      </button></TreeNode>}
+      {pins.map(pin => <TreeNode key={pin.alias}><button type="button" className="tree-row"
         title={`${pin.library.name} · ${pin.alias} · ${pin.library.version}`} onClick={() => onLibraries("install", pin.alias)}
         onContextMenu={context(`${pin.library.name} (${pin.alias})`, [libraryCommand(pin.alias),
           { label: "Export Library", detail: "Save this release as an .mlib file", icon: <Upload/>, disabled: pin.requires_republish, run: () => onLibraries("export", pin.alias) }])}>
         <BookOpen/><span className="explorer-item-name">{pin.library.name} ({pin.alias})</span><small>{pin.library.version}</small>
-      </button>)}
-    </>}
-    {listed("LookupTables") && <button type="button" className="tree-row indent2" aria-expanded={!!open.LookupTables} onClick={() => toggle("LookupTables")}
+      </button></TreeNode>)}
+    </TreeLevel>}
+    </TreeNode>}
+    {listed("LookupTables") && <TreeNode><button type="button" className="tree-row" aria-expanded={!!open.LookupTables} onClick={() => toggle("LookupTables")}
       onContextMenu={context("Lookup Tables", [manageTables])}>
       {chevron("LookupTables")}<Table2/> Lookup Tables <small>{names.length}</small>
-    </button>}
-    {open.LookupTables && <>
-      {!matches && <button type="button" className="tree-row indent3" onClick={() => onLookups("")}>
+    </button>
+    {open.LookupTables && <TreeLevel>
+      {!matches && <TreeNode><button type="button" className="tree-row" onClick={() => onLookups("")}>
         <Table2/><span className="explorer-item-name">Manage lookup tables</span>
-      </button>}
-      {names.map(name => <button type="button" key={name} className="tree-row indent3" title={name} onClick={() => onLookups(name)}
+      </button></TreeNode>}
+      {names.map(name => <TreeNode key={name}><button type="button" className="tree-row" title={name} onClick={() => onLookups(name)}
         onContextMenu={context(name, [
           { label: "Edit Table", detail: "Entries, name and environment overrides", icon: <Settings2/>, run: () => onLookups(name) },
           references({ kind: "lookup", id: name }),
           remove(name, { kind: "lookup", id: name }, current => ({ ...current, lookup_tables: Object.fromEntries(Object.entries(current.lookup_tables || {}).filter(([key]) => key !== name)) })),
         ])}>
         <Table2/><span className="explorer-item-name">{name}</span><small>{Object.keys(tables[name]["*"] || {}).length}</small>
-      </button>)}
-    </>}
-    {listed("SharedVariables") && <button type="button" className="tree-row indent2" aria-expanded={!!open.SharedVariables} onClick={() => toggle("SharedVariables")}
+      </button></TreeNode>)}
+    </TreeLevel>}
+    </TreeNode>}
+    {listed("SharedVariables") && <TreeNode><button type="button" className="tree-row" aria-expanded={!!open.SharedVariables} onClick={() => toggle("SharedVariables")}
       onContextMenu={context("Shared Variables", [manageShared])}>
       {chevron("SharedVariables")}<SharedVariableIcon/> Shared Variables <small>{shared.length}</small>
-    </button>}
-    {open.SharedVariables && <>
-      {!matches && <button type="button" className="tree-row indent3" onClick={() => onSharedVariables("")}>
+    </button>
+    {open.SharedVariables && <TreeLevel>
+      {!matches && <TreeNode><button type="button" className="tree-row" onClick={() => onSharedVariables("")}>
         <SharedVariableIcon/><span className="explorer-item-name">Manage shared variables</span>
-      </button>}
+      </button></TreeNode>}
       {shared.map(variable => {
         const id = sharedVariableKey(variable), target: Target = { kind: "sharedVariable", id };
-        return <button type="button" className="tree-row indent3" key={id} onClick={() => onSharedVariables(id)}
+        return <TreeNode key={id}><button type="button" className="tree-row" onClick={() => onSharedVariables(id)}
           onContextMenu={context(variable.name, [
             { label: "Edit Variable", detail: "Name, type, scope and initial value", icon: <Settings2/>, run: () => onSharedVariables(id) }, references(target),
             remove(variable.name, target, current => ({ ...current, shared_variables: (current.shared_variables || []).filter(item => sharedVariableKey(item) !== id) })),
           ])}>
           <SharedVariableIcon scope={variable.scope}/><span className="explorer-item-name" title={variable.name}>{variable.name}</span>
           <small>{variable.scope === "job" ? "Job" : "Application"}</small>
-        </button>;
+        </button></TreeNode>;
       })}
-    </>}
-    {listed("TaskVariables") && <button type="button" className="tree-row indent2" aria-expanded={!!open.TaskVariables} onClick={() => toggle("TaskVariables")}
+    </TreeLevel>}
+    </TreeNode>}
+    {listed("TaskVariables") && <TreeNode><button type="button" className="tree-row" aria-expanded={!!open.TaskVariables} onClick={() => toggle("TaskVariables")}
       onContextMenu={context("Task Variables", [manageTask])}>
       {chevron("TaskVariables")}<TaskVariableIcon aria-hidden="true"/> Task Variables <small>{variables.length}</small>
-    </button>}
-    {open.TaskVariables && <>
-      {!matches && <button type="button" className="tree-row indent3" disabled={!owners.length} onClick={() => onTaskVariables()}>
+    </button>
+    {open.TaskVariables && <TreeLevel>
+      {!matches && <TreeNode><button type="button" className="tree-row" disabled={!owners.length} onClick={() => onTaskVariables()}>
         <TaskVariableIcon aria-hidden="true"/><span className="explorer-item-name">Manage task variables</span>
-      </button>}
+      </button></TreeNode>}
       {variables.map(({ owner, variable }) => {
         const target: Target = { kind: "variable", taskId: owner.id, id: variable.name };
-        return <button type="button" className="tree-row indent3" key={`${owner.id}:${variable.name}`}
+        return <TreeNode key={`${owner.id}:${variable.name}`}><button type="button" className="tree-row"
           title={`${owner.package_path || "Default"}/${owner.name} · ${variable.name}`} onClick={() => onTaskVariables(owner.id, variable.name)}
           onContextMenu={context(`${owner.name} · ${variable.name}`, [
             { label: "Edit Variable", detail: "Name, type and initial value", icon: <Settings2/>, run: () => onTaskVariables(owner.id, variable.name) }, references(target),
@@ -142,9 +134,10 @@ export default function ResourceFolders<P extends FolderProject>({ project, open
               ? { ...item, task_variables: item.task_variables?.filter(entry => entry.name !== variable.name) } : item) })),
           ])}>
           <TaskVariableIcon aria-hidden="true"/><span className="explorer-item-name">{variable.name}</span><small className="task-variable-owner-name">{owner.name}</small>
-        </button>;
+        </button></TreeNode>;
       })}
-    </>}
+    </TreeLevel>}
+    </TreeNode>}
     {menu && <ViewportMenu className="canvas-menu resource-menu" role="group" aria-label={`${menu.title} commands`} x={menu.x} y={menu.y} close={() => setMenu(null)}>
       <b>{menu.title}</b>
       {menu.commands.map(command => <button type="button" key={command.label} disabled={command.disabled} onClick={() => { setMenu(null); command.run(); }}>

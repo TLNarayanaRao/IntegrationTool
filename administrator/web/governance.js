@@ -36,7 +36,7 @@ function renderGovernance(){
 }
 async function govLoad(){
   const serial=++gov.serial,tab=gov.tab;
-  try{const html=await GOV_RENDER[tab]();if(serial===gov.serial&&state.view==='governance'&&q('#govPanel'))q('#govPanel').innerHTML=html}
+  try{let stats=null;const html=await GOV_RENDER[tab].call({setStats:values=>{stats=values}});if(serial===gov.serial&&state.view==='governance'&&q('#govPanel')){if(stats)setStats(stats);q('#govPanel').innerHTML=html}}
   catch(error){if(serial===gov.serial&&q('#govPanel'))q('#govPanel').innerHTML=`<p class="notice failure">${esc(error.message)}</p>`}
 }
 async function govAfter(message){toast(message);await govLoad()}
@@ -44,7 +44,7 @@ async function govAfter(message){toast(message);await govLoad()}
 const GOV_RENDER={
   async posture(){
     const p=await api('/api/governance/posture');
-    setStats([metric(p.summary.critical,'CRITICAL','Fix these first'),metric(p.summary.warning,'WARNINGS','Risky settings or stale credentials'),metric(p.summary.ok,'PASSED','Checks without findings'),metric(fmt(p.checkedAt),'CHECKED')]);
+    (this.setStats||setStats)([metric(p.summary.critical,'CRITICAL','Fix these first'),metric(p.summary.warning,'WARNINGS','Risky settings or stale credentials'),metric(p.summary.ok,'PASSED','Checks without findings'),metric(fmt(p.checkedAt),'CHECKED')]);
     const rows=p.checks.map(c=>`<tr><td>${govLevel(c.status)}</td><td><b>${esc(c.title)}</b><small>${esc(c.detail)}</small></td><td>${esc(c.remediation||'—')}</td></tr>`);
     return panel('Security posture','Admin key, encryption key, sign-in protection, agent keys, credential expiry and use, secret rotation and audit-ledger integrity',govTable(['Status','Check','What to do'],rows,'No checks.'),govButton('Check again','refresh'));
   },
@@ -52,7 +52,7 @@ const GOV_RENDER={
   async accounts(){
     const values=await api('/api/governance/service-accounts');gov.cache.accounts=values;
     const active=values.filter(a=>a.status==='ACTIVE');
-    setStats([metric(active.length,'ACTIVE ACCOUNTS'),metric(values.filter(a=>a.status==='EXPIRED').length,'EXPIRED'),metric(active.filter(a=>!a.lastUsedAt).length,'NEVER USED'),metric(values.filter(a=>a.status==='REVOKED').length,'REVOKED')]);
+    (this.setStats||setStats)([metric(active.length,'ACTIVE ACCOUNTS'),metric(values.filter(a=>a.status==='EXPIRED').length,'EXPIRED'),metric(active.filter(a=>!a.lastUsedAt).length,'NEVER USED'),metric(values.filter(a=>a.status==='REVOKED').length,'REVOKED')]);
     const rows=values.map(a=>`<tr><td><b>${esc(a.name)}</b><small>${a.username?`username ${esc(a.username)} · `:''}${esc(a.description||'')}${a.description?' · ':''}${esc(a.tokenHint||'')}</small></td><td>${esc(govTeamName(a.teamId))}</td><td>${govScopeSummary(a)}${(a.allowedNetworks||[]).length?`<small>from ${esc(a.allowedNetworks.join(', '))}</small>`:''}</td><td>${status(a.status)}</td><td>${fmt(a.expiresAt)}</td><td>${a.lastUsedAt?fmt(a.lastUsedAt):'never'}<small>${esc(a.lastUsedFrom||'')}</small></td><td class="prod-row-actions">${a.status==='ACTIVE'?govButton('Edit','account-edit',a.id)+govButton('New token','account-rotate',a.id)+govButton('Revoke','account-revoke',a.id,'danger'):govButton('Delete','account-delete',a.id,'danger')}</td></tr>`);
     return panel('Service accounts','API credentials for CI/CD pipelines, monitoring and scripts. Each token has scopes, optional per-environment scopes, an expiry and an optional network allow-list. Sign in with the username and token (HTTP Basic), or send the token in the X-Control-Plane-Key header.',
       govTable(['Account','Team','Scopes','Status','Expires','Last used','Actions'],rows,'No service accounts. Create one instead of sharing the admin key with automation.'),govButton('New service account','account-new','','primary'));
@@ -61,7 +61,7 @@ const GOV_RENDER={
   async credentials(){
     const data=await api('/api/governance/credentials');gov.cache.credentials=data;
     const creds=data.credentials,locked=data.lockouts.filter(x=>x.locked);
-    setStats([metric(creds.filter(c=>c.status==='ACTIVE').length,'ACTIVE CREDENTIALS'),metric(creds.filter(c=>c.lastSeenAt&&c.idleDays!=null&&c.idleDays<1).length,'USED TODAY'),metric(creds.filter(c=>c.stale).length,'IDLE',`${data.settings.unusedCredentialDays}+ days unused`),metric(locked.length,'LOCKED ADDRESSES')]);
+    (this.setStats||setStats)([metric(creds.filter(c=>c.status==='ACTIVE').length,'ACTIVE CREDENTIALS'),metric(creds.filter(c=>c.lastSeenAt&&c.idleDays!=null&&c.idleDays<1).length,'USED TODAY'),metric(creds.filter(c=>c.stale).length,'IDLE',`${data.settings.unusedCredentialDays}+ days unused`),metric(locked.length,'LOCKED ADDRESSES')]);
     const kinds={'admin-key':'Admin key','team-token':'Team token','service-account':'Service account','agent':'Agent key','local-owner':'Local owner'};
     const rows=creds.map(c=>`<tr><td><b>${esc(c.name||c.credentialId)}</b><small>${esc(kinds[c.kind]||c.kind)}${(c.roles||[]).length?` · ${esc(c.roles.join(', '))}`:''}</small></td><td>${esc(govTeamName(c.teamId))}</td><td>${status(c.status)}${c.stale?'<em class="prod-tag danger">idle</em>':''}</td><td>${c.lastSeenAt?fmt(c.lastSeenAt):'not seen'}<small>${esc(c.lastAddress||'')}${(c.addresses||[]).length>1?` (+${c.addresses.length-1} more)`:''}</small></td><td>${esc(c.requests??0)}${c.denied?`<small>${esc(c.denied)} refused</small>`:''}</td><td>${c.expiresAt?fmt(c.expiresAt):'—'}</td><td class="prod-row-actions">${c.revocable?govButton('Revoke','credential-revoke',c.credentialId,'danger'):''}</td></tr>`);
     const lockRows=data.lockouts.map(x=>`<tr><td><b>${esc(x.address)}</b></td><td>${x.locked?'<em class="prod-tag danger">locked</em>':'counting'}</td><td>${esc(x.failedCredentials)} / ${esc(x.limit)}</td><td>${x.locked?`${esc(x.retryAfterSeconds)} s`:'—'}</td><td>${esc(x.lastFailureSecondsAgo)} s ago</td><td class="prod-row-actions">${govButton('Release','lockout-release',x.address)}</td></tr>`);
@@ -72,7 +72,7 @@ const GOV_RENDER={
   async secrets(){
     const data=await api('/api/governance/secrets');gov.cache.secrets=data;
     const groups=data.secrets;
-    setStats([metric(groups.length,'SECRET NAMES'),metric(groups.reduce((n,g)=>n+g.deploymentCount,0),'DEPLOYMENT VALUES'),metric(groups.reduce((n,g)=>n+g.missing,0),'MISSING'),metric(groups.reduce((n,g)=>n+g.rotationDue,0),'ROTATION DUE',data.policy.secretRotationDays?`older than ${data.policy.secretRotationDays} days`:'rotation policy off')]);
+    (this.setStats||setStats)([metric(groups.length,'SECRET NAMES'),metric(groups.reduce((n,g)=>n+g.deploymentCount,0),'DEPLOYMENT VALUES'),metric(groups.reduce((n,g)=>n+g.missing,0),'MISSING'),metric(groups.reduce((n,g)=>n+g.rotationDue,0),'ROTATION DUE',data.policy.secretRotationDays?`older than ${data.policy.secretRotationDays} days`:'rotation policy off')]);
     const rows=groups.map(g=>`<tr><td><b>${esc(g.key)}</b><small>${esc(g.environments.join(', '))}</small></td><td>${esc(g.deploymentCount)}</td><td>${esc(g.distinctValues)}${g.distinctValues>1?'<small>values differ</small>':''}</td><td>${g.missing?`<em class="prod-tag danger">${esc(g.missing)} missing</em>`:'—'}</td><td>${g.rotationDue?`<em class="prod-tag danger">${esc(g.rotationDue)}</em>`:'—'}</td><td class="prod-row-actions">${govButton('Used by','secret-view',g.key)}${govCanManage()?govButton('Rotate','secret-rotate',g.key,'primary'):''}</td></tr>`);
     return panel('Secrets','Secret names per deployment. Values are never shown: matching fingerprints mean equal values. Every change is kept as an encrypted version that can be rolled back.',
       govTable(['Secret','Deployments','Distinct values','Missing','Rotation due','Actions'],rows,'No deployment secrets yet.'),govButton('Refresh','refresh'));

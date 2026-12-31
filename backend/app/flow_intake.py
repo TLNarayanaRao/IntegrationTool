@@ -46,7 +46,57 @@ def compile_cron(fields):
             frozenset(month_days), frozenset(months), frozenset(week_days))
 
 
-def next_cron_fire(schedule, after):
+def schedule_zone(name):
+    """The time zone a Timer was given by name. None: UTC, or the computer's own zone for a date and time."""
+    text = str(name or '').strip()
+    if text.lower() in ('', 'local', 'utc', 'z'):
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(text)
+    except (ImportError, KeyError, ValueError, OSError):
+        raise CronScheduleError(f'Unknown time zone {text[:60]!r}. Use UTC or a name such as Europe/Berlin.') from None
+
+
+@lru_cache(maxsize=64)
+def _day_instants(minutes, day, zone):
+    """The UTC times of one local day, sorted.
+
+    A time the clock skips in spring runs as much later as the clock moved. A
+    time that occurs twice in autumn runs the first time only, except in a
+    schedule for every hour: that one keeps its rhythm in real time.
+    """
+    every_hour = len({minute // 60 for minute in minutes}) == 24
+    result = set()
+    for minute in minutes:
+        for fold in ((0, 1) if every_hour else (0,)):
+            wall = day + timedelta(minutes=minute)
+            instant = wall.replace(tzinfo=zone, fold=fold).astimezone(timezone.utc)
+            if every_hour and instant.astimezone(zone).replace(tzinfo=None) != wall:
+                continue
+            result.add(instant)
+    return tuple(sorted(result))
+
+
+def _next_zone_fire(schedule, after, zone):
+    minutes, month_days, months, week_days = schedule
+    cursor = after.astimezone(timezone.utc).replace(second=0, microsecond=0)
+    limit = cursor + timedelta(days=CRON_SEARCH_DAYS)
+    # One day earlier: a clock change at midnight can bring the previous day back.
+    day = cursor.astimezone(zone).replace(tzinfo=None, hour=0, minute=0, fold=0) - timedelta(days=1)
+    for _ in range(CRON_SEARCH_DAYS + 3):
+        if day.month in months and day.day in month_days and (day.weekday() + 1) % 7 in week_days:
+            instants = _day_instants(minutes, day, zone)
+            position = bisect_right(instants, cursor)
+            if position < len(instants):
+                return instants[position] if instants[position] <= limit else None
+        day += timedelta(days=1)
+    return None
+
+
+def next_cron_fire(schedule, after, zone=None):
+    if zone is not None:
+        return _next_zone_fire(schedule, after, zone)
     minutes, month_days, months, week_days = schedule
     cursor = after.astimezone(timezone.utc) if after.utcoffset() is not None else after
     cursor = cursor.replace(second=0, microsecond=0)
@@ -64,8 +114,8 @@ def next_cron_fire(schedule, after):
     return None
 
 
-def next_cron_time(expression, after):
-    fire = next_cron_fire(compile_cron(tuple(expression.split())), after)
+def next_cron_time(expression, after, zone=None):
+    fire = next_cron_fire(compile_cron(tuple(expression.split())), after, schedule_zone(zone))
     if fire is None:
         raise CronScheduleError('Cron expression did not produce an execution time within eight years')
     return fire
@@ -129,7 +179,7 @@ def timer_repeat(config, output=None):
         if isinstance(output, dict) and output.get('triggerMode') == 'local-run-once':
             now = datetime.now(timezone.utc)
             try:
-                fire = next_cron_time(str(config.get('cronExpression') or ''), now + timedelta(seconds=2))
+                fire = next_cron_time(str(config.get('cronExpression') or ''), now + timedelta(seconds=2), config.get('timezone'))
             except CronScheduleError as error:
                 logging.getLogger('mina.python').warning('The timer ran once and stops: %s', error)
                 return False, 0.0

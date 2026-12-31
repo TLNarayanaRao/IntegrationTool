@@ -124,5 +124,6 @@
         }
       ]
     }
-  ]
+  ],
+  "test_suites": {"Smoke tests": {"cases": [{"name": "Transform Country completes", "task": "main", "input": {}, "expected": {"country": "Unknown"}, "mocks": [], "verify": []}]}}
 }

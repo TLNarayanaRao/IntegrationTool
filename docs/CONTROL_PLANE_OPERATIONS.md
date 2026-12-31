@@ -87,6 +87,10 @@ undeploy are still refused with HTTP 423 unless a Technology Team operator sends
 (Change control) also allow a bulk stop and keep governing a direct revert,
 which can move a deployment into a protected environment.
 
+A freeze that is limited to some machines or applications is also checked for bulk
+actions: one frozen application in the selection refuses the whole request. A calendar
+freeze of a machine also refuses new deployments on it and moving an application to it.
+
 ## Drift reconcile
 
 **Reconcile** on a deployment whose saved configuration is pending redeploys
@@ -320,3 +324,8 @@ when daylight saving time starts or ends. Blank keeps a fixed number of hours pe
 - Changing the servers or the connection security of a sign-in realm asks for the bind password again.
 - An application that operating hours stopped is started again when a switched-off timetable is switched on.
 - A filter you have not applied yet is no longer reset by the automatic refresh.
+- A single worker can no longer be "suspended": it only changed the label and the worker kept working. Use
+  **Pause intake** under Runtime operations, or **Restart worker** in the details of a localhost application.
+- When the server was down, planned changes that are due run in the order of their planned times.
+- A replay or manual run that still waits is cancelled when its application is moved to another machine.
+- One application or command that the Control Plane refuses no longer holds up the other applications of an agent.

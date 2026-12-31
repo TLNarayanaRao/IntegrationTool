@@ -61,15 +61,25 @@ export function idleTransitions(transitions: readonly Link[], activities: readon
   return found;
 }
 
+/** Why no arrow can go from one activity to another; empty when it can. A task begins at its start activity and ends at End. */
+export function arrowProblem(_transitions: readonly Link[], activities: readonly { id: string; name: string; type: string }[], source: string, target: string, entry?: string): string {
+  const from = activities.find(item => item.id === source), to = activities.find(item => item.id === target);
+  if (from?.type === "end") return `${from.name} is the last activity of the task, so nothing can follow it.`;
+  if (to?.type === "catch") return `${to.name} is a Catch activity. It starts by itself when an exception is not handled, so no arrow can point at it.`;
+  if (to && (to.type === "start" || to.id === entry)) return `${to.name} is the first activity of the task, so nothing can run before it.`;
+  return "";
+}
+
 /** Why this end of a transition cannot move to an activity; empty when it can. */
 export function transitionEndProblem(transitions: readonly Link[], activities: readonly { id: string; name: string; type: string }[],
-  id: string, endpoint: "source" | "target", activityId: string): string {
+  id: string, endpoint: "source" | "target", activityId: string, entry?: string): string {
   const moved = transitions.find(item => item.id === id), activity = activities.find(item => item.id === activityId);
   if (!moved || !activity || moved[endpoint] === activityId) return "";
   const source = endpoint === "source" ? activityId : moved.source, target = endpoint === "target" ? activityId : moved.target;
   if (source === target) return "An arrow must join two different activities.";
+  const problem = arrowProblem(transitions, activities, source, target, entry);
+  if (problem) return problem;
   if (endpoint === "source" && terminal(activity) && moved.type !== "error" && activities.find(item => item.id === moved.target)?.type !== "end") return `The task ends at ${activity.name}, so only an Error transition can start there.`;
-  if (endpoint === "target" && activity.type === "catch") return `${activity.name} is a Catch activity. It starts by itself when an exception is not handled, so no arrow can point at it.`;
   if (transitions.some(item => item.id !== id && item.source === source && item.target === target)) return "These two activities are already connected.";
   return "";
 }

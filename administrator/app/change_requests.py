@@ -461,6 +461,8 @@ def tick() -> int:
                     due.append(record)
             elif status == "EXECUTING":
                 executing.append(record["id"])
+        # After a downtime several changes are due at once: run them in the planned order, not in the order they were created.
+        due.sort(key=lambda record: pc.parse_time(record["scheduledFor"]))
         for change_id in expired:
             def expire(record: dict[str, Any]) -> None:
                 if record.get("status") in {"PENDING_APPROVAL", "APPROVED"}:

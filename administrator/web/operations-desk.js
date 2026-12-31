@@ -130,7 +130,7 @@ const OPD_ACTIONS={
   async 'handover-copy'(){
     const text=opdHandoverText(opd.cache.handover);
     try{await navigator.clipboard.writeText(text);toast('Handover copied')}
-    catch{await prodDialog('Shift handover',`<textarea class="prod-code" rows="16" readonly>${esc(text)}</textarea>`,{wide:true})}
+    catch{await prodDialog('Shift handover',`<textarea class="prod-code" rows="16" readonly aria-label="Shift handover as text">${esc(text)}</textarea>`,{wide:true})}
   },
   async 'log-new'(){
     const body=field('Note','<textarea name="text" rows="5" required maxlength="4000"></textarea>')+`<div class="form-grid">${field('Kind',select('category',OPD_CATEGORIES,'note'))}${field('Application',opdDeployments())}</div>${checkbox('followUp','The next shift must follow this up')}`;

@@ -18,6 +18,7 @@ interface Window {
     openProjectSource(): Promise<{ path: string; name: string; bytes?: Uint8Array | number[]; project?: unknown; kind?: "file" | "folder" } | null>;
     lockProjectLocation?(options: { path: string; kind: "folder" | "file" }): Promise<{ locked: boolean }>;
     releaseProjectLocation?(target: string): Promise<boolean>;
+    onProjectLockLost?(listener: (lost: { target: string; openedBy: string }[]) => void): () => void;
     selectCodeArtifact(kind: "java" | "python"): Promise<{ path: string; name: string; kind: string } | null>;
     openUtilityFile(options?: { title?: string; filterName?: string; extensions?: string[] }): Promise<{ id: string; name: string; size: number; modified: number } | null>;
     readUtilityFileChunk(options: { id: string; offset: number; length: number }): Promise<{ offset: number; length: number; size: number; base64: string; eof: boolean }>;

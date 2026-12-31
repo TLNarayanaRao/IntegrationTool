@@ -93,6 +93,12 @@ def freezing(*, deployment_id: str | None = None, plane_id: str | None = None, g
 ROTATE_PATH = re.compile(r"/api/governance/secrets/rotate/?")
 
 
+def listed_ids(body: Any) -> list[str]:
+    """The different deployment ids a request names. It is not validated yet: the route answers 422 for a wrong list."""
+    values = body.get("deploymentIds") if isinstance(body, dict) else None
+    return list(dict.fromkeys(value for value in values if isinstance(value, str))) if isinstance(values, list) else []
+
+
 def freeze_target(method: str, path: str, body: Any = None, *,
                   exempt: set[str] | frozenset[str] = frozenset(FREEZE_EXEMPT_ACTIONS)) -> dict[str, Any] | None:
     """Return the scope a mutating request touches, or None when it is not guarded.
@@ -104,9 +110,9 @@ def freeze_target(method: str, path: str, body: Any = None, *,
 
     A bulk request is guarded unless ``body`` shows an exempt action (a bulk
     stop, like a single stop); callers that have not read the body get
-    ``{"global": True, "bulk": True}`` and decide after reading it. A secret
-    rotation changes each listed deployment directly, so with a body its
-    ``deploymentIds`` are checked against scoped freezes too."""
+    ``{"global": True, "bulk": True}`` and decide after reading it. A bulk action
+    and a secret rotation change each listed deployment directly, so with a body
+    their ``deploymentIds`` are checked against scoped freezes too."""
     if method not in MUTATING:
         return None
     if re.fullmatch(r"/api/deployments/?", path):
@@ -117,7 +123,10 @@ def freeze_target(method: str, path: str, body: Any = None, *,
         if first == "preflight":
             return None
         if first == "bulk" and not rest:
-            return None if bulk_exempt(body) else {"global": True, "bulk": True}
+            if bulk_exempt(body):
+                return None
+            ids = listed_ids(body)
+            return {"global": True, "bulk": True, **({"deploymentIds": ids} if ids else {})}
         if first == "bulk":
             return {"global": True}
         action = rest.split("/")[-1] if rest else ""
@@ -136,8 +145,7 @@ def freeze_target(method: str, path: str, body: Any = None, *,
     # Secret rotation and rollback change (and may restart) running deployments,
     # like PUT /api/deployments/{id}/secrets; restarting leftover workers starts them.
     if ROTATE_PATH.fullmatch(path):
-        ids = body.get("deploymentIds") if isinstance(body, dict) else None
-        ids = [value for value in ids if isinstance(value, str)] if isinstance(ids, list) else []
+        ids = listed_ids(body)
         return {"global": True, "deploymentIds": ids} if ids else {"global": True}
     match = re.fullmatch(r"/api/governance/secrets/([^/]+)/[^/]+/rollback", path)
     if match:

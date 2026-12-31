@@ -67,6 +67,11 @@ contextBridge.exposeInMainWorld('minaDesktop', {
   openProjectSource: () => ipcRenderer.invoke('mina:open-project-source'),
   lockProjectLocation: (options) => ipcRenderer.invoke('mina:lock-project-location', options),
   releaseProjectLocation: (target) => ipcRenderer.invoke('mina:release-project-location', target),
+  onProjectLockLost: (listener) => {
+    const callback = (_event, lost) => listener(lost);
+    ipcRenderer.on('mina:project-lock-lost', callback);
+    return () => ipcRenderer.removeListener('mina:project-lock-lost', callback);
+  },
   selectCodeArtifact: (kind) => ipcRenderer.invoke('mina:select-code-artifact', kind),
   openUtilityFile: (options) => ipcRenderer.invoke('mina:open-utility-file', options),
   readUtilityFileChunk: (options) => ipcRenderer.invoke('mina:read-utility-file-chunk', options),

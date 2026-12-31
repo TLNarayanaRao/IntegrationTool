@@ -71,7 +71,7 @@ test("either end of an arrow can move, and a refusal says why", () => {
   assert.equal(problem("a-b", "source", "a"), "", "dropped where it was");
   assert.match(problem("a-b", "source", "b"), /two different/);
   assert.match(problem("b-end", "target", "catch"), /Catch/);
-  assert.match(problem("a-b", "source", "end"), /only an Error transition/);
+  assert.match(problem("a-b", "source", "end"), /last activity of the task/);
   assert.match(transitionEndProblem([line("start", "a"), line("b", "a")], nodes, "b-a", "source", "start"), /already connected/);
 });
 
@@ -95,7 +95,7 @@ test("explorer rows say which item and folder they stand for", () => {
 test("the ends of a selected arrow are drawn above the activities", async () => {
   const source = await readFile(new URL("../src/main.tsx", import.meta.url), "utf8");
   assert.match(source, /className="wire-ends"/);
-  assert.match(source, /transitionEndProblem\(edges, nodes, edgeId, endpoint, nodeId\)/);
+  assert.match(source, /transitionEndProblem\(edges, nodes, edgeId, endpoint, nodeId, /);
 });
 
 test("Studio messages are shown, and entries of a job stay in the console", async () => {

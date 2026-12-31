@@ -30,6 +30,10 @@ function findSave(node) {
 const browserSave = ts.transpileModule(`const writeProjectFolder = ${findSave(browserAst).getText()};`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
+// The folder writer loads this module on demand; the VM context cannot import, so it gets the module directly.
+const projectFolderModule = await import('data:text/javascript;base64,' + Buffer.from(ts.transpileModule(fs.readFileSync(new URL('../src/projectFolder.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText).toString('base64'));
+
 async function saveBrowser(folder, project) {
   const directory = base => ({
     async getDirectoryHandle(name) {
@@ -44,8 +48,8 @@ async function saveBrowser(folder, project) {
   });
   const browserFolder = path.join(folder, 'Browser');
   await fs.promises.mkdir(browserFolder, {recursive: true});
-  const context = vm.createContext({project, folder: directory(browserFolder), projectFilename: () => 'Browser', window: {}});
-  await vm.runInContext(`${browserSave}\nwriteProjectFolder(project, folder)`, context);
+  const context = vm.createContext({projectFolderModule, project, folder: directory(browserFolder), projectFilename: () => 'Browser', window: {}});
+  await vm.runInContext(`${browserSave.replace('await import("./projectFolder")', 'projectFolderModule')}\nwriteProjectFolder(project, folder)`, context);
   return browserFolder;
 }
 
@@ -62,11 +66,14 @@ test('desktop and browser project folders retain sample kind and stable mapping 
     { id: 'Compose', type: 'mapper', config: { sourceSchemaId: sample.id, sourceSchemaText: snapshot,
       targetSchemaId: authored.id, mappings: [{source:'${last.type}', target:'Order.type'}] } },
   ] };
-  const project = { id: 'project', tasks: [task], resources: [], schemas: [sample, authored], properties: { local: [] }, packaging: {} };
+  const project = { id: 'project', tasks: [task], resources: [], schemas: [sample, authored], properties: { local: [] }, packaging: {},
+    test_suites: { 'Smoke tests': { cases: [{ name: 'one', task: 'Task' }] }, 'smoke/tests': { cases: [] } } };
   for (const saved of [await saveDesktop(null, { path: path.join(folder, 'Desktop'), project }), await saveBrowser(folder, project)]) {
     const reopened = JSON.parse(JSON.stringify(readProjectFolder(saved).project));
     assert.deepEqual(reopened.schemas, project.schemas);
     assert.deepEqual(reopened.tasks, project.tasks);
+    assert.deepEqual(reopened.test_suites, project.test_suites);
+    assert.deepEqual(fs.readdirSync(path.join(saved, 'tests')).sort(), ['Smoke-tests.test.json', 'smoke-tests-2.test.json']);
   }
   const browser = path.join(folder, 'Browser');
   await fs.promises.unlink(path.join(browser, 'schemas', 'contracts', 'Entry.xsd.meta.json'));
@@ -88,6 +95,7 @@ test('package-local schema names and code files remain independent across folder
   const project = {id:'test', tasks:[], resources:[], schemas, properties:{local:[]}, packaging:{}};
   const browser = await saveBrowser(root, project);
   assert.deepEqual(JSON.parse(JSON.stringify(readProjectFolder(browser).project.schemas)), schemas);
+  assert(fs.statSync(path.join(browser, 'tests')).isDirectory(), 'a project without suites also has a tests folder');
   const activities = schemas.map(({id}) => {
     const source = path.join(root, id, 'helper.py');
     fs.mkdirSync(path.dirname(source));

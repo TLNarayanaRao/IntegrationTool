@@ -71,7 +71,7 @@ test('a lock from another machine is honoured until its heartbeat is stale', () 
   assert.throws(() => bob.acquire(dir, 'folder'), /carol/);
   clock += 2 * 60 * 1000; // 6 minutes without a heartbeat
   bob.acquire(dir, 'folder');
-  assert.deepEqual(remote.heartbeat(), [dir], 'the old holder learns it lost the lock');
+  assert.deepEqual(remote.heartbeat().map(item => item.target), [dir], 'the old holder learns it lost the lock');
 });
 
 test('a release never removes another user\'s lock', () => {

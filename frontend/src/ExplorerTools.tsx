@@ -4,7 +4,7 @@ import { ChevronsDownUp, ChevronsUpDown } from "lucide-react";
 import type { PackageCategory } from "./ProjectPackages";
 import "./explorer-tools.css";
 
-export type ExplorerRow = { type: "task" | "resource" | "schema" | "property"; id: string };
+export type ExplorerRow = { type: "task" | "resource" | "schema" | "property" | "test"; id: string };
 export type ExplorerTarget = { root: string; path?: string };
 
 const rowsOf = (tree: Element | null) => [...tree?.querySelectorAll<HTMLButtonElement>("button.tree-row:not(:disabled)") || []];
@@ -28,6 +28,7 @@ export function ExplorerFilter({ query, onQuery, tree, onExpand, onCollapse }: {
 export function explorerRow(row: HTMLElement): { item?: ExplorerRow; target?: ExplorerTarget } {
   if (row.dataset.explorerRoot) return { target: { root: row.dataset.explorerRoot } };
   if (row.dataset.explorerProperty) return { item: { type: "property", id: row.dataset.explorerProperty }, target: { root: "properties" } };
+  if (row.dataset.explorerTest) return { item: { type: "test", id: row.dataset.explorerTest }, target: { root: "tests" } };
   let key: unknown;
   try { key = JSON.parse(row.dataset.navigationKey || "null"); } catch { return {}; }
   if (!Array.isArray(key)) return {};
@@ -56,14 +57,18 @@ export function explorerKeyDown(event: KeyboardEvent<HTMLElement>, act: {
     else if (key === "d") run = () => item && target && act.duplicate(item, target);
   } else if (!command && !event.shiftKey) {
     const rows = rowsOf(event.currentTarget), index = rows.indexOf(row), expanded = row.getAttribute("aria-expanded");
-    const depth = (entry: Element) => (entry.querySelector("svg, img") || entry).getBoundingClientRect().left;
+    const depth = (entry: Element) => {
+      let levels = 0;
+      for (let level = entry.closest(".tree-level"); level; level = level.parentElement!.closest(".tree-level")) levels++;
+      return levels;
+    };
     if (key === "ArrowDown") run = () => rows[index + 1]?.focus();
     else if (key === "ArrowUp") run = () => rows[index - 1]?.focus();
     else if (key === "Home") run = () => rows[0]?.focus();
     else if (key === "End") run = () => rows[rows.length - 1]?.focus();
     else if (key === "ArrowRight") run = () => expanded === "false" ? row.click() : expanded === "true" ? rows[index + 1]?.focus() : undefined;
     else if (key === "ArrowLeft") run = () => expanded === "true" ? row.click()
-      : rows.slice(0, index).reverse().find(entry => entry.hasAttribute("aria-expanded") && depth(entry) < depth(row) - 1)?.focus();
+      : rows.slice(0, index).reverse().find(entry => entry.hasAttribute("aria-expanded") && depth(entry) < depth(row))?.focus();
     else if (key === "F2") run = () => item ? act.rename(item) : row.dataset.navigationKey === "project" ? act.renameProject() : undefined;
     else if (key === "Delete" || key === "Backspace") run = () => item && act.remove(item);
   }

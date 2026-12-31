@@ -370,6 +370,14 @@ Type the environment name as confirmation. Then remove the project from `integra
 | Kubernetes: `rollout of <app>-mina failed` | Read the log of the `preflight` init container |
 | `Checksum mismatch` | The archive was changed or cut off. Build it again |
 
+## Package versions
+
+Each archive contains `constraints.txt` with the exact package versions of the MINA installation that
+exported it. Verification, the Linux installer and the Kubernetes image install those versions, so the same
+archive always gives the same packages. To use newer packages, update the exporting MINA installation and
+export again. Archives of older MINA versions without this file install the newest versions that
+`requirements.txt` allows.
+
 ## Limits
 
 - **Durable state in Kubernetes:** the shipped manifests keep `MINA_DATA_DIR` in an `emptyDir`. Receipts, watermarks and stored messages are lost with the pod. Add a persistent volume, or use PostgreSQL for the message state.

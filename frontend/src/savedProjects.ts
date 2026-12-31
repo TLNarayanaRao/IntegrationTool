@@ -1,5 +1,5 @@
 // The list of saved projects: finding, sorting and dating them.
-export type SavedProject = { id: string; name: string; environment: string; tasks?: number; changedAt?: string };
+export type SavedProject = { id: string; name: string; environment: string; tasks?: number; changedAt?: string; openedBy?: string; openedAt?: string };
 export type SavedProjectOrder = "changed" | "name";
 
 const byName = (left: SavedProject, right: SavedProject) => left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: "base" });

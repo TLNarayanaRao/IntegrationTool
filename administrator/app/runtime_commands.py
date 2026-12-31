@@ -22,8 +22,8 @@ Delivery semantics:
   jobs at a time, so a delivered command can wait there before it starts.
   Renewal is capped (``MAX_DELIVERY_BATCH`` timeouts after delivery). A real
   result that arrives after the lease ended still replaces ``UNKNOWN``.
-* **Undeployed.** Queued commands of a deployment that was undeployed are
-  cancelled instead of delivered.
+* **Undeployed or moved.** Queued commands of a deployment that was undeployed
+  or moved to another machine are cancelled instead of delivered.
 
 Command inputs (job payloads) are encrypted at rest with the Control Plane
 key and only sent to the owning agent.
@@ -193,10 +193,12 @@ def deliver(plane_id: str) -> list[dict[str, Any]]:
                 break
             if command["status"] == "QUEUED":
                 if active is None:
-                    active = {item["id"] for item in pc.deployments()}
-                if command["deploymentId"] not in active:  # undeployed (or removed) since it was queued
-                    command.update(status="CANCELLED", completedAt=now.isoformat(),
-                                   result={"message": "The deployment was undeployed before the agent collected the command"})
+                    active = {item["id"]: pc.plane_of(item) for item in pc.deployments()}
+                if active.get(command["deploymentId"]) != plane_id:  # undeployed (or removed) or moved since it was queued
+                    command.update(status="CANCELLED", completedAt=now.isoformat(), result={"message": (
+                        "The deployment was moved to another machine before the command was collected. Send it again"
+                        if command["deploymentId"] in active else
+                        "The deployment was undeployed before the agent collected the command")})
                     command.pop("sealedInput", None)
                     cancelled.append(command)
                     changed = True

@@ -1209,5 +1209,6 @@
       ]
     },
     "library_origin": null
-  }
+  },
+  "test_suites": {"Smoke tests": {"cases": [{"name": "Enrichment completes", "task": "enrichment", "input": {}, "expected": {"result": null}, "mocks": [], "verify": []}, {"name": "Filters completes", "task": "filters", "input": {}, "expected": {"filtered": false}, "mocks": [], "verify": []}, {"name": "Main completes", "task": "main", "input": {}, "expected": {"status": "accepted", "payload": {"result": null}, "transactionId": null}, "mocks": [], "verify": []}, {"name": "Publication completes", "task": "publication", "input": {}, "expected": {"status": "accepted", "payload": null, "transactionId": null}, "mocks": [], "verify": []}, {"name": "Transformation completes", "task": "transformation", "input": {}, "expected": {"result": null}, "mocks": [], "verify": []}, {"name": "Validation completes", "task": "validation", "input": {}, "expected": {"valid": true}, "mocks": [], "verify": []}]}}
 }

@@ -111,7 +111,7 @@ Manual ─► build from the chosen ref, or reuse the archive of run N ─► ch
    project (references, mappings, JDBC groups) and builds **one** `.pympkg` that contains all
    four profiles. Archives are reproducible (fixed timestamps, fixed hash seed), so the same
    commit always gives the same SHA-256.
-2. **Test.** `mina_export.py verify` installs each archive's own `requirements.txt` into a
+2. **Test.** `mina_export.py verify` installs each archive's own `requirements.txt` (in the versions of its `constraints.txt`) into a
    throw-away virtualenv and runs the archive's preflight `run.py --check --environment
    <profile>` for every profile. Missing pip packages fail the build; Java runtimes, vendor
    drivers and files are reported and checked again on the target.
@@ -129,7 +129,7 @@ Manual ─► build from the chosen ref, or reuse the archive of run N ─► ch
    the archive needs (clear error listing the missing names; values are never printed),
    runs the preflight with those secrets, and deploys to the target in `deploy.target`:
    - **linux**: SSH to `MINA_LINUX_HOSTS`, unpack into `/opt/mina-apps/<app>/releases/<version>-<sha12>`,
-     create a venv, `pip install -r requirements.txt`, preflight as the service user, switch the
+     create a venv, `pip install -r requirements.txt -c constraints.txt`, preflight as the service user, switch the
      `current` symlink, restart `mina-app@<app>`, health-check, keep N releases, roll back
      automatically when the health check fails.
    - **kubernetes**: build/push `<repository>/<app>:<version>-<sha12>`, apply a per-app
@@ -257,6 +257,7 @@ tasks without external side effects.
 | `'x.password' is a secret property` | remove it from the environment file; secrets belong in `MINA_SECRETS_JSON` |
 | `Export failed: ...` | the same validation Studio runs; fix the project in Studio and commit it |
 | `python-package: ...` in preflight | the archive's `requirements.txt` could not satisfy it (private index? set `PIP_INDEX_URL`) |
+| `the packages of ... could not be installed` | the package index cannot be reached, or the server runs another Python version than the one that built the archive and a package has no build for it. The versions come from the archive's `constraints.txt`. To move to newer packages, update the MINA installation that exports, and export again |
 | `java`/driver items "provision on the target" | install the Java runtime/vendor JARs on the host or use the MINA runtime image (see KUBERNETES.md) |
 | Linux exit 2 `preflight failed` | nothing changed on the host; the listed items are missing there |
 | Linux exit 3 `health check failed` | the host rolled back to the previous release; read the journal lines in the job log |

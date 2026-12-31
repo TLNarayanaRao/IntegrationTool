@@ -1,0 +1,69 @@
+/* Project Explorer as a tree. A row draws the corner that joins it to its parent,
+   and a node with a sibling below it draws the line down to that sibling. */
+.project-tree { --tree-line: color-mix(in srgb, var(--accent) 48%, var(--line)); --tree-step: 17px; }
+.project-tree .tree-level { display: block; min-width: 0; margin-left: 13px; }
+.project-tree .tree-node { position: relative; display: block; min-width: 0; padding-left: var(--tree-step); }
+.project-tree .tree-node:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-left: 1px solid var(--tree-line);
+}
+.project-tree .tree-node > .tree-row { position: relative; padding-left: 4px; }
+.project-tree .tree-node > .tree-row::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: calc(-1 * var(--tree-step));
+  width: calc(var(--tree-step) - 1px);
+  height: calc(50% + 1px);
+  border: solid var(--tree-line);
+  border-width: 0 0 1px 1px;
+  border-bottom-left-radius: 4px;
+  pointer-events: none;
+}
+.project-tree .tree-row > :is(svg, img, small) { flex-shrink: 0; }
+.project-tree .property-file > small { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-tree .tree-row > .tree-box {
+  position: relative;
+  flex: none;
+  width: 11px;
+  height: 11px;
+  margin: 0;
+  border: 1px solid var(--tree-line);
+  border-radius: 2px;
+  background: var(--surface);
+}
+.project-tree .tree-box::before,
+.project-tree .tree-box::after { content: ""; position: absolute; background: var(--accent); }
+.project-tree .tree-box::before { top: 4px; left: 2px; width: 5px; height: 1px; }
+.project-tree .tree-box::after { top: 2px; left: 4px; width: 1px; height: 5px; }
+.project-tree .tree-box.open::after { content: none; }
+
+/* A loop frame says what it repeats, shows a problem, and lights up when an activity is dragged into it. */
+.execution-group-header { max-width: calc(100% - 20px); }
+.execution-group-header > b, .execution-group-header > small, .execution-group-header > em { flex: none; }
+.execution-group-header > .loop-summary {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.execution-group-header > button { flex: none; }
+.execution-group-header > .loop-problem {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid #e0a13a;
+  border-radius: 4px;
+  background: #3b2a0d;
+  color: #ffc561;
+  cursor: pointer;
+}
+.execution-group.loop-drop { border: 2px dashed var(--accent); background: color-mix(in srgb, var(--accent) 13%, transparent); }

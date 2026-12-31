@@ -689,7 +689,10 @@ def preflight(archive: Path, profile: str, python: str, secrets_file: Path | Non
 
 
 def prepare_venv(dist: Path, venv: Path, timeout: int = 1800, apps: str | None = None) -> str:
-    """Create ``venv`` (if needed) and install every archive's own requirements.txt into it."""
+    """Create ``venv`` (if needed) and install every archive's own requirements.txt into it.
+
+    The versions are those of the archive's constraints.txt, as on the servers. Archives of older MINA
+    versions have no such file."""
     venv = Path(venv)
     python = venv / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
     if not python.is_file():
@@ -700,18 +703,21 @@ def prepare_venv(dist: Path, venv: Path, timeout: int = 1800, apps: str | None =
     for release in verify_checksums(dist, apps):
         with zipfile.ZipFile(Path(dist) / release['app'] / release['archive']) as bundle:
             requirements = bundle.read('requirements.txt')
+            constraints = bundle.read('constraints.txt') if 'constraints.txt' in bundle.namelist() else b''
         # Applications often need the same packages; comments name the application, so they do not count.
-        needed = b'\n'.join(line for line in requirements.splitlines() if line.strip() and not line.lstrip().startswith(b'#'))
+        needed = b'\n'.join(line for line in (requirements + b'\n--\n' + constraints).splitlines()
+                            if line.strip() and not line.lstrip().startswith(b'#'))
         if needed in installed:
             continue
         installed.add(needed)
-        with tempfile.NamedTemporaryFile('wb', suffix='-requirements.txt', delete=False) as handle:
-            handle.write(requirements)
-        try:
-            result = _run([str(python), '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--quiet', '-r', handle.name],
+        with tempfile.TemporaryDirectory(prefix='mina-packages-') as folder:
+            names = {'-r': ('requirements.txt', requirements), **({'-c': ('constraints.txt', constraints)} if constraints else {})}
+            files = []
+            for option, (name, content) in names.items():
+                (Path(folder) / name).write_bytes(content)
+                files += [option, str(Path(folder) / name)]
+            result = _run([str(python), '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--quiet', *files],
                           f'{release["app"]}: pip install', timeout)
-        finally:
-            os.unlink(handle.name)
         if result.returncode:
             tail = ' | '.join((result.stderr or result.stdout).strip().splitlines()[-5:])
             raise CicdError(f'{release["app"]}: pip install -r requirements.txt failed: {tail}')

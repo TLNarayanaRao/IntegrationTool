@@ -141,7 +141,7 @@ function createProjectLocks(options = {}) {
     const lost = [];
     for (const [key, entry] of [...held.entries()]) {
       const owner = readOwner(entry.lockPath);
-      if (!owner || owner.token !== entry.token) { held.delete(key); lost.push(entry.target); continue; }
+      if (!owner || owner.token !== entry.token) { held.delete(key); lost.push({ target: entry.target, openedBy: owner ? describeOwner(owner) : 'another user' }); continue; }
       try { replaceAtomically(entry.lockPath, record(entry.token, entry.openedAt)); } catch { /* retried next beat */ }
     }
     return lost;

@@ -13,7 +13,7 @@ from ipaddress import ip_address
 from .faults import MinaFault
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from uuid import uuid4
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.encoders import ENCODERS_BY_TYPE, jsonable_encoder
@@ -48,6 +48,7 @@ from pydantic import BaseModel, Field, StrictInt, ValidationError
 from .models import AIBuildAssetInspection, AIBuildRequest, CONTINUOUS_EVENT_OPERATIONS, DebugAction, DebugInputCasesRequest, DebugRequest, LibraryPin, ProcessDefinition, Project, RunRequest, SharedResource, SubtaskInputRequest, SubtaskRunRequest, PackagePath, effective_event_activities, find_subtask, mcp_tool_tasks, transport_placeholder_message
 from . import integration_libraries as libraries
 from . import execution_history
+from . import project_locks
 from .store import (STORE_LOCK, InvalidIdentifierError, ProjectRevisionConflict, WorkspaceReadError, backup_project, copy_project,
                     delete_project, get_project, list_projects, list_project_summaries, password_cipher, project_dir,
                     project_exists, project_revision, save_project, safe_component)
@@ -132,6 +133,10 @@ async def project_revision_fault(request: Request, error: ProjectRevisionConflic
     return JSONResponse({'detail': {'code': 'project_revision_conflict', 'message': str(error),
                                     'currentRevision': error.current}},
                         status_code=409, headers={'Cache-Control': 'no-store', 'ETag': f'"{error.current}"'})
+
+@app.exception_handler(project_locks.ProjectLocked)
+async def project_locked_fault(request: Request, error: project_locks.ProjectLocked):
+    return JSONResponse({'detail': error.detail}, status_code=423, headers={'Cache-Control': 'no-store'})
 
 @app.exception_handler(PasswordProtectionError)
 async def password_protection_fault(request: Request, error: PasswordProtectionError):
@@ -1458,8 +1463,57 @@ def projects(response: Response):
     return _plain_json_response([libraries.studio_project(item) for item in items], response)
 
 @app.get('/api/workspace/projects')
-def workspace_projects():
-    return list_project_summaries()
+def workspace_projects(request: Request):
+    opened = project_locks.opened_elsewhere(_studio_window(request))
+    return [{**item, **opened.get(item['id'].casefold(), {})} for item in list_project_summaries()]
+
+
+def _studio_window(request: Request) -> project_locks.Window | None:
+    """The Studio window that sent the request; None for scripts and other API clients."""
+    return project_locks.window(request.headers.get(project_locks.SESSION_HEADER),
+                                name=unquote(request.headers.get('x-mina-studio-user', '')[:400]),
+                                address=request.client.host if request.client else '',
+                                desktop=bool(request.scope.get('mina.desktop')))
+
+
+class ProjectLockRequest(BaseModel):
+    projectIds: list[str] = Field(max_length=500)
+    takeOver: bool = False
+
+
+def _lock_window(request: Request) -> project_locks.Window:
+    item = _studio_window(request)
+    if item is None:
+        raise HTTPException(400, 'The request does not name a Studio window.')
+    return item
+
+
+@app.post('/api/project-locks/open')
+def open_project_locks(body: ProjectLockRequest, request: Request):
+    """Reserve projects for this window before it opens them. Refused (423) while another window has one open."""
+    item = _lock_window(request)
+    try:
+        for project_id in body.projectIds:
+            project_locks.acquire(project_id, item, take_over=body.takeOver)
+    except OSError as error:
+        raise HTTPException(500, 'Studio could not lock the project for you, so it was not opened. Check that the workspace '
+                                 f'folder is writable and has free space ({error.strerror or type(error).__name__}).') from error
+    return {'opened': body.projectIds}
+
+
+@app.post('/api/project-locks/refresh')
+def refresh_project_locks(body: ProjectLockRequest, request: Request):
+    """Sent every minute by an open window. ``lost`` names the projects another window has now."""
+    try:
+        return {'lost': project_locks.refresh(body.projectIds, _lock_window(request))}
+    except OSError as error:
+        raise HTTPException(500, 'Studio could not renew the project locks.') from error
+
+
+@app.post('/api/project-locks/release')
+def release_project_locks(body: ProjectLockRequest, request: Request):
+    item = _lock_window(request)
+    return {'released': [project_id for project_id in body.projectIds if project_locks.release(project_id, item)]}
 
 def _set_project_revision(response: Response, revision: str) -> None:
     """Expose the saved revision; send it back as If-Match (or expectedRevision) when saving."""
@@ -1591,10 +1645,12 @@ def project_logs(project_id: str, limit: int = 1000, environment: str = 'local')
     return {**project_log_info(project_id, item.name, directory), 'environment': environment, 'propertyKey': 'runtime.logDirectory', 'configuredDirectory': directory, 'entries': read_project_logs(project_id, item.name, limit, directory)}
 
 @app.post('/api/projects')
-def create_project(item: dict, response: Response):
+def create_project(item: dict, request: Request, response: Response):
     try:
         with STORE_LOCK:
-            saved = save_project(libraries.studio_project_input(item), enforce_names=True)
+            project = libraries.studio_project_input(item)
+            project_locks.require_free(project.id, _studio_window(request))
+            saved = save_project(project, enforce_names=True)
             _set_project_revision(response, project_revision(saved.id))
         return libraries.studio_project(saved)
     except UnicodeEncodeError: raise
@@ -1822,8 +1878,9 @@ def preview_api_blueprint_update(project_id: str, request: APIBlueprintUpdateReq
     except (ValueError,KeyError,TypeError,RecursionError) as error:raise HTTPException(400,str(error)) from None
 
 @app.post('/api/projects/{project_id}/api-blueprint/apply')
-def apply_api_blueprint_update(project_id: str, request: APIBlueprintUpdateRequest, response: Response):
+def apply_api_blueprint_update(project_id: str, request: APIBlueprintUpdateRequest, response: Response, http_request: Request):
     from .blueprint_update import apply_update, UpdateConflict
+    project_locks.require_free(project_id, _studio_window(http_request))
     running=active_runs.get(project_id)
     if _batch_active(project_id) or (running is not None and not running.done()) or _single_debug_active(project_id):
         raise HTTPException(409,'Stop Run and Debug before updating this API contract.')
@@ -1846,6 +1903,7 @@ def update_project(project_id: str, item: dict, request: Request, response: Resp
     expected = _expected_project_revision(request, item)
     try:
         with STORE_LOCK:
+            project_locks.require_free(project_id, _studio_window(request))
             saved = save_project(libraries.studio_project_input(item), enforce_names=True, expected_revision=expected)
             _set_project_revision(response, project_revision(project_id))
         document = libraries.studio_project(saved)
@@ -1890,8 +1948,9 @@ def project_version_detail(project_id: str, version_id: str):
 
 
 @app.post('/api/projects/{project_id}/versions')
-def project_version_checkpoint(project_id: str, request: ProjectCheckpointRequest):
+def project_version_checkpoint(project_id: str, request: ProjectCheckpointRequest, http_request: Request):
     """Name the saved project as a checkpoint that autosave never replaces."""
+    project_locks.require_free(project_id, _studio_window(http_request))
     saved = get_project(project_id, reveal_passwords=False)
     if not saved: raise HTTPException(404, 'Project not found')
     try:
@@ -1901,7 +1960,8 @@ def project_version_checkpoint(project_id: str, request: ProjectCheckpointReques
     return version
 
 @app.delete('/api/projects/{project_id}')
-async def remove_project(project_id: str):
+async def remove_project(project_id: str, request: Request):
+    await asyncio.to_thread(project_locks.require_free, project_id, _studio_window(request))
     if _batch_active(project_id):
         raise HTTPException(409, 'Stop the current execution batch before deleting the project.')
     active = active_runs.get(project_id)
@@ -1910,6 +1970,7 @@ async def remove_project(project_id: str):
         if (active and not active.done()) or _single_debug_active(project_id):
             raise HTTPException(409, 'Execution is still stopping. Retry deletion after shutdown.')
     if not await asyncio.to_thread(delete_project, project_id): raise HTTPException(404, 'Project not found')
+    await asyncio.to_thread(project_locks.forget, project_id)
     runtime_states.pop(project_id, None)
     active_runs.pop(project_id, None)
     for session_id, state in tuple(debugger.sessions.items()):
@@ -2243,6 +2304,9 @@ def export_project(project_id: str):
             if not resource.library_origin: archive.writestr(f'resources/{resource.type}/{resource.id}.json', resource.model_dump_json(indent=2))
         for path, schema in _schema_members([s for s in item.schemas if not s.library_origin]):
             archive.writestr(f'schemas/{path}', schema.content)
+        # Readable copies of the Tests folder; project.json has the suites that an import reads.
+        for number, (name, suite) in enumerate(item.test_suites.items(), 1):
+            archive.writestr(f"tests/{number:02d}-{re.sub(r'[^A-Za-z0-9_-]+', '-', name).strip('-')[:60] or 'suite'}.test.json", json.dumps({'name': name, 'suite': suite}, indent=2))
         for environment, values in item.properties.items(): archive.writestr(f'environments/{environment}.json', json.dumps([value.model_dump() for value in values], indent=2))
         archive.writestr('packaging.json', json.dumps(item.packaging, indent=2))
         _check_archive_paths(archive.namelist())
@@ -3548,7 +3612,7 @@ async def lookup_file(action: Literal['import', 'export'], file: UploadFile = Fi
 
 
 @app.post('/api/projects/import')
-async def import_project(response: Response, file: UploadFile = File(...), open_project_ids: list[str] = Form(default=[]),
+async def import_project(request: Request, response: Response, file: UploadFile = File(...), open_project_ids: list[str] = Form(default=[]),
                          overwrite: str = Form(default='false')):
     raw = await file.read(MAX_IMPORT_BYTES + 1)
     replace = overwrite.strip().casefold() in ('true', '1', 'yes', 'on')
@@ -3559,8 +3623,11 @@ async def import_project(response: Response, file: UploadFile = File(...), open_
             opened = next((project_id for project_id in open_project_ids if project_id.casefold() == item.id.casefold()), None)
             if opened is not None:
                 raise HTTPException(409, {'code': 'project_open', 'projectId': opened})
+            window = _studio_window(request)
             with STORE_LOCK:
                 existing = project_exists(item.id)
+                # Before the question whether to replace it: a project someone else has open is never replaced.
+                project_locks.require_free(existing or item.id, window)
                 backup = None
                 if existing is not None:
                     # Check the unrecoverable case first so the user is never asked
@@ -3578,6 +3645,8 @@ async def import_project(response: Response, file: UploadFile = File(...), open_
                     backup = backup_project(item.id)
                 saved = save_project(item)
                 revision = project_revision(saved.id)
+                if window is not None:
+                    project_locks.acquire(saved.id, window)
             return libraries.studio_project(saved), source, backup, revision
         imported, source, backup, revision = await asyncio.to_thread(import_workspace)
         response.headers['X-MINA-Project-Source'] = source
@@ -3585,7 +3654,7 @@ async def import_project(response: Response, file: UploadFile = File(...), open_
         if backup is not None:
             response.headers['X-MINA-Project-Backup'] = quote(backup.name, safe='')
         return imported
-    except HTTPException:
+    except (HTTPException, project_locks.ProjectLocked):
         raise
     except Exception as exc: raise HTTPException(400, f'Invalid MINA project: {exc}')
 
@@ -4177,13 +4246,14 @@ class SchedulePreviewRequest(BaseModel):
     expression: str = Field(min_length=1, max_length=256)
     after: datetime | None = None
     count: StrictInt = Field(default=10, ge=1, le=25)
+    timezone: str = Field(default='UTC', max_length=64)
 
 
 @app.post('/api/schedule-preview')
 async def schedule_preview(payload: SchedulePreviewRequest):
     start = payload.after if payload.after is not None else datetime.now(timezone.utc)
     try:
-        result = preview_cron(payload.expression, start, payload.count)
+        result = preview_cron(payload.expression, start, payload.count, payload.timezone)
     except (ValueError, OverflowError) as error:
         raise HTTPException(400, str(error)) from error
     return {**result, 'after': start.isoformat()}

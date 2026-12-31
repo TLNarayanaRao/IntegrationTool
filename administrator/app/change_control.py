@@ -247,9 +247,16 @@ def _plane_env(deployment_id: str) -> tuple[str | None, str | None, dict[str, An
     return (item.get("environment"), pc.plane_of(item), item) if item else (None, None, None)
 
 
-def _listed_ids(body: dict[str, Any]) -> list[str]:
-    values = body.get("deploymentIds")  # not validated yet: the route answers 422 for anything but a list
-    return [str(value) for value in values if isinstance(value, (str, int))][:500] if isinstance(values, list) else []
+def _plane_id(body: dict[str, Any]) -> str | None:
+    """The machine a request names: ``dataPlaneId``, or ``machine`` with the id or the name of a machine."""
+    wanted = next((value for value in (body.get("dataPlaneId"), body.get("machine")) if isinstance(value, str) and value), None)
+    if not wanted:
+        return None
+    planes = pc.core().data_plane_inventory()
+    if any(plane.get("id") == wanted for plane in planes):
+        return wanted
+    named = [plane.get("id") for plane in planes if str(plane.get("name") or "").casefold() == wanted.casefold()]
+    return named[0] if len(named) == 1 else wanted
 
 
 def request_scopes(method: str, path: str, body: Any) -> list[dict[str, Any]] | None:
@@ -268,18 +275,23 @@ def request_scopes(method: str, path: str, body: Any) -> list[dict[str, Any]] | 
         moved = pc.text(body.get("environment"), 120) if isinstance(body.get("environment"), str) else ""
         if moved and moved != environment:
             scopes.append({"deploymentId": target["deploymentId"], "environment": moved, "dataPlaneId": plane})
+        # Moving it to another machine changes that machine too.
+        if re.fullmatch(r"/api/deployments/[^/]+/move/?", path):
+            destination = _plane_id(body)
+            if destination and destination != plane:
+                scopes.append({"deploymentId": target["deploymentId"], "environment": environment, "dataPlaneId": destination})
         return scopes
     if re.fullmatch(r"/api/governance/secrets/rotate/?", path):
-        ids = _listed_ids(body)
+        ids = maintenance.listed_ids(body)
         return [{"deploymentId": deployment_id, "environment": environment, "dataPlaneId": plane}
                 for deployment_id in ids for environment, plane, item in [_plane_env(deployment_id)] if item]
     if re.fullmatch(r"/api/deployments/?", path):
         # A new deployment is created stopped (DEPLOYED); starting it is the governed change.
         return [{"deploymentId": None, "environment": pc.text(body.get("environment"), 120) or None,
-                 "dataPlaneId": pc.text(body.get("dataPlaneId"), 200) or None, "approved": True}]
+                 "dataPlaneId": _plane_id(body), "approved": True}]
     ids: list[str] = []
     if path.rstrip("/") in {"/api/deployments/bulk", "/api/production/rollouts"}:
-        ids = _listed_ids(body)
+        ids = maintenance.listed_ids(body)
     match = re.fullmatch(r"/api/packages/[^/]+/[^/]+/environments/([^/]+)", path)
     if match:
         # Saving a profile without redeploy changes no running worker (it marks deployments pending).

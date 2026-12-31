@@ -345,6 +345,12 @@ activity's named output fields.
 
 Test with representative payloads, concurrent jobs and the intended connectors before deployment.
 
+### Messages in progress when the application stops
+
+MQTT Receive with **Auto** acknowledges a message when it arrives. A message whose job did not finish before
+the stop is lost. Use **After job succeeds** when that matters. See
+[Retries, error handling and circuit breakers](ACTIVITY_RESILIENCE.md).
+
 ## State and custom code
 
 - **Durable state:** receipts, watermarks, message stores and SAP transaction IDs are files in `MINA_DATA_DIR`, or in `~/.mina` when it is not set. Keep this folder when you install a new version. Several instances of one application need shared storage. See [State stores](ENVIRONMENT_VARIABLES.md#state-stores).

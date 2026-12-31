@@ -24,7 +24,7 @@ export default function ActivityDocumentation({ node, contract, inputFields, str
 }) {
   const [help,setHelp] = useState<(typeof mapperFunctionCatalog)[number]>();
   const configurationFields = contract.configuration;
-  const doc = activityDocumentation[node.type === "rest" ? (node.config?.operation === "invoke" ? "rest_invoke" : "rest_receiver") : ["http", "basic"].includes(node.type) && activityDocumentation[node.config?.operation] ? node.config.operation : node.type] || {
+  const doc = activityDocumentation[`${node.type}_${node.config?.operation}`] || activityDocumentation[node.type === "rest" ? (node.config?.operation === "invoke" ? "rest_invoke" : "rest_receiver") : ["http", "basic"].includes(node.type) && activityDocumentation[node.config?.operation] ? node.config.operation : node.type] || {
     summary: `Executes the ${node.name} activity on the current task path.`,
     behavior: "Choose resources, schemas and defaults in Configuration. Use Input to map runtime values.",
   };

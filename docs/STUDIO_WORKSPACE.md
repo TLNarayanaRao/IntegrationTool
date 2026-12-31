@@ -6,7 +6,7 @@ Studio is one window with these parts:
 | --- | --- |
 | Menus and ribbon | All commands. The ribbon groups are **Project**, **Edit**, **Libraries**, **Deployment**, **Navigate**, **AI**, **Design**, **Runtime**, **Tools** and **Arrange** |
 | Project tabs | One tab for each open project |
-| Project Explorer | The tasks, resources, packaging, schemas and environment properties of the project |
+| Project Explorer | The tasks, resources, packaging, schemas, environment properties and tests of the project |
 | Activity Palette | The activities that you can add to a task |
 | Task canvas | The open task: activities, loops, arrows and notes |
 | Configuration panel | The settings of the selected activity, loop, arrow, connection or task |
@@ -46,15 +46,32 @@ the same name apart.
 The copy button saves a project under a new name. The copy has its own ID and its own artifact name, and keeps the
 connections with their encrypted passwords. The original does not change.
 
+### One user at a time
+
+Only one Studio window can have a project open. While a project is open, Studio keeps a lock file for it in the workspace: `locks/projects/<project id>.lock` in the data folder.
+
+- A second user who opens the project from **Saved projects**, or imports a file or folder with the same project ID, is refused: "This project is already open by Anna on 10.0.0.5." Saved projects also shows who has a project open and since when.
+- The server refuses every other change of an open project too: saving, deleting, replacing it by an import, an API blueprint update and a named checkpoint. Such a request, also one from a script, gets HTTP 423 with the code `project_locked`.
+- To work on it anyway, make a copy with the copy button in **Saved projects**.
+- In the browser version, enter your name at the top of **Saved projects**. Without a name, others see only your computer's name or address. The name is information, not a sign-in.
+- The lock ends when you close the project tab, close or reload the page, or exit Studio. After a crash, a power failure or a lost network, it ends five minutes after the last sign of life.
+- If you open the project in a second window of the same browser, Studio offers **Open it here instead**. The first window is then told that it can no longer save.
+- If your computer slept for more than five minutes and somebody else opened the project, Studio tells you when it wakes up. **Save as a copy** keeps your changes under a new name.
+
+The lock is a file, so it also works between several Studio servers that share one data folder.
+
+
 ### Libraries and versions
 
 The **File** menu also has **Create Integration Library**, **Import Integration Library** and **Export Integration Library**. See [integration libraries](INTEGRATION_LIBRARIES.md). **Insights > Version History** compares and restores saved versions; see [debugging and navigation](DEBUGGING.md).
 
 ## Project Explorer
 
+The explorer is a tree. A line joins every folder and item to the folder it belongs to, and the **+** or **−** box in front of a folder opens or closes it.
+
 Open a Studio menu with a click or the Down Arrow. Right-click an item in Project Explorer, a task tab, or the canvas for its commands. Menus stay in front and shift inside the window near an edge. If the full list exceeds the window height, scroll inside the menu or use the arrow keys, Home, and End to reach a command. Press Enter to activate the command or Escape to close the menu.
 
-Type in **Find in explorer…** above the tree to show only the tasks, connections, schemas and properties whose name or package contains every word you enter. The two buttons beside the box expand or collapse all folders. Select a row to use the keyboard:
+Type in **Find in explorer…** above the tree to show only the tasks, connections, schemas, properties and test suites whose name or package contains every word you enter. The two buttons beside the box expand or collapse all folders. Select a row to use the keyboard:
 
 - **Up**, **Down**, **Home** and **End** move between rows. **Right** opens a folder and **Left** closes it.
 - **F2** renames the item and **Delete** removes it after the reference check. **Ctrl+C**, **Ctrl+V** and **Ctrl+D** copy, paste and duplicate it.
@@ -72,6 +89,9 @@ Right-click a task and choose **Task Details** to edit its description and to se
 | **Packaging** | The deployment package of the project | **Configure Package**, **Rename Package** |
 | **Schemas** | XSD, JSON Schema, Avro, samples and other documents | **New Schema**, **Import Schema or Data Format**, **Infer Schema from Sample** |
 | **Properties** | One entry for each environment | **New Environment**, **Duplicate** |
+| **Tests** | The MYPYUnit suites saved with the project, with the number of cases | **Open Suite**, **New Test Suite**, **Duplicate**, **Remove** |
+
+Every project has a **Tests** folder. Click a suite to open it in MYPYUnit, or **New test suite** to start one. The sample projects contain suites for the tasks that run without an outside system. A project folder on disk has a `tests` folder with one file for each suite. Projects saved by an older Studio still open with their suites. An older Studio does not read the `tests` folder; use **Export project JSON** to pass a project with its suites to one.
 
 Most items also have **Find References**, **Copy**, **Duplicate**, **Paste**, **Rename**, **Remove**, **Show Properties**, **Import** and **Export**.
 
@@ -89,13 +109,13 @@ Package contents appear below their folder. If a name is shortened in a narrow P
 
 ## Task canvas
 
-Click or drag an item from the Activity Palette to add it to the open task. Type in **Find activity** to search every group by name; press **Enter** to add the activity when one matches. Right-click an activity to keep it in **Favorites** at the top of the palette, and right-click it again to remove it. Favorites belong to your browser, not to the project. Click an activity’s **+** handle to add and connect its successor, or drag the handle to position the successor on the canvas. To connect two existing activities, click the arrow handle and then the target activity, or drag the arrow handle to the target. Press **Escape** to cancel. In the Input editor, open **Functions → New** to enter the function name, parameters, and expression in one dialog.
+Click or drag an item from the Activity Palette to add it to the open task. Type in **Find activity** to search every group by name; press **Enter** to add the activity when one matches. Right-click an activity to keep it in **Favorites** at the top of the palette, and right-click it again to remove it. Favorites belong to your browser, not to the project. Click an activity’s **+** handle to add and connect its successor, or drag the handle to position the successor on the canvas. To connect two existing activities, click the arrow handle and then the target activity, or drag the arrow handle to the target. Press **Escape** to cancel. **Start**, or the event activity of a Starter Task, is always first: no arrow can point at it. **End** is always last: it has no arrow or **+** handle, and nothing can be connected after it. In the Input editor, open **Functions → New** to enter the function name, parameters, and expression in one dialog.
 
 On the canvas, hold **Ctrl** or **Shift** and click to add an activity to the selection or take it out. The arrow keys move the selected activities; hold **Shift** for larger steps. Right-click an activity and choose **Select Following Activities** or **Select Previous Activities** to select everything connected after or before it.
 
 **Ctrl+C**, **Ctrl+X** and **Ctrl+V** also copy and move canvas activities between open projects. Studio links the pasted activities to connections, schemas and Sub Tasks that have the same name there, and lists the objects and properties it could not find.
 
-An activity that you drop inside a loop box becomes part of the innermost loop at that place. Studio notes this in the log.
+An activity that you add or drag inside a loop frame becomes part of the innermost loop at that place. The frame lights up while you drag over it, and Studio notes the change in the log. To take the activity out again, right-click it and choose **Take Out of** the loop. A loop that you drop from the palette on an activity starts with that activity.
 
 To move an arrow, select it, then drag the round handle at either end onto another activity. Dragging the end where the arrow starts changes its source, and dragging the arrowhead changes its target. The type, condition, label and color stay. Press **Escape** to keep the arrow where it was. The button that starts a new arrow is at the upper right of an activity, clear of existing arrows.
 
@@ -139,7 +159,7 @@ Each transition has one of four types:
 - **Otherwise** runs when no condition on the same source activity is true.
 - **Error** runs when the source activity fails. Without it, the failure goes to a loop fault handler, then to **Catch**.
 
-Run, Debug, the exported Python engine and the Control Plane follow the same rules. **Validate Current Task** and **Validate Project** warn about a transition that can never run: a second **Error** from one activity, **Otherwise** beside a plain **Success** with no condition, or anything except **Error** that leaves **End** or **HTTP Send Response**. An arrow from **HTTP Send Response** to **End** is fine.
+Run, Debug, the exported Python engine and the Control Plane follow the same rules. **Validate Current Task** and **Validate Project** warn about a transition that can never run: a second **Error** from one activity, **Otherwise** beside a plain **Success** with no condition, or anything except **Error** that leaves **End** or **HTTP Send Response**. New arrows cannot leave **End**; one in an older project keeps working as before. An arrow from **HTTP Send Response** to **End** is fine.
 
 For branching, select a transition, choose **Success with condition**, then
 select **Edit condition**. Browse **Data**, **Functions**, and **Constants**

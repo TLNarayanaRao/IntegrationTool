@@ -15,11 +15,11 @@ import ExecutionLogView, { type ExecutionLogEntry } from "./ExecutionLogView";
 import { endpointRequestFile } from "./endpointRequests";
 import RuntimeStatus from "./RuntimeStatus";
 import ModalLayer from "./ModalLayer";
+import { knownTimeZone } from "./TimerSchedule";
 import "./mypyunit-editor.css";
 import "./resilience-lab.css";
 import type { MypyUnitDraft } from "./MypyUnitDialog";
 import {remapSuiteActivities, type ProjectTestSuites} from "./mypyUnitProjectSuites";
-import {mypyUnitSampleCards} from "./mypyUnitSampleCards";
 import TaskVariablesDialog, { type SharedVariable, type TaskVariable } from "./TaskVariablesDialog";
 import type { TrackedField } from "./trackedFields";
 import TrackedFieldChips from "./TrackedFieldChips";
@@ -64,17 +64,18 @@ import { validateAiDraftIds, appendAiDraftTasks, mergeAiSuites, reuseAiDraftSche
 import { closeTaskEditors, discardedActivityNames, discardTaskChanges, projectContent, rememberClosedTaskEditors, taskTabsAfterRestore, trackTaskChanges, unsavedTaskIds, type ActivityRename, type CloseEditorsMode } from "./taskEditors";
 import { arrowStep, connectedActivities, joinLoop, loopAt, movedTogether, toggledSelection } from "./activitySelection";
 import { errorText } from "./apiError";
+import { openProjectLock, ProjectLockedError, ProjectLockKeeper, releaseProjectLocks, USER_NAME, userName, type LockedProject } from "./projectLocks";
 import { ProjectHistory } from "./projectHistory";
 import { DelayedWrite, ProjectWriter } from "./projectWriter";
 import StudioCommands, { type StudioCommand } from "./StudioCommands";
 import { isEventActivity, mcpToolTasks, starterMode, taskEntryActivities, taskEntryMode } from "./taskEntry";
-import { configureRouterSample, isRouterSample, routerTemplateFile } from "./routerSample";
+import { configureRouterSample, routerTemplateFile } from "./routerSample";
 import TaskEntryIcon from "./TaskEntryIcon";
 import ActivityIcon from "./ActivityIcon";
 import { activityIconAsset, builtInActivityLabel, connectionIconUrl } from "./studioIcons";
 import { mapMcpTools, pinTaskCalls, studioEnvironmentEnabled, newStudioId, resolveWorkspaceSubtask, schemaObjectName, studioNameKey, studioObjectName, workspaceNameConflict } from "./studioObjectName";
 import { isTaskSelectionChange, locationKey, navigationIndex, recentNavigationEntries, rememberLocation, type StudioLocation, type StudioNavigation } from "./studioNavigation";
-import { ClipboardCheck, GitCompare, History as HistoryIcon, Pencil, Replace, SquareFunction, TextSearch, Unlink } from "lucide-react";
+import { ClipboardCheck, GitCompare, History as HistoryIcon, Pencil, Replace, SquareFunction, TextSearch, Unlink, FlaskConical } from "lucide-react";
 import { ArrowLeft, ArrowRight, Binary, CalendarClock, Clock, Fingerprint, Focus, Hash, Link2, Maximize, Ruler, Server, Wrench } from "lucide-react";
 import { RecentLocations } from "./EditorNavigation";
 import "./project-search.css";
@@ -172,7 +173,7 @@ import { centeredCanvasScroll, fitCanvasView, focusCanvasView, MAX_CANVAS_ZOOM, 
 import type { CurlRequest } from "./curlCommand";
 import type { SavedProject } from "./savedProjects";
 import { StudioNotice } from "./StudioNotice";
-import { activityWireGeometry, idleTransitions, transitionEndProblem } from "./canvasWires";
+import { activityWireGeometry, arrowProblem, idleTransitions, transitionEndProblem } from "./canvasWires";
 import DataNodeIcon from "./DataNodeIcon";
 import DebugJobData from "./DebugJobData";
 import { copyTask } from "./copyTask";
@@ -181,7 +182,6 @@ import { repairCopiedTask } from "./repairCopiedTask";
 import "./developer-tools.css";
 import "./file-utilities.css";
 import "./file-utilities-layout.css";
-import ToolSampleCards from "./ToolSampleCards";
 import type { DeveloperTool, ToolSample } from "./toolSamples";
 import "./styles.css";
 import "./designer.css";
@@ -214,7 +214,12 @@ import "./configuration-layout.css";
 import "./primary-actions.css";
 import { deferredDialog } from "./deferredDialog";
 import ResourceVendorIcon from "./ResourceVendorIcon";
+import SampleGallery from "./SampleGallery";
 import ResourceFolders, { type ResourceTarget } from "./ResourceFolders";
+import ProjectTests, { copyTestSuite, removeTestSuite } from "./ProjectTests";
+import { TreeBox, TreeLevel, TreeNode } from "./ExplorerTree";
+import "./explorer-tree.css";
+import { canJoinLoop, leaveLoop, loopSetupProblem, loopSummary, loopWiringProblems, loopFrames, loopsForDrop, moveIntoLoops } from "./loopCanvas";
 import ConnectionConfig from "./ConnectionConfig";
 
 const TaskDetailsDialog = deferredDialog(() => import("./TaskDetailsDialog"));
@@ -275,7 +280,7 @@ function StudioChoiceDialog({ choice, onChoose }: { choice: StudioChoice; onChoo
     onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onChoose("cancel"); } }}>
     <header><b id="studio-choice-title">{choice.title}</b><button type="button" aria-label="Cancel" onClick={() => onChoose("cancel")}>×</button></header>
     <main><p style={{ whiteSpace: "pre-line", overflowWrap: "anywhere" }}>{choice.message}</p></main>
-    <footer><button type="button" onClick={() => onChoose("cancel")}>Cancel</button>
+    <footer><button type="button" onClick={() => onChoose("cancel")}>{choice.actions.length ? "Cancel" : "Close"}</button>
       {choice.actions.map(action => <button type="button" key={action.id} className={action.primary ? "primary" : undefined} onClick={() => onChoose(action.id)}>{action.label}</button>)}</footer>
   </section></ModalLayer>;
 }
@@ -286,6 +291,7 @@ function useLatestCallback<Args extends unknown[], Result>(callback: (...args: A
   useLayoutEffect(() => { latest.current = callback; });
   return React.useCallback((...args: Args) => latest.current(...args), []);
 }
+const LostProjectDialog = deferredDialog(() => import("./LostProjectDialog"));
 const ExecutionAnalytics = deferredDialog(() => import("./ExecutionAnalytics"));
 const DeveloperToolDialogs = deferredDialog(() => import("./DeveloperToolDialogs"));
 const ProjectSearch = deferredDialog(() => import("./ProjectSearchDialog"));
@@ -1710,21 +1716,21 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
   task.activities.filter((item) => !reachable.has(item.id)).forEach((item) => add("warning", "Flow", `${item.name} is not on an executable path.`, "Connect it to an upstream activity or remove it.", item.id));
   const groups = task.groups || [], groupIds = new Set(groups.map((group) => group.id)), memberships = new Map<string, string>();
   groups.forEach((group) => {
-    if (!group.member_activity_ids.length && !groups.some((child) => child.parent_group_id === group.id)) add("error", "Loop", `${group.name} is empty.`, "Add one or more connected activities or child loops to the loop.");
-    if (group.parent_group_id && !groupIds.has(group.parent_group_id)) add("error", "Loop", `${group.name} has a missing parent loop.`, "Choose an existing parent loop or make it top-level.");
+    if (!group.member_activity_ids.length && !groups.some((child) => child.parent_group_id === group.id)) add("error", "Loop", `${group.name} is empty.`, "Add one or more connected activities or child loops to the loop.", undefined, { kind: "group", id: group.id });
+    if (group.parent_group_id && !groupIds.has(group.parent_group_id)) add("error", "Loop", `${group.name} has a missing parent loop.`, "Choose an existing parent loop or make it top-level.", undefined, { kind: "group", id: group.id });
     group.member_activity_ids.forEach((activityId) => {
-      if (!ids.has(activityId)) add("error", "Loop", `${group.name} references a missing activity.`, "Remove the stale member reference.");
+      if (!ids.has(activityId)) add("error", "Loop", `${group.name} references a missing activity.`, "Remove the stale member reference.", undefined, { kind: "group", id: group.id });
       if (memberships.has(activityId)) add("error", "Loop", `${task.activities.find((item) => item.id === activityId)?.name || activityId} belongs directly to multiple loops.`, "Keep one direct loop owner; use parent loops for nesting.", activityId);
       memberships.set(activityId, group.id);
     });
-    if (["if", "while"].includes(group.type) && !String(group.config.condition || "").trim()) add("error", "Loop", `${group.name} requires a condition.`, "Configure a boolean condition expression.");
+    if (["if", "while"].includes(group.type) && !String(group.config.condition || "").trim()) add("error", "Loop", `${group.name} requires a condition.`, "Configure a boolean condition expression.", undefined, { kind: "group", id: group.id });
     if (["for_each", "iterate", "parallel_for_each"].includes(group.type) && !String(group.config.source ?? group.config.collection ?? "").trim() && !Array.isArray(group.config.source ?? group.config.collection) && !(group.type === "for_each" && group.config.start !== undefined && group.config.end !== undefined)) add("error", "Loop", `${group.name} requires an iteration source.`, "Map a collection expression or configure a For Each counter range.");
-    if (["for_each", "iterate", "parallel_for_each"].includes(group.type) && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(group.config.currentElementName || group.config.itemVariable || "currentElement"))) add("error", "Loop", `${group.name} has an invalid current element name.`, "Use a variable name beginning with a letter or underscore.");
-    if (group.type === "repeat" && !String(group.config.condition || "").trim() && group.config.count === undefined && group.config.iterations === undefined) add("error", "Loop", `${group.name} requires a stop condition.`, "Configure the Repeat Until True condition.");
-    if (group.type === "repeat_on_error" && !group.config.resetOnRetry && !String(group.config.stopCondition || "").trim()) add("error", "Loop", `${group.name} requires an error stop condition.`, "Map a boolean stop condition or enable isolated retries.");
+    if (["for_each", "iterate", "parallel_for_each"].includes(group.type) && !/^[A-Za-z_][\w-]*$/.test(String(group.config.currentElementName || group.config.itemVariable || "currentElement").trim())) add("error", "Loop", `${group.name} has an invalid current element name.`, "Use a variable name beginning with a letter or underscore.");
+    if (group.type === "repeat" && !String(group.config.condition || "").trim() && group.config.count === undefined && group.config.iterations === undefined) add("error", "Loop", `${group.name} requires a stop condition.`, "Configure the Repeat Until True condition.", undefined, { kind: "group", id: group.id });
+    if (group.type === "repeat_on_error" && !group.config.resetOnRetry && !String(group.config.stopCondition || "").trim()) add("error", "Loop", `${group.name} requires an error stop condition.`, "Map a boolean stop condition or enable isolated retries.", undefined, { kind: "group", id: group.id });
     if (group.type === "transaction_jdbc") {
       const resourceId = configuredConnectionId(group.config.resourceId);
-      if (!group.config.resourceId || resourceId && !project.resources.some((resource) => resource.id === resourceId && resource.type === "jdbc")) add("error", "Loop", `${group.name} requires one JDBC connection.`, "Select the JDBC resource used by every JDBC activity in this transaction.");
+      if (!group.config.resourceId || resourceId && !project.resources.some((resource) => resource.id === resourceId && resource.type === "jdbc")) add("error", "Loop", `${group.name} requires one JDBC connection.`, "Select the JDBC resource used by every JDBC activity in this transaction.", undefined, { kind: "group", id: group.id });
     }
     const descendantMembers = (groupId: string, seen = new Set<string>()): Set<string> => {
       if (seen.has(groupId)) return new Set(); seen.add(groupId);
@@ -1733,20 +1739,9 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
       return result;
     };
     const members = descendantMembers(group.id);
-    const internalTargets = new Set(task.transitions.filter((edge) => members.has(edge.source) && members.has(edge.target)).map((edge) => edge.target));
-    const externalEntries = new Set(task.transitions.filter((edge) => !members.has(edge.source) && members.has(edge.target)).map((edge) => edge.target));
-    const entries = externalEntries.size ? externalEntries : new Set([...members].filter((id) => !internalTargets.has(id)));
     const exits = task.transitions.filter(edge => members.has(edge.source) && !members.has(edge.target));
-    const entryEdges = task.transitions.filter(edge => !members.has(edge.source) && members.has(edge.target));
-    const multiRoute = group.type === "scatter_gather" || group.type === "first_successful";
-    const isRouted = multiRoute || group.type === "parallel_for_each" || group.type === "async";
-    if (multiRoute && (entries.size < 2 || new Set(entryEdges.map(edge => edge.source)).size !== 1 || entryEdges.some(edge => edge.type && edge.type !== "success"))) add("error", "Loop", `${group.name} needs at least two routes from one preceding activity.`, "Use unconditional transitions into separate routes.");
-    if (isRouted && (new Set(exits.map(edge => edge.target)).size !== 1 || exits.some(edge => edge.type && edge.type !== "success"))) add("error", "Loop", `${group.name} needs one common continuation.`, "Connect each route to the same activity outside the loop using unconditional transitions.");
-    if (group.type === "async" && group.parent_group_id) add("error", "Loop", `${group.name} must be top level.`, "Move the background loop outside its parent.");
-    if (members.size && !multiRoute && group.type !== "pick_first" && entries.size !== 1) add("error", "Loop", `${group.name} has ${entries.size} graph entries.`, "Connect the loop as one single-entry execution region.");
-    const exitSources = new Set(exits.map(edge => edge.source));
-    if (!exitSources.size) for (const id of members) if (!task.transitions.some(edge => edge.source === id && members.has(edge.target))) exitSources.add(id);
-    if (members.size && !multiRoute && group.type !== "pick_first" && exitSources.size !== 1) add("error", "Loop", `${group.name} has ${exitSources.size} graph exits.`, "Connect the loop as one single-exit execution region.");
+    // The engine and the loop dialog use the same rules: an Error arrow or a break is not a second exit.
+    if (members.size) for (const issue of loopWiringProblems(group, groups, members, task.transitions, task.activities)) add("error", "Loop", `${group.name}: ${issue}`, "Open the loop, or change its arrows on the canvas.", undefined, { kind: "group", id: group.id });
     if (Array.isArray(group.config.faultHandlers) && group.config.faultHandlers.some(handler => handler.action === "continue") && (exits.length !== 1 || (exits[0].type && exits[0].type !== "success"))) add("error", "Loop", `${group.name} needs one unconditional exit to continue after a fault.`, "Connect a single Success transition to the next activity.");
   });
   const connectionTypes = new Set(["jdbc", "snowflake", "amqp", "ftp", "sftp", "http", "ems", "jms", "kafka", "pubsub", "sap"]);
@@ -1782,6 +1777,7 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
       const mode = item.config.scheduleMode || "dateTime";
       if (mode === "dateTime" && !item.config.scheduledDateTime && item.config.runOnceOnLocalStart === false) add("error", "Scheduler", `${item.name} has no execution date and time.`, "Choose a date/time or enable local Run once for testing.", item.id);
       if (mode === "cron" && !String(item.config.cronExpression || "").trim()) add("error", "Scheduler", `${item.name} has no cron expression.`, "Enter a five-field cron expression.", item.id);
+      if (!knownTimeZone(item.config.timezone)) add("error", "Scheduler", `${item.name} has the unknown time zone ${item.config.timezone}.`, "Choose UTC or a zone by name, such as Europe/Berlin.", item.id);
     }
     const ownConnection = !isIdocParser(item) || usesJidocLibrary(item.config);
     if (connectionTypes.has(item.type) && ownConnection && !item.config.resourceId && !["http_listener", "start", "end"].includes(item.type)) add("error", "Connection", `${item.name} has no shared connection.`, "Select a compatible shared connection in Configuration.", item.id);
@@ -1972,7 +1968,7 @@ function rememberedProjectLocation(projectId: string): ProjectSaveLocation | nul
     ? { format: "folder", destination: legacy } : null;
 }
 type WorkspaceStatus = { name: string; dirty: boolean; active: boolean; isDirty: () => boolean;
-  save: () => Promise<boolean>; discard: (exiting: boolean) => Promise<void> };
+  save: () => Promise<boolean>; discard: (exiting: boolean) => Promise<void>; project: () => Project };
 type WorkspaceAppearance = ReturnType<typeof useFontPreferences> & {
   theme: string; setTheme: React.Dispatch<React.SetStateAction<string>>;
   plainMode: "light" | "dark"; setPlainMode: React.Dispatch<React.SetStateAction<"light" | "dark">>;
@@ -2015,6 +2011,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       Packaging: true,
       Schemas: true,
       Properties: true,
+      Tests: true,
       "Starters & Tasks": true,
       File: true,
       "EMS": true,
@@ -2107,6 +2104,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [mypyUnitOpen, setMypyUnitOpen] = useState(!!entry?.mypyUnitSuite);
   const [mypyUnitDraft, setMypyUnitDraft] = useState<MypyUnitDraft>();
+  const [mypyUnitSuite, setMypyUnitSuite] = useState<string>();
   // Last Studio Run/Debug launch input, offered by MYPYUnit "Record & generate" (JSON objects only).
   const lastStudioRun = useRef<{taskId: string; input: unknown; taskProperties?: Record<string, unknown>}>(undefined);
   const rememberStudioRun = (taskId: string, launch?: LaunchOptions) => {
@@ -2190,6 +2188,18 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     if (choice === "overwrite") return send(currentRevision || undefined);
     if (choice === "reload") { await reloadStoredProject(id); throw cancelledOperation("Project reloaded from storage."); }
     throw cancelledOperation("Project save cancelled.");
+  };
+  /** Reserves a project for this window. False, after telling the user who has it, while it is open elsewhere. */
+  const reserveProject = async (id: string, name: string, locked?: LockedProject): Promise<boolean> => {
+    if (!locked) {
+      try { await openProjectLock(id); return true; }
+      catch (error) { if (!(error instanceof ProjectLockedError)) throw error; locked = error.locked; }
+    }
+    const choice = await askChoice(`${name} is already open`, locked.message,
+      locked.ownWindow ? [{ id: "take", label: "Open it here instead", primary: true }] : []);
+    if (choice === "take") { await openProjectLock(id, true); return true; }
+    setLogs([{ level: "WARN", message: `${name} was not opened. ${locked.message}` }]);
+    return false;
   };
   const canvas = useRef<HTMLDivElement>(null),
     bwDataFormatInput = useRef<HTMLInputElement>(null),
@@ -2387,7 +2397,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const groupLayout = useMemo(() => {
     const groups = task.groups || [];
     const byGroupId = new Map(groups.map(group => [group.id, group]));
-    const layout = new Map(groups.map(group => [group.id, {depth:0, members:new Set(group.member_activity_ids)}]));
+    const layout = new Map(groups.map(group => [group.id, {depth:0, inner:0, members:new Set(group.member_activity_ids)}]));
     for (const group of groups) {
       const visited = new Set([group.id]);
       let parent = group.parent_group_id;
@@ -2395,20 +2405,25 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         const ancestor = byGroupId.get(parent);
         if (!ancestor) break;
         visited.add(parent);
-        layout.get(group.id)!.depth++;
+        const levels = ++layout.get(group.id)!.depth;
+        layout.get(parent)!.inner = Math.max(layout.get(parent)!.inner, levels);
         for (const member of group.member_activity_ids) layout.get(parent)!.members.add(member);
         parent = ancestor.parent_group_id;
       }
     }
     return layout;
   }, [task.groups]);
-  const groupBounds = useMemo(() => Object.fromEntries((task.groups || []).map((group) => {
-    const members = [...groupLayout.get(group.id)!.members].flatMap(id => byId[id] ? [byId[id]] : []);
-    if (!members.length) return [group.id, { x: group.position.x, y: group.position.y, width: group.size?.width || 420, height: group.size?.height || 220 }];
-    // The title bar moves and edits the loop, so it stays in reach when its activities are at the edge.
-    const left = Math.max(0, Math.min(...members.map((item) => item.position.x)) - 42), top = Math.max(0, Math.min(...members.map((item) => item.position.y)) - 54);
-    return [group.id, { x: left, y: top, width: Math.max(230, Math.max(...members.map((item) => item.position.x + 104)) - left + 42), height: Math.max(165, Math.max(...members.map((item) => item.position.y + 94)) - top + 35) }];
-  })), [task.groups, groupLayout, byId]);
+  const groupBounds = useMemo(() => loopFrames(task.groups || [], groupLayout, byId), [task.groups, groupLayout, byId]);
+  const dropLoops = useRef<(positions: Record<string, { x: number; y: number }>) => Record<string, string>>(() => ({}));
+  dropLoops.current = positions => task.library_origin ? {} : loopsForDrop(task.groups || [], groupBounds, id => groupLayout.get(id)?.depth ?? 0,
+    Object.entries(positions).flatMap(([id, position]) => byId[id] && canJoinLoop(byId[id].type, isEventActivity(byId[id])) ? [{ id, type: byId[id].type, position }] : []));
+  const loopNamed = useRef<(id: string) => string>(id => id);
+  loopNamed.current = id => task.groups?.find(item => item.id === id)?.name || id;
+  const loopsUnderDrag = new Set(dragPreview && drag.current && !drag.current.loop ? Object.values(dropLoops.current(dragPreview.positions)) : []);
+  const loopProblems = useMemo(() => new Map((task.groups || []).map(group => [group.id, [
+    loopSetupProblem(group, !!group.config.resourceId || new Set(task.activities.filter(item => item.type === "jdbc" && groupLayout.get(group.id)!.members.has(item.id)).map(item => item.config.resourceId).filter(Boolean)).size === 1),
+    ...loopWiringProblems(group, task.groups || [], groupLayout.get(group.id)!.members, task.transitions, task.activities)].filter(Boolean)])),
+  [task.groups, task.transitions, task.activities, groupLayout]);
   const setProject = React.useCallback((update: React.SetStateAction<Project>) => {
     setProjectState(previous => {
       const next = typeof update === "function" ? update(previous) : update;
@@ -2536,8 +2551,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setAutosaveError("The project was changed elsewhere. Retry to reload or overwrite it");
           return;
         }
-        const detail = await response.json().catch(() => ({}));
-        setAutosaveError(typeof detail?.detail === "string" ? detail.detail : `The runtime returned HTTP ${response.status}.`);
+        if (response.status === 423) window.dispatchEvent(new Event("mina-project-locked"));
+        setAutosaveError(errorText(await response.json().catch(() => null), `The runtime returned HTTP ${response.status}.`));
       }).catch(error => {
         console.warn("MINA autosave failed", error);
         setAutosaveError(error?.message || String(error));
@@ -2789,11 +2804,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       preview = null;
       setDragPreview(null);
       if (active.captureTarget?.hasPointerCapture(active.pointerId)) active.captureTarget.releasePointerCapture(active.pointerId);
+      // An activity dropped inside a loop frame also runs in that loop.
+      const joined = final && !active.loop ? dropLoops.current(final.positions) : {};
+      for (const [id, loopId] of Object.entries(joined)) setLogs([{ level: "INFO", message: `Moved ${id} into the loop ${loopNamed.current(loopId)}. Undo (Ctrl+Z) takes it out again.` }]);
       if (final) setProjectState(current => {
         if (current.id !== final.projectId) return current;
         const tasks = current.tasks.map(item => item.id !== final.taskId ? item : {
           ...item, activities:item.activities.map(activity => final.positions[activity.id]
             ? {...activity, position:final.positions[activity.id]} : activity),
+          ...(Object.keys(joined).length ? { groups: moveIntoLoops(item.groups || [], joined) } : {}),
         });
         return {...current, tasks, process:undefined};
       });
@@ -2817,8 +2836,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const connectActivities = (source: string, target: string) => {
     if (target === source || !byId[target]) return;
     // Said aloud: the arrow used to vanish without a reason.
-    const problem = byId[target].type === "catch" ? `${byId[target].name} is a Catch activity. It starts by itself when an exception is not handled, so no arrow can point at it.` : "";
-    // The task ends at End and HTTP Send Response: only an Error route can leave them.
+    const problem = arrowProblem(edges, nodes, source, target, taskEntryActivities(nodes, edges)[0]?.id);
+    // The task ends at HTTP Send Response too: only an Error route can leave it.
     const type = byId[source] && isTaskTerminal(byId[source]) && byId[target].type !== "end" ? "error" : "success";
     if (problem) { setLogs([{ level: "WARN", message: problem }]); return; }
     const existing = edges.find(item => item.source === source && item.target === target);
@@ -2861,7 +2880,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       const hit = document.elementFromPoint(event.clientX, event.clientY);
       const nodeId = hit && canvas.current?.contains(hit) ? hit.closest<HTMLElement>(".node[data-node-id]")?.dataset.nodeId : undefined;
       const { edgeId, endpoint } = edgeRewire;
-      const problem = nodeId ? transitionEndProblem(edges, nodes, edgeId, endpoint, nodeId) : "";
+      const problem = nodeId ? transitionEndProblem(edges, nodes, edgeId, endpoint, nodeId, taskEntryActivities(nodes, edges)[0]?.id) : "";
       if (problem) setLogs([{ level: "WARN", message: problem }]);
       else if (nodeId) mutateTask(current => ({ ...current, transitions: current.transitions.map(transition => transition.id === edgeId && transition[endpoint] !== nodeId ? { ...transition, [endpoint]: nodeId } : transition) }));
       setEdgeRewire(null);
@@ -2916,6 +2935,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     return () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", finish); window.removeEventListener("pointercancel", cancel); };
   }, [quickAddDrag?.source, quickAddDrag?.pointerId, project.active_task_id, zoom]);
   const openQuickAdd = (node: Node, handle: HTMLElement) => {
+    if (node.type === "end") return;
     const bounds = handle.getBoundingClientRect();
     const x = node.position.x + 170;
     let y = node.position.y;
@@ -3303,7 +3323,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const existing = task.groups || [];
     const owners = new Map(existing.flatMap(group => group.member_activity_ids.map(id => [id, group] as const)));
     const selected = selectedIds.map(id => byId[id]).filter(item => item && !isEventActivity(item) && !["end", "catch", "http_response"].includes(item.type));
-    const members = selected.filter(item => !owners.has(item.id)).map(item => item.id);
+    // Dropped on an activity, the loop starts with that activity.
+    const under = !wrapSelected && pos ? nodes.find(item => canJoinLoop(item.type, isEventActivity(item)) && !owners.has(item.id)
+      && pos.x + 52 >= item.position.x && pos.x + 52 <= item.position.x + 104 && pos.y + 38 >= item.position.y && pos.y + 38 <= item.position.y + 94) : undefined;
+    const members = under && !selectedIds.includes(under.id) ? [under.id] : selected.filter(item => !owners.has(item.id)).map(item => item.id);
     const picked = wrapSelected ? existing.filter(group => group.type !== "async" && selected.some(item => owners.get(item.id)?.id === group.id)) : [];
     const pickedIds = new Set(picked.map(group => group.id));
     const roots = picked.filter(group => {
@@ -3360,6 +3383,16 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     if (editorOpen && !task.library_origin) return false;
     setLogs([{ level: "WARN", message: editorOpen ? "Library tasks are read-only." : "Open a task in the designer first." }]);
     return true;
+  };
+  const removeLoop = async (id: string) => {
+    if (taskReadOnly()) return;
+    const { loopDeleteReferences } = await import("./deleteReferences");
+    if (!await askToDelete({ title: `Delete the loop “${(task.groups || []).find(item => item.id === id)?.name || id}”?`,
+      message: "Its activities stay in the task and run once. Undo (Ctrl+Z) restores it.",
+      references: loopDeleteReferences(project, task.id, id), consequence: "They use a variable that only this loop sets.",
+      onOpen: location => { setGroupEditor(null); openDeleteReference(location); } })) return;
+    mutateTask(current => ({ ...current, groups: deleteGroup(current.groups || [], id) }));
+    setGroupEditor(null);
   };
   const deleteSelectedActivity = async (cut = false) => {
     if (taskReadOnly()) return;
@@ -3506,6 +3539,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     if (target?.kind === "application") return "Application name";
     if (target?.kind === "resource" || target?.kind === "schema") return navigationLabel({ kind: target.kind, id: target.id });
     if (!taskId) return;
+    if (target?.kind === "group") {
+      const label = navigationLabel({ kind: "task", id: taskId }), loop = project.tasks.find(item => item.id === taskId)?.groups?.find(item => item.id === target.id);
+      return label && loop && `${label} / ${loop.name}`;
+    }
     if (target?.kind === "transition") {
       const owner = project.tasks.find(item => item.id === taskId);
       const edge = owner?.transitions.find(item => item.id === target.id);
@@ -3542,6 +3579,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     else if (target?.kind === "application") setRenameOpen(true);
     else if (target?.kind === "resource" || target?.kind === "schema") navigateTo({ kind: target.kind, id: target.id });
     else if (taskId && target?.kind === "input") openInputMapping(taskId, activityId, target.field);
+    else if (taskId && target?.kind === "group") openSearchLocation({ kind: "group", taskId, id: target.id });
     else if (taskId && target?.kind === "transition") openTransitionConfiguration(taskId, target.id);
     else if (taskId) selectTask(taskId, activityId);
   };
@@ -3740,7 +3778,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const paths = [...pathsWithMetadata, ...taskPaths, ...resourcePaths, ...propertyPaths];
     if (new Set(paths.map(path => path.toLowerCase())).size !== paths.length)
       throw new Error("Two project objects resolve to the same folder file name.");
-    const metadata: any = { ...saved, tasks: undefined, resources: undefined, schemas: undefined, properties: undefined, packaging: undefined, process: undefined, layout: { version: 1, tasks: taskPaths, resources: resourcePaths, schemas: schemaPaths, properties: propertyPaths, packaging: "packaging/packaging.json" } };
+    const testFiles = (await import("./projectFolder")).testSuiteFiles(saved.test_suites);
+    await folder.getDirectoryHandle("tests", { create: true }); // every project has a Tests folder
+    await Promise.all(testFiles.map(item => write(item.path.split("/"), JSON.stringify(item.content, null, 2))));
+    const metadata: any = { ...saved, tasks: undefined, resources: undefined, schemas: undefined, properties: undefined, packaging: undefined, process: undefined, test_suites: undefined, layout: { version: 1, tests: testFiles.map(item => item.path), tasks: taskPaths, resources: resourcePaths, schemas: schemaPaths, properties: propertyPaths, packaging: "packaging/packaging.json" } };
     await Promise.all(saved.tasks.map((item: any) => write(["tasks", `${item.id}.json`], JSON.stringify(item, null, 2))));
     await Promise.all(saved.resources.map((item: any) => write(["resources", "connections", `${item.id}.json`], JSON.stringify(item, null, 2))));
     await Promise.all(saved.schemas.map(async (item, index) => {
@@ -3795,7 +3836,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           const path = await window.minaDesktop?.saveFile({ path: destination, filename: location.filename, bytes: new Uint8Array(await blob.arrayBuffer()) });
           if (!path) { setLogs([{ level: "INFO", message: "Project save cancelled." }]); return false; }
           if (path !== destination) {
+            releaseProjectLocation(location);
             projectSaveLocation.current = { ...location, destination: path };
+            await lockProjectLocation(projectSaveLocation.current);
             rememberProjectLocation(saved.id, projectSaveLocation.current);
           }
           label = path;
@@ -4282,6 +4325,12 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       const contentType = r.headers.get("content-type") || "";
       if (!contentType.includes("application/json")) { setLogs([{ level: "ERROR", message: "Import failed because the runtime returned HTML instead of project JSON." }]); return; }
       let out = await r.json();
+      if (r.status === 423 && out.detail?.code === "project_locked") {
+        const locked: LockedProject = out.detail;
+        if (!await reserveProject(locked.projectId, file.name, locked)) return null;
+        r = await fetch("/api/projects/import", { method: "POST", body: data });
+        out = await r.json();
+      }
       if (r.status === 409 && out.detail?.code === "project_open" && workspace.focusOpen(out.detail.projectId))
         return { id: out.detail.projectId };
       if (r.status === 409 && out.detail?.code === "project_id_conflict") {
@@ -4329,7 +4378,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         if (!selectedFile) return;
         if (selectedFile.kind === "folder" && selectedFile.project) {
           const projectValue = selectedFile.project as any;
-          if (workspace.focusOpen(projectValue.id)) return;
+          if (workspace.focusOpen(projectValue.id) || !await reserveProject(projectValue.id, projectValue.name)) return;
           const response = await putProjectExplicit(projectValue.id, JSON.stringify(projectValue), { serialized: false, allowReload: false });
           const imported = await response.json();
           if (!response.ok) { setLogs([{ level: "ERROR", message: errorText(imported, "Unable to open project folder") }]); return; }
@@ -4385,7 +4434,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       const selected = await window.minaDesktop.openProjectFolder();
       if (!selected?.project) return;
       const projectValue = selected.project as any;
-      if (workspace.focusOpen(projectValue.id)) return;
+      if (workspace.focusOpen(projectValue.id) || !await reserveProject(projectValue.id, projectValue.name)) return;
       const response = await putProjectExplicit(projectValue.id, JSON.stringify(projectValue), { serialized: false, allowReload: false });
       const imported = await response.json();
       if (!response.ok) throw new Error(errorText(imported, "Unable to open project folder"));
@@ -4461,7 +4510,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const path = `/api/projects/${encodeURIComponent(project.id)}`;
     let response = baseline ? await writer.write(project.id, baseline) : await fetch(path, {method:"DELETE"});
     // Another window stored its own version since. That one stays; only the changes of this window go.
-    if (baseline && await projectRevisionConflict(response) !== null) return;
+    if (baseline && await projectRevisionConflict(response) !== null || response.status === 423) return;
     if (!baseline && exiting && response.status === 409) {
       const stopped = await fetch(`${path}/stop`, {method:"POST"});
       if (!stopped.ok) throw new Error(`Could not stop ${project.name} before discarding its changes.`);
@@ -4476,7 +4525,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const discardLatest = useLatestCallback(discardProject);
   useEffect(() => {
     if (!closed) workspace.update(project.id, { name: project.name, dirty: projectDirty, active: executionActive,
-      isDirty: () => differsFromSaved(latestProject.current), save: saveLatest, discard: discardLatest });
+      isDirty: () => differsFromSaved(latestProject.current), project: () => latestProject.current, save: saveLatest, discard: discardLatest });
   }, [workspace, closed, project, projectDirty, executionActive, saveLatest, discardLatest]);
   const explorerCopy = (type: string, id?: string) => {
     const value = type === "task" ? project.tasks.find((item) => item.id === id)
@@ -4534,6 +4583,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     setLogs([{ level: "INFO", message: `Moved to ${path}. References keep working.` }]);
   };
   const explorerDuplicate = (type: string, id: string, target: string, path?: string) => {
+    if (type === "test") { if (Object.keys(project.test_suites || {}).length < 32) changeTestSuites(suites => copyTestSuite(suites, id)); return; }
     const held = explorerClipboard.current;
     explorerCopy(type, id);
     explorerPaste(target, path);
@@ -4578,12 +4628,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   };
   const explorerRename = (type: string, id?: string) => {
     if (type === "application") { setRenameOpen(true); return; }
+    if (type === "test") { if (id) openTestSuite(id); return; }
     if (id && (type === "task" || type === "resource" || type === "schema" || type === "property")) setRenameExplorerItem({type,id});
   };
   const renamedCategory = renameExplorerItem?.type === "task" ? "tasks" : renameExplorerItem?.type === "resource" ? "resources" : renameExplorerItem?.type === "schema" ? "schemas" : null;
   const renamedObject = renamedCategory ? project[renamedCategory].find(item => item.id === renameExplorerItem?.id) : null;
   const explorerRemove = async (type: string, id?: string) => {
     if (type === "application") { void deleteCurrent(); return; }
+    if (type === "test") { if (id) await removeTestSuite(id, changeTestSuites); return; }
     if (type === "task" && project.tasks.filter(item => !item.library_origin).length === 1) { explorerWarning("A project must keep at least one Task."); return; }
     if (type === "property" && !Object.keys(project.properties).some(name => name !== id && studioEnvironmentEnabled(name))) {
       explorerWarning("Keep at least one environment that is not production, so you can run and debug.");
@@ -4641,7 +4693,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     return paths.length ? paths : [DEFAULT_PACKAGE];
   };
   const inExplorer = explorerMatcher(explorerFilter);
-  const explorerFolders = ["Tasks", "Resources", "Connections", "Libraries", "LookupTables", "SharedVariables", "TaskVariables", "Packaging", "Schemas", "Properties"];
+  const explorerFolders = ["Tasks", "Resources", "Connections", "Libraries", "LookupTables", "SharedVariables", "TaskVariables", "Packaging", "Schemas", "Properties", "Tests"];
   const explorerOpen = (folder: string) => !!inExplorer || !!open[folder];
   const setExplorerFolders = (shown: boolean) => {
     setOpen(current => ({ ...current, ...Object.fromEntries(explorerFolders.map(folder => [folder, shown])) }));
@@ -4654,13 +4706,34 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     schemas: project.schemas.filter(item => !item.library_origin && (!inExplorer || inExplorer(packagePath(item.package_path), item.name))),
   };
   const explorerEnvironments = Object.keys(project.properties).filter(name => !inExplorer || inExplorer(`${name}.properties`));
+  const explorerSuites = Object.keys(project.test_suites || {}).filter(name => !inExplorer || inExplorer(name));
+  const libraryConnections = project.resources.filter(item => item.library_origin?.public && (!inExplorer || inExplorer(item.name, item.type))).map(item =>
+    <button type="button" key={item.id} className="tree-row" title={`${item.name} · Imported from library ${item.library_origin!.alias} ${item.library_origin!.version} · Read only`}
+      onClick={() => openLibraries("install", item.library_origin!.alias)}
+      onContextMenu={event => { event.preventDefault(); setMenu({ type: "library-resource", id: item.id, alias: item.library_origin!.alias, x: event.clientX, y: event.clientY }); }}>
+      <ResourceVendorIcon type={item.type} role={item.config?.connectorMode}/>
+      <span className="explorer-item-name">{item.name}</span><small className="task-variable-owner-name">Library · {item.library_origin!.alias}</small>
+    </button>);
+  const changeTestSuites = (apply: (suites: ProjectTestSuites) => ProjectTestSuites) => setProject(current => {
+    const suites = apply(current.test_suites || {}), next = { ...current };
+    if (Object.keys(suites).length) next.test_suites = suites;
+    else delete next.test_suites;
+    return next;
+  });
+  /** Opens a suite of the Tests folder; an empty name starts a new one. */
+  const openTestSuite = (name: string) => {
+    if (executionActive) { explorerWarning("Stop the running execution before you open a test suite."); return; }
+    const unsaved = mypyUnitDraft && mypyUnitDraft.source !== mypyUnitDraft.baseline;
+    if (unsaved && mypyUnitDraft.selected === name && name) { setMypyUnitSuite(undefined); setMypyUnitOpen(true); return; }
+    if (unsaved && !confirm(`The suite ${mypyUnitDraft.name || "you were editing"} has edits that are not in the project yet. Discard them?`)) return;
+    setMypyUnitDraft(undefined); setMypyUnitSuite(name); setMypyUnitOpen(true);
+  };
   const packageTreeProps = (category: PackageCategory) => ({
     category,
     accepts: (event: React.DragEvent) => carriesExplorerItem(event, category),
     onDropItem: (event: React.DragEvent, path: string) => moveInExplorer(category, droppedExplorerItem(event, category, project.id), path),
     selectedPath: currentLocation?.kind === "package" && currentLocation.category === category ? currentLocation.path : undefined,
     paths: inExplorer ? packagePaths([], explorerItems[category], false) : visiblePackagePaths(category),
-    indent: category === "resources" ? 37 : 25,
     isCollapsed: (path: string) => !inExplorer && !!collapsedPackages[`${project.id}:${category}:${path}`],
     toggle: (path: string) => {
       const key = `${project.id}:${category}:${path}`;
@@ -4908,7 +4981,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "Large File Viewer", detail: "Open large logs, text, and binary files in bounded windows", icon: FolderOpen, action: () => setDeveloperTool("text") },
       { label: "URL Inspector", detail: "Inspect HTTP URLs and decode query parameters locally", icon: Globe, action: () => setDeveloperTool("url") },
       { label: "CSV Preview", detail: "Preview comma-, semicolon-, and tab-delimited records", icon: Database, action: () => setDeveloperTool("csv") },
-      { label: "Schedule Lab", detail: "Preview UTC cron triggers and check local time offsets", icon: CalendarClock, action: () => setDeveloperTool("schedule") },
+      { label: "Schedule Lab", detail: "List the next runs of a cron schedule in any time zone", icon: CalendarClock, action: () => setDeveloperTool("schedule") },
       { label: "Payload Budget", detail: "Measure UTF-8 or file bytes and check Base64 overhead against a message limit", icon: Ruler, action: () => setDeveloperTool("budget") },
       { label: "Payload Masking", detail: "Mask selected JSON fields locally before sharing test data", icon: Shield, action: () => setDeveloperTool("mask") },
       { label: "Event Fixture Lab", detail: "Build CloudEvents JSON and HTTP test fixtures", icon: Radio, action: () => setDeveloperTool("event") },
@@ -5201,8 +5274,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             remove: item => void explorerRemove(item.type, item.id), copy: item => explorerCopy(item.type, item.id),
             duplicate: (item, target) => explorerDuplicate(item.type, item.id, target.root, target.path), paste: target => explorerPaste(target.root, target.path),
           })}>
-          {inExplorer && ![...Object.values(explorerItems), explorerEnvironments].some(items => items.length) &&
-            <p className="explorer-filter-empty" role="status">No task, connection, schema or environment matches “{explorerFilter.trim()}”.</p>}
+          {inExplorer && ![...Object.values(explorerItems), explorerEnvironments, explorerSuites].some(items => items.length) &&
+            <p className="explorer-filter-empty" role="status">No task, connection, schema, environment or test matches “{explorerFilter.trim()}”.</p>}
           <div className="explorer-application">
             <button
               className="tree-row application-row"
@@ -5218,8 +5291,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             <button type="button" className="explorer-rename-application" aria-label="Rename application"
               title="Rename application" onClick={() => setRenameOpen(true)}><Settings2 /></button>
           </div>
+          <TreeLevel>
+          <TreeNode>
           <button
-            className="tree-row indent"
+            className="tree-row"
             aria-expanded={explorerOpen("Tasks")}
             data-explorer-root="tasks"
             title="Right-click to create a task"
@@ -5229,7 +5304,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               setMenu({ type: "tasks", x: e.clientX, y: e.clientY });
             }}
           >
-            {explorerOpen("Tasks") ? <ChevronDown /> : <ChevronRight />}
+            <TreeBox open={explorerOpen("Tasks")}/>
             <Network aria-hidden="true" /> Tasks <small>{explorerItems.tasks.length}</small>
           </button>
           {explorerOpen("Tasks") &&
@@ -5255,20 +5330,23 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                 </button>
               );
             }}/>}
+          </TreeNode>
+          <TreeNode>
           <button
-            className="tree-row indent"
+            className="tree-row"
             aria-expanded={explorerOpen("Resources")}
             data-explorer-root="resources-root"
             onClick={() => setOpen((o) => ({ ...o, Resources: !o.Resources }))}
             onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "resources-root", x: e.clientX, y: e.clientY }); }}
           >
-            {explorerOpen("Resources") ? <ChevronDown /> : <ChevronRight />}
+            <TreeBox open={explorerOpen("Resources")}/>
             <Boxes /> Resources
           </button>
           {explorerOpen("Resources") && (
-            <>
+            <TreeLevel>
+              <TreeNode>
               <button
-                className="tree-row indent2"
+                className="tree-row"
                 aria-expanded={explorerOpen("Connections")}
                 data-explorer-root="resources"
                 title="Right-click to create a shared connection"
@@ -5280,7 +5358,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                   setMenu({ type: "resources", x: e.clientX, y: e.clientY });
                 }}
               >
-                {explorerOpen("Connections") ? <ChevronDown /> : <ChevronRight />}
+                <TreeBox open={explorerOpen("Connections")}/>
                 <Cable /> Connections <small>{project.resources.filter(item => (!item.library_origin || item.library_origin.public) && (!inExplorer || inExplorer(item.library_origin ? "" : packagePath(item.package_path), item.name, item.type))).length}</small>
               </button>
               {explorerOpen("Connections") &&
@@ -5299,39 +5377,44 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                     <span className="explorer-item-name" title={r.name}>{r.name}</span>
                     <small>{r.type}</small>
                   </button>
-                )}/>}
+                )}>{libraryConnections}</PackageTree>}
+              </TreeNode>
               <ResourceFolders project={project} open={open} matches={inExplorer} readOnly={executionActive}
                 toggle={key => setOpen(current => ({...current, [key]: !current[key]}))}
                 onLibraries={openLibraries} onLookups={setLookupOpen} onSharedVariables={setSharedVariablesOpen}
                 onTaskVariables={openTaskVariables} onReferences={target => setProjectSearch({target})} onOpenReference={openDeleteReference}
-                onTest={setConnectionTestOpen} onChange={apply => setProject(current => apply(current))}/>
-            </>
+                onChange={apply => setProject(current => apply(current))}/>
+            </TreeLevel>
           )}
+          </TreeNode>
+          <TreeNode>
           <button
-            className="tree-row indent"
+            className="tree-row"
             aria-expanded={explorerOpen("Packaging")}
             onClick={() => setOpen((o) => ({ ...o, Packaging: !o.Packaging }))}
             onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "packaging", x: e.clientX, y: e.clientY }); }}
           >
-            {explorerOpen("Packaging") ? <ChevronDown /> : <ChevronRight />}
+            <TreeBox open={explorerOpen("Packaging")}/>
             <Package /> Packaging
           </button>
           {open.Packaging && !inExplorer && (
-            <button className="tree-row indent2" onClick={() => setPackageOpen(true)}
+            <TreeLevel><TreeNode><button className="tree-row" onClick={() => setPackageOpen(true)}
               onContextMenu={event => { event.preventDefault(); setMenu({type:"artifact", x:event.clientX, y:event.clientY}); }}>
               <Package />
               <span className="explorer-item-name">{project.packaging?.artifact_name || project.id}-{project.packaging?.version || "1.0.0"}</span>
-            </button>
+            </button></TreeNode></TreeLevel>
           )}
+          </TreeNode>
+          <TreeNode>
           <button
-            className="tree-row indent"
+            className="tree-row"
             aria-expanded={explorerOpen("Schemas")}
             data-explorer-root="schemas"
             title="Right-click to create a schema"
             onClick={() => setOpen((o) => ({ ...o, Schemas: !o.Schemas }))}
             onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "schemas", x: e.clientX, y: e.clientY }); }}
           >
-            {explorerOpen("Schemas") ? <ChevronDown /> : <ChevronRight />}
+            <TreeBox open={explorerOpen("Schemas")}/>
             <CodeXml /> Schemas <small>{explorerItems.schemas.length}</small>
           </button>
           {explorerOpen("Schemas") &&
@@ -5350,8 +5433,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                 <span className="explorer-item-name" title={s.name}>{s.name}</span>
               </button>
             )}/>}
+          </TreeNode>
+          <TreeNode>
           <button
-            className="tree-row indent"
+            className="tree-row"
             aria-expanded={explorerOpen("Properties")}
             data-explorer-root="properties"
             title="Right-click to create an environment"
@@ -5360,15 +5445,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             }
             onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "properties", x: e.clientX, y: e.clientY }); }}
           >
-            {explorerOpen("Properties") ? <ChevronDown /> : <ChevronRight />}
+            <TreeBox open={explorerOpen("Properties")}/>
             <PropertiesIcon aria-hidden="true"/> Properties
           </button>
-          {explorerOpen("Properties") &&
-            explorerEnvironments.map((name) => (
-              <button
+          {explorerOpen("Properties") && <TreeLevel>
+            {explorerEnvironments.map((name) => (
+              <TreeNode key={name}><button
                 title={studioEnvironmentEnabled(name) ? name : `${name} · edit only, not available for Run or Debug`}
-                className={`tree-row indent2 property-file ${project.active_environment === name ? "environment-active" : ""}`}
-                key={name}
+                className={`tree-row property-file ${project.active_environment === name ? "environment-active" : ""}`}
                 data-explorer-property={name}
                 onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "property", id: name, x: e.clientX, y: e.clientY }); }}
                 onClick={() => {
@@ -5377,10 +5461,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                 }}
               >
                 <PropertiesIcon aria-hidden="true"/>
-                {name}.properties
+                <span className="explorer-item-name">{name}.properties</span>
                 <small>{studioEnvironmentEnabled(name) ? "" : "Edit only · "}{project.properties[name].length}</small>
-              </button>
-            ))}
+              </button></TreeNode>
+            ))}</TreeLevel>}
+          </TreeNode>
+          {(!inExplorer || explorerSuites.length > 0) && <ProjectTests suites={project.test_suites || {}} open={explorerOpen("Tests")} matches={inExplorer} readOnly={executionActive}
+            toggle={() => setOpen(o => ({ ...o, Tests: !o.Tests }))} onOpen={openTestSuite} onChange={changeTestSuites}/>}
+          </TreeLevel>
         </div>
         <div
           className="pane-splitter"
@@ -5559,8 +5647,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             {(task.groups || []).map((group) => {
               const bounds = groupBounds[group.id];
               const {depth, members:memberIds} = groupLayout.get(group.id)!;
-              return <section key={group.id} className={`execution-group depth-${Math.min(depth, 3)} ${debugState?.currentGroupIds?.includes(group.id) ? "debug-active" : ""}`} style={{ left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height }} onPointerDown={(event) => event.stopPropagation()}>
-                <div className="execution-group-header" title="Drag to move the loop" onPointerDown={(event) => { if (event.button !== 0 || drag.current || (event.target as Element).closest(".group-edit")) return; event.preventDefault(); event.stopPropagation(); const ids = [...memberIds], positions = Object.fromEntries(nodes.filter((item) => memberIds.has(item.id)).map((item) => [item.id, { ...item.position }])); drag.current = { ids, positions, startX: event.clientX, startY: event.clientY, pointerId: event.pointerId, captureTarget: event.currentTarget }; event.currentTarget.setPointerCapture(event.pointerId); setSelectedIds(ids); setSelected(ids[0] || ""); }}><Workflow/><b>{group.name}</b><small>{groupCatalog[group.type].label}</small>{debugState?.groupIterations?.[group.id] !== undefined && <em>iteration {Number(debugState.groupIterations[group.id]) + 1}</em>}<button className="group-edit" title="Edit loop" onPointerDown={(event) => event.stopPropagation()} onClick={() => setGroupEditor(group.id)}><Settings2/></button></div>
+              return <section key={group.id} className={`execution-group depth-${Math.min(depth, 3)} ${loopsUnderDrag.has(group.id) ? "loop-drop" : ""} ${debugState?.currentGroupIds?.includes(group.id) ? "debug-active" : ""}`} style={{ left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height }} onPointerDown={(event) => event.stopPropagation()}>
+                <div className="execution-group-header" title="Drag to move the loop. Double-click to edit it, right-click for more" onDoubleClick={() => setGroupEditor(group.id)} onContextMenu={event => { event.preventDefault(); event.stopPropagation(); setMenu({ type: "loop", id: group.id, x: event.clientX, y: event.clientY }); }} onPointerDown={(event) => { if (event.button !== 0 || drag.current || (event.target as Element).closest("button")) return; event.preventDefault(); event.stopPropagation(); const ids = [...memberIds], positions = Object.fromEntries(nodes.filter((item) => memberIds.has(item.id)).map((item) => [item.id, { ...item.position }])); drag.current = { ids, positions, startX: event.clientX, startY: event.clientY, pointerId: event.pointerId, captureTarget: event.currentTarget, loop: true }; event.currentTarget.setPointerCapture(event.pointerId); setSelectedIds(ids); setSelected(ids[0] || ""); }}><Workflow/><b>{group.name}</b><small>{groupCatalog[group.type].label}</small>{loopSummary(group) && <span className="loop-summary" title={loopSummary(group)}>{loopSummary(group)}</span>}{debugState?.groupIterations?.[group.id] !== undefined && <em>iteration {Number(debugState.groupIterations[group.id]) + 1}</em>}{loopProblems.get(group.id)?.length ? <button className="loop-problem" aria-label={`${group.name} is not ready: ${loopProblems.get(group.id)!.join(" ")}`} title={loopProblems.get(group.id)!.join("\n")} onPointerDown={event => event.stopPropagation()} onClick={() => setGroupEditor(group.id)}>!</button> : null}<button className="group-edit" title="Edit loop" aria-label={`Edit loop ${group.name}`} onPointerDown={(event) => event.stopPropagation()} onClick={() => setGroupEditor(group.id)}><Settings2/></button></div>
               </section>;
             })}
             <svg className="wires" style={{ width: Math.max(1400, ...nodes.map((n) => n.position.x + 260)), height: Math.max(750, ...nodes.map((n) => n.position.y + 150)) }}>
@@ -5683,7 +5771,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                   {failedSteps.has(n.id) ? <i className="runtime-failed-dot" role="img" aria-label={`Activity failed: ${failedSteps.get(n.id)}`} title={failedSteps.get(n.id)}>!</i>
                       : activityRan(n.id) && <i className="runtime-complete-dot" aria-label="Activity executed" />}
                   <strong>{n.name}</strong>
-                  <span
+                  {/* End is the last activity: nothing can be added or connected after it. */}
+                  {n.type !== "end" && <><span
                     className="connect-handle"
                     role="button"
                     tabIndex={0}
@@ -5731,7 +5820,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                       event.preventDefault(); event.stopPropagation();
                       openQuickAdd(n, event.currentTarget);
                     }}
-                  ><Plus /></span>
+                  ><Plus /></span></>}
                 </button>
               );
             })}
@@ -5896,15 +5985,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setEventContractsOpen(false);
         } : undefined}/>}
       {mypyUnitOpen && <MypyUnitDialog onClose={() => setMypyUnitOpen(false)} taskId={project.active_task_id} tasks={project.tasks} retryProperties={project.properties} environment={project.active_environment} environments={Object.keys(project.properties).filter(studioEnvironmentEnabled)}
-        initialSuite={entry?.mypyUnitSuite} draft={mypyUnitDraft} projectSuites={project.test_suites ?? {}}
-        setProjectSuites={suites => setProject(current => {
-          const next = {...current};
-          if (Object.keys(suites).length) next.test_suites = suites;
-          else delete next.test_suites;
-          return next;
-        })}
+        initialSuite={mypyUnitSuite === undefined ? entry?.mypyUnitSuite : undefined} openSuite={mypyUnitSuite} draft={mypyUnitDraft} projectSuites={project.test_suites ?? {}}
+        setProjectSuites={suites => changeTestSuites(() => suites)}
         example={!entry?.mypyUnitSuite && project.active_task_id === 'Route-Order' && project.tasks.some(task => task.id === 'Route-Order' && task.activities.some(item => item.id === 'Lookup'))}
-        close={draft => {setMypyUnitDraft(draft); setMypyUnitOpen(false);}} run={async (suite, options) => {
+        close={draft => {setMypyUnitDraft(draft); setMypyUnitSuite(undefined); setMypyUnitOpen(false);}} run={async (suite, options) => {
         const current = latestProject.current;
         const saved = await writer.write(current.id, JSON.stringify(current), { autosave: true });
         if (await projectRevisionConflict(saved) !== null) throw new Error('The project was changed elsewhere. Save it to reload or overwrite the stored version, then run the suite again.');
@@ -5996,6 +6080,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           actions={{
             newProject, importProject: openGenericProject, exportProject, save, refresh: explorerRefresh,
             taskDetails: setTaskDetailsFor, rename: explorerRename, duplicate: explorerDuplicate, testConnection: setConnectionTestOpen, copy: explorerCopy, paste: explorerPaste, remove: explorerRemove,
+            openLibrary: (alias: string) => openLibraries("install", alias),
             references: (kind: AssetReferenceTarget["kind"], id: string) => setProjectSearch({ target: { kind, id } }),
             activityReferences: (id: string) => setProjectSearch({ target: { kind: "activity", taskId: task.id, id } }),
             newObjectPackage: (category: PackageCategory) => setObjectPackageDialog({category, parent:menu.path}),
@@ -6012,6 +6097,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             selectConnected, copyActivity: copySelection, cutActivity: cutSelection, pasteActivity: pasteSelection,
             deleteActivity: () => void deleteSelectedActivity(),
             toggleBreakpoint: toggleActivityBreakpoint,
+            loops: task.groups || [], editLoop: setGroupEditor, deleteLoop: (id: string) => void removeLoop(id),
+            selectLoop: (id: string) => { const ids = nodes.filter(item => groupLayout.get(id)?.members.has(item.id)).map(item => item.id); setSelectedIds(ids); setSelected(ids[0] || ""); setSelectedEdge(null); setSelectedResource(null); },
+            leaveLoop: (id: string) => {
+              const loop = task.groups?.find(item => item.member_activity_ids.includes(id));
+              if (!loop || taskReadOnly()) return;
+              const box = groupBounds[loop.id];
+              mutateTask(current => ({ ...current, groups: leaveLoop(current.groups || [], id), activities: current.activities.map(item => item.id === id ? { ...item, position: { ...item.position, y: box.y + box.height + 24 } } : item) }));
+              setLogs([{ level: "INFO", message: `Took ${id} out of the loop ${loop.name}. Check its arrows; Undo (Ctrl+Z) puts it back.` }]);
+            },
             groupActivity: createGroup, addNote: task.library_origin ? undefined : addCanvasNote,
             newSchema: () => { setSchemaPackage(packagePath(menu.path)); setSchemaEditor("new"); },
             importBwDataFormat: (mode: "auto" | "sample" | "schema" = "auto") => { schemaImportMode.current = mode; bwDataFormatPackage.current = packagePath(menu.path); bwDataFormatInput.current?.click(); },
@@ -6250,16 +6344,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setGroupEditor(null);
           setNewGroup(null);
         }}
-        onDelete={async (id: string) => {
-          const { loopDeleteReferences } = await import("./deleteReferences");
-          if (!await askToDelete({ title: `Delete the loop “${(task.groups || []).find(item => item.id === id)?.name || id}”?`,
-            message: "Its activities stay in the task and run once. Undo (Ctrl+Z) restores it.",
-            references: loopDeleteReferences(project, task.id, id), consequence: "They use a variable that only this loop sets.",
-            onOpen: location => { setGroupEditor(null); openDeleteReference(location); } })) return;
-          mutateTask(current => ({ ...current, groups: deleteGroup(current.groups || [], id) }));
-          setGroupEditor(null);
-        }}/>}
-      {sampleGalleryOpen && <SampleGallery
+        onDelete={removeLoop}/>}
+      {sampleGalleryOpen && <SampleGallery {...galleryServices}
         onClose={() => setSampleGalleryOpen(false)}
         onImport={importProject}
         onTryTool={openToolExample}
@@ -6458,7 +6544,7 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
   const nestedGroups = new Set([draft.id]); let changed = true; while (changed) { changed = false; groups.forEach((item: GroupDefinition) => { if (item.parent_group_id && nestedGroups.has(item.parent_group_id) && !nestedGroups.has(item.id)) { nestedGroups.add(item.id); changed = true; } }); }
   const memberIds = new Set<string>(groups.filter((item: GroupDefinition) => nestedGroups.has(item.id)).flatMap((item: GroupDefinition) => item.id === draft.id ? draft.member_activity_ids : item.member_activity_ids));
   draft.member_activity_ids.forEach((id) => memberIds.add(id));
-  const wiring = describeGroupWiring(draft.type, memberIds, task.transitions || []);
+  const wiring = { ...describeGroupWiring(draft.type, memberIds, task.transitions || []), issues: loopWiringProblems(draft, groups, memberIds, task.transitions || [], activities) };
   if (scopeGroup && faultHandlers.some(handler => handler.action === "continue")) {
     const exits = (task.transitions as Edge[]).filter(edge => memberIds.has(edge.source) && !memberIds.has(edge.target));
     if (exits.length !== 1 || (exits[0].type && exits[0].type !== "success")) {
@@ -6484,12 +6570,7 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
   const rangeMode = draft.type === "for_each" && draft.config.iterationMode === "range";
   const collection = draft.config.collection ?? draft.config.source;
   const countMode = draft.type === "repeat" && !draft.config.condition && (draft.config.count != null || draft.config.iterations != null);
-  const needsCondition = ["if", "while"].includes(draft.type) || draft.type === "repeat" && draft.config.count == null && draft.config.iterations == null;
-  const setupError = needsCondition && !String(draft.config.condition ?? "").trim() ? "Enter a condition."
-    : collectionGroup && !rangeMode && (collection == null || collection === "") ? "Choose the collection to iterate."
-    : rangeMode && [draft.config.start, draft.config.end].some(value => value == null || value === "") ? "Enter the start and end counters."
-    : draft.type === "transaction_jdbc" && !selectedConnection && !inferredConnection ? "Select a JDBC shared connection."
-    : undefined;
+  const setupError = loopSetupProblem(draft, !!(selectedConnection || inferredConnection));
   const save = () => {
     const config = { ...draft.config };
     for (const key of ["indexVariable", "currentElementName", "itemVariable", "accumulatorVariable"]) if (typeof config[key] === "string") {
@@ -6633,6 +6714,7 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
     {!isNew && <button type="button" className="danger" onClick={() => onDelete(draft.id)}><Trash2/> Delete loop</button>}
     <span className="group-footer-status">{invalidLocals ? <button type="button" onClick={() => setSection("Advanced")}>Review local variable names</button>
       : loopVariableError ? <button type="button" onClick={() => setSection("Advanced")}>Review loop variable names</button>
+      : !memberIds.size ? <button type="button" onClick={() => setSection("Activities")}>Choose the activities to run in this loop</button>
       : setupError ? <button type="button" onClick={() => setSection("Setup")}>{setupError}</button>
       : wiring.issues.length ? <button type="button" onClick={() => setSection("Activities")}>Review wiring ({wiring.issues.length})</button> : null}</span>
     <button type="button" onClick={close}>Cancel</button>
@@ -7976,139 +8058,13 @@ function ThemePicker({ appearance }: { appearance: WorkspaceAppearance }) {
     </div>
   );
 }
-type SampleProject = { id: string; name: string; category: string; description: string; activities: string[]; file: string; ready: boolean; family?: string; kit?: string };
-const sampleTabs = ["Projects", "Tools", "MYPYUnit"] as const;
-function SampleGallery({ onClose, onImport, onTryTool }: {
-  onClose: () => void;
-  onImport: (file: File, destination?: undefined, mypyUnitSuite?: string) => Promise<unknown>;
-  onTryTool: (sample: ToolSample) => void;
-}) {
-  const [samples, setSamples] = useState<SampleProject[]>([]), [search, setSearch] = useState(""), [loading, setLoading] = useState(true), [opening, setOpening] = useState(""), [error, setError] = useState("");
-  const [routerSample, setRouterSample] = useState<SampleProject | null>(null);
-  const [tab, setTab] = useState<(typeof sampleTabs)[number]>("Projects");
-  const [importing, setImporting] = useState(false);
-  const sampleRequest = useRef<{ controller: AbortController; importing: boolean } | null>(null);
-  const tabsId = useId();
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch(`/samples/catalog.json?v=${encodeURIComponent(String(import.meta.env.VITE_APP_VERSION || "current"))}`, { cache: "no-store", signal: controller.signal }).then((response) => {
-      if (!response.ok) throw new Error("The installed sample catalog is unavailable.");
-      return response.json();
-    }).then((items: SampleProject[]) => {
-      if (controller.signal.aborted) return;
-      const byName = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
-      setSamples(items.sort((a, b) => byName.compare(a.name, b.name)));
-    }).catch((reason) => { if (!controller.signal.aborted) setError(reason.message); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => {
-      controller.abort();
-      sampleRequest.current?.controller.abort();
-    };
-  }, []);
-  const visible = samples.filter((sample) => sampleInstalled(sample.activities, packs, installedGroupNames) && `${sample.name} ${sample.category} ${sample.description} ${sample.activities.join(" ")}`.toLowerCase().includes(search.trim().toLowerCase()));
-  const visibleTests = mypyUnitSampleCards.filter(card => [card.title, card.description, ...card.cases].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
-  const closeGallery = () => {
-    if (sampleRequest.current?.importing) return;
-    sampleRequest.current?.controller.abort();
-    onClose();
-  };
-  const loadSample = async (label: string, download: (signal: AbortSignal) => Promise<{ file: File; suite?: string }>, importError: string) => {
-    if (sampleRequest.current) return;
-    const request = { controller: new AbortController(), importing: false };
-    sampleRequest.current = request;
-    const { signal } = request.controller;
-    setOpening(label);
-    setError("");
-    try {
-      const { file, suite } = await download(signal);
-      signal.throwIfAborted();
-      request.importing = true;
-      setImporting(true);
-      if (!await onImport(file, undefined, suite)) throw new Error(importError);
-      onClose();
-    } catch (reason) {
-      if (!signal.aborted) setError(reason instanceof Error ? reason.message : importError);
-    } finally {
-      sampleRequest.current = null;
-      if (!signal.aborted) {
-        setOpening("");
-        setImporting(false);
-      }
-    }
-  };
-  const open = (sample: SampleProject, starter?: Def) =>
-    loadSample(sample.id, async signal => {
-      const response = await fetch(sample.file, { cache: "no-store", signal });
-      if (!response.ok) throw new Error(`Unable to load installed sample ${sample.name}.`);
-      const original = await response.json();
-      const project = starter ? seedAddedProtocols(undefined, normalizeProject(configureRouterSample(original, starter, connectionDefaults))) : original;
-      // Opening a sample creates a new project; keep an earlier edited copy intact.
-      project.id = `${sample.id}-${newStudioId()}`;
-      // "Sample · Orders" would otherwise become "Sample---Orders" as an object name.
-      project.name = String(project.name || sample.name).replace(/\s+[·–—-]\s+/g, " ");
-      return { file: new File([JSON.stringify(project)], `${sample.id}.json`, { type: "application/json" }) };
-    }, "Unable to create the sample project. Check the Studio log for details.");
-  const openTest = (card: (typeof mypyUnitSampleCards)[number]) =>
-    loadSample(card.title, async signal => {
-      const [projectResponse, suiteResponse] = await Promise.all([
-        fetch("/samples/mypyunit-test-workbench.json", { signal }), fetch("/samples/mypyunit-test-workbench-suite.json", { signal }),
-      ]);
-      if (!projectResponse.ok || !suiteResponse.ok) throw new Error("The installed MYPYUnit sample files could not be loaded.");
-      const [project, suite] = await Promise.all([projectResponse.json(), suiteResponse.json()]);
-      const cases = card.cases.map(name => suite.cases.find((item: {name: string}) => item.name === name));
-      if (cases.some(item => !item)) throw new Error("The selected example is missing a test case.");
-      project.id = `sample-mypyunit-${newStudioId()}`;
-      project.name = `MYPYUnit ${card.title}`;
-      project.active_task_id = cases[0].task;
-      const file = new File([JSON.stringify(project)], "mypyunit-test-workbench.json", {type: "application/json"});
-      return { file, suite: JSON.stringify({cases}, null, 2) };
-    }, "Unable to open the MYPYUnit project. Check the Studio log for details.");
-  const back = () => {setRouterSample(null); setError("");};
-  return <ModalLayer className="modal-backdrop sample-gallery-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeGallery(); }}
-    onKeyDown={event => {if (event.key === "Escape") {event.stopPropagation(); if (routerSample && !opening) back(); else closeGallery();}}}>
-    <div className={`sample-gallery${routerSample ? " router-starter-picker" : ""}`} role="dialog" aria-modal="true" aria-labelledby="sample-gallery-title">
-    <div className="sample-gallery-header"><span><Blocks/><span><b id="sample-gallery-title">{routerSample ? "Choose a Router starter" : "Installed samples"}</b><small>{routerSample ? routerSample.name : "Explore editable projects, tools and tests bundled with MINA Studio"}</small></span></span><button aria-label="Close samples" onClick={closeGallery} disabled={importing}>×</button></div>
-    {routerSample ? <>
-      <p className="router-starter-description">Choose an activity to import Router as a Starter Task. Use Import as is to keep Router callable as a Subtask.</p>
-      <div className="sample-gallery-content router-starter-options">{routerStarterChoices.map((starter, index) =>
-        <button type="button" key={routerStarterKey(starter)} autoFocus={index === 0} disabled={!!opening} onClick={() => void open(routerSample, starter)}>{starter.label}</button>)}
-      </div>
-      <div className="sample-gallery-footer"><span role="status">{opening ? "Importing Router…" : "Configure the selected transport before running."}</span><button type="button" onClick={back} disabled={!!opening}>Back</button><button type="button" onClick={() => void open(routerSample)} disabled={!!opening}>Import as is</button></div>
-    </> : <>
-    <div className="sample-gallery-search">
-      <div className="sample-gallery-tabs" role="tablist" aria-label="Sample type" onKeyDown={event => {
-        if (opening || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-        event.preventDefault();
-        const direction = event.key === "ArrowLeft" ? -1 : 1;
-        const next = event.key === "Home" ? sampleTabs[0] : event.key === "End" ? sampleTabs[sampleTabs.length - 1]
-          : sampleTabs[(sampleTabs.indexOf(tab) + direction + sampleTabs.length) % sampleTabs.length];
-        setTab(next); setSearch("");
-        document.getElementById(tabsId + next)?.focus();
-      }}>
-        {sampleTabs.map(name => <button type="button" role="tab" id={tabsId + name} key={name}
-          aria-selected={tab === name} aria-controls={tabsId + "-panel"} tabIndex={tab === name ? 0 : -1} disabled={!!opening}
-          onClick={() => { setTab(name); setSearch(""); }}>{name}</button>)}
-      </div>
-      <Search/><input autoFocus value={search} onChange={(event) => setSearch(event.target.value)}
-        aria-label={tab === "Tools" ? "Search tool examples" : tab === "MYPYUnit" ? "Search MYPYUnit cases" : "Search sample projects"}
-        placeholder={tab === "Tools" ? "Search tool examples…" : tab === "MYPYUnit" ? "Search MYPYUnit cases…" : "Search samples, activities, or technologies…"}/>
-    </div>
-    <div className="sample-gallery-content" key={tab} role="tabpanel" id={tabsId + "-panel"} aria-labelledby={tabsId + tab} tabIndex={0}>
-      {tab === "MYPYUnit" ? (visibleTests.length ? visibleTests.map(card => <article key={card.title}>
-        <div className="sample-card-heading"><span><ShieldCheck/></span><div><h3>{card.title}</h3></div></div>
-        <p>{card.description}</p>
-        <div className="sample-activities">{card.cases.map(name => <code key={name}>{name}</code>)}</div>
-        <button type="button" disabled={!!opening} onClick={() => void openTest(card)}>{opening === card.title ? <><LoaderCircle/> Opening…</> : <><CirclePlay/> Try in MYPYUnit</>}</button>
-      </article>) : <div className="sample-gallery-empty">No MYPYUnit cases match your search.</div>) : tab === "Tools" ? <ToolSampleCards search={search} onTry={sample => { onClose(); onTryTool(sample); }}/> : loading ? <div className="sample-gallery-empty"><LoaderCircle/> Loading installed samples…</div> : visible.map((sample) => <article key={sample.id}>
-      <div className="sample-card-heading"><span><Package/></span><div><em>{sample.category}</em><h3>{sample.name}</h3></div><i className={sample.ready ? "ready" : "setup"}>{sample.ready ? "READY TO RUN" : "CONNECTION SETUP"}</i></div>
-      <p>{sample.description}</p>
-      <div className="sample-activities">{sample.activities.map((activity) => <code key={activity}>{activity}</code>)}</div>
-      <button disabled={!!opening} onClick={() => {setError(""); if (isRouterSample(sample)) setRouterSample(sample); else void open(sample);}}>{opening === sample.id ? <><LoaderCircle/> Opening…</> : <><FolderOpen/> {isRouterSample(sample) ? "Choose Router starter" : "Open editable sample"}</>}</button>
-      {sample.kit && <a className="sample-kit-download" href={sample.kit} download>Download sample kit</a>}
-    </article>)}{tab === "Projects" && !loading && !visible.length && <div className="sample-gallery-empty">No installed samples match your search.</div>}</div>
-    <div className="sample-gallery-footer">{tab === "Projects" ? <><span>Each opening creates a separate editable project. API examples use public local-only demo credentials; secure examples need certificate setup.</span><a href="/samples/http-rest/README.md" download="MINA-API-Samples-Guide.md">API setup guide</a><a href="/samples/http-rest/MINA-HTTP-REST-Examples.zip" download>Download API helper kit</a></> : <span>{tab === "MYPYUnit" ? "Open a case to load its project and test suite. Choose Run suite when you are ready." : "Open the matching command from Studio’s Tools menu to try an example."}</span>}<button onClick={closeGallery} disabled={importing}>Close</button></div></>}{tab !== "Tools" && error && <p className="sample-gallery-error" role="alert"><AlertTriangle/>{error}</p>}
-  </div></ModalLayer>;
-}
+const galleryServices = {
+  installed: (activities: string[]) => sampleInstalled(activities, packs, installedGroupNames),
+  routerStarters: routerStarterChoices.map(starter => ({ key: routerStarterKey(starter), label: starter.label })),
+  prepareRouter: (project: any, key: string) =>
+    seedAddedProtocols(undefined, normalizeProject(configureRouterSample(project, routerStarterChoices.find(starter => routerStarterKey(starter) === key)!, connectionDefaults))),
+  newId: () => newStudioId(),
+};
 function IntegrationBrandArtwork({ className = "" }: { className?: string }) {
   return <div className={`integration-brand-art ${className}`.trim()} aria-label="MINA Studio">
     <img src="/branding/mina-phoenix-header.png?v=1" width={703} height={200} alt="MINA" />
@@ -8163,12 +8119,12 @@ function ProjectWelcome({ createProject, buildProject, importProject, importFrom
         <div className="welcome-runtime-status"><RuntimeStatus work={runtimeWork}/></div>
       </div>
     </footer>
-    {samplesOpen && <SampleGallery
+    {samplesOpen && <SampleGallery {...galleryServices}
       onClose={() => setSamplesOpen(false)}
       onImport={importProject}
       onTryTool={onTryTool}
     />}
-    {createOpen && <ModalLayer className="modal-backdrop home-create-backdrop" onEscape={() => setCreateOpen(false)} onMouseDown={(event) => event.target === event.currentTarget && setCreateOpen(false)}><form className="home-create-dialog" role="dialog" aria-modal="true" aria-label="Create MINA project" onSubmit={submitCreate}><header><span><IntegrationApplicationIcon/><b>Create MINA project</b></span><button type="button" aria-label="Close create project" onClick={() => setCreateOpen(false)}>×</button></header><main><div className="create-project-mark"><IntegrationApplicationIcon/><span><b>New application</b><small>A clean integration workspace with enterprise defaults</small></span></div><label>Application name<input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="Customer Order Integration" required/></label><section><b>Project Explorer will include</b><div><span><Network aria-hidden="true"/>Tasks</span><span><Boxes/>Resources</span><span><Package/>Packaging</span><span><CodeXml/>Schemas</span><span><PropertiesIcon aria-hidden="true"/>Properties</span></div></section></main><footer><button type="button" onClick={() => setCreateOpen(false)}>Cancel</button><button className="primary" type="submit" disabled={!name.trim()}><IntegrationApplicationIcon/> Create project</button></footer></form></ModalLayer>}
+    {createOpen && <ModalLayer className="modal-backdrop home-create-backdrop" onEscape={() => setCreateOpen(false)} onMouseDown={(event) => event.target === event.currentTarget && setCreateOpen(false)}><form className="home-create-dialog" role="dialog" aria-modal="true" aria-label="Create MINA project" onSubmit={submitCreate}><header><span><IntegrationApplicationIcon/><b>Create MINA project</b></span><button type="button" aria-label="Close create project" onClick={() => setCreateOpen(false)}>×</button></header><main><div className="create-project-mark"><IntegrationApplicationIcon/><span><b>New application</b><small>A clean integration workspace with enterprise defaults</small></span></div><label>Application name<input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="Customer Order Integration" required/></label><section><b>Project Explorer will include</b><div><span><Network aria-hidden="true"/>Tasks</span><span><Boxes/>Resources</span><span><Package/>Packaging</span><span><CodeXml/>Schemas</span><span><PropertiesIcon aria-hidden="true"/>Properties</span><span><FlaskConical/>Tests</span></div></section></main><footer><button type="button" onClick={() => setCreateOpen(false)}>Cancel</button><button className="primary" type="submit" disabled={!name.trim()}><IntegrationApplicationIcon/> Create project</button></footer></form></ModalLayer>}
   </div>;
 }
 function Context({
@@ -8233,9 +8189,29 @@ function Context({
       {item("Both", "Toggle before and after breakpoints", Bug, () => actions.toggleBreakpoint(menu.id, 'both'), false, phases.has("before") && phases.has("after"))}
       <div className="context-submenu-heading">Loops</div>
       {item("Add to Loop…", "If, While, For Each, Repeat, Scope, Transaction, and more", Workflow, actions.groupActivity)}
+      {(() => {
+        const loop = actions.loops.find((entry: GroupDefinition) => entry.member_activity_ids.includes(menu.id));
+        const alone = loop && loop.member_activity_ids.length === 1 && !actions.loops.some((entry: GroupDefinition) => entry.parent_group_id === loop.id);
+        return loop && <>{item(`Edit ${loop.name}`, "Type, condition, collection and activities", Settings2, () => actions.editLoop(loop.id))}
+          {item(`Take Out of ${loop.name}`, alone ? "It is the only activity in the loop: delete the loop instead" : "Run it outside the loop", ArrowRight, () => actions.leaveLoop(menu.id), alone)}</>;
+      })()}
       {item("Delete", "Remove activity and its transitions", Trash2, actions.deleteActivity)}
     </ViewportMenu>;
   }
+  if (menu.type === "loop") {
+    const loop = actions.loops.find((entry: GroupDefinition) => entry.id === menu.id);
+    return <ViewportMenu className="canvas-menu resource-menu" role="group" aria-label="Loop commands" x={menu.x} y={menu.y} close={close}>
+      <b>{loop?.name || "Loop"}</b>
+      {item("Edit Loop", "Type, condition, collection and activities", Settings2, () => actions.editLoop(menu.id))}
+      {item("Select Its Activities", "Then move, copy or put them in another loop", Workflow, () => actions.selectLoop(menu.id))}
+      {item("Delete Loop", "Keep its activities in the task", Trash2, () => actions.deleteLoop(menu.id))}
+    </ViewportMenu>;
+  }
+  if (menu.type === "library-resource") return <ViewportMenu className="canvas-menu resource-menu" role="group" aria-label="Library connection commands" x={menu.x} y={menu.y} close={close}>
+    {item("Open Library", "Contents, usage, updates and removal", BookOpen, () => actions.openLibrary(menu.alias))}
+    {item("Find References", "Show where this project uses it", Search, () => actions.references("resource", menu.id))}
+    {item("Test Connection", "Check it with an environment's values", ShieldCheck, () => actions.testConnection(menu.id))}
+  </ViewportMenu>;
   const fileCommands = <div className="explorer-context-commands">
     {["task", "resource", "schema"].includes(menu.type) &&
       item("Find References", "Show configured usages in this project", Search, () => actions.references(menu.type, menu.id))}
@@ -9004,6 +8980,19 @@ function StudioWorkspace() {
   }, [theme,selectedTheme,animatedThemes,plainMode]);
   const appearance = useMemo(() => ({screenFont,setScreenFont,configFont,setConfigFont,theme,setTheme,plainMode,setPlainMode,themeMotion,setThemeMotion,animatedThemes,setAnimatedThemes}),
     [screenFont,setScreenFont,configFont,setConfigFont,theme,plainMode,themeMotion,animatedThemes]);
+  const [lostProjects, setLostProjects] = useState<LockedProject[]>([]);
+  const [lockKeeper] = useState(() => new ProjectLockKeeper(() => entriesRef.current.map(entry => entry.project.id),
+    lost => setLostProjects(current => [...current.filter(item => !lost.some(next => next.projectId === item.projectId)), ...lost])));
+  useEffect(() => lockKeeper.start(), [lockKeeper]);
+  // A project that just opened, a new one too, is reserved before its first automatic save.
+  useEffect(() => { void lockKeeper.refresh(); }, [lockKeeper, entries]);
+  useEffect(() => window.minaDesktop?.onProjectLockLost?.(items => {
+    const lost = items.flatMap(({ target, openedBy }) => entriesRef.current
+      .filter(entry => (statuses.current.has(entry.project.id) && (entry.location ?? rememberedProjectLocation(entry.project.id))?.destination === target))
+      .map(entry => ({ code: "project_locked" as const, projectId: entry.project.id, message: "", openedBy, openedAt: "", ownWindow: false })));
+    if (lost.length) setLostProjects(current => [...current, ...lost]);
+  }), []);
+  const lostProject = lostProjects.find(item => entries.some(entry => entry.project.id === item.projectId));
   const allowExit = useRef(false);
   const finishExit = async () => {
     allowExit.current = true;
@@ -9012,6 +9001,7 @@ function StudioWorkspace() {
       else {
         // A browser tab opened directly by the user may refuse window.close().
         // Complete the workspace exit and show Home if the tab stays open.
+        releaseProjectLocks(entriesRef.current.map(entry => entry.project.id), true);
         entriesRef.current = [];
         statuses.current.clear();
         setEntries([]);
@@ -9047,7 +9037,8 @@ function StudioWorkspace() {
     close(id) {
       const index = entriesRef.current.findIndex(entry => entry.project.id === id);
       if (index < 0) return;
-      // Let other users open this shared project again.
+      // Let other users open this project again.
+      lockKeeper.released(id);
       releaseProjectLocation(entriesRef.current[index].location);
       const remembered = rememberedProjectLocation(id);
       if (remembered?.destination !== entriesRef.current[index].location?.destination) releaseProjectLocation(remembered);
@@ -9179,6 +9170,18 @@ function StudioWorkspace() {
       <WorkspaceFront.Provider value={activeId === entry.project.id}><ProjectEditor workspace={workspace} entry={entry} appearance={appearance}/></WorkspaceFront.Provider>
     </React.Activity>)}
     {dialog === "saved" && <SavedProjects open={workspace.open} focusOpen={workspace.focusOpen} onClose={() => setDialog(null)}/>}
+    {lostProject && <LostProjectDialog key={lostProject.projectId} lost={lostProject}
+      name={statuses.current.get(lostProject.projectId)?.name || lostProject.projectId}
+      changed={statuses.current.get(lostProject.projectId)?.isDirty() ?? false}
+      project={() => statuses.current.get(lostProject.projectId)?.project()}
+      onClose={() => setLostProjects(current => current.filter(item => item !== lostProject))}
+      onCloseTab={() => workspace.close(lostProject.projectId)}
+      onCopied={(copy, response) => {
+        const project = normalizeProject(copy);
+        rememberProjectRevision(project.id, response);
+        workspace.close(lostProject.projectId);
+        workspace.open({ project, saved: true, message: `Saved your version as ${project.name}.` });
+      }}/>}
     {dialog === "deployments" && <DeploymentExplorer onClose={() => setDialog(null)}/>}
     {pending && <ModalLayer key={currentCloseId ?? "finish-exit"}><div className="runtime-modal workspace-modal workspace-close-dialog"
       role="dialog" aria-modal="true" aria-labelledby="workspace-close-title" onKeyDown={event => {
@@ -9212,6 +9215,8 @@ function SavedProjects({ open, focusOpen, onClose }: {
   const [projects, setProjects] = useState<SavedProject[]>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [ownWindow, setOwnWindow] = useState("");
+  const [name, setName] = useState(userName);
   const requests = useMemo(() => new AbortController(), []);
   const load = async () => {
     try {
@@ -9224,10 +9229,14 @@ function SavedProjects({ open, focusOpen, onClose }: {
     void load();
     return () => requests.abort();
   }, [requests]);
-  const loadProject = async (id: string) => {
+  const loadProject = async (id: string, takeOver = false) => {
     if (focusOpen(id)) return;
-    setBusy(true); setError("");
+    setBusy(true); setError(""); setOwnWindow("");
+    let reserved = false;
     try {
+      // Refuse to open a project that is open in another window.
+      await openProjectLock(id, takeOver);
+      reserved = true;
       const response = await fetch(`/api/projects/${encodeURIComponent(id)}`, { signal: requests.signal });
       if (!response.ok) throw new Error("Could not open the saved project.");
       const project = normalizeProject(await response.json());
@@ -9235,18 +9244,28 @@ function SavedProjects({ open, focusOpen, onClose }: {
       const location = rememberedProjectLocation(project.id) ?? undefined;
       // Refuse to open a shared project another user has open.
       await lockProjectLocation(location);
-      if (requests.signal.aborted) { releaseProjectLocation(location); return; }
+      if (requests.signal.aborted) { releaseProjectLocation(location); releaseProjectLocks([id]); return; }
       open({ project, saved: true, location });
-    } catch (failure) { if (!requests.signal.aborted) setError(desktopErrorMessage(failure, "Could not open the saved project.")); }
+    } catch (failure) {
+      if (reserved) releaseProjectLocks([id]);
+      if (requests.signal.aborted) return;
+      setError(desktopErrorMessage(failure, "Could not open the saved project."));
+      if (failure instanceof ProjectLockedError) {
+        if (failure.locked.ownWindow) setOwnWindow(id);
+        void load();
+      }
+    }
     finally { if (!requests.signal.aborted) setBusy(false); }
   };
   return <ModalLayer onEscape={onClose}><div className="runtime-modal workspace-modal" role="dialog" aria-modal="true" aria-label="Saved projects">
     <header><b>Saved projects</b><button type="button" aria-label="Close saved projects" onClick={onClose}>×</button></header>
     <main>
-      {error && <p role="alert">{error}</p>}
+      {!window.minaDesktop && <label className="saved-projects-name">Your name, shown to others while you have a project open
+        <input value={name} maxLength={60} autoComplete="name" onChange={event => { setName(event.target.value); localStorage.setItem(USER_NAME, event.target.value.trim()); }}/></label>}
+      {error && <p role="alert" className="saved-projects-error">{error}{ownWindow && <> <button type="button" disabled={busy} onClick={() => void loadProject(ownWindow, true)}>Open it here instead</button></>}</p>}
       {!projects && !error && <p role="status">Loading projects…</p>}
       {projects && <React.Suspense fallback={<p role="status">Loading projects…</p>}><SavedProjectList projects={projects} busy={busy} icon={<IntegrationApplicationIcon/>}
-        onOpen={id => void loadProject(id)} onCopied={load} onError={setError}/></React.Suspense>}
+        onOpen={id => void loadProject(id)} onCopied={load} onError={message => { setError(message); setOwnWindow(""); }}/></React.Suspense>}
     </main><footer><button type="button" onClick={onClose}>Close</button></footer>
   </div></ModalLayer>;
 }

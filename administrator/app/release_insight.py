@@ -437,16 +437,17 @@ def register(router: APIRouter) -> None:
                          "values": {environment: None if entry is None else {"value": public_value(entry), "type": entry.get("data_type") or "string"}
                                     for environment, entry in entries.items()}})
         team = package.get("teamId", core.TECHNOLOGY_TEAM_ID)
-        from . import change_requests  # noqa: PLC0415
-
+        # One read of the secret store for all rows: it was parsed twice for each deployment.
+        store, cipher = core.read_json(core.SECRETS_FILE, {}), core.secret_cipher()
         deployments = []
         for item in pc.deployments():
             if item.get("packageId") != packageId or item.get("teamId", core.TECHNOLOGY_TEAM_ID) != team or item.get("environment") not in chosen:
                 continue
-            required, missing = core.missing_deployment_secrets(item, item["environment"], package)
+            values = core.deployment_secret_values(item["id"], store, cipher)
+            required, missing = core.missing_deployment_secrets(item, item["environment"], package, values=values)
             deployments.append({"deploymentId": item["id"], "application": item.get("application"), "environment": item.get("environment"),
                                 "dataPlaneId": pc.plane_of(item), "state": item.get("state"), "requiredSecrets": required,
-                                "missingSecrets": missing, "configuredSecrets": sorted(change_requests.configured_secret_names(item))})
+                                "missingSecrets": missing, "configuredSecrets": sorted(name for name, value in values.items() if value)})
         secrets = {environment: core.required_secrets(package, environment) for environment in chosen}
         return {"packageId": packageId, "teamId": team, "environments": chosen, "properties": rows, "requiredSecrets": secrets,
                 "summary": {"properties": len(rows), "missing": sum(bool(row["missingIn"]) for row in rows),

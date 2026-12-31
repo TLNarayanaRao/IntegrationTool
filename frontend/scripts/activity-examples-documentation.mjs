@@ -13,7 +13,7 @@ n These two fields come from the Output schema chosen on End. A calling task rea
 # timer schedule
 c scheduleMode = cron
 c cronExpression = 0 6 * * 1-5
-c timezone = local
+c timezone = Europe/Berlin
 o ${"$"}{Scheduler.actualTime} = time at which this run started
 # call_task call
 c taskId = Check-Order

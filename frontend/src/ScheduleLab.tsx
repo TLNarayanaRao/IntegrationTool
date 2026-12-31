@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { CalendarClock, Download, X } from "lucide-react";
 import ModalLayer from "./ModalLayer";
+import { TimeZoneSelect } from "./TimerSchedule";
 import "./developer-tools.css";
 
 type SchedulePreview = {
@@ -14,8 +15,8 @@ type SchedulePreview = {
 
 const examples = [
   { label: "Every 15 minutes", expression: "*/15 * * * *" },
-  { label: "Weekdays at 09:00 UTC", expression: "0 9 * * 1-5" },
-  { label: "First of each month at 00:00 UTC", expression: "0 0 1 * *" },
+  { label: "Weekdays at 09:00", expression: "0 9 * * 1-5" },
+  { label: "First of each month at 00:00", expression: "0 0 1 * *" },
 ];
 
 export default function ScheduleLab({ onClose, onDownload, initial }: { initial?: { input: string; after: string; count: number };
@@ -25,6 +26,7 @@ export default function ScheduleLab({ onClose, onDownload, initial }: { initial?
   const title = useId();
   const [expression, setExpression] = useState(initial?.input ?? examples[1].expression);
   const [after, setAfter] = useState(initial?.after ?? "");
+  const [timerZone, setTimerZone] = useState("UTC");
   const [count, setCount] = useState(initial?.count ?? 10);
   const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const [zone, setZone] = useState(initial ? "UTC" : localZone);
@@ -59,7 +61,7 @@ export default function ScheduleLab({ onClose, onDownload, initial }: { initial?
     try {
       const response = await fetch("/api/schedule-preview", {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
-        body: JSON.stringify({ expression: expression.trim(), after: after ? `${after}Z` : undefined, count }),
+        body: JSON.stringify({ expression: expression.trim(), after: after ? `${after}Z` : undefined, count, timezone: timerZone }),
       });
       const body = await response.json();
       if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : "The runtime could not preview this schedule.");
@@ -87,7 +89,7 @@ export default function ScheduleLab({ onClose, onDownload, initial }: { initial?
     <form onSubmit={event => { event.preventDefault(); if (!busy) void loadPreview(); }}>
       <main>
         <fieldset disabled={busy}>
-          <label>Cron expression (UTC)<input autoFocus value={expression} maxLength={256} required
+          <label>Cron expression<input autoFocus value={expression} maxLength={256} required
             aria-describedby={`${title}-cron`} onChange={event => { setExpression(event.target.value); invalidatePreview(); }}/></label>
           <small id={`${title}-cron`}>Minute, hour, day of month, month, day of week (0 is Sunday). Both day fields must match.</small>
           <label>Example<select value={examples.some(item => item.expression === expression) ? expression : ""}
@@ -95,6 +97,7 @@ export default function ScheduleLab({ onClose, onDownload, initial }: { initial?
             <option value="" disabled>Custom expression</option>
             {examples.map(item => <option key={item.expression} value={item.expression}>{item.label}</option>)}
           </select></label>
+          <TimeZoneSelect config={{ scheduleMode: "cron", timezone: timerZone }} set={(_key, value) => { setTimerZone(value); invalidatePreview(); }}/>
           <label>Preview after (UTC)<input type="datetime-local" value={after}
             onChange={event => { setAfter(event.target.value); invalidatePreview(); }}/>
             <small>Leave blank to start from the current time.</small></label>
@@ -112,7 +115,7 @@ export default function ScheduleLab({ onClose, onDownload, initial }: { initial?
           <p role="status">{preview.complete ? `${preview.occurrences.length} scheduled times.` :
             `${preview.occurrences.length} scheduled times found. No further match within ${preview.searchLimitDays} days of ${preview.occurrences.length ? "the last match" : "the preview start"}.`}</p>
           {preview.occurrences.length > 0 && <table aria-label="Scheduled trigger times">
-            <thead><tr><th scope="col">Timer (UTC)</th>{formatter && <th scope="col">{formatter.resolvedOptions().timeZone}</th>}</tr></thead>
+            <thead><tr><th scope="col">Run (UTC)</th>{formatter && <th scope="col">{formatter.resolvedOptions().timeZone}</th>}</tr></thead>
             <tbody>{preview.occurrences.map(utc => <tr key={utc}><td><time dateTime={utc}>{utc.replace("T", " ").replace(/:00Z$/, "Z")}</time></td>
               {formatter && <td><time dateTime={utc}>{formatter.format(new Date(utc))}</time></td>}</tr>)}</tbody>
           </table>}

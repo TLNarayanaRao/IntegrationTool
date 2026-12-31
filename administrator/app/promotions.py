@@ -223,9 +223,13 @@ def request_promotion(identity: dict[str, Any], team: str, package_id: str, to_s
     stages = pipeline()["stages"]
     index = stage_index(to_stage)
     stage = stages[index]
-    if any(value.get("status") in OPEN and value.get("packageId") == package_id and value.get("toStage") == stage["name"]
-           and value.get("teamId") == team for value in promotions()):
-        raise HTTPException(409, "An open promotion for this version and stage already exists")
+
+    def refuse_second(values: list[dict[str, Any]]) -> None:
+        if any(value.get("status") in OPEN and value.get("packageId") == package_id and value.get("toStage") == stage["name"]
+               and value.get("teamId") == team for value in values):
+            raise HTTPException(409, "An open promotion for this version and stage already exists")
+
+    refuse_second(promotions())
     promotion = {"id": pc.new_id(), "packageId": package_id, "teamId": team,
                  "fromStage": stages[index - 1]["name"] if index else None, "toStage": stage["name"],
                  "targetEnvironment": stage["environment"], "comment": comment,
@@ -238,6 +242,7 @@ def request_promotion(identity: dict[str, Any], team: str, package_id: str, to_s
     history(promotion, identity.get("name"), "requested", comment)
     with pc.core().STATE_LOCK:
         values = promotions()
+        refuse_second(values)  # another operator, or a double click, was first while the checks ran
         values.append(promotion)
         save_promotions(values)
     pc.audit("promotion.request", promotion["id"], f"{package_id} -> {stage['name']}", identity=identity, team_id=team)

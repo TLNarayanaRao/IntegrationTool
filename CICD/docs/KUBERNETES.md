@@ -8,7 +8,7 @@ environment overlay. Several applications can share a namespace.
 
 | File | Purpose |
 |---|---|
-| `kubernetes/Dockerfile` | `python:3.11-slim` image: unpacks the archive, installs its `requirements.txt` into `/opt/venv`, runs as UID 10001, `ENTRYPOINT python -I /opt/mina-app/run.py` |
+| `kubernetes/Dockerfile` | `python:3.11-slim` image: unpacks the archive, installs its `requirements.txt` into `/opt/venv` in the exact versions of its `constraints.txt` (the same archive always gives the same packages), runs as UID 10001, `ENTRYPOINT python -I /opt/mina-app/run.py` |
 | `kubernetes/healthcheck.py` | probe: `MINA_CICD_HEALTH_URL` (app route answers < 500) → `MINA_HEALTH_PORT` (`/ready`) → `MINA_CICD_HEALTH_TCP_PORT` → `run.py` process alive. Liveness asks `/live` when `MINA_HEALTH_PORT` is set |
 | `kubernetes/base/` | Deployment with a `preflight` init container (`run.py --check --environment $(MINA_ENVIRONMENT)`), startup/readiness/liveness probes, resource limits, read-only root FS, Service, runtime ConfigMap generator |
 | `kubernetes/overlays/<env>/` | namespace `mina-<env>`, resource sizing, `mina.io/environment` label |

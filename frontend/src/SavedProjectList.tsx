@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Copy } from "lucide-react";
+import { Copy, Lock } from "lucide-react";
 import { changedLabel, copyName, listedProjects, type SavedProject, type SavedProjectOrder } from "./savedProjects";
 
 const ORDER = "mina-saved-projects-order";
@@ -45,7 +45,8 @@ export default function SavedProjectList({ projects, busy, icon, onOpen, onCopie
       return <div key={item.id} className="saved-project-row">
         <button type="button" disabled={busy} onClick={() => onOpen(item.id)} title={`${item.name} (${item.id})`}>
           {icon}<span>{item.name}{repeated.has(item.name) && <em className="saved-project-id"> · {item.id.slice(-8)}</em>}
-            <small>{[changed && `Changed ${changed}`, item.tasks !== undefined && `${item.tasks} task${item.tasks === 1 ? "" : "s"}`].filter(Boolean).join(" · ")}</small></span>
+            <small>{[changed && `Changed ${changed}`, item.tasks !== undefined && `${item.tasks} task${item.tasks === 1 ? "" : "s"}`].filter(Boolean).join(" · ")}</small>
+            {item.openedBy && <small className="saved-project-locked"><Lock aria-hidden="true"/> Open by {item.openedBy}{item.openedAt && ` since ${changedLabel(item.openedAt)}`}</small>}</span>
           <small>{item.environment}</small>
         </button>
         <button type="button" className="saved-project-copy" disabled={busy || saving} aria-label={`Copy ${item.name}`} title="Save a copy under a new name"

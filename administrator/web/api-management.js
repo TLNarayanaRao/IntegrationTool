@@ -29,7 +29,7 @@ function renderApiManagement(){
 }
 async function apimLoad(){
   const serial=++apim.serial,tab=apim.tab;
-  try{const html=await APIM_RENDER[tab]();if(serial===apim.serial&&state.view==='apiManagement'&&q('#apimPanel'))q('#apimPanel').innerHTML=html}
+  try{let stats=null;const html=await APIM_RENDER[tab].call({setStats:values=>{stats=values}});if(serial===apim.serial&&state.view==='apiManagement'&&q('#apimPanel')){if(stats)setStats(stats);q('#apimPanel').innerHTML=html}}
   catch(error){if(serial===apim.serial&&q('#apimPanel'))q('#apimPanel').innerHTML=`<p class="notice failure">${esc(error.message)}</p>`}
 }
 async function apimAfter(message){toast(message);await apimLoad()}
@@ -40,7 +40,7 @@ const APIM_RENDER={
     const data=await apimCatalog(),f=apim.filters,text=f.q.trim().toLowerCase();
     const apis=data.apis.filter(a=>(!f.environment||a.environment===f.environment)&&(!f.lifecycle||a.lifecycle===f.lifecycle)
       &&(!text||[a.route,a.application,a.taskName,a.environment,a.teamName,a.protocol].some(v=>String(v||'').toLowerCase().includes(text))));
-    setStats([metric(data.apis.length,'APIS','Routes hosted by active deployments'),metric(data.apis.filter(a=>a.status==='RUNNING').length,'RUNNING'),
+    (this.setStats||setStats)([metric(data.apis.length,'APIS','Routes hosted by active deployments'),metric(data.apis.filter(a=>a.status==='RUNNING').length,'RUNNING'),
       metric(data.apis.filter(a=>a.settings.access==='key').length,'KEY REQUIRED'),metric(data.apis.filter(a=>a.lifecycle!=='active').length,'DEPRECATED / RETIRED')]);
     const filters=`<form class="apim-filters" data-apim-filter role="search" aria-label="Filter APIs"><label>Search<input name="q" value="${esc(f.q)}" placeholder="Path, application, task, team" autocomplete="off"></label><label>Environment${select('environment',[['','All'],...data.environments.map(e=>[e,e])],f.environment)}</label><label>Lifecycle${select('lifecycle',[['','All'],['active','Active'],['deprecated','Deprecated'],['retired','Retired']],f.lifecycle)}</label><button type="submit">Filter</button></form>`;
     const rows=apis.map(a=>{const running=a.endpoints.filter(e=>e.state==='RUNNING').length;
@@ -53,7 +53,7 @@ const APIM_RENDER={
     const [consumers,plans]=await Promise.all([api('/api/api-management/consumers'),api('/api/api-management/plans')]);
     apim.cache.consumers=consumers;apim.cache.plans=plans;
     const keys=consumers.flatMap(c=>c.keys);
-    setStats([metric(consumers.filter(c=>c.status==='ACTIVE').length,'ACTIVE CONSUMERS'),metric(keys.filter(k=>k.status==='ACTIVE').length,'ACTIVE KEYS'),
+    (this.setStats||setStats)([metric(consumers.filter(c=>c.status==='ACTIVE').length,'ACTIVE CONSUMERS'),metric(keys.filter(k=>k.status==='ACTIVE').length,'ACTIVE KEYS'),
       metric(keys.filter(k=>k.status==='EXPIRED').length,'EXPIRED KEYS'),metric(consumers.filter(c=>c.status==='SUSPENDED').length,'SUSPENDED')]);
     const keyRow=k=>`<li class="apim-key"><span><code>${esc(k.hint||k.id)}</code> ${status(k.status)} ${k.label?esc(k.label):''}<small>plan ${esc(k.planName||'none')} · ${k.environments?.length?esc(k.environments.join(', ')):'all environments'} · ${k.apiIds?.length?`${esc(k.apiIds.length)} API(s)`:'all team APIs'} · expires ${esc(fmt(k.expiresAt))}${k.callsToday!=null?` · today ${esc(k.callsToday)}${k.dailyQuota!=null?` / ${esc(k.dailyQuota)}`:''} calls`:''}</small></span><span class="prod-row-actions">${apimCanManage()?(k.status==='ACTIVE'?apimButton('Revoke','key-revoke',k.id,'danger'):apimButton('Delete','key-delete',k.id,'danger')):''}</span></li>`;
     const rows=consumers.map(c=>`<tr><td><b>${esc(c.name)}</b><small>${esc(c.description||'')}${c.contact?` · ${esc(c.contact)}`:''}</small></td><td>${esc(govTeamNameSafe(c.teamId))}</td><td>${status(c.status)}</td><td>${c.keys.length?`<ul class="apim-keys">${c.keys.map(keyRow).join('')}</ul>`:'<em>no keys</em>'}</td><td class="prod-row-actions">${apimCanManage()?(c.status==='ACTIVE'?apimButton('Issue key','key-new',c.id,'primary'):'')+apimButton('Edit','consumer-edit',c.id)+(c.status==='ACTIVE'?apimButton('Suspend','consumer-suspend',c.id):apimButton('Activate','consumer-activate',c.id))+apimButton('Delete','consumer-delete',c.id,'danger'):''}</td></tr>`);
@@ -63,7 +63,7 @@ const APIM_RENDER={
 
   async plans(){
     const plans=await api('/api/api-management/plans');apim.cache.plans=plans;
-    setStats([metric(plans.length,'PLANS')]);
+    (this.setStats||setStats)([metric(plans.length,'PLANS')]);
     const rows=plans.map(p=>`<tr><td><b>${esc(p.name)}</b><small>${esc(p.description||'')}</small></td><td>${esc(govTeamNameSafe(p.teamId))}</td><td>${apimLimit(p.ratePerMinute)}</td><td>${apimLimit(p.dailyQuota)}</td><td class="prod-row-actions">${apimCanManage()?apimButton('Edit','plan-edit',p.id)+apimButton('Delete','plan-delete',p.id,'danger'):''}</td></tr>`);
     return panel('Plans','Limits per key: calls per minute and calls per UTC day. Workers enforce them per instance, so a deployment with several instances gets an equal share each. Callers over a limit get HTTP 429 with Retry-After.',
       apimTable(['Plan','Team','Calls per minute','Calls per day','Actions'],rows,'No plans. Keys without a plan have no limits.'),apimCanManage()?apimButton('New plan','plan-new','','primary'):'');
@@ -73,7 +73,7 @@ const APIM_RENDER={
     const u=apim.usage;
     if(!apim.cache.consumers)try{apim.cache.consumers=await api('/api/api-management/consumers')}catch{apim.cache.consumers=[]}
     const data=await api('/api/api-management/usage'+prodQuery({hours:u.hours,consumerId:u.consumerId}));apim.cache.usage=data;const t=data.totals;
-    setStats([metric(apimNumber(t.calls,0),'CALLS'),metric(t.calls?`${apimNumber((t.clientErrors+t.serverErrors)*100/t.calls,2)} %`:'—','ERROR RATE',`${t.serverErrors} server errors`),
+    (this.setStats||setStats)([metric(apimNumber(t.calls,0),'CALLS'),metric(t.calls?`${apimNumber((t.clientErrors+t.serverErrors)*100/t.calls,2)} %`:'—','ERROR RATE',`${t.serverErrors} server errors`),
       metric(apimNumber(t.denied,0),'REFUSED','Missing or invalid keys, retired APIs, limits'),metric(apimNumber(t.throttled,0),'THROTTLED','Over a plan limit')]);
     const peak=Math.max(1,...data.series.map(s=>s.calls));
     const chart=data.series.length?`<div class="apim-chart" role="img" aria-label="Calls per hour: ${esc(data.series.map(s=>`${fmt(s.hour)} ${s.calls}`).join(', '))}">${data.series.map(s=>`<i title="${esc(fmt(s.hour))}: ${esc(s.calls)} calls, ${esc(s.errors)} errors" style="--value:${Math.max(2,Math.round(s.calls*100/peak))}%"${s.errors?' class="errors"':''}></i>`).join('')}</div>`:'';

@@ -35,8 +35,9 @@ from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -141,6 +142,15 @@ async def invalid_request(request: Request, error: RequestValidationError):
         return JSONResponse(status_code=422, content={"detail": detail})
 
 
+@app.exception_handler(StarletteHTTPException)
+async def refused_request(request: Request, error: StarletteHTTPException):
+    """A refusal that names the refused value (a lone surrogate in an unknown id) stays a refusal, not HTTP 500."""
+    try:
+        return await http_exception_handler(request, error)
+    except UnicodeEncodeError:
+        return ConsoleJSON({"detail": error.detail}, status_code=error.status_code, headers=getattr(error, "headers", None))
+
+
 REQUEST_METRICS = {"startedAt": log_timestamp(), "total": 0, "errors": 0, "routes": {}, "recentErrors": []}
 
 
@@ -183,8 +193,12 @@ def read_json_file(path: Path, default: Any) -> Any:
             # secret. Keep the damaged bytes and fall back to the last good copy.
             logger = logging.getLogger(__name__)
             try:
-                quarantine = path.with_name(f"{path.name}.corrupt-{datetime.now(timezone.utc):%Y%m%dT%H%M%S%f}")
-                shutil.copy2(path, quarantine)
+                # Named after the damaged file's own time: a file that is only read stays damaged, and one copy is
+                # enough. A copy for every read filled the disk.
+                damaged = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+                quarantine = path.with_name(f"{path.name}.corrupt-{damaged:%Y%m%dT%H%M%S%f}")
+                if not quarantine.exists():
+                    shutil.copy2(path, quarantine)
             except OSError:
                 quarantine = None
             backup = state_backup_path(path)
@@ -384,7 +398,7 @@ def operator_process_instances(deployments: list[dict[str, Any]]) -> list[dict[s
         for instance in deployment.get("instances", []):
             instance_id = str(instance.get("id"))
             state = values.get(instance_id, {}) if isinstance(values, dict) else {}
-            output.append({"id": instance_id, "deploymentId": deployment.get("id"), "application": deployment.get("application"), "taskId": state.get("taskId", "runtime"), "status": state.get("status", instance.get("state", "UNKNOWN")), "startedAt": instance.get("startedAt"), "durationMs": state.get("durationMs"), "correlationId": state.get("correlationId"), "input": state.get("input"), "output": state.get("output"), "fault": state.get("fault"), "dataPlaneId": deployment.get("dataPlaneId") or deployment.get("machine"), "namespace": deployment.get("namespace", "default")})
+            output.append({"id": instance_id, "deploymentId": deployment.get("id"), "application": deployment.get("application"), "taskId": state.get("taskId", "runtime"), "status": instance.get("state", "UNKNOWN"), "startedAt": instance.get("startedAt"), "durationMs": state.get("durationMs"), "correlationId": state.get("correlationId"), "input": state.get("input"), "output": state.get("output"), "fault": state.get("fault"), "dataPlaneId": deployment.get("dataPlaneId") or deployment.get("machine"), "namespace": deployment.get("namespace", "default")})
     return output
 
 
@@ -399,7 +413,8 @@ def technology_identity() -> dict[str, Any]:
 def token_expiry(value: str) -> datetime:
     expires = datetime.fromisoformat(value)
     if expires.tzinfo is None: raise ValueError('Token expiry must include a timezone')
-    return expires.astimezone(timezone.utc)
+    try: return expires.astimezone(timezone.utc)
+    except OverflowError as error: raise ValueError('Token expiry is outside the supported dates') from error
 
 
 def local_owner_request(request: Request) -> bool:
@@ -2136,7 +2151,11 @@ def create_team(payload: TeamRequest, request: Request):
     if payload.initialAccessKey: admin_account.require_team_keys()
     with STATE_LOCK:
         teams = read_json(TEAMS_FILE, [])
-        if any(item.get("id") == team_id for item in teams): raise HTTPException(409, "Team already exists")
+        known = next((item for item in teams if item.get("id") == team_id), None)
+        if known and known.get("status") == "DELETED":
+            # Old principals, directory mappings and service accounts still name this ID: a new team must not inherit them.
+            raise HTTPException(409, f"The team ID {team_id} belonged to a deleted team and cannot be used again. Choose another team ID.")
+        if known: raise HTTPException(409, "Team already exists")
         scopes = validate_team_scopes(team_id, payload.namespaceScopes)
         if not scopes: raise HTTPException(400, "A delivery team requires at least one isolated data-plane namespace")
         item = payload.model_dump(exclude={'initialAccessKey'})
@@ -2785,14 +2804,15 @@ def deployment_package(item: dict) -> dict | None:
 
 
 def missing_deployment_secrets(item: dict, environment: str, package: dict | None = None,
-                               supplied: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
+                               supplied: dict[str, str] | None = None, values: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
     """Return (required, missing) secret names for ``environment``.
 
     Required names come from the package profile, not from the stored record,
-    because a restore, revert or profile edit can change the environment."""
+    because a restore, revert or profile edit can change the environment. Callers that check many
+    deployments pass the ``values`` they decrypted with one read of the secret store."""
     package = package if package is not None else deployment_package(item)
     required = required_secrets(package, environment) if package else list(item.get("requiredSecrets") or [])
-    configured = {**deployment_secret_values(item["id"]), **(supplied or {})}
+    configured = {**(deployment_secret_values(item["id"]) if values is None else values), **(supplied or {})}
     return required, [name for name in required if not configured.get(name)]
 
 
@@ -4178,10 +4198,10 @@ def apply_instance_action(deployment_id: str, instance_id: str, action: str, req
     require_application_write(request, item); require_no_rollout(item)
     instance = next((value for value in item.get("instances", []) if value.get("id") == instance_id), None)
     if not instance: raise HTTPException(404, "Runtime instance not found")
-    states = read_json(PROCESS_STATES_FILE, {}); current = states.get(instance_id, {}) if isinstance(states, dict) else {}
     if action in {"suspend", "resume"}:
-        current["status"] = "SUSPENDED" if action == "suspend" else "RUNNING"; states[instance_id] = current; write_json(PROCESS_STATES_FILE, states)
-    elif (item.get("dataPlaneId") or item.get("machine")) != "localhost": raise HTTPException(409, "Instance-level control requires a connected remote agent implementation")
+        # This only changed the word shown in the console; the worker went on taking jobs.
+        raise HTTPException(409, "One worker cannot be suspended. Pause the application's intake under Runtime operations, or stop the worker.")
+    if (item.get("dataPlaneId") or item.get("machine")) != "localhost": raise HTTPException(409, "Instance-level control requires a connected remote agent implementation")
     else:
         if action in {"stop", "kill"}:
             if instance.get("state") != "RUNNING" or not instance_running(instance):
@@ -4236,8 +4256,6 @@ def apply_instance_action(deployment_id: str, instance_id: str, action: str, req
         token, working = claim_deployment(deployments, item, copy.deepcopy(item), f"Instance {action} in progress")
         return ProcessPlan(deployment_id, token, working, act, finish,
                            rollback=None if action in {"stop", "kill"} else lambda target: terminate_instance(find(target), force=True))
-    audit(f"instance.{action}", instance_id, actor=identity(request)["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID))
-    return {"deploymentId":deployment_id, "instanceId":instance_id, "action":action, "state":instance.get("state", current.get("status"))}
 
 
 @app.post("/api/deployments/bulk")

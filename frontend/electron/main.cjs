@@ -18,7 +18,9 @@ const { createHealthGuard, createReloadLimit } = require('./health-guard.cjs');
 const projectLocks = createProjectLocks();
 setInterval(() => {
   const lost = projectLocks.heartbeat();
-  if (lost.length) console.warn(`[mina] Project lock no longer held for: ${lost.join(', ')}`);
+  if (!lost.length) return;
+  console.warn(`[mina] Project lock no longer held for: ${lost.map((item) => item.target).join(', ')}`);
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mina:project-lock-lost', lost);
 }, 60 * 1000).unref();
 
 const desktopStarted = performance.now();
@@ -50,6 +52,11 @@ const fileAccess = {
   trusted: (event) => trusted(event),
   approve: (value) => { if (value) writablePaths.add(pathKey(value)); return value; },
   isApproved: (value) => typeof value === 'string' && !!value && writablePaths.has(pathKey(value)),
+  // Held while a project file is written; a file that is open in this Studio stays locked.
+  lock: (value) => {
+    const { alreadyHeld } = projectLocks.acquire(value, 'file');
+    return () => { if (!alreadyHeld) projectLocks.release(value); };
+  },
 };
 const approveProjectFolder = (value) => { fileAccess.approve(value); projectFolders.add(pathKey(value)); return value; };
 app.on('web-contents-created', (_event, contents) => guardWebContents(contents, openExternal));
@@ -588,6 +595,7 @@ const readProjectFolder = (folderPath) => {
       content: fs.readFileSync(target, 'utf8'), source_path: meta.source_path || '', package_path: meta.package_path || 'Default',
       ...(meta.sample === true ? { sample: true } : {}) };
   });
+  const tests = (Array.isArray(layout.tests) ? layout.tests : []).map(item => readJson(item, 'test suite')).filter(item => item.name && item.suite);
   const packaging = layout.packaging ? readJson(layout.packaging, 'packaging') : {};
   const tasks = taskFiles.map((item) => readJson(item, 'task'));
   tasks.forEach((task) => (task.activities || []).forEach((activity) => {
@@ -596,6 +604,7 @@ const readProjectFolder = (folderPath) => {
   }));
   const project = { ...metadata, layout: undefined, tasks, resources: resourceFiles.map((item) => readJson(item, 'resource')), schemas, properties, packaging };
   delete project.layout;
+  if (tests.length) project.test_suites = Object.fromEntries(tests.map(item => [String(item.name), item.suite]));
   return { path: folderPath, name: path.basename(folderPath), project, kind: 'folder' };
 };
 
@@ -623,6 +632,13 @@ const writeProjectFolderContents = (folderPath, options = {}, isAllowedArtifact 
   const resourceFiles = resources.map(item => `resources/connections/${diskPackagePath(item.package_path)}/${safeProjectPart(item.id)}.json`);
   const schemaFiles = schemas.map(item => `schemas/${diskPackagePath(item.package_path)}/${safeProjectPart(item.name || item.id, 'schema.xsd')}`);
   const propertyFiles = Object.keys(properties).map((environment) => `properties/${safeProjectPart(environment)}.json`);
+  const testFiles = [];
+  for (const name of Object.keys(project.test_suites || {})) {
+    const base = name.replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'suite';
+    let file = `tests/${base}.test.json`;
+    for (let index = 2; testFiles.some(item => item.toLowerCase() === file.toLowerCase()); index++) file = `tests/${base}-${index}.test.json`;
+    testFiles.push(file);
+  }
   const savedPaths = [...taskFiles, ...resourceFiles, ...propertyFiles, ...schemaFiles, ...schemaFiles.map(relative => `${relative}.meta.json`)].map(relative => relative.toLowerCase());
   if (new Set(savedPaths).size !== savedPaths.length) throw new Error('Two project objects resolve to the same folder file name.');
   for (const [category, root] of Object.entries(packageRoots)) {
@@ -671,8 +687,11 @@ const writeProjectFolderContents = (folderPath, options = {}, isAllowedArtifact 
     activity.config.artifactPath = target;
     activity.config.projectArtifact = relative.replaceAll('\\', '/');
   }));
-  const metadata = { ...project, tasks: undefined, resources: undefined, schemas: undefined, properties: undefined, packaging: undefined, process: undefined,
-    layout: { format: 'mina-folder-project', version: 1, tasks: taskFiles, resources: resourceFiles, schemas: schemaFiles, properties: propertyFiles, packaging: 'packaging/packaging.json' } };
+  const metadata = { ...project, tasks: undefined, resources: undefined, schemas: undefined, properties: undefined, packaging: undefined, process: undefined, test_suites: undefined,
+    layout: { format: 'mina-folder-project', version: 1, tasks: taskFiles, resources: resourceFiles, schemas: schemaFiles, properties: propertyFiles, tests: testFiles, packaging: 'packaging/packaging.json' } };
+  // Every project has a Tests folder, also before its first suite.
+  fs.mkdirSync(path.join(folderPath, 'tests'), { recursive: true });
+  Object.entries(project.test_suites || {}).forEach(([name, suite], index) => writeProjectJson(path.join(folderPath, testFiles[index]), { name, suite }));
   tasks.forEach((item, index) => writeProjectJson(path.join(folderPath, taskFiles[index]), item));
   resources.forEach((item, index) => writeProjectJson(path.join(folderPath, resourceFiles[index]), item));
   schemas.forEach((item, index) => {

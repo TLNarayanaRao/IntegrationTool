@@ -6,7 +6,7 @@ const GAP = 160;
 
 /** Put `step` between `sourceId` and its next activity, making room on the canvas.
  *  Returns undefined when there is no single plain success path to continue
- *  (branches, conditions or a loop boundary); the caller then adds a branch. */
+ *  (branches or conditions); the caller then adds a branch. */
 export function insertNextStep<A extends Step, E extends Edge, T extends Flow<A, E>>(task: T, sourceId: string, step: A, transitionId: string): T | undefined {
   const outgoing = task.transitions.filter(edge => edge.source === sourceId && edge.type !== "error");
   const next = outgoing[0];
@@ -15,8 +15,8 @@ export function insertNextStep<A extends Step, E extends Edge, T extends Flow<A,
   const target = task.activities.find(item => item.id === next.target);
   if (!source || !target) return;
   const owner = (id: string) => task.groups?.find(group => group.member_activity_ids.includes(id))?.id;
+  // After the last activity of a loop the new step becomes its last one; before a loop it stays outside.
   const loop = owner(sourceId);
-  if (loop !== owner(target.id)) return;
 
   const transitions = task.transitions.flatMap(edge => edge.id === next.id
     ? [{ ...edge, target: step.id }, { id: transitionId, source: step.id, target: target.id, type: "success" } as E] : [edge]);

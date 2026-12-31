@@ -34,7 +34,7 @@ function renderReliability(){
 }
 async function relLoad(){
   const serial=++rel.serial,tab=rel.tab;
-  try{const html=await REL_RENDER[tab]();if(serial===rel.serial&&state.view==='reliability'&&q('#relPanel'))q('#relPanel').innerHTML=html}
+  try{let stats=null;const html=await REL_RENDER[tab].call({setStats:values=>{stats=values}});if(serial===rel.serial&&state.view==='reliability'&&q('#relPanel')){if(stats)setStats(stats);q('#relPanel').innerHTML=html}}
   catch(error){if(serial===rel.serial&&q('#relPanel'))q('#relPanel').innerHTML=`<p class="notice failure">${esc(error.message)}</p>`}
 }
 async function relAfter(message){toast(message);await relLoad()}
@@ -66,7 +66,7 @@ const REL_RENDER={
   async scorecards(){
     const f=rel.score;
     const data=await api('/api/reliability/scorecards'+prodQuery({environment:f.environment,grade:f.grade}));rel.cache.scorecards=data;const s=data.summary;
-    setStats([metric(s.average==null?'—':s.average,'AVERAGE SCORE'),metric(s.grades.A,'GRADE A'),metric(s.needsAttention,'NEEDS ATTENTION','Score below 75'),metric(s.scored,'SCORED','Running deployments')]);
+    (this.setStats||setStats)([metric(s.average==null?'—':s.average,'AVERAGE SCORE'),metric(s.grades.A,'GRADE A'),metric(s.needsAttention,'NEEDS ATTENTION','Score below 75'),metric(s.scored,'SCORED','Running deployments')]);
     const environments=[...new Set((state.deployments||[]).map(d=>d.environment).filter(Boolean))].sort();
     const found=relScoreFind(data.scorecards,f.q),shown=found.slice(0,f.shown),left=found.length-shown.length;
     const filters=`<form class="dlv-filters" data-rel-score aria-label="Filter scorecards"><label>Search<input name="q" type="search" maxlength="200" value="${esc(f.q)}" placeholder="Application, machine, finding"></label><label>Environment${select('environment',[['','All'],...environments.map(e=>[e,e])],f.environment)}</label><label>Grade${select('grade',[['','All'],['A','A'],['B','B'],['C','C'],['D','D'],['F','F']],f.grade)}</label><button type="submit">Filter</button><span class="rops-found" role="status">${found.length===data.scorecards.length?`${found.length} deployments`:`${found.length} of ${data.scorecards.length} deployments`}</span></form>`;
@@ -79,7 +79,7 @@ const REL_RENDER={
   async incidents(){
     const values=await api('/api/production/alert-incidents'+prodQuery({status:rel.incidentStatus,limit:300}));rel.cache.incidents=values;
     const firing=values.filter(i=>i.status==='FIRING');
-    setStats([metric(firing.length,'FIRING'),metric(firing.filter(i=>!i.acknowledgedAt).length,'UNACKNOWLEDGED'),metric(firing.filter(i=>!i.assignee).length,'UNASSIGNED'),metric(values.length,'SHOWN')]);
+    (this.setStats||setStats)([metric(firing.length,'FIRING'),metric(firing.filter(i=>!i.acknowledgedAt).length,'UNACKNOWLEDGED'),metric(firing.filter(i=>!i.assignee).length,'UNASSIGNED'),metric(values.length,'SHOWN')]);
     const filters=`<form class="dlv-filters" data-rel-incidents aria-label="Filter incidents"><label>Status${select('status',[['FIRING','Firing'],['RESOLVED','Resolved'],['','All']],rel.incidentStatus)}</label><button type="submit">Filter</button></form>`;
     const rows=values.map(i=>`<tr><td>${relSeverity(i.severity)} <b>${esc(i.ruleName)}</b><small>${esc(i.targetName||'')} · ${esc(i.metric||'')}</small></td><td>${status(i.status)}${i.silenced?' <em class="prod-tag">silenced</em>':''}${i.acknowledgedAt?`<small>ack ${esc(i.acknowledgedBy||'')}</small>`:''}</td><td>${i.assignee?esc(i.assignee):'<span class="rel-muted">unassigned</span>'}</td><td>${esc(fmt(i.startedAt))}${i.resolvedAt?`<small>resolved ${esc(fmt(i.resolvedAt))}${i.resolvedBy?` by ${esc(i.resolvedBy)}`:''}</small>`:''}</td><td>${esc((i.timeline||[]).length)}</td><td class="prod-row-actions">${relButton('Details','incident-view',i.id)}${relIncidentButtons(i)}</td></tr>`);
     return panel('Incidents','Alert rule incidents. Acknowledge stops repeats, escalation and on-call pages; assign an owner, keep a notes timeline, see what changed on the affected deployments in the hour before it fired, and resolve with the root cause. A breach that continues after a manual resolve opens a new incident.',
@@ -89,7 +89,7 @@ const REL_RENDER={
   async impact(){
     const f=rel.deps;
     const data=await api('/api/reliability/dependencies'+prodQuery({environment:f.environment,sharedOnly:f.sharedOnly?'true':''}));rel.cache.deps=data;
-    setStats([metric(data.count,'ENDPOINTS'),metric(data.shared,'SHARED','Used by 2+ deployments'),metric(data.down,'DOWN','Last endpoint check')]);
+    (this.setStats||setStats)([metric(data.count,'ENDPOINTS'),metric(data.shared,'SHARED','Used by 2+ deployments'),metric(data.down,'DOWN','Last endpoint check')]);
     const deployments=(state.deployments||[]).filter(d=>d.state!=='UNDEPLOYED');
     const environments=[...new Set(deployments.map(d=>d.environment).filter(Boolean))].sort();
     const analyse=`<form class="rel-analyse" data-rel-impact aria-label="Analyse a change"><label>What${select('kind',[['deployment','A deployment'],['release','A new version (release)'],...(relTech()?[['dataPlane','A machine outage']]:[])],'deployment')}</label><label>Deployment${select('deploymentId',deployments.map(d=>[d.id,`${d.application} · ${d.environment}`]),deployments[0]?.id||'')}</label><label>Action${select('action',[['deploy','Deploy / upgrade'],['stop','Stop'],['undeploy','Undeploy'],['outage','Outage']],'deploy')}</label><label>Package version<input name="packageId" maxlength="300" placeholder="orders:1.4.0"></label><label>Environment<input name="environment" maxlength="120" list="relEnvironments"><datalist id="relEnvironments">${environments.map(e=>`<option value="${esc(e)}">`).join('')}</datalist></label>${relTech()?`<label>Machine${select('dataPlaneId',(state.dataPlanes||[]).map(p=>[p.id,p.name||p.id]),'')}</label>`:''}<button type="submit" class="primary">Analyse</button></form><section id="relImpactResult" aria-live="polite">${rel.impact?relImpactHtml(rel.impact):''}</section>`;
@@ -103,7 +103,7 @@ const REL_RENDER={
 
   async oncall(){
     const [data,pages]=await Promise.all([api('/api/reliability/oncall'),api('/api/reliability/oncall/pages?limit=50')]);rel.cache.oncall=data;
-    setStats([metric(data.schedules.length,'SCHEDULES'),metric((data.policies||[]).length,'ESCALATION POLICIES'),metric(pages.length,'RECENT PAGES')]);
+    (this.setStats||setStats)([metric(data.schedules.length,'SCHEDULES'),metric((data.policies||[]).length,'ESCALATION POLICIES'),metric(pages.length,'RECENT PAGES')]);
     const cards=data.schedules.map(s=>{const now=s.onCallNow||{};return `<article class="dlv-env rel-card"><h3>${esc(s.name)}</h3><p class="rel-now">${esc(now.name||'Nobody')}${now.override?' <small>(override)</small>':''}</p><dl><dt>Contact</dt><dd>${esc(now.contact||'—')}</dd><dt>Until</dt><dd>${esc(fmt(now.until))}</dd><dt>Rotation</dt><dd>${esc(s.members.map(m=>m.name).join(' → '))} · ${esc(s.shiftHours)} h shifts${s.timeZone?` · ${esc(s.timeZone)}`:''}</dd><dt>Team</dt><dd>${esc(relTeam(s.teamId))}</dd></dl><div class="actions">${relButton('Timeline','oncall-timeline',s.id)}${relButton('Calendar file','oncall-calendar',s.id)}${relCanManage()&&(relTech()||s.teamId===state.session?.teamId)?relButton('Page now','oncall-page',s.id):''}${relTech()?relButton('Edit','oncall-edit',s.id)+relButton('Delete','oncall-delete',s.id,'danger'):''}</div></article>`});
     const policies=(data.policies||[]).map(p=>`<tr><td><b>${esc(p.name)}</b><small>priority ${esc(p.priority)}${p.enabled?'':' · disabled'}</small></td><td>${esc([(p.severities||[]).join('/')||'any severity',(p.environments||[]).join(', ')||'any environment',(p.teamIds||[]).map(relTeam).join(', ')||'any team'].join(' · '))}</td><td>${(p.levelsNow||[]).map(l=>`<div>L${esc(l.level)} +${esc(l.afterMinutes)} min: ${esc(l.targets.map(t=>t.type==='schedule'?`${t.onCall||'nobody'} (${t.name})`:t.name).join(', '))}</div>`).join('')}${p.repeatLastLevelMinutes?`<small>repeats every ${esc(p.repeatLastLevelMinutes)} min</small>`:''}</td><td class="prod-row-actions">${relButton('Edit','policy-edit',p.id)}${relButton('Delete','policy-delete',p.id,'danger')}</td></tr>`);
     const pageRows=pages.map(p=>`<tr><td>${esc(fmt(p.at))}</td><td>${relSeverity(p.severity)} ${esc(p.ruleName||p.message||'')}<small>${esc(p.targetName||'')}${p.source==='manual'?` · by ${esc(p.by||'')}`:''}</small></td><td>${p.level?`L${esc(p.level)}${p.repeat?` (repeat ${esc(p.repeat)})`:''}`:'manual'}</td><td>${esc((p.targets||[]).map(t=>t.onCall||t.name).join(', '))}</td><td>${p.suppressed?'<span class="rel-muted">suppressed</span>':`${esc((p.deliveryIds||[]).length)} delivery(ies)`}${p.note?`<small>${esc(p.note)}</small>`:''}</td></tr>`);
@@ -116,7 +116,7 @@ const REL_RENDER={
 
   async status(){
     const values=await api('/api/reliability/status-pages');rel.cache.status=values;
-    setStats([metric(values.length,'STATUS PAGES'),metric(values.filter(p=>!['operational','unknown'].includes(p.status)).length,'NOT OPERATIONAL'),metric(values.reduce((n,p)=>n+p.openNotices,0),'OPEN NOTICES'),metric(values.filter(p=>p.publicLink).length,'SHARED')]);
+    (this.setStats||setStats)([metric(values.length,'STATUS PAGES'),metric(values.filter(p=>!['operational','unknown'].includes(p.status)).length,'NOT OPERATIONAL'),metric(values.reduce((n,p)=>n+p.openNotices,0),'OPEN NOTICES'),metric(values.filter(p=>p.publicLink).length,'SHARED')]);
     const rows=values.map(p=>`<tr><td><b>${esc(p.name)}</b><small>${esc(p.environment)}${p.teamId?` · ${esc(relTeam(p.teamId))}`:''}</small></td><td>${relStatus(p.status)}</td><td>${esc(p.componentCount)}${p.components?.length?'':' <small>automatic</small>'}</td><td>${esc(p.openNotices)}</td><td>${p.publicLink?'Shared link active':'<span class="rel-muted">private</span>'}</td><td class="prod-row-actions">${relButton('View','status-view',p.id)}${relCanManage()?relButton('Post notice','status-notice',p.id)+relButton('Edit','status-edit',p.id)+relButton(p.publicLink?'Rotate link':'Share link','status-share',p.id)+(p.publicLink?relButton('Revoke link','status-unshare',p.id):'')+relButton('Delete','status-delete',p.id,'danger'):''}</td></tr>`);
     return panel('Status pages','Component status per environment for business users: derived from the deployments (healthy, degraded, outage, under maintenance) and raised by your notices. A shared link shows component names, status, 90-day uptime and notices only, without a Control Plane credential.',
       relTable(['Page','Status','Components','Open notices','Sharing','Actions'],rows,'No status pages yet.'),(relCanManage()?relButton('New status page','status-new','','primary'):'')+relButton('Refresh','refresh'));

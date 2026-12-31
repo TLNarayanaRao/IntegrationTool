@@ -11,5 +11,6 @@
       {"id":"child-map","type":"mapper","name":"Map Canonical Customer","position":{"x":280,"y":160},"config":{"targetSchema":{"type":"object","properties":{"id":{"type":"string"},"displayName":{"type":"string"},"source":{"type":"string"}}},"mappings":[{"source":"${input.customerId}","target":"id","targetType":"string","functions":[],"enabled":true},{"source":"${input.name}","target":"displayName","targetType":"string","functions":["upperCase"],"enabled":true},{"constant":"mina","target":"source","targetType":"string","functions":[],"enabled":true}]}},
       {"id":"child-end","type":"end","name":"End","position":{"x":560,"y":160},"config":{"inputMappings":{"customer":"${activities.child-map.output}"}}}
     ],"transitions":[{"id":"ce1","source":"child-start","target":"child-map","type":"success"},{"id":"ce2","source":"child-map","target":"child-end","type":"success"}]}
-  ]
+  ],
+  "test_suites": {"Smoke tests": {"cases": [{"name": "Process Customer completes", "task": "main", "input": {}, "expected": {"customer": {"displayName": "", "source": "mina"}}, "mocks": [], "verify": []}, {"name": "Canonical Customer completes", "task": "canonical-customer", "input": {}, "expected": {"customer": {"displayName": "", "source": "mina"}}, "mocks": [], "verify": []}]}}
 }

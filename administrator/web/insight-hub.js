@@ -46,7 +46,7 @@ async function ihStats(){
   try{const o=await api('/api/insight/overview');if(state.view!=='insight')return;
     setStats([metric(ihNumber(o.jobs24h,0),'JOBS (24 H)',`${ihPct(o.errorRatePercent24h)} failed · p95 ${ihMs(o.p95Ms24h)}`),metric(ihNumber(o.openFailedJobs,0),'OPEN FAILED JOBS','Waiting for replay or a decision'),
       metric(`${o.metricsEnabled}/${o.deployments}`,'DEPLOYMENTS WITH TIMING','Activity timing feeds executions and dashboards'),metric(ihNumber(o.endpointsDown,0),'ENDPOINTS NOT UP','From the latest endpoint checks')]);
-  }catch(error){setStats([])}
+  }catch(error){if(state.view==='insight')setStats([])}
 }
 async function ihLoad(){
   const serial=++ih.serial;

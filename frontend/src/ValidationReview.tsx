@@ -12,7 +12,7 @@ export type ValidationIssue = {
   remedy: string;
   taskId?: string;
   activityId?: string;
-  target?: { kind: "transition" | "resource" | "schema" | "properties"; id: string }
+  target?: { kind: "transition" | "group" | "resource" | "schema" | "properties"; id: string }
     | { kind: "packaging" | "application" }
     | { kind: "input"; field?: InputTarget };
 };

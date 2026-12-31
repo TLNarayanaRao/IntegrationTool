@@ -5,6 +5,7 @@ import { locationKey } from "./studioNavigation";
 
 export const DEFAULT_PACKAGE = "Default";
 export type PackageCategory = "tasks" | "resources" | "schemas";
+import { TreeBox, TreeLevel, TreeNode } from "./ExplorerTree";
 export type PackageCatalog = Partial<Record<PackageCategory, string[]>>;
 type PackageItem = { id: string; package_path?: string };
 const packagePattern = /^[\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+){0,15}$/u;
@@ -29,10 +30,11 @@ export function renamedPackagePath(path: string, from: string, to: string) {
 
 export const artifactNamePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
-export function PackageTree<T extends PackageItem>({ paths, items, indent, isCollapsed, toggle, onMenu, renderItem, category, selectedPath, accepts, onDropItem }: {
+export function PackageTree<T extends PackageItem>({ paths, items, isCollapsed, toggle, onMenu, renderItem, category, selectedPath, accepts, onDropItem, children: extra }: {
   paths: string[];
   items: T[];
-  indent: number;
+  /** More rows of this folder, below its packages. */
+  children?: ReactNode[];
   isCollapsed: (path: string) => boolean;
   toggle: (path: string) => void;
   onMenu: (event: MouseEvent, path: string) => void;
@@ -70,26 +72,23 @@ export function PackageTree<T extends PackageItem>({ paths, items, indent, isCol
     if (entries) entries.push(item);
     else contents.set(path, [item]);
   }
-  const render = (parent: string, depth: number): ReactNode => children.get(parent)?.map(path => {
+  const render = (parent: string): ReactNode => children.get(parent)?.map(path => {
     const expanded = !isCollapsed(path);
-    return <div className={`explorer-package${dropPath === path ? " drop-target" : ""}`} key={path} {...dropProps(path)}>
+    return <div className={`tree-node explorer-package${dropPath === path ? " drop-target" : ""}`} key={path} {...dropProps(path)}>
       <button type="button" className={`tree-row explorer-package-row${path === selectedPath ? " active" : ""}`}
         aria-expanded={expanded} aria-current={path === selectedPath ? "location" : undefined} title={path}
         data-navigation-key={locationKey({ kind: "package", category, path })}
-        style={{paddingInlineStart: `min(${indent + depth * 12}px, 38%)`}}
         onClick={() => toggle(path)} onContextMenu={event => { event.preventDefault(); onMenu(event, path); }}>
-        {expanded ? <ChevronDown/> : <ChevronRight/>}{expanded ? <FolderOpen/> : <Folder/>}
+        <TreeBox open={expanded}/>{expanded ? <FolderOpen/> : <Folder/>}
         <span className="explorer-item-name">{path.slice(path.lastIndexOf("/") + 1)}</span>
       </button>
-      {expanded && <>
-        {render(path, depth + 1)}
-        <div className="explorer-package-items" style={{paddingInlineStart: `calc(min(${indent + depth * 12}px, 38%) + 18px)`}}>
-          {contents.get(path)?.map(renderItem)}
-        </div>
-      </>}
+      {expanded && (children.has(path) || contents.has(path)) && <TreeLevel>
+        {render(path)}
+        {contents.get(path)?.map(item => <TreeNode key={`item:${item.id}`}>{renderItem(item)}</TreeNode>)}
+      </TreeLevel>}
     </div>;
   });
-  return <>{render("", 0)}</>;
+  return <TreeLevel>{render("")}{extra?.map((row, index) => <TreeNode key={`extra:${index}`}>{row}</TreeNode>)}</TreeLevel>;
 }
 
 export function PackageDialog({ paths, parent, moving, renaming, artifact = false, validateDestination, onClose, onSave }: {

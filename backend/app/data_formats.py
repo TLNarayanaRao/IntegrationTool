@@ -1385,9 +1385,13 @@ class DataFormats:
         else:
             any_character=str(cfg.get('separatorRule','single')).lower()=='any-character'
             separator=delimiter[0] if any_character and not cfg.get('dataFormatId') else delimiter
+            single=len(names)==1
             def quote(value):
                 value='' if value is None else str(value)
-                needs_quote='"' in value or '\r' in value or '\n' in value or (any(char in value for char in delimiter) if any_character else delimiter in value)
+                # "a|" before the separator "||" would be read as "a" and "|...". The only column of an empty
+                # record is written "", as csv does, or the line would be skipped as blank.
+                needs_quote='"' in value or '\r' in value or '\n' in value or (single and not value) or (
+                    any(char in value for char in delimiter) if any_character else (value+separator).find(separator)!=len(value))
                 return '"'+value.replace('"','""')+'"' if needs_quote else value
             rows = ([separator.join(quote(name) for name in names)] if self.as_bool(cfg.get('header', True)) else []) + [separator.join(quote(value) for value in values) for values in rows_text]
             content = line_ending.join(rows) + (line_ending if self.as_bool(cfg.get('includeFinalLineSeparator', False)) else '')

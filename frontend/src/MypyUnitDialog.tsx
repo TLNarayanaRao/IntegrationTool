@@ -22,10 +22,12 @@ const outcomeId = (result: Result) => `${result.case}/${result.mode}`;
 export type MypyUnitDraft = {source: string; baseline: string; name: string; selected: string};
 const formatSuite = (suite: unknown) => JSON.stringify(suite, null, 2);
 
-export default function MypyUnitDialog({taskId, tasks, environment, environments, retryProperties, example, initialSuite, draft, projectSuites, setProjectSuites, run, close, caseTools, lastRun}: {
+export default function MypyUnitDialog({taskId, tasks, environment, environments, retryProperties, example, initialSuite, openSuite, draft, projectSuites, setProjectSuites, run, close, caseTools, lastRun}: {
   retryProperties?: Record<string, {key:string; value:unknown}[]>;
   caseTools?: CaseToolRequest; lastRun?: LastStudioRun;
   taskId: string; environment: string; environments: string[]; example?: boolean; initialSuite?: string;
+  /** A suite of the Tests folder to open; an empty name starts a new one. */
+  openSuite?: string;
   tasks: TestTask[];
   draft?: MypyUnitDraft;
   projectSuites: ProjectTestSuites;
@@ -36,7 +38,7 @@ export default function MypyUnitDialog({taskId, tasks, environment, environments
   const names = Object.keys(projectSuites).sort((a, b) => a.localeCompare(b));
   const blankSuite = () => formatSuite({cases: [{task: tasks.find(task => task.id === taskId && !task.library_origin)?.id ??
     tasks.find(task => !task.library_origin)?.id ?? '', input: {}, expected: {}, mocks: [], verify: []}]});
-  const [selected, setSelected] = useState(draft?.selected ?? (initialSuite ? '' : names[0] ?? ''));
+  const [selected, setSelected] = useState(draft?.selected ?? openSuite ?? (initialSuite ? '' : names[0] ?? ''));
   const [name, setName] = useState(draft?.name ?? selected);
   const storedSource = selected && Object.prototype.hasOwnProperty.call(projectSuites, selected) ? formatSuite(projectSuites[selected]) : undefined;
   const [source, setSource] = useState(() =>

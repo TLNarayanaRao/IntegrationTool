@@ -491,7 +491,7 @@ export function activityContract(n: any): Contract {
         { ...f("scheduleMode", "Schedule mode", "select"), options: ["dateTime", "cron"] },
         f("scheduledDateTime", "Scheduled date and time"),
         f("cronExpression", "Cron expression"),
-        { ...f("timezone", "Time zone", "select"), options: ["local", "UTC"] },
+        f("timezone", "Time zone"),
         f("repeatEnabled", "Repeat after first run", "boolean"),
         f("interval", "Interval", "number"),
         {

@@ -15,7 +15,7 @@ end:result|The result of the task. When a schema is selected on End, its fields 
 schedule:scheduleMode|dateTime starts once at a date and time and can repeat from there. cron uses a five-field expression: minute, hour, day of month, month, day of week.
 schedule:scheduledDateTime|First run, for example 2026-03-01T08:00. Used by the date and time mode.
 schedule:cronExpression|Five fields: minute, hour, day of month, month, day of week. For example 0 6 * * 1-5 runs at 06:00 from Monday to Friday. Used by the cron mode. Preview it in Tools → Schedule Lab.
-schedule:timezone|local uses the time zone of the computer that runs the task. UTC is the same everywhere and has no daylight saving changes.
+schedule:timezone|UTC is the same everywhere and has no daylight saving changes. A zone by name, such as Europe/Berlin, follows its daylight saving time: 09:00 stays 09:00 all year. local is the time zone of the computer that runs the task and applies to a date and time only; a cron schedule with local runs in UTC.
 schedule:repeatEnabled|On repeats the task after the first run, at the chosen interval.
 schedule:interval|Number of units between two runs. Used when repeating is on.
 schedule:unit|Unit of the interval: seconds, minutes, hours or days.

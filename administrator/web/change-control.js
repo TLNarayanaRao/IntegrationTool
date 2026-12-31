@@ -39,7 +39,7 @@ function renderChangeControl(){
 }
 async function chgLoad(){
   const serial=++chg.serial,tab=chg.tab;
-  try{const html=await CHG_RENDER[tab]();if(serial===chg.serial&&state.view==='changeControl'&&q('#chgPanel'))q('#chgPanel').innerHTML=html}
+  try{let stats=null;const html=await CHG_RENDER[tab].call({setStats:values=>{stats=values}});if(serial===chg.serial&&state.view==='changeControl'&&q('#chgPanel')){if(stats)setStats(stats);q('#chgPanel').innerHTML=html}}
   catch(error){if(serial===chg.serial&&q('#chgPanel'))q('#chgPanel').innerHTML=`<p class="notice failure">${esc(error.message)}</p>`}
 }
 async function chgAfter(message){toast(message);await chgLoad()}
@@ -50,7 +50,7 @@ function chgFreezeRows(values){return values.map(f=>`<tr><td><b>${esc(f.name)}</
 const CHG_RENDER={
   async overview(){
     const o=await api('/api/change-control/overview');const counts=o.counts||{};
-    setStats([metric(counts.PENDING_APPROVAL||0,'AWAITING APPROVAL','Changes waiting for independent sign-off'),metric((o.scheduled||[]).length,'SCHEDULED','Approved changes with a planned time'),
+    (this.setStats||setStats)([metric(counts.PENDING_APPROVAL||0,'AWAITING APPROVAL','Changes waiting for independent sign-off'),metric((o.scheduled||[]).length,'SCHEDULED','Approved changes with a planned time'),
       metric((o.activeFreezes||[]).length+(o.maintenanceFreezeActive?1:0),'ACTIVE FREEZES','Calendar and maintenance freezes now'),metric((counts.FAILED||0)+(counts.PARTIALLY_FAILED||0),'FAILED CHANGES','Retained change requests that failed')]);
     const p=o.policy||{};
     const policy=prodDetail([['Protected environments',esc((p.protectedEnvironments||[]).join(', ')||'None')],['Approvals for protected changes',esc(p.requiredApprovals)],
@@ -71,7 +71,7 @@ const CHG_RENDER={
   async inbox(){
     const data=await api('/api/change-control/inbox');chg.inbox=data.items||[];
     const counts=data.counts||{};
-    setStats([metric(data.count||0,'AWAITING YOU','Items you can approve now'),metric(counts.change||0,'CHANGE REQUESTS'),metric((counts.promotion||0)+(counts.release||0),'PROMOTIONS & RELEASES'),metric(counts.rollout||0,'ROLLOUT WAVES')]);
+    (this.setStats||setStats)([metric(data.count||0,'AWAITING YOU','Items you can approve now'),metric(counts.change||0,'CHANGE REQUESTS'),metric((counts.promotion||0)+(counts.release||0),'PROMOTIONS & RELEASES'),metric(counts.rollout||0,'ROLLOUT WAVES')]);
     const rows=chg.inbox.map((item,index)=>`<tr><td class="chg-inbox-type">${esc(CHG_INBOX_TYPES[item.type]||item.type)}</td><td><b>${esc(item.title)}</b><small>${esc(item.detail||'')}${item.ticket?` · ${esc(item.ticket)}`:''}${item.packageId?` · ${esc(item.packageId)}`:''}${item.source?` · ${esc(item.source)}`:''}</small>${(item.failedChecks||[]).length?`<small class="prod-bad">Checks failing: ${esc(item.failedChecks.join(', '))}</small>`:''}</td><td>${esc((item.applications||[]).join(', ')||'')}<small>${esc((item.environments||[]).filter(Boolean).join(', '))}</small>${item.risk?chgRisk(item.risk):''}</td><td>${item.requiredApprovals!=null?`${esc(item.approvals??0)}/${esc(item.requiredApprovals)}`:'—'}</td><td>${esc(item.requestedBy||'')}<small>${fmt(item.requestedAt)}</small>${item.teamId&&(chgTech()||(state.session?.teams||[]).length>1)?`<small>${esc(teamName(item.teamId))}</small>`:''}</td><td class="prod-row-actions"><div class="chg-inbox-actions">${chgButton(item.type==='rollout'?'Promote':'Approve','inbox-approve',String(index),'primary')}${chgButton(item.rejectLabel||'Reject','inbox-reject',String(index),'danger')}${item.type==='change'?chgButton('Open','change-open',item.id):''}</div></td></tr>`);
     return panel('Awaiting my approval','Change requests, promotions, releases and rollout waves you can decide on now. Your own requests and items you already decided are not listed (four-eyes).',
       chgTable(['Type','Item','Scope','Approvals','Requested','Actions'],rows,'Nothing is waiting for your approval.'),chgButton('Refresh','refresh'));

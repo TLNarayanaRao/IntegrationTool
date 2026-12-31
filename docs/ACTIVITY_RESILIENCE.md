@@ -85,6 +85,23 @@ A message, SAP or file-transfer starter reconnects for as long as it runs. The w
 
 When jobs of a message starter fail one after the other, the starter waits 1, 2, 4, 8, 16 and then 30 seconds before the next one. A successful job resets the wait.
 
+## Messages a job had not finished when it stopped
+
+**MQTT Receive** with **Auto** acknowledges each message when it arrives, before the job runs. If the
+application stops or the job fails after that, the broker does not send the message again, and it is lost.
+This also applies to messages of a batch that is still being collected. When every message counts, set
+**Acknowledge** to **After job succeeds**, use QoS 1 or 2 and a fixed **Client ID**, and switch **Clean
+session** off. The broker then sends unfinished messages again, so a job can see the same message twice.
+
+## Flows that cannot finish
+
+- **A loop that cannot run**, for example one with parallel branches inside a routing loop, makes the job
+  fail with the reason. Run, Debug, MYPYUnit and the exported application do the same. Debug opens the
+  session and shows the reason in the log. If the loop is in a called Sub Task, the Catch of the caller
+  receives the error. Debug of a continuous receiver is refused before it takes a message.
+- **Transitions that lead in a circle** end with `Execution step limit exceeded; check loop conditions`,
+  in Debug too. The limit is 100,000 steps, or 10,000 steps for each activity in larger tasks.
+
 ## Time limits
 
 A running call ends at the timeout of its activity or connection. To limit a whole job of an exported application, set `MINA_JOB_TIMEOUT_SECONDS`.

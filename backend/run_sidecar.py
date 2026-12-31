@@ -42,7 +42,8 @@ class DesktopAccess:
                     return
                 # Preview listeners expose application request headers to
                 # mappings. Keep the desktop capability out of that payload.
-                scope = {**scope, 'headers': [(key, value) for key, value in scope['headers'] if key != self.header]}
+                scope = {**scope, 'mina.desktop': True,
+                         'headers': [(key, value) for key, value in scope['headers'] if key != self.header]}
         await self.app(scope, receive, send)
 
 class RuntimeGuard:

@@ -17,6 +17,7 @@ from decimal import Decimal
 import yaml
 
 from .faults import RuntimeFault
+from .json_exact import exact_float
 from .text_safety import decode_received
 
 OPERATIONS = frozenset({'yaml_parse', 'yaml_render'})
@@ -33,6 +34,12 @@ def _add_core_scalars(kind_of_class):
         kind_of_class.add_implicit_resolver('tag:yaml.org,2002:' + kind, re.compile(f'(?:{pattern})$'), list(first))
 
 
+def _exact_number(loader, node):
+    """An amount with more digits than a float holds keeps them all, as in Parse JSON."""
+    text = loader.construct_scalar(node).replace('_', '')
+    return exact_float(text) if re.fullmatch(r'[-+]?[0-9.]+(?:[eE][-+]?[0-9]+)?', text) else loader.construct_yaml_float(node)
+
+
 def _core_scalars(loader):
     """Read plain scalars as YAML 1.2 does.
 
@@ -43,6 +50,7 @@ def _core_scalars(loader):
     loader.yaml_implicit_resolvers = {first: [entry for entry in entries if entry[0] not in replaced]
                                       for first, entries in loader.yaml_implicit_resolvers.items()}
     _add_core_scalars(loader)
+    loader.add_constructor('tag:yaml.org,2002:float', _exact_number)
     return loader
 
 
@@ -135,7 +143,13 @@ def parse(cfg, payload):
 
 
 class _Dumper(yaml.SafeDumper):
-    pass
+    def represent_str(self, data):
+        # Unquoted, a reader folds these line breaks of Unicode into a space.
+        unusual = '\x85' in data or '\u2028' in data or '\u2029' in data
+        return self.represent_scalar('tag:yaml.org,2002:str', data, style='"' if unusual else None)
+
+
+_Dumper.add_representer(str, _Dumper.represent_str)
 
 
 _add_core_scalars(_Dumper)  # besides the 1.1 rules: text that either version reads as a number is quoted

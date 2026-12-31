@@ -1,3 +1,15 @@
+/** Files of the Tests folder: one per suite, named after it. */
+export function testSuiteFiles(suites: Record<string, unknown> = {}): { path: string; content: { name: string; suite: unknown } }[] {
+  const used = new Set<string>();
+  return Object.entries(suites).map(([name, suite]) => {
+    const base = name.replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "suite";
+    let file = base;
+    for (let index = 2; used.has(file.toLowerCase()); index++) file = `${base}-${index}`;
+    used.add(file.toLowerCase());
+    return { path: `tests/${file}.test.json`, content: { name, suite } };
+  });
+}
+
 /** Reads a structured project folder chosen in a browser. The desktop app does the same in electron/main.cjs (readProjectFolder). */
 export type FolderFile = { webkitRelativePath: string; text: () => Promise<string> };
 type Json = Record<string, any>;
@@ -26,8 +38,8 @@ export async function readProjectFolder(files: FolderFile[]): Promise<{ name: st
   // Older Studio builds kept the complete project in project.json.
   if (!layout && Array.isArray(metadata.tasks)) return { name, project: metadata, codeFiles: codeFiles(metadata.tasks) };
   const readAll = (paths: unknown, label: string) => Promise.all(list(paths).map(path => readJson(path, label)));
-  const [tasks, resources, environments] = await Promise.all([
-    readAll(layout?.tasks, "task"), readAll(layout?.resources, "resource"), readAll(layout?.properties, "environment properties")]);
+  const [tasks, resources, environments, tests] = await Promise.all([
+    readAll(layout?.tasks, "task"), readAll(layout?.resources, "resource"), readAll(layout?.properties, "environment properties"), readAll(layout?.tests, "test suite")]);
   const properties = Object.fromEntries(environments.map((value, index) => {
     if (!value.environment) throw new Error(`Environment properties file ${layout.properties[index]} has no environment name.`);
     return [value.environment, value.values && typeof value.values === "object" ? value.values : {}];
@@ -40,5 +52,6 @@ export async function readProjectFolder(files: FolderFile[]): Promise<{ name: st
       source_path: meta.source_path || "", package_path: meta.package_path || "Default", ...(meta.sample === true ? { sample: true } : {}) };
   }));
   const packaging = layout?.packaging ? await readJson(layout.packaging, "packaging") : {};
-  return { name, project: { ...metadata, tasks, resources, schemas, properties, packaging }, codeFiles: codeFiles(tasks) };
+  const suites = Object.fromEntries(tests.filter(item => item.name && item.suite).map(item => [String(item.name), item.suite]));
+  return { name, project: { ...metadata, ...(tests.length ? { test_suites: suites } : {}), tasks, resources, schemas, properties, packaging }, codeFiles: codeFiles(tasks) };
 }

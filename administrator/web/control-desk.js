@@ -428,6 +428,13 @@ function deskSparkline(samples, field) {
   return `<svg viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="${esc(field)} trend"><polyline points="${points}"/></svg>`;
 }
 
+// A second click while the request runs does nothing.
+async function deskOnce(button, run) {
+  if (button.disabled) return;
+  button.disabled = true;
+  try { await run(); } finally { button.disabled = false; }
+}
+
 async function deskCreateAlert() {
   try {
     const type = q('#deskAlertType').value;
@@ -470,7 +477,7 @@ async function renderControlDeskTelemetry() {
     q('#content').innerHTML = `<div class="desk-telemetry-head"><div><small>LIVE SIGNALS</small><h2>Runtime and platform telemetry</h2><p>Agent-reported host metrics, task execution counts, and Control Plane request failures. Missing signals are shown as unavailable.</p></div><span>Updated ${deskTime(o.time)}</span></div><div class="desk-host-grid">${hosts}</div><div class="desk-home-grid"><section class="desk-surface"><div class="desk-surface-head"><div><small>EXECUTION</small><h3>Task outcomes</h3></div></div>${taskRows}</section><section class="desk-surface"><div class="desk-surface-head"><div><small>REQUESTS</small><h3>Recent errors</h3></div></div>${errors}</section><section class="desk-surface desk-span"><div class="desk-surface-head"><div><small>ALERTING</small><h3>Operational alert rules</h3></div>${state.session?.teamId==='technology-team'?'<button type="button" data-desk-nav-alerts>Flow alert rules, incidents &amp; channels →</button>':''}</div><p class="desk-alert-note">These host and deployment rules are checked whenever telemetry is read. Error-rate, latency, traffic and certificate rules with notifications and escalation live in Rollouts &amp; alerting → Alerts, which lists these rules too.</p><div class="desk-alert-grid"><div>${rules}</div><div class="desk-alert-form"><h4>Create alert rule</h4><input id="deskAlertName" placeholder="Rule name" aria-label="Alert rule name"><select id="deskAlertType" aria-label="Alert type"><option value="failed-deployment">Failed deployments</option><option value="offline-data-plane">Offline data planes</option><option value="unhealthy-application">Unhealthy applications</option><option value="resource-threshold">Host resource threshold</option></select><select id="deskAlertMetric" aria-label="Resource metric"><option value="cpuPercent">CPU %</option><option value="memoryPercent">Memory %</option><option value="diskPercent">Disk %</option></select><select id="deskAlertPlane" aria-label="Data plane"><option value="">All data planes</option>${state.dataPlanes.map(plane=>`<option value="${esc(plane.id)}">${esc(plane.name)}</option>`).join('')}</select><input id="deskAlertThreshold" type="number" min="1" max="100" value="1" aria-label="Alert threshold"><button class="primary" data-desk-create-alert>Create rule</button><p>Resource rules evaluate the highest reported value; missing telemetry remains NO DATA.</p></div></div></section></div>`;
     for (const [id, value] of draft) { const field = q(`#${id}`); if (field && value != null && (field.tagName !== 'SELECT' || [...field.options].some(option => option.value === value))) field.value = value; }
     if (focused) q(`#${focused}`)?.focus();
-  } catch (error) {q('#content').innerHTML = `<div class="desk-alert">${esc(error.message)}</div>`}
+  } catch (error) {if (token === desk.serial && state.view === 'observability') q('#content').innerHTML = `<div class="desk-alert">${esc(error.message)}</div>`}
 }
 
 q('#content').addEventListener('click', async event => {
@@ -517,7 +524,7 @@ q('#content').addEventListener('click', async event => {
   }
   if (button.dataset.deskAction) return lifecycle(desk.selected,button.dataset.deskAction);
   if (button.dataset.deskConfig) return deskSaveConfig(button.dataset.deskConfig);
-  if (button.dataset.deskStarter) return deskStarter(button.dataset.deskStarter,button.dataset.task);
+  if (button.dataset.deskStarter) return deskOnce(button, () => deskStarter(button.dataset.deskStarter,button.dataset.task));
   if (button.hasAttribute('data-desk-export-logs')) return downloadDeskLogs();
   if (button.hasAttribute('data-desk-refresh-tab')) return deskInspect(desk.selected);
   if (button.hasAttribute('data-desk-delete')) return deskDelete();
@@ -528,7 +535,7 @@ q('#content').addEventListener('click', async event => {
     return applicationActions(desk.selected);
   }
   if (button.dataset.deskRevert) return revertDeployment(desk.selected,button.dataset.deskRevert);
-  if (button.hasAttribute('data-desk-create-alert')) return deskCreateAlert();
+  if (button.hasAttribute('data-desk-create-alert')) return deskOnce(button, deskCreateAlert);
   if (button.hasAttribute('data-desk-nav-alerts')) { if (typeof prod !== 'undefined') prod.tab = 'alerts'; return q('#nav [data-view="production"]')?.click(); }
   if (button.dataset.deskDeleteAlert) return deskDeleteAlert(button.dataset.deskDeleteAlert);
 });

@@ -86,14 +86,14 @@ function renderProduction(){
 }
 async function prodLoad(){
   const serial=++prod.serial,tab=prod.tab;
-  try{const html=await PROD_RENDER[tab]();if(serial===prod.serial&&state.view==='production'&&q('#prodPanel'))q('#prodPanel').innerHTML=html}
+  try{let stats=null;const html=await PROD_RENDER[tab].call({setStats:values=>{stats=values}});if(serial===prod.serial&&state.view==='production'&&q('#prodPanel')){if(stats)setStats(stats);q('#prodPanel').innerHTML=html}}
   catch(error){if(serial===prod.serial&&q('#prodPanel'))q('#prodPanel').innerHTML=`<p class="notice failure">${esc(error.message)}</p>`}
 }
 
 const PROD_RENDER={
   async overview(){
     const o=await api('/api/production/overview');prod.cache.overview=o;
-    setStats([metric(o.rollouts.active,'ACTIVE ROLLOUTS',`${o.rollouts.waitingApproval} waiting for approval`),metric(o.promotions.pendingApproval,'PROMOTIONS TO APPROVE',`${o.promotions.executing} executing`),
+    (this.setStats||setStats)([metric(o.rollouts.active,'ACTIVE ROLLOUTS',`${o.rollouts.waitingApproval} waiting for approval`),metric(o.promotions.pendingApproval,'PROMOTIONS TO APPROVE',`${o.promotions.executing} executing`),
       metric(o.alerts?o.alerts.firing:'—','FIRING ALERTS',o.alerts?`${o.alerts.unacknowledged} unacknowledged`:''),metric(o.drift,'DEPLOYMENTS WITH DRIFT',o.maintenance.freezeActive?'Change freeze active':`${o.maintenance.active} maintenance window(s)`)]);
     const tiles=[['rollouts','Staged rollouts','Canary and wave rollouts with health gates and automatic rollback.'],['promotions','Promotion pipeline','Promote versions dev → test → production with approvals and checks.'],
       ['alerts','Alert rules','Error rate, latency, no traffic, offline agents, failed deployments and expiring certificates.'],['slos','Service levels','Success rate, latency percentiles, availability and error budgets.'],

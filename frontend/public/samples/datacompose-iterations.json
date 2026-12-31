@@ -581,5 +581,6 @@
         }
       ]
     }
-  ]
+  ],
+  "test_suites": {"Smoke tests": {"cases": [{"name": "Group-Order-Lines completes", "task": "compose", "input": {}, "expected": {"regions": []}, "mocks": [], "verify": []}]}}
 }

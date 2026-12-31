@@ -29,7 +29,7 @@ export const activityGuidance: Record<string, string[]> = {
   ],
   "SchedulerEditor": [
     "Choose one deterministic schedule mode for this Starter Task.",
-    "Uses the selected time zone.",
+    "Uses the selected time zone. A zone by name, such as Europe/Berlin, follows daylight saving time.",
     "Five fields: minute, hour, day-of-month, month, day-of-week. Supports *, values, ranges, lists, and */step.",
     "Executes immediately during local testing without waiting for the scheduled instant. Production packaging still honors the configured schedule."
   ],

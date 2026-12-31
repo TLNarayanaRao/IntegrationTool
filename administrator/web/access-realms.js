@@ -47,7 +47,7 @@ async function renderRealms(){
         <li><b>Import LDAP groups</b>: search the directory, pick groups and map them to a delivery team (or the Technology Team) with roles.</li></ol>
         <div class="actions"><button type="button" class="primary" data-realm-action="add">Add directory realm</button></div></div>`)
       +panel('Signed-in directory users','Sessions end at their expiry, on sign-out, or when revoked here. Group membership is read again at every sign-in.',prodTable(['User','Realm','Signed in','Expires','Actions'],sessionRows,'Nobody is signed in with a directory account.'));
-  }catch(error){q('#content').innerHTML=`<p class="notice failure">${esc(error.message)}</p>`}
+  }catch(error){if(state.view==='realms')q('#content').innerHTML=`<p class="notice failure">${esc(error.message)}</p>`}
 }
 
 function realmPayload(form){

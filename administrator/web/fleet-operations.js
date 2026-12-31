@@ -28,7 +28,10 @@ async function renderRuntimeWorkers() {
       metric(liveWorkers.filter(worker=>worker.pid!=null).length,'REPORTED PIDS'),
       metric(liveWorkers.filter(worker=>worker.threadCount!=null).length,'WORKERS REPORTING THREADS')]);
     const selected = new Map((details?.workers || []).map(worker=>[worker.instanceId,worker]));
-    const deployments = new Map(report.workers.map(worker=>[worker.deploymentId,worker.application]));
+    // Two environments of one application have the same name; an application without a worker is not in the report.
+    const label = (id, name) => { const item = (state.deployments||[]).find(value=>value.id===id); return item ? `${item.application} · ${item.environment}` : name; };
+    const deployments = new Map(report.workers.map(worker=>[worker.deploymentId,label(worker.deploymentId,worker.application)]));
+    if (deploymentId && !deployments.has(deploymentId)) deployments.set(deploymentId, label(deploymentId, 'Application that no longer exists'));
     const matching = report.workers.filter(worker=>!deploymentId || worker.deploymentId===deploymentId);
     const usageField = fleet.sort==='cpu' ? 'averageCpuPercent' : 'rssBytes';
     matching.sort((left,right)=>fleet.sort==='application'
@@ -146,6 +149,7 @@ function openTeamApplications(id) {
   ops.team=id;
   ops.environment='';
   ops.health='';
+  ops.label='';
   ops.attention=false;
   ops.favorites=false;
   ops.selected.clear();

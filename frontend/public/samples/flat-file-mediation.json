@@ -5,5 +5,6 @@
     {"id":"parse","type":"flat","name":"Parse Customer Data","position":{"x":270,"y":160},"config":{"operation":"parse","inputSource":"String","text":"${input.csv}","format":"delimited","delimiter":",","header":true,"fields":"id,name,active,balance","fieldTypes":"integer,string,boolean,decimal","rootElement":"customers","recordElement":"customer","trimValues":true,"strictColumns":true}},
     {"id":"log","type":"log","name":"Log Parsed XML","position":{"x":510,"y":160},"config":{"level":"INFO","message":"CSV records parsed","includePayload":true}},
     {"id":"end","type":"end","name":"End","position":{"x":740,"y":160},"config":{"inputMappings":{"document":"${activities.parse.output.xml}","recordCount":"${activities.parse.output.recordCount}"}}}
-  ],"transitions":[{"id":"e1","source":"start","target":"parse","type":"success"},{"id":"e2","source":"parse","target":"log","type":"success"},{"id":"e3","source":"log","target":"end","type":"success"}]}]
+  ],"transitions":[{"id":"e1","source":"start","target":"parse","type":"success"},{"id":"e2","source":"parse","target":"log","type":"success"},{"id":"e3","source":"log","target":"end","type":"success"}]}],
+  "test_suites": {"Smoke tests": {"cases": [{"name": "Parse Customer CSV completes", "task": "main", "input": {}, "expected": {"document": "<customers />", "recordCount": 0}, "mocks": [], "verify": []}]}}
 }

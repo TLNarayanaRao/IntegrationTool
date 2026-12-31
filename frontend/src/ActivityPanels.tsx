@@ -10,6 +10,7 @@ import PropertyField from "./PropertyField";
 import TransformerFeatures, { TransformStreamEditor } from "./TransformerFeatures";
 import XsdStructurePicker from "./XsdStructurePicker";
 import { selectedSchemaText } from "./xsdSelection";
+import { NextRuns, TimeZoneSelect, timerZone } from "./TimerSchedule";
 import { resolveWorkspaceSubtask } from "./studioObjectName";
 
 const Braces = DataNodeIcon;
@@ -48,12 +49,13 @@ export function SchedulerEditor({ config, set }: any) {
     </div>
     {mode === "dateTime" ? <div className="scheduler-fields">
       <label>First execution date and time<PropertyField label="First execution date and time" name="scheduledDateTime" type="datetime-local" value={config.scheduledDateTime} onChange={value => set("scheduledDateTime", value)}/></label>
-      <label>Time zone<select value={config.timezone || "local"} onChange={(event) => set("timezone", event.target.value)}><option value="local">Machine local time</option><option value="UTC">UTC</option></select></label>
+      <TimeZoneSelect config={config} set={set}/>
       <label className="scheduler-check"><input type="checkbox" checked={!!config.repeatEnabled} onChange={(event) => set("repeatEnabled", event.target.checked)}/> Repeat after the first execution</label>
       {config.repeatEnabled && <><label>Every<PropertyField label="Every" name="interval" type="number" min={1} value={config.interval || 1} onChange={value => set("interval", value)}/></label><label>Interval unit<select value={config.unit || "minutes"} onChange={(event) => set("unit", event.target.value)}><option>seconds</option><option>minutes</option><option>hours</option><option>days</option></select></label></>}
     </div> : <div className="scheduler-fields cron-fields">
       <label>Cron expression<PropertyField label="Cron expression" name="cronExpression" value={config.cronExpression || "0 * * * *"} onChange={value => set("cronExpression", value)} placeholder="minute hour day month weekday"/></label>
-      <label>Time zone<select value={config.timezone || "local"} onChange={(event) => set("timezone", event.target.value)}><option value="local">Machine local time</option><option value="UTC">UTC</option></select></label>
+      <TimeZoneSelect config={config} set={set}/>
+      <NextRuns expression={String(config.cronExpression || "0 * * * *")} zone={timerZone(config)}/>
     </div>}
     <label className="scheduler-run-once"><input type="checkbox" checked={config.runOnceOnLocalStart !== false} onChange={(event) => set("runOnceOnLocalStart", event.target.checked)}/><span><b>Run once now for local Run/Debug</b></span></label>
   </section>;

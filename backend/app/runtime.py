@@ -10,9 +10,9 @@ from typing import Any
 from weakref import WeakValueDictionary
 from time import perf_counter, monotonic
 from concurrent.futures import ThreadPoolExecutor, Future as ConcurrentFuture
-from .models import Activity, GroupDefinition, ProcessDefinition, Project, RunResult, Transition, find_schema, find_subtask, transport_placeholder_message
+from .models import Activity, GroupDefinition, ProcessDefinition, Project, RunResult, Transition, effective_event_activities, find_schema, find_subtask, transport_placeholder_message
 from .group_execution import MULTI_ROUTE_GROUPS, ROUTED_GROUPS, iteration_items, partition_routes, scope_fault_action, scope_variables
-from .flow_intake import next_cron_time
+from .flow_intake import CronScheduleError, next_cron_time, schedule_zone
 from .mapper import INPUT_OCCURRENCES, activity_group_focus, activity_occurrence_rules, _function_arguments, _relative_path, apply_function, evaluate_condition, fill_properties, get_path, has_linked_xsd, mapping_collection_path, mapping_group_identity, mapping_group_source, mapping_loop_bindings, mapping_source_parent, order_mapping_iterations, property_value, resolve_loop_focus, execute_async as execute_mapping_async
 from .script_transform import ScriptTransformError
 from .transform_engine import execute_activity_async as execute_transform_activity
@@ -169,6 +169,11 @@ class WorkflowRuntime(DataFormats):
         self._detached_runs: set[asyncio.Task] = set()
         # id(open transaction connection) -> its single dedicated worker thread.
         self._jdbc_transaction_workers: dict[int, ThreadPoolExecutor] = {}
+
+    @classmethod
+    def step_limit(cls, process):
+        """Steps a job, a branch or a called Sub Task may take without completing a loop pass."""
+        return max(cls.STEP_LIMIT, len(process.activities) * cls.STEP_LIMIT // 10)
 
     @staticmethod
     def _transaction_call(worker, function, *args):
@@ -941,6 +946,17 @@ class WorkflowRuntime(DataFormats):
         self.log(ctx['logs'], 'DEBUG', f'Loop {"completed" if success else "failed"}: {plan["group"].name}', kind='group', groupId=plan['group'].id, groupType=plan['group'].type, iteration=state.get('iteration', 0))
 
     async def enter_group_boundaries(self, activity_id: str, ctx: dict, plans: dict[str, dict]) -> str | list[Transition] | None:
+        """The activity to run next: ``activity_id`` itself once all its groups are open, or where execution moved to."""
+        while True:
+            entered, passed = await self._enter_groups(activity_id, ctx, plans)
+            if not passed or entered != activity_id:
+                return entered
+            # The inner group was skipped or has finished, and that began the next pass of an
+            # outer group at the same activity: its groups must be entered again.
+            await asyncio.sleep(0)
+
+    async def _enter_groups(self, activity_id, ctx, plans):
+        """(where execution is, whether a group was passed over instead of opened)."""
         active = {state['id'] for state in ctx.setdefault('groupStack', [])}
         candidates = [plan for plan in plans.values() if activity_id in plan.get('entries', {plan.get('entry')}) and plan['group'].id not in active]
         candidates.sort(key=lambda plan: len(self._group_ancestors(plan['group'], plans)))
@@ -950,7 +966,7 @@ class WorkflowRuntime(DataFormats):
                 await self._execute_group_routes(plan, ctx, plans)
                 source = next((plans[state['id']]['exit'] for state in reversed(ctx['groupStack'])
                     if plans[state['id']]['exit'] in plan['exits']), plan['exit'])
-                return await self.leave_group_boundaries(source, plan['continuation'], ctx, plans)
+                return await self.leave_group_boundaries(source, plan['continuation'], ctx, plans), True
             state, should_run = await self._begin_group(plan, ctx)
             ctx['groupStack'].append(state)
             if plan['group'].type in ('while', 'repeat', 'for_each', 'iterate', 'repeat_on_error'):
@@ -962,9 +978,9 @@ class WorkflowRuntime(DataFormats):
                 eligible = self.select_group_transitions(self.eligible_success_transitions(edges, ctx), ctx, plans)
                 target = await self.leave_group_for_transitions(plan['exit'], eligible, ctx, plans)
                 if len(eligible) > 1 and target == eligible[0].target:
-                    return eligible
-                return target
-        return activity_id
+                    return eligible, True
+                return target, True
+        return activity_id, False
 
     async def _execute_group_routes(self, plan: dict, ctx: dict, plans: dict[str, dict]):
         group = plan['group']
@@ -976,9 +992,16 @@ class WorkflowRuntime(DataFormats):
                 'parent_group_id': None if candidate['group'].parent_group_id == group.id else candidate['group'].parent_group_id,
             }) for candidate in plans.values() if candidate['group'].id != group.id and candidate['members'] <= members
                 and group.id in self._group_ancestors(candidate['group'], plans)]
+            # A nested parallel loop, or a scope that continues after a fault, needs the arrow it
+            # leaves by even when it is the last step of the route: keep it, and stop there.
+            leaves = {edge.source for edge in process.transitions if edge.source in members and edge.target not in members}
+            kept = members
+            if any(candidate.type in ROUTED_GROUPS or any(handler.get('action') == 'continue' for handler in candidate.config.get('faultHandlers') or [])
+                   for candidate in nested if leaves & plans[candidate.id]['members']):
+                kept = members | {plan['continuation']}
             route_processes.append((entry, process.model_copy(update={
-                'activities': [activity for activity in process.activities if activity.id in members],
-                'transitions': [edge for edge in process.transitions if edge.source in members and edge.target in members],
+                'activities': [activity for activity in process.activities if activity.id in kept],
+                'transitions': [edge for edge in process.transitions if edge.source in members and edge.target in kept],
                 'groups': nested,
             })))
         snapshot = snapshot_value({key: ctx[key] for key in ('input', 'last', 'vars', 'context')})
@@ -1009,7 +1032,7 @@ class WorkflowRuntime(DataFormats):
             branch['context'] = {**snapshot['context'], 'group': {'id': group.id, 'name': group.name, 'type': kind, 'iteration': index + 1}}
             output = {}
             execution = self.run(body, snapshot_value(payload), resources=resources, properties=properties,
-                entry_activity_id=entry, project=project, branch_context=branch,
+                entry_activity_id=entry, project=project, branch_context=branch, stop_activity_id=plan['continuation'],
                 execution_state=self.fork_activity_records(snapshot), branch_output=output,
                 capture_branch_variables=kind in MULTI_ROUTE_GROUPS,
                 delivery_scope=None if kind == 'async' else ctx.get('_deliveryScope'))
@@ -1322,13 +1345,22 @@ class WorkflowRuntime(DataFormats):
                 await self.release_delivery_scope(delivery_scope)
             # Record the configuration fault like any other job failure.
             task_state['error'] = {'message': str(exc), 'activityId': '', 'type': getattr(exc, 'fault_type', None) or exc.__class__.__name__}
+            if branch_output is not None:  # the caller of a Sub Task reports the reason
+                branch_output['fault'] = self.fault_payload(exc, '')
             self.log(logs, 'ERROR', str(exc)); return finish('failed', {})
         incoming = {t.target for t in process.transitions}
         starts = [activity_by_id[entry_activity_id]] if entry_activity_id in activity_by_id else ([a for a in process.activities if a.type == 'start'] or [a for a in process.activities if a.id not in incoming and a.type != 'catch'])
         if len(starts) != 1:
+            # An activity left unconnected beside a Timer or a receiver is not another start, as in Debug.
+            starts = effective_event_activities(starts) or starts
+        if len(starts) != 1:
             if owns_deliveries:
                 await self.release_delivery_scope(delivery_scope)
-            self.log(logs, 'ERROR', 'Process must have exactly one Start activity')
+            problem = MinaFault('Process must have exactly one Start activity', fault_type='ConfigurationException')
+            task_state['error'] = {'message': str(problem), 'activityId': '', 'type': problem.fault_type}
+            if branch_output is not None:
+                branch_output['fault'] = self.fault_payload(problem, '')
+            self.log(logs, 'ERROR', str(problem))
             return finish('failed', {})
         current = starts[0]
         triggered_event_pending = event_output is not _NO_EVENT_OUTPUT and current.id == entry_activity_id
@@ -1443,7 +1475,7 @@ class WorkflowRuntime(DataFormats):
                 # stop a flow that circles without completing iterations.
                 step_count = step_count + 1 if context.get('_loopIterations', 0) == iterations else 1
                 iterations = context.get('_loopIterations', 0)
-                if step_count > max(self.STEP_LIMIT, len(process.activities) * self.STEP_LIMIT // 10):
+                if step_count > self.step_limit(process):
                     raise MinaFault('Execution step limit exceeded; check loop conditions', fault_type='GROUP_ITERATION_LIMIT')
                 boundary_error = None
                 try: entered = await self.enter_group_boundaries(current.id, context, group_plans)
@@ -2038,9 +2070,9 @@ class WorkflowRuntime(DataFormats):
         return text[:limit] + f'… [{len(text) - limit} more characters not logged]', True
 
     @staticmethod
-    def _next_cron_time(expression: str, now: datetime) -> datetime:
+    def _next_cron_time(expression: str, now: datetime, zone: str | None = None) -> datetime:
         try:
-            return next_cron_time(expression, now)
+            return next_cron_time(expression, now, zone)
         except (ValueError, OverflowError) as error:
             raise MinaFault(str(error), fault_type='SCHEDULER') from error
 
@@ -2281,7 +2313,7 @@ class WorkflowRuntime(DataFormats):
                 scheduled = now
                 trigger_mode = 'local-run-once'
             elif mode == 'cron':
-                scheduled = self._next_cron_time(str(cfg.get('cronExpression') or ''), now)
+                scheduled = self._next_cron_time(str(cfg.get('cronExpression') or ''), now, cfg.get('timezone'))
                 trigger_mode = 'cron'
             else:
                 raw = str(cfg.get('scheduledDateTime') or '').strip()
@@ -2290,9 +2322,10 @@ class WorkflowRuntime(DataFormats):
                     scheduled = datetime.fromisoformat(raw.replace('Z', '+00:00'))
                     if scheduled.tzinfo is None:
                         # The editor stores a zone-less datetime-local value plus its Time zone choice.
-                        utc = str(cfg.get('timezone') or 'local').strip().upper() == 'UTC'
-                        scheduled = scheduled.replace(tzinfo=timezone.utc) if utc else scheduled.astimezone()
+                        utc, zone = str(cfg.get('timezone') or 'local').strip().upper() == 'UTC', schedule_zone(cfg.get('timezone'))
+                        scheduled = scheduled.replace(tzinfo=zone or timezone.utc) if utc or zone else scheduled.astimezone()
                     scheduled = scheduled.astimezone(timezone.utc)
+                except CronScheduleError as error: raise MinaFault(str(error), fault_type='SCHEDULER') from error
                 except ValueError as error: raise MinaFault(f'Invalid scheduler date/time: {raw}', fault_type='SCHEDULER') from error
                 trigger_mode = 'dateTime'
             delay = max(0.0, (scheduled - now).total_seconds())

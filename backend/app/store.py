@@ -1,5 +1,5 @@
 from .json_exact import dumps_exact
-import json, os, re, shutil, sqlite3, threading
+import json, os, re, shutil, sqlite3, threading, time
 from unicodedata import normalize
 from contextlib import closing
 from datetime import datetime, timezone
@@ -146,12 +146,27 @@ def write_json(path: Path, value, *, undo=None):
         undo.append((path, previous))
 
 
+def _while_in_use(operation, attempts=8):
+    """Windows refuses to replace or delete a file that another thread or a virus scanner reads right now."""
+    for attempt in range(attempts):
+        try:
+            return operation()
+        except PermissionError:
+            if os.name != 'nt' or attempt == attempts - 1:
+                raise
+            time.sleep(0.01 * 2 ** min(attempt, 5))
+
+
+def _read_summary(descriptor):
+    return json.loads(_while_in_use(lambda: descriptor.read_text(encoding='utf-8-sig'), attempts=3))
+
+
 def _replace_bytes(path, encoded):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + f'.{uuid4().hex}.tmp')
     try:
         temporary.write_bytes(encoded)
-        temporary.replace(path)
+        _while_in_use(lambda: temporary.replace(path))
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -258,7 +273,7 @@ def save_project(project: Project, *, enforce_names: bool = False, expected_revi
             for path in directory.glob('*.json'):
                 if path not in active:
                     previous = path.read_bytes()
-                    path.unlink()
+                    _while_in_use(path.unlink)
                     undo.append((path, previous))
         write_json(descriptor, metadata)
     except Exception as error:
@@ -397,12 +412,13 @@ def copy_project(project_id: str, name: str) -> Project | None:
     return save_project(Project.model_validate(data))
 
 
-@synchronized
 def list_project_summaries() -> list[dict[str, Any]]:
+    # Without the store lock, so that a long list does not hold up the saves of other users. Each file is
+    # replaced as a whole, so it is never read half-written.
     summaries = {}
-    for descriptor in PROJECTS_DIR.glob('*/project.json'):
+    for descriptor in list(PROJECTS_DIR.glob('*/project.json')):
         try:
-            item = json.loads(descriptor.read_text(encoding='utf-8-sig'))
+            item = _read_summary(descriptor)
             if item.get('id') != descriptor.parent.name or not isinstance(item.get('name'), str):
                 continue
             summaries[item['id']] = {'id': item['id'], 'name': item['name'],
@@ -433,7 +449,7 @@ def delete_project(project_id: str) -> bool:
         if saved_id != project_id:
             return False
     deleted = folder.exists()
-    if deleted: shutil.rmtree(folder)
+    if deleted: _while_in_use(lambda: shutil.rmtree(folder))
     if LEGACY_DB.exists():
         try:
             with closing(sqlite3.connect(LEGACY_DB)) as conn:

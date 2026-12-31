@@ -37,6 +37,8 @@ function registerExportSave(ipcMain, dialog, getWindow, access) {
       ? Buffer.from(options.bytes.buffer, options.bytes.byteOffset, options.bytes.byteLength)
       : Buffer.from(options.bytes || []);
     await fs.mkdir(directory, { recursive: true });
+    // Refuses a project file that another user has open.
+    const unlock = access.lock?.(filePath);
     const temporary = path.join(directory, `.mina-export-${randomUUID()}.tmp`);
     try {
       await fs.writeFile(temporary, bytes, { flag: 'wx' });
@@ -44,7 +46,7 @@ function registerExportSave(ipcMain, dialog, getWindow, access) {
     } catch (error) {
       await fs.unlink(temporary).catch(() => {});
       throw error;
-    }
+    } finally { unlock?.(); }
     access.approve(filePath);
     return filePath;
   });

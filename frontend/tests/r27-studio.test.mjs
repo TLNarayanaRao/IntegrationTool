@@ -68,7 +68,7 @@ test('an activity is never placed where the canvas cannot scroll', () => {
 test('every way to add an activity uses that place, and a loop keeps its title bar in reach', async () => {
   const main = await source('main.tsx');
   assert.match(main, /const addActivity = \(d: Def, place\?[^\n]*\n\s*const pos = place && \{ \.\.\.place, \.\.\.insideCanvas\(place\) \};/);
-  assert.match(main, /const left = Math\.max\(0, Math\.min\([^\n]*top = Math\.max\(0, Math\.min\(/);
+  assert.match(await source('loopCanvas.ts'), /const x = Math\.max\(0, Math\.min\([^\n]*y = Math\.max\(0, Math\.min\(/);
 });
 
 test('windows and messages of a project behind another tab are out of sight, with their state kept', async () => {

@@ -66,9 +66,6 @@ img[src$="start-end.png"],img[src$="transform.png"]{mix-blend-mode:screen;filter
   display: block;
   min-width: 0;
 }
-.project-tree .explorer-package-items > .tree-row {
-  padding-inline-start: 0;
-}
 .project-tree .explorer-package :is(.tree-row > svg, .tree-row > img, .tree-row > small) {
   flex-shrink: 0;
 }

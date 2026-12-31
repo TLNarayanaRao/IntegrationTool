@@ -29,7 +29,7 @@ function renderDelivery(){
 }
 async function dlvLoad(){
   const serial=++dlv.serial,tab=dlv.tab;
-  try{const html=await DLV_RENDER[tab]();if(serial===dlv.serial&&state.view==='delivery'&&q('#dlvPanel'))q('#dlvPanel').innerHTML=html}
+  try{let stats=null;const html=await DLV_RENDER[tab].call({setStats:values=>{stats=values}});if(serial===dlv.serial&&state.view==='delivery'&&q('#dlvPanel')){if(stats)setStats(stats);q('#dlvPanel').innerHTML=html}}
   catch(error){if(serial===dlv.serial&&q('#dlvPanel'))q('#dlvPanel').innerHTML=`<p class="notice failure">${esc(error.message)}</p>`}
 }
 async function dlvAfter(message){toast(message);await dlvLoad()}
@@ -38,7 +38,7 @@ const DLV_RENDER={
   async releases(){
     const f=dlv.releases;
     const values=await api('/api/releases'+prodQuery({status:f.status,environment:f.environment,limit:300}));dlv.cache.releases=values;
-    setStats([metric(values.filter(r=>DLV_OPEN.includes(r.status)).length,'OPEN'),metric(values.filter(r=>r.status==='PENDING_APPROVAL').length,'AWAITING APPROVAL'),
+    (this.setStats||setStats)([metric(values.filter(r=>DLV_OPEN.includes(r.status)).length,'OPEN'),metric(values.filter(r=>r.status==='PENDING_APPROVAL').length,'AWAITING APPROVAL'),
       metric(values.filter(r=>r.status==='SUCCEEDED').length,'SUCCEEDED'),metric(values.filter(r=>['FAILED','REJECTED'].includes(r.status)).length,'FAILED / REJECTED')]);
     const environments=[...new Set(values.map(r=>r.environment))].sort();
     const filters=`<form class="dlv-filters" data-dlv-releases aria-label="Filter releases"><label>Status${select('status',[['','All'],['PENDING_APPROVAL','Awaiting approval'],['IN_PROGRESS','In progress'],['SUCCEEDED','Succeeded'],['FAILED','Failed'],['REJECTED','Rejected'],['CANCELLED','Cancelled']],f.status)}</label><label>Environment${select('environment',[['','All'],...environments.map(e=>[e,e])],f.environment)}</label><button type="submit">Filter</button></form>`;
@@ -51,7 +51,7 @@ const DLV_RENDER={
   async metrics(){
     const m=dlv.metrics;
     const data=await api('/api/delivery/metrics'+prodQuery({days:m.days,environment:m.environment}));dlv.cache.metrics=data;const o=data.overall;
-    setStats([metric(dlvNumber(o.perWeek,2),'DEPLOYS / WEEK',`${o.deployments} in ${data.days} days`),metric(o.leadTimeHours.median==null?'—':`${dlvNumber(o.leadTimeHours.median)} h`,'LEAD TIME (MEDIAN)'),
+    (this.setStats||setStats)([metric(dlvNumber(o.perWeek,2),'DEPLOYS / WEEK',`${o.deployments} in ${data.days} days`),metric(o.leadTimeHours.median==null?'—':`${dlvNumber(o.leadTimeHours.median)} h`,'LEAD TIME (MEDIAN)'),
       metric(o.changeFailureRatePercent==null?'—':`${dlvNumber(o.changeFailureRatePercent)} %`,'CHANGE FAILURE RATE',`${o.failedChanges} failed`),metric(o.timeToRestoreHours.median==null?'—':`${dlvNumber(o.timeToRestoreHours.median,2)} h`,'TIME TO RESTORE')]);
     const controls=`<form class="dlv-filters" data-dlv-metrics aria-label="Metrics window"><label>Window${select('days',[[7,'Last 7 days'],[30,'Last 30 days'],[90,'Last 90 days'],[180,'Last 180 days']],m.days)}</label><label>Environment${select('environment',[['','All'],...Object.keys(data.environments).map(e=>[e,e])],m.environment)}</label><button type="submit">Show</button></form>`;
     const card=(name,s)=>`<article class="dlv-env"><h3>${esc(name)} ${dlvBand(s.bands.overall)}</h3><dl><dt>Deployments</dt><dd>${esc(s.deployments)} (${esc(dlvNumber(s.perWeek,2))}/week) ${dlvBand(s.bands.deploymentFrequency)}</dd><dt>Lead time (median / p90)</dt><dd>${s.leadTimeHours.median==null?'—':`${esc(dlvNumber(s.leadTimeHours.median))} h / ${esc(dlvNumber(s.leadTimeHours.p90))} h`} ${dlvBand(s.bands.leadTimeHours)}</dd><dt>Change failure rate</dt><dd>${s.changeFailureRatePercent==null?'—':`${esc(dlvNumber(s.changeFailureRatePercent))} %`} ${dlvBand(s.bands.changeFailureRatePercent)}</dd><dt>Time to restore (median)</dt><dd>${s.timeToRestoreHours.median==null?'—':`${esc(dlvNumber(s.timeToRestoreHours.median,2))} h`} ${dlvBand(s.bands.timeToRestoreHours)}</dd></dl></article>`;
@@ -65,7 +65,7 @@ const DLV_RENDER={
 
   async residue(){
     const data=await api('/api/delivery/runtime-residue');dlv.cache.residue=data;
-    setStats([metric(data.count,'FINDINGS'),metric(data.critical,'CRITICAL','Workers still running after stop/undeploy'),metric(`${data.graceSeconds} s`,'GRACE PERIOD')]);
+    (this.setStats||setStats)([metric(data.count,'FINDINGS'),metric(data.critical,'CRITICAL','Workers still running after stop/undeploy'),metric(`${data.graceSeconds} s`,'GRACE PERIOD')]);
     const rows=data.findings.map(f=>{const action=DLV_RESIDUE_ACTIONS[f.action];return `<tr><td>${dlvSeverity(f.severity)}<small>${esc(f.kind)}</small></td><td><b>${esc(f.application||f.deploymentId||'—')}</b><small>${esc(f.environment||'')} · ${esc(f.dataPlaneId||'')} · ${esc(f.state||'unknown state')}</small></td><td>${esc(f.detail)}${(f.workers||[]).length?`<small>${esc(f.workers.map(w=>`${w.id}${w.pid?` (pid ${w.pid})`:''}`).join(', '))}</small>`:''}${f.forceStopRequested?'<small>Force stop already requested</small>':''}</td><td class="prod-row-actions">${action&&dlvCanManage()&&f.deploymentId?dlvButton(action[0],`residue-${f.action}`,f.deploymentId,action[1]):''}</td></tr>`});
     return panel('Runtime residue','Workers, threads and records left behind after a stop or undeploy: data planes that keep reporting running workers for a stopped deployment, local worker processes still alive, workers of a previous runtime generation, and stale worker records. A contradiction must persist for the grace period before it is listed.',
       dlvTable(['Severity','Deployment','Finding','Actions'],rows,'Nothing left behind: every stopped or undeployed application has released its workers.'),dlvButton('Refresh','refresh'));
@@ -73,7 +73,7 @@ const DLV_RENDER={
 
   async retention(){
     const data=await api('/api/delivery/package-retention');dlv.cache.retention=data;const p=data.policy;
-    setStats([metric(data.candidates.length,'REMOVABLE VERSIONS'),metric(dlvBytes(data.reclaimableBytes),'RECLAIMABLE'),metric(data.kept.length,'KEPT')]);
+    (this.setStats||setStats)([metric(data.candidates.length,'REMOVABLE VERSIONS'),metric(dlvBytes(data.reclaimableBytes),'RECLAIMABLE'),metric(data.kept.length,'KEPT')]);
     const candidates=data.candidates.map(r=>`<tr><td><b>${esc(r.packageId)}</b><small>${esc(r.applicationName||'')}</small></td><td>${esc(dlvTeam(r.teamId))}</td><td>${esc(fmt(r.receivedAt))}<small>${esc(dlvNumber(r.ageDays))} days</small></td><td>${esc(dlvBytes(r.bytes))}</td></tr>`);
     const kept=data.kept.map(r=>`<tr><td><b>${esc(r.packageId)}</b></td><td>${esc(dlvTeam(r.teamId))}</td><td>${esc(r.reason)}</td></tr>`);
     const actions=(dlvTech()?dlvButton('Policy','retention-policy'):'')+(dlvCanManage()&&data.candidates.length?dlvButton('Dry run','retention-dry')+dlvButton('Delete removable versions','retention-apply','','danger'):'');
@@ -82,7 +82,7 @@ const DLV_RENDER={
   },
 
   async integrations(){
-    setStats([]);
+    (this.setStats||setStats)([]);
     const origin=String(location?.origin||'https://control-plane.example');
     const release=`curl -sf -X POST "${origin}/api/packages" \\\n  -H "X-Control-Plane-Key: $MINA_CP_TOKEN" -F "file=@dist/orders-1.4.0.mpkg"\n\ncurl -sf -X POST "${origin}/api/releases" \\\n  -H "X-Control-Plane-Key: $MINA_CP_TOKEN" -H "content-type: application/json" \\\n  -d '{"packageId":"orders:1.4.0","environment":"qa","idempotencyKey":"'$GITHUB_RUN_ID'-qa",\n       "source":{"repository":"'$GITHUB_REPOSITORY'","commit":"'$GITHUB_SHA'","runUrl":"..."}}'\n\n# poll until done (each call waits up to 120 s)\ncurl -sf "${origin}/api/releases/<id>?waitSeconds=120" -H "X-Control-Plane-Key: $MINA_CP_TOKEN"`;
     const scrape=`scrape_configs:\n  - job_name: mina-control-plane\n    metrics_path: /api/metrics/prometheus\n    scheme: https\n    static_configs:\n      - targets: ["control-plane.example:8443"]\n    http_headers:\n      X-Control-Plane-Key:\n        secrets: ["<read-only service account token>"]`;

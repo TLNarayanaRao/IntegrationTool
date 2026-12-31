@@ -1,6 +1,6 @@
 {
   "version": "1.0.3",
-  "fingerprint": "892a25163320bfbb832c059a0fc926e4af8558a16c4e54418f26bf26788bf747",
+  "fingerprint": "90a01f8edf4736efb278b50d557115aef76f7b2c16932c34052b7d031467a51e",
   "counts": {
     "activities": 215,
     "groups": 15,
@@ -563,7 +563,7 @@
                 ],
                 [
                   "Project lock",
-                  "A small lock file beside a shared project. One Studio at a time can have it open, also across computers"
+                  "A small lock file in the workspace for every open project, and one beside a shared project folder or file. One Studio window at a time can have a project open, also across computers"
                 ],
                 [
                   "Life line",

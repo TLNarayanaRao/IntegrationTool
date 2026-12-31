@@ -256,7 +256,7 @@ for (const pack of defs.packs) for (const entry of pack.items) {
  const node = { type: entry.type, config: { operation: entry.operation || '', ...(entry.variant ? { variant: entry.variant } : {}) } };
  let contract = defs.activityContract(node);
  if (!contract || !Array.isArray(contract.configuration)) throw new Error(`Missing activity contract: ${entry.type}/${entry.operation}`);
- const doc = defs.activityDocumentation[entry.type === 'rest' ? (entry.operation === 'invoke' ? 'rest_invoke' : 'rest_receiver') : ['http', 'basic'].includes(entry.type) && defs.activityDocumentation[entry.operation] ? entry.operation : entry.type];
+ const doc = defs.activityDocumentation[`${entry.type}_${entry.operation}`] || defs.activityDocumentation[entry.type === 'rest' ? (entry.operation === 'invoke' ? 'rest_invoke' : 'rest_receiver') : ['http', 'basic'].includes(entry.type) && defs.activityDocumentation[entry.operation] ? entry.operation : entry.type];
  const advanced = defs.advancedDefaults(entry.type, entry.operation);
  if (defs.supportsActivityCircuit(entry.type, entry.operation)) {
   contract.errors = [...contract.errors, ...defs.activityCircuitErrors];

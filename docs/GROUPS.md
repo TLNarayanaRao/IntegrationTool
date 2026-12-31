@@ -26,7 +26,16 @@ Loop exceptions first follow an explicit member error transition. Otherwise Repe
 
 ## Editing and nesting
 
-Select connected activities on the Task canvas and choose **Loops**. The loop frame is rendered behind its activities. Select its header to edit its name, type, membership, parent, condition/collection, retry settings, or JDBC resource. Moving selected activities updates the loop frame automatically. Loop definitions, membership, nesting, and configuration are saved in Task JSON and included in project/deployment archives.
+There are three ways to make a loop: select connected activities and choose **Loops**, drop a loop from the palette on an activity, or right-click an activity and choose **Add to Loop…**.
+
+The loop frame is drawn behind its activities. Its title shows the name, the type and what it repeats, for example `each order in ${Parse-Orders.orders}`. A **!** in the title means that the loop cannot run yet; hover over it for the reason, or click it to open the editor.
+
+- Double-click the title, or use its button, to edit the name, type, membership, parent, condition or collection, retry settings, or JDBC resource. Right-click it for **Edit Loop**, **Select Its Activities** and **Delete Loop**. Drag it to move the loop with its activities.
+- Drag an activity into the frame to add it to the loop. **Start**, **End**, **Catch**, event activities and **HTTP Send Response** do not join.
+- Right-click an activity and choose **Take Out of** the loop to run it outside. In a nested loop it moves to the loop around it. Check its arrows afterwards.
+- **+** on the last activity of a loop adds the next step inside the loop. **+** on the activity before a loop adds a step outside it.
+
+A loop around other loops is drawn larger, so every title stays readable. Loop definitions, membership, nesting, and configuration are saved in Task JSON and included in project/deployment archives.
 
 Deleting or cutting an activity removes it from its loop. Deleting a loop keeps its activities and moves its child loops to its parent. Copying activities also copies every loop whose members are all in the selection; the pasted loops are named `<name>-Copy` and keep their nesting.
 
@@ -58,6 +67,8 @@ When no plain success transition leaves the loop, the exit is the member that ha
 - Direct membership is exclusive. Nest loops with `parent_group_id` instead of assigning an activity twice.
 - Loops with no activities and no child loops, missing members/parents, parent cycles, and missing loop configuration fail validation.
 - Starter/event, End, and Catch activities cannot be direct loop members.
+- Parallel For Each, Scatter-Gather, First Successful and Background Scope cannot run inside a JDBC Transaction or Critical Section, and cannot contain **HTTP Send Response**. Studio reports this before a run.
+- A Parallel For Each may be the last step of another one. So may a Scope whose fault handler continues.
 - A JDBC transaction loop uses one JDBC resource. Python-native adapters retain one DB-API connection. SQL Server and Oracle Java-driver configurations retain one dedicated bridge worker and one physical JDBC connection for the complete loop.
 - Parallel success fan-out inside a loop is rejected until deterministic join/cancellation semantics are qualified.
 

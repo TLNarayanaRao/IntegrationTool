@@ -282,5 +282,6 @@
   "resources": [],
   "properties": {
     "local": []
-  }
+  },
+  "test_suites": {"Smoke tests": {"cases": [{"name": "Reconcile-Orders completes", "task": "main", "input": {}, "expected": {"matched": 2, "unmatched": 1, "inserted": [{"record": {"id": 104, "customer": 3, "qty": 5}, "match": null}], "updated": [{"before": {"record": {"id": 101, "customer": 1, "qty": 1}, "match": {"id": 1, "tier": "Gold"}}, "after": {"record": {"id": 101, "customer": 1, "qty": 3}, "match": {"id": 1, "tier": "Gold"}}}], "deleted": [{"record": {"id": 102, "customer": 2, "qty": 4}, "match": {"id": 2, "tier": "Silver"}}], "unchanged": 1}, "mocks": [], "verify": []}]}}
 }

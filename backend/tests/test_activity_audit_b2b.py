@@ -139,8 +139,9 @@ class EdiEditorDefaultTests(unittest.TestCase):
         # An unset select displays its first option. The runtime auto-detects the
         # EDI format and derives the acknowledgement type from the interchange, so
         # the first option must be the empty automatic choice.
-        self.assertEqual(self._choices('edi_parse', 'ediFormat')[0], '')
-        self.assertEqual(self._choices('edi_ack_create', 'ackType')[0], '')
+        # The documentation writes the empty choice as (blank).
+        self.assertEqual(self._choices('edi_parse', 'ediFormat')[0], '(blank)')
+        self.assertEqual(self._choices('edi_ack_create', 'ackType')[0], '(blank)')
         edifact = "UNB+UNOC:3+S+R+250101:1230+1'UNH+1+ORDERS:D:96A:UN'BGM+220'UNT+3+1'UNZ+1+1'"
         self.assertEqual(trading_partner.execute('edi_parse', {'ediFormat': ''}, edifact)['format'], 'edifact')
         ack = trading_partner.execute('edi_ack_create', {'ackType': '', 'ackInterchangeControl': 'A1'}, edifact)

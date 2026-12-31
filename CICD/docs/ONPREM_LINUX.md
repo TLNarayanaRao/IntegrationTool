@@ -57,7 +57,8 @@ and set `deploy.target: linux` in `CICD/environments/<env>.yaml`.
 2. `sudo mina-app-install install ...` on the host:
    1. verify the SHA-256 again;
    2. unpack into `releases/<version>-<sha12>` (reused if already unpacked), create `.venv`,
-      `pip install -r requirements.txt`, compile, make the release read-only;
+      `pip install -r requirements.txt -c constraints.txt` (the exact versions the archive was
+      built with), compile, make the release read-only;
    3. stage `runtime.env` and `secrets.json`; if the same release is already running with the
       same configuration, stop here (nothing restarts);
    4. **preflight** as the service user: `run.py --check --environment <profile>` with the new
@@ -102,7 +103,7 @@ sha256sum -c orders-1.4.0-on-prem.pympkg.sha256
 sudo mkdir -p $ROOT/releases/$REL /etc/mina-apps/$APP/$REL /var/lib/mina-apps/$APP
 sudo python3.11 -m zipfile -e orders-1.4.0-on-prem.pympkg $ROOT/releases/$REL
 sudo python3.11 -m venv $ROOT/releases/$REL/.venv
-sudo $ROOT/releases/$REL/.venv/bin/pip install -r $ROOT/releases/$REL/requirements.txt
+sudo $ROOT/releases/$REL/.venv/bin/pip install -r $ROOT/releases/$REL/requirements.txt -c $ROOT/releases/$REL/constraints.txt
 sudo install -m 0640 -g mina runtime-qa.env /etc/mina-apps/$APP/$REL/runtime.env
 echo "MINA_DATA_DIR=/var/lib/mina-apps/$APP" | sudo tee -a /etc/mina-apps/$APP/$REL/runtime.env
 sudo install -m 0640 -g mina secrets.json /etc/mina-apps/$APP/$REL/secrets.json

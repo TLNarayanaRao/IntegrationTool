@@ -58,7 +58,7 @@ function renderRuntimeOps(){
 }
 async function ropsLoad(){
   const serial=++rops.serial,tab=rops.tab;
-  try{const html=await ROPS_RENDER[tab]();if(serial===rops.serial&&state.view==='runtimeOps'&&q('#ropsPanel'))q('#ropsPanel').innerHTML=html}
+  try{let stats=null;const html=await ROPS_RENDER[tab].call({setStats:values=>{stats=values}});if(serial===rops.serial&&state.view==='runtimeOps'&&q('#ropsPanel')){if(stats)setStats(stats);q('#ropsPanel').innerHTML=html}}
   catch(error){if(serial===rops.serial&&q('#ropsPanel'))q('#ropsPanel').innerHTML=`<p class="notice failure">${esc(error.message)}</p>`}
 }
 async function ropsAfter(message){toast(message);rops.cache.deployments=null;await ropsLoad()}
@@ -66,7 +66,7 @@ async function ropsAfter(message){toast(message);rops.cache.deployments=null;awa
 const ROPS_RENDER={
   async overview(){
     const o=await api('/api/runtime-ops/overview');
-    setStats([metric(o.openFailedJobs,'OPEN FAILED JOBS','Waiting for replay or a decision'),metric(o.pausedStarters,'PAUSED STARTERS','Intake paused by operators, schedules or blackouts'),
+    (this.setStats||setStats)([metric(o.openFailedJobs,'OPEN FAILED JOBS','Waiting for replay or a decision'),metric(o.pausedStarters,'PAUSED STARTERS','Intake paused by operators, schedules or blackouts'),
       metric(o.openBreakers,'OPEN CIRCUIT BREAKERS','Starters refusing work after repeated failures'),metric(o.pendingCommands,'PENDING COMMANDS','Replays and manual runs waiting for an agent'),metric(o.reconnectingStarters??0,'STARTERS WITHOUT CONNECTION','They try to reconnect by themselves')]);
     const tiles=[['failed','Failed jobs & replay','Inspect the fault and input of failed jobs, replay one or many (optionally with an edited payload) or close them. Message starters form the dead-letter view.'],
       ['intake','Intake controls','Pause intake, cap concurrency, rate-limit and add circuit breakers per starter. Applied live, no restart or redeploy.'],
@@ -82,6 +82,8 @@ const ROPS_RENDER={
   async failed(){
     const f=rops.jobs,deployments=await ropsDeployments();
     const result=await api('/api/runtime-ops/failed-jobs'+prodQuery({deploymentId:f.deploymentId,status:f.status,kind:f.kind,deadLetter:f.deadLetter?'true':'',q:f.q,offset:f.offset,limit:f.limit}));
+    // Closing every job of the last page leaves nothing on it: go back to the page that is now the last one.
+    if(!result.items.length&&result.total&&f.offset){f.offset=Math.floor((result.total-1)/f.limit)*f.limit;return ROPS_RENDER.failed()}
     rops.cache.jobs=result.items;
     const manage=ropsCanManage();
     const rows=result.items.map(j=>`<tr><td>${manage?`<input type="checkbox" data-rops-select value="${esc(j.deploymentId)}/${esc(j.id)}" aria-label="Select job">`:''}</td><td><b>${esc(j.taskName||j.taskId)}</b><small>${esc(j.application)} · ${esc(j.environment)} · ${esc(j.kind)}${j.starterType?` (${esc(j.starterType)})`:''}</small></td><td>${status(j.status)}${j.inputTruncated?' <em class="prod-tag danger">input not kept</em>':''}</td><td><b>${esc(j.fault?.faultCode||'')}</b> ${esc(j.fault?.message||'')}<small>${esc(j.fault?.activityId?`at ${j.fault.activityId}`:'')}</small></td><td>${esc(j.correlationId||'—')}</td><td>${fmt(j.failedAt||j.receivedAt)}<small>${esc((j.replays||[]).length)} replay(s)</small></td><td class="prod-row-actions">${ropsButton('Details','job-view',`${j.deploymentId}/${j.id}`)}${manage&&!j.inputTruncated&&j.status!=='REPLAY_QUEUED'?ropsButton('Replay','job-replay',`${j.deploymentId}/${j.id}`,'primary'):''}</td></tr>`);
@@ -208,6 +210,9 @@ async function ropsStoreOpen(deploymentId,name,action,offset=0,q=''){
   await ropsLoad();
   try{v.result=await ropsStoreCall(deploymentId,{action,limit:v.limit,offset,...(action==='browse'?{storeName:name}:{goldenDomain:name}),...(q?{q}:{})},current)}
   catch(error){v.error=error.message}
+  // The last message of the last page was handled: show the page that is now the last one.
+  const total=Number(v.result?.total)||0;
+  if(current()&&offset&&total&&!v.result.items?.length)return ropsStoreOpen(deploymentId,name,action,Math.floor((total-1)/v.limit)*v.limit,q);
   if(current()&&rops.tab===v.tab)await ropsLoad();
 }
 async function ropsStoreReload(){const v=rops.storeView;if(v)await ropsStoreOpen(v.deploymentId,v.name,v.action,v.offset,v.q)}
@@ -259,7 +264,7 @@ const ROPS_ACTIONS_HANDLERS={
     const groups=ropsGroup(ropsSelected());const total=Object.values(groups).reduce((n,v)=>n+v.length,0);
     if(!total){toast('Select failed jobs first',true);return}
     const label=outcome==='DISCARDED'?'Discard':'Mark resolved';
-    const result=await prodDialog(`${label}: ${total} job(s)`,`<p>${outcome==='DISCARDED'?'Discarded jobs are closed without replay and their stored input is deleted.':'Resolved jobs were handled outside MINA; their stored input is deleted.'}</p>`+ropsReason(),
+    const result=await prodDialog(`${label}: ${total} job(s)`,`<p>${outcome==='DISCARDED'?'Discarded jobs are closed without replay and their stored input is deleted.':'Resolved jobs were handled outside MINA. Their stored input is kept until the retention period ends; use Discard to delete it now.'}</p>`+ropsReason(),
       {submit:label,onSubmit:async form=>{let updated=0;for(const [deploymentId,jobIds] of Object.entries(groups))updated+=(await prodJson('/api/runtime-ops/failed-jobs/close',{deploymentId,jobIds,outcome,reason:formValue(form,'reason')})).updated.length;return {updated}}});
     if(result)await ropsAfter(`${result.updated} job(s) closed`);
   },

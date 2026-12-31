@@ -785,7 +785,10 @@ class PythonAgent:
                 else: await self._reconcile_local(item)
             except DeploymentFailure as error:
                 LOG.error('Deployment %s failed: %s', item.get('id'), error)
-                await self._report(item, state='FAILED', message=str(error), health='UNHEALTHY')
+                try:
+                    await self._report(item, state='FAILED', message=str(error), health='UNHEALTHY')
+                except Exception as problem:  # the other applications of this machine must still be looked after
+                    LOG.warning('Could not report the failure of %s: %s', item.get('id'), problem)
             except Exception as error:
                 # Transient: keep the current state and workload, note it in health.
                 LOG.exception('Deployment reconciliation error (transient): %s', item.get('id'))

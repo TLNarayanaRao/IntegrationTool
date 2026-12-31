@@ -704,5 +704,6 @@
         }
       ]
     }
-  ]
+  ],
+  "test_suites": {"Smoke tests": {"cases": [{"name": "Describe-Shop completes", "task": "Describe-Shop", "input": {}, "expected": {"description": " Local Shop"}, "mocks": [], "verify": []}]}}
 }

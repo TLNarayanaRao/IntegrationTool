@@ -695,8 +695,8 @@ async def run_case(project, case, environment, properties, mode, timeout, *, moc
                     status, output, logs = result.status, result.output, result.logs
                 except RuntimeErrorWithLogs:
                     status, output, logs = 'failed', None, []
-            while runtime._detached_runs:
-                await asyncio.gather(*tuple(runtime._detached_runs), return_exceptions=True)
+            # Not a plain gather: a run that just ended is still listed, and waiting for it again would never yield.
+            await runtime.drain_background()
             return probes.observation(status, output, logs)
     finally:
         jobs = tuple(runtime._detached_runs)

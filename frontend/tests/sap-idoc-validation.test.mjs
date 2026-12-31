@@ -7,7 +7,7 @@ import { propertyNamesSource } from "./property-names-source.mjs";
 import { entrySource } from './starter-source.mjs';
 
 const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
-const helpers = Object.assign({}, ...await Promise.all(['canvasWires.ts', 'taskCalls.ts', 'httpRoutes.ts', 'idocParser.ts'].map(name => vite.ssrLoadModule(`/src/${name}`))));
+const helpers = Object.assign({}, ...await Promise.all(['canvasWires.ts', 'taskCalls.ts', 'httpRoutes.ts', 'idocParser.ts', 'TimerSchedule.tsx'].map(name => vite.ssrLoadModule(`/src/${name}`))));
 test.after(() => vite.close());
 Object.assign(globalThis, helpers); // the validators below import these
 
