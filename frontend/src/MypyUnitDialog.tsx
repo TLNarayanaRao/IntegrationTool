@@ -13,7 +13,9 @@ type Mode = 'Run' | 'Debug';
 type Result = { case: number; name: string; mode: Mode; passed: boolean; status: string; durationMs: number; errors: string[];
   order?: { task: string; activity: string; attempt: number }[];
   trace?: TraceStep[];
-  coverage: { task: string; activity: string; times: number; mocked: boolean }[] };
+  coverage: { task: string; activity: string; times: number; mocked: boolean }[];
+  /** Only for a failed case: why the job failed, what it returned, and which activities need a mock. */
+  reason?: string; actual?: unknown; missingMocks?: { task: string; activity: string }[] };
 type Report = {results: Result[]; complete: boolean; planned: number; passed: boolean; validatedCases?: number};
 type CaseSummary = {number: number; name: string; task: string};
 const outcomeId = (result: Result) => `${result.case}/${result.mode}`;
@@ -53,6 +55,11 @@ export default function MypyUnitDialog({taskId, tasks, environment, environments
   const results = report?.results || [];
   const failed = results.filter(result => !result.passed);
   const visualSuite = useMemo(() => readVisualSuite(source), [source]);
+  const nameOf = useMemo(() => {
+    const names = new Map(tasks.flatMap(task => task.activities.map(item => [JSON.stringify([task.id, item.id]), [task.name, item.name]])));
+    return (row: {task: string; activity: string}) => names.get(JSON.stringify([row.task, row.activity])) ?? [row.task, row.activity];
+  }, [tasks]);
+  const missingMocks = failed.some(result => result.missingMocks?.length);
   const cases = useMemo<CaseSummary[]>(() => {
     try {
       const parsed = JSON.parse(source);
@@ -91,6 +98,18 @@ export default function MypyUnitDialog({taskId, tasks, environment, environments
     updateSource(formatSuite({...suite, cases: [...existing, ...rows]}));
     setEditorVersion(version => version + 1);
   };
+  const editCases = (edit: (row: Record<string, unknown>, number: number) => Record<string, unknown>, text: string) => {
+    if (!visualSuite) return;
+    updateSource(formatSuite({...visualSuite, cases: visualSuite.cases.map((row, index) => edit(row, index + 1))}));
+    setEditorVersion(version => version + 1);
+    setStatus(text);
+  };
+  const addMissingMocks = () => editCases((row, number) => {
+    const mocks = Array.isArray(row.mocks) ? row.mocks as Record<string, unknown>[] : [];
+    const added = new Map(failed.filter(result => result.case === number).flatMap(result => result.missingMocks ?? [])
+      .filter(item => !mocks.some(mock => mock.task === item.task && mock.activity === item.activity)).map(item => [JSON.stringify([item.task, item.activity]), item]));
+    return added.size ? {...row, mocks: [...mocks, ...[...added.values()].map(item => ({...item, output: {}}))]} : row;
+  }, 'Mocks added with an empty output. Open Mocks in each case, enter what the system returns, then run the suite again.');
   const storeSuite = () => {
     try {
       const key = name.trim();
@@ -255,21 +274,30 @@ export default function MypyUnitDialog({taskId, tasks, environment, environments
       {status && <p role="status">{status}</p>}
       {report && <section ref={reportArea} tabIndex={-1} aria-live="polite" aria-label="Test results">
         <h3>{results.filter(result => result.passed).length} of {report.planned} executions passed</h3>
-        <ExecutionPaths results={results}/>
+        <ExecutionPaths results={results.map(result => ({...result, trace: result.trace?.map(step => { const [task, activity] = nameOf(step); return {...step, task, activity}; })}))}/>
         <Suspense fallback={null}>
           <SuiteCoverage tasks={tasks} results={results} focus={coverageFocus}/>
         </Suspense>
         {!report.complete && <p role="status">The suite reached the Studio deadline. Results include completed executions.</p>}
         {failed.length > 0 && <button type="button" disabled={!!busy} onClick={() => void execute('retry')}>Rerun failed cases</button>}
-        <button type="button" disabled={!!busy} onClick={() => save(JSON.stringify(report, null, 2), 'mypyunit-results.json')}>Download results</button>
+        {missingMocks && <button type="button" disabled={!!busy || !visualSuite} title="A mock stands in for a system the test must not call"
+          onClick={addMissingMocks}>Add the missing mocks</button>}
+        <button type="button" disabled={!!busy} onClick={() => save(JSON.stringify({...report, results: results.map(({actual: _actual, reason: _reason, ...result}) => result)}, null, 2), 'mypyunit-results.json')}>Download results</button>
         {results.map(result => <details key={`${result.case}-${result.mode}`} open={!result.passed}>
-          <summary>Case {result.case}{result.name ? ` · ${result.name}` : ''} · {result.mode} · {result.passed ? result.status === 'input_rejected' ? 'Passed (input rejected)' : 'Passed' : result.status === 'timeout' ? 'Timed out' : 'Failed'} · {result.durationMs} ms · {result.coverage.length} activities</summary>
+          <summary>Case {result.case}{result.name ? ` · ${result.name}` : ''} · {result.mode} · {result.passed ? result.status === 'input_rejected' ? 'Passed (input rejected)' : 'Passed' : result.status === 'timeout' ? 'Timed out' : 'Failed'} · {result.durationMs} ms · {result.coverage.length} {result.coverage.length === 1 ? 'activity' : 'activities'}</summary>
           {result.errors.map(message => <p key={message}>{message}</p>)}
+          {result.reason && <p>Reason: {result.reason}</p>}
+          {!result.passed && 'actual' in result && <details><summary>Actual output</summary>
+            <pre className="mypyunit-actual">{JSON.stringify(result.actual, null, 2)}</pre>
+            {!!visualSuite?.cases[result.case - 1] && 'expected' in visualSuite.cases[result.case - 1] && <button type="button" disabled={!!busy}
+              onClick={() => editCases((row, number) => number === result.case ? {...row, expected: result.actual} : row,
+                `Case ${result.case} now expects this output. Check that it is correct, then run the suite again.`)}>Use as expected output</button>}
+          </details>}
           {result.coverage.map(item => <div key={JSON.stringify([item.task, item.activity])}>
-            {item.task} / {item.activity} · {item.times} {item.times === 1 ? 'invocation' : 'invocations'}{item.mocked ? ' · mocked' : ''}
+            {nameOf(item).join(' / ')} · {item.times} {item.times === 1 ? 'invocation' : 'invocations'}{item.mocked ? ' · mocked' : ''}
           </div>)}
           {!!result.order?.length && <ol aria-label="Observed invocation order">{result.order.map(item =>
-            <li key={JSON.stringify([item.task, item.activity, item.attempt])}>{item.task} / {item.activity} · attempt {item.attempt}</li>)}</ol>}
+            <li key={JSON.stringify([item.task, item.activity, item.attempt])}>{nameOf(item).join(' / ')} · attempt {item.attempt}</li>)}</ol>}
         </details>)}
       </section>}
     </main>

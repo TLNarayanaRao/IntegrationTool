@@ -20,6 +20,14 @@ export function closeTaskEditors(ids: string[], activeId: string, targetId: stri
   return {openIds, activeTaskId};
 }
 
+/** The open tabs after Undo, Redo or a restored version brought back another project state. The task it
+ * shows needs a tab when it had been deleted, or closed while others stayed open. */
+export function taskTabsAfterRestore(open: string[], before: readonly { id: string }[], restored: { tasks: readonly { id: string }[]; active_task_id: string }) {
+  const id = restored.active_task_id;
+  if (open.includes(id) || !restored.tasks.some(task => task.id === id)) return open;
+  return open.length || !before.some(task => task.id === id) ? [...open, id] : open;
+}
+
 type SavedTask = { id: string };
 
 /** JSON with sorted keys, so a task the server returned in another key order still counts as unchanged. */

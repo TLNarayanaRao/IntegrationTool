@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type HTMLAttributes } from "react";
 import { createPortal } from "react-dom";
+import { useFrontStyle } from "./workspaceFront";
 import "./viewport-menu.css";
 
 const margin = 8;
@@ -14,6 +15,7 @@ type Props = HTMLAttributes<HTMLDivElement> & {
 /** Keep point-anchored popups outside the workspace's clipping and stacking contexts. */
 export default function ViewportMenu({ x, y, close, navigate = true, className, onKeyDown, ...props }: Props) {
   const panel = useRef<HTMLDivElement>(null);
+  const style = useFrontStyle(props.style);
   const returnTo = useRef<HTMLElement | null>(null);
   const enabledButtons = () => Array.from(panel.current?.querySelectorAll<HTMLButtonElement>("button:enabled") ?? []);
 
@@ -65,7 +67,7 @@ export default function ViewportMenu({ x, y, close, navigate = true, className, 
     return () => document.removeEventListener("pointerdown", dismiss, true);
   }, [close]);
 
-  return createPortal(<div {...props} ref={panel} tabIndex={-1} className={`viewport-menu ${className ?? ""}`}
+  return createPortal(<div {...props} style={style} ref={panel} tabIndex={-1} className={`viewport-menu ${className ?? ""}`}
     onPointerDown={event => event.stopPropagation()}
     onClick={event => event.stopPropagation()}
     onBlur={event => {

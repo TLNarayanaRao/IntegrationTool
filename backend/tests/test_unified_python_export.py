@@ -222,7 +222,7 @@ for bad in ('[["QA_NUMBER", 16]]', '{"test":"sensitive"'):
     report=check_runtime('qa')
     assert not report['ready'] and 'sensitive' not in str(report)
     try: environment('qa')
-    except ValueError as e: assert str(e)=='MINA_SECRET_VALUES must provide a readable JSON object'
+    except ValueError as e: assert str(e).startswith('MINA_SECRET_VALUES must provide a readable JSON object') and 'sensitive' not in str(e)
     else: raise AssertionError('non-object override accepted')
 """)
 
@@ -261,6 +261,43 @@ async def check():
         try: await m._run_cli_task('echo', {}, 'qa')
         except ValueError: pass
     assert job.cancelled() and not m.RUNTIME._detached_runs
+asyncio.run(check())
+""")
+
+    def test_exported_rfc_listener_answers_callers_in_parallel_without_pausing_after_a_failure(self):
+        self.invoke('-c', """
+import asyncio, sys
+from types import SimpleNamespace
+from unittest.mock import patch
+from application import main as m
+async def check():
+    project = m.prepare('qa')
+    event = SimpleNamespace(type='sap', id='s', name='Price',
+        config={'operation':'rfc_bapi_listener', 'functionName':'Z_PRICE', 'maximumConnections':4})
+    calls, active, peak, answers = 0, 0, 0, []
+    finished = asyncio.Event()
+    async def receive(event, ctx):
+        nonlocal calls
+        calls += 1
+        if calls > 12: await asyncio.Event().wait()
+        return {'received': True, '_sapDeliveryId': str(calls), '_sapListenerKey': 'l', 'invocationProtocol': 'tRFC'}
+    async def run(*args, **kwargs):
+        nonlocal active, peak
+        active += 1; peak = max(peak, active)
+        await asyncio.sleep(.02)
+        active -= 1
+        return SimpleNamespace(status='failed', logs=[])
+    def answer(key, delivery, success):
+        answers.append(success)
+        if len(answers) == 12: finished.set()
+    with patch.object(m.RUNTIME, 'execute_with_policy', receive), patch.object(m.RUNTIME, 'run', run), \\
+         patch.object(m, '_record', lambda result: None), patch.object(m.OPS, 'capture_failure', lambda *a: None), \\
+         patch.dict(sys.modules, {'application.engine.sap': SimpleNamespace(sap_adapter=SimpleNamespace(acknowledge_idoc=answer, stop_listener=lambda cfg: None))}):
+        job = asyncio.create_task(m._receive_forever(project, project.tasks[0], event, 'qa'))
+        await asyncio.wait_for(finished.wait(), 1)
+        job.cancel()
+        await asyncio.gather(job, return_exceptions=True)
+    assert peak == 4 and answers == [False] * 12, (peak, answers)
 asyncio.run(check())
 """)
 

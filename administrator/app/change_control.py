@@ -10,7 +10,7 @@
   approved change request. A Technology Team operator can still act in an
   emergency with ``X-MINA-Change-Override: <reason>`` (audited).
 * **Freeze calendar**: recurring weekly freezes (for example Friday 16:00 to
-  Monday 08:00 UTC) and dated freezes (for example the year-end period, up to
+  Monday 08:00 UTC, with ``endDay`` 0) and dated freezes (for example the year-end period, up to
   a year), scoped to environments and/or machines. Deployment changes in scope
   are refused with HTTP 423, the same contract as maintenance-window freezes:
   a Technology Team operator can override with ``X-MINA-Freeze-Override:
@@ -97,11 +97,12 @@ def ticket_problem(ticket: str, *, required: bool) -> str | None:
 # ----------------------------------------------------------- freeze calendar
 
 class FreezeRuleRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
+    name: pc.Name = Field(min_length=1, max_length=120)
     kind: Literal["weekly", "dates"] = "weekly"
     days: list[int] = Field(default_factory=list, max_length=7)
     start: str = Field(default="00:00", pattern=HHMM)
     end: str = Field(default="00:00", pattern=HHMM)
+    endDay: int | None = Field(default=None, ge=0, le=6)
     startsAt: str | None = None
     endsAt: str | None = None
     environments: list[str] = Field(default_factory=list, max_length=50)
@@ -127,11 +128,16 @@ def weekly_intervals(rule: dict[str, Any], start: datetime, end: datetime) -> li
     begin, finish = _minutes(rule.get("start") or "00:00"), _minutes(rule.get("end") or "00:00")
     length = finish - begin if finish > begin else finish + 1440 - begin
     days = set(rule.get("days") or range(7))
-    day = (start - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    until = rule.get("endDay")
+    day = (start - timedelta(days=1 if until is None else 7)).replace(hour=0, minute=0, second=0, microsecond=0)
     while day < end:
         if day.weekday() in days:
             opens = day + timedelta(minutes=begin)
             closes = opens + timedelta(minutes=length)
+            if until is not None:  # one freeze over several days, such as Friday 16:00 to Monday 08:00
+                closes = day + timedelta(days=(until - day.weekday()) % 7, minutes=finish)
+                if closes <= opens:
+                    closes += timedelta(days=7)
             if closes > start and opens < end:
                 output.append((opens, closes))
         day += timedelta(days=1)
@@ -210,16 +216,19 @@ def checked_rule(payload: FreezeRuleRequest) -> dict[str, Any]:
         value["days"] = sorted(set(payload.days))
         if not value["days"]:
             raise HTTPException(422, "Choose at least one day")
-        if payload.start == payload.end:
-            raise HTTPException(422, "start and end must differ (a window crossing midnight ends the next day)")
+        if payload.start == payload.end and payload.endDay is None and payload.start != "00:00":
+            raise HTTPException(422, "start and end must differ, except 00:00 to 00:00 for the whole day; "
+                                     "set endDay for a freeze over several days")
+        if payload.endDay in value["days"] and payload.start == payload.end:
+            raise HTTPException(422, "endDay must differ from the start day when start and end are the same time")
         value["startsAt"] = value["endsAt"] = None
     else:
-        starts, ends = pc.require_time(payload.startsAt, "startsAt"), pc.require_time(payload.endsAt, "endsAt")
+        starts, ends = pc.require_date(payload.startsAt, "startsAt"), pc.require_date(payload.endsAt, "endsAt")
         if ends <= starts:
             raise HTTPException(422, "endsAt must be after startsAt")
         if ends - starts > timedelta(days=366):
             raise HTTPException(422, "A dated freeze can last at most 366 days")
-        value.update(startsAt=starts.isoformat(), endsAt=ends.isoformat(), days=[], start="00:00", end="00:00")
+        value.update(startsAt=starts.isoformat(), endsAt=ends.isoformat(), days=[], start="00:00", end="00:00", endDay=None)
     return value
 
 
@@ -227,7 +236,8 @@ def describe_rule(rule: dict[str, Any]) -> str:
     if rule.get("kind") == "dates":
         return f"{rule.get('startsAt')} - {rule.get('endsAt')}"
     days = ",".join(DAY_NAMES[day] for day in rule.get("days") or [])
-    return f"weekly {days} {rule.get('start')}-{rule.get('end')} UTC"
+    until = f"{DAY_NAMES[rule['endDay']]} " if rule.get("endDay") is not None else ""
+    return f"weekly {days} {rule.get('start')}-{until}{rule.get('end')} UTC"
 
 
 # -------------------------------------------------------------- enforcement
@@ -384,7 +394,12 @@ async def change_middleware(request: Request, call_next):
                 "environment": guard.get("environment")})
         await asyncio.to_thread(pc.audit, "change-policy.override", path,
                                 f"{guard.get('environment')}: {override[:500]}", identity=identity)
-    return await call_next(request)
+    # A rollout started with this override does not wait for the freeze that was overridden.
+    token = pc.FREEZE_OVERRIDDEN.set(rule is not None)
+    try:
+        return await call_next(request)
+    finally:
+        pc.FREEZE_OVERRIDDEN.reset(token)
 
 
 # ------------------------------------------------------------------- routes
@@ -440,9 +455,9 @@ def register(router: APIRouter) -> None:
     def check_freeze(request: Request, deploymentId: str, at: str | None = None):
         identity = pc.caller(request)
         item = pc.deployment(deploymentId)
-        if item is None or not (pc.is_technology(identity) or item.get("teamId") == identity.get("teamId")):
+        if item is None or not pc.reads_team(identity, item.get("teamId")):
             raise HTTPException(404, "Deployment not found")
-        moment = pc.require_time(at, "at") if at else None
+        moment = pc.require_date(at, "at") if at else None
         return {"deploymentId": deploymentId, "at": (moment or pc.utcnow()).isoformat(), "freeze": any_freeze(item, moment)}
 
     @router.post("/freeze-calendar")

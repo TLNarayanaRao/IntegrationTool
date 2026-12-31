@@ -93,7 +93,7 @@ def read_table(filename, content):
 def write_table(fmt, content):
     table = read_table('table.json', content)
     if fmt == 'json':
-        return json.dumps(table, ensure_ascii=False, indent=2).encode()
+        return json.dumps(table, ensure_ascii=False, indent=2).encode('utf-8', 'backslashreplace')
     rows = [['Key', 'Value', 'Type']]
     for key, value in table.items():
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)

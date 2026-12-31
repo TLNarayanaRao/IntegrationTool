@@ -13,6 +13,8 @@ from pathlib import Path
 
 from lxml import etree
 
+from .text_safety import xml_source_text
+
 WSDL = 'http://schemas.xmlsoap.org/wsdl/'
 WSDL20 = 'http://www.w3.org/ns/wsdl'
 BINDINGS = {'http://schemas.xmlsoap.org/wsdl/soap/': '1.1', 'http://schemas.xmlsoap.org/wsdl/soap12/': '1.2'}
@@ -455,7 +457,7 @@ def mtom_request(envelope, attachments, soap_headers):
     key = next(name for name in soap_headers if name.lower() == 'content-type')
     media = str(soap_headers[key])
     base = media.split(';', 1)[0].strip()
-    text = envelope.decode('utf-8') if isinstance(envelope, bytes) else str(envelope)
+    text = xml_source_text(envelope) if isinstance(envelope, bytes) else str(envelope)
     text = re.sub(r'^\ufeff?\s*<\?xml[^>]*\?>', '', text, count=1)
     optimized = 'http://www.w3.org/2004/08/xop/include' in text
     boundary, start = 'mina-' + uuid.uuid4().hex, 'envelope-' + uuid.uuid4().hex + '@mina'

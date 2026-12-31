@@ -87,7 +87,7 @@ export default function ProjectVersionsDialog({ projectId, current, dirty, readO
     if (!selected || !versions) return;
     const controller = new AbortController(), index = versions.findIndex(item => item.id === selected), previous = versions[index + 1];
     const load = (id: string) => readJson<VersionDetail>(`${base}/${encodeURIComponent(id)}`, { signal: controller.signal });
-    setDetail(undefined); setEarlier(undefined);
+    setDetail(undefined); setEarlier(undefined); setError("");
     Promise.all([load(selected), previous ? load(previous.id) : null])
       .then(([version, before]) => { if (!controller.signal.aborted) { setDetail(version); setEarlier(before); } })
       .catch(problem => { if (!controller.signal.aborted) setError(problem.message); });

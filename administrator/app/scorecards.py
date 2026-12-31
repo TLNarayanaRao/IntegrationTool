@@ -93,8 +93,9 @@ def context(deployments: list[dict[str, Any]]) -> dict[str, Any]:
         for deployment_id in endpoint["deployments"]:
             endpoints[deployment_id].append(entry)
     metered = pc.metrics_enabled_deployments() if ids else set()
+    recorded = failed_jobs.recorded(ids)
     return {"incidents": incidents, "slos": objectives, "residue": residue, "expiring": expiring, "endpoints": endpoints,
-            "metered": metered}
+            "metered": metered, "failedJobs": recorded}
 
 
 def score(item: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
@@ -124,7 +125,8 @@ def score(item: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     if at_risk:
         factors.append(_factor("slo", min(16, 8 * len(at_risk)), f"Error budget below 25 %: {', '.join(str(value.get('name')) for value in at_risk)}",
                                "Production runtime → SLOs"))
-    open_jobs = sum(1 for value in failed_jobs.jobs(item["id"]) if value.get("status") in failed_jobs.OPEN)
+    open_jobs = (sum(1 for value in failed_jobs.jobs(item["id"]) if value.get("status") in failed_jobs.OPEN)
+                 if "failedJobs" not in ctx or item["id"] in ctx["failedJobs"] else 0)
     if open_jobs:
         penalty = 15 if open_jobs >= 100 else 10 if open_jobs >= 10 else 5
         factors.append(_factor("failed-jobs", penalty, f"{open_jobs} failed job(s) waiting for replay or closure", "Runtime operations → Failed jobs"))
@@ -163,8 +165,9 @@ def score(item: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
 
 
 def scorecards(deployments: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    ctx = context(deployments)
-    values = [score(item, ctx) for item in deployments]
+    with pc.batch():  # shared stores are read once, not once per SLO and deployment
+        ctx = context(deployments)
+        values = [score(item, ctx) for item in deployments]
     return sorted(values, key=lambda value: (value["score"] is None, value["score"] if value["score"] is not None else 0,
                                              str(value.get("application") or "")))
 
@@ -237,7 +240,7 @@ def register(router: APIRouter) -> None:
         values = scorecards(deployments)
         if grade:
             values = [value for value in values if value["grade"] == grade.upper()]
-        return {"evaluatedAt": pc.stamp(), "summary": summary(values), "scorecards": values}
+        return pc.core().plain_json({"evaluatedAt": pc.stamp(), "summary": summary(values), "scorecards": values})
 
     @router.get("/scorecards/{deployment_id}")
     def one_scorecard(deployment_id: str, request: Request):

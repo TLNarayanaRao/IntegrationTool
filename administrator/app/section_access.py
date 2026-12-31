@@ -49,6 +49,7 @@ _READ_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
 _RULES: tuple[tuple[str, tuple[str, ...] | None], ...] = (
     (r"/api/(session|health|auth|deployment-targets|observability)(/.*)?", ALWAYS),
     (r"/api/operations/(search|announcements/active)", ALWAYS),
+    (r"/api/operations/labels(/.*)?", ("applications",)),
     (r"/api/packages/[^/]+/[^/]+/environments/.*", ("environments",)),
     (r"/api/deployments/[^/]+/(secrets|configuration)", ("environments",)),
     (r"/api/governance/secrets(/.*)?", ("environments",)),

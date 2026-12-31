@@ -85,7 +85,7 @@ const IH_RENDER={
     const kpis=`<div class="rops-kpis ih-kpis">${metric(ihNumber(t.jobs,0),'JOBS',`${ihNumber(t.perMinute,2)} per minute`)}${metric(ihPct(t.errorRatePercent),'ERROR RATE',`${ihNumber(t.failed,0)} failed`)}${metric(ihMs(t.p50Ms),'P50 LATENCY')}${metric(ihMs(t.p95Ms),'P95 LATENCY')}${metric(ihMs(t.p99Ms),'P99 LATENCY')}</div>`;
     const rows=d.deployments.map(x=>`<tr><td><b>${esc(x.application)}</b><small>${esc(x.environment)} · ${esc(x.dataPlaneId)}</small></td><td>${status(x.state)}${x.health?`<small>${esc(x.health)}</small>`:''}</td><td>${esc(ihNumber(x.jobs.jobs,0))}<small>${esc(ihNumber(x.perMinute,2))}/min</small></td><td>${esc(ihPct(x.jobs.errorRatePercent))}<small>${esc(x.openFailedJobs)} failed job(s) open</small></td><td>${esc(ihMs(x.jobs.p50Ms))} / ${esc(ihMs(x.jobs.p95Ms))} / ${esc(ihMs(x.jobs.p99Ms))}</td><td>${ihSpark(x.series)}</td><td class="prod-row-actions">${x.metricsEnabled?'':'<small>Timing off</small>'}${f.deploymentId===x.id?'':ihButton('Focus','dash-focus',x.id)}</td></tr>`);
     const tasks=d.tasks?panel('Tasks','Jobs per Task in the window',ihTable(['Task','Jobs','Error rate','p50','p95','Max'],d.tasks.map(x=>`<tr><td><b>${esc(x.taskId)}</b></td><td>${esc(ihNumber(x.jobs,0))}</td><td>${esc(ihPct(x.errorRatePercent))}</td><td>${esc(ihMs(x.p50Ms))}</td><td>${esc(ihMs(x.p95Ms))}</td><td>${esc(ihMs(x.maxMs))}</td></tr>`),'No jobs in this window.','Tasks')):'';
-    const note=d.metricsEnabled<d.visibleDeployments?`<p class="notice">Activity timing is on for ${esc(d.metricsEnabled)} of ${esc(d.visibleDeployments)} deployment(s); the others show no jobs.</p>`:'';
+    const note=(d.metricsEnabled<d.visibleDeployments?`<p class="notice">Activity timing is on for ${esc(d.metricsEnabled)} of ${esc(d.visibleDeployments)} deployment(s); the others show no jobs.</p>`:'')+(d.seriesTruncated?'<p class="notice">This window holds more jobs than one chart can load: the numbers are exact, the trend lines show part of the jobs. Choose a shorter window for a full chart.</p>':'');
     return form+note+panel('Throughput, errors and latency',`${IH_WINDOWS.find(([k])=>k===d.window)?.[1]||d.window} · a job is the activities sharing one correlation id`,kpis+ihChart(d.series))
       +tasks+panel('Applications','Per deployment for the same window',ihTable(['Deployment','State','Jobs','Errors','p50 / p95 / p99','Trend',''],rows,'No deployments.','Applications'));
   },
@@ -259,7 +259,7 @@ document.addEventListener('submit',event=>{
 });
 // Leaving the view stops the live tail; dashboards and endpoints refresh while visible.
 q('#nav')?.addEventListener('click',()=>{if(state.view!=='insight')ihStop()});
-setInterval(()=>{if(state.view==='insight'&&['dashboards','endpoints','topology'].includes(ih.tab)&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]'))ihLoad()},30000);
+setInterval(()=>{if(state.view==='insight'&&['dashboards','endpoints','topology'].includes(ih.tab)&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]')&&!prodFilterEdited())ihLoad()},30000);
 
 pageMeta.insight=['OBSERVE','Insight hub','Find executions, search and tail logs, watch throughput and latency, see the integration map, check endpoints and export usage reports.'];
 const previousInsightRender=render;

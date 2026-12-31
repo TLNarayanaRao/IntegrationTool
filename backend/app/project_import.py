@@ -56,7 +56,7 @@ def _descriptor(payload: bytes) -> dict:
 def read_project_source(raw: bytes, filename: str = '') -> tuple[bytes, str]:
     payload, source = _read_source(raw, filename, decoded=False)
     if isinstance(payload, dict):
-        payload = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        payload = json.dumps(payload, ensure_ascii=False).encode('utf-8', 'backslashreplace')
     return payload, source
 
 

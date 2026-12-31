@@ -12,7 +12,7 @@ const script = ts.transpileModule(declaration.getText(ast).replace('export defau
 
 function render(props, top = true) {
   const ref = {current: {}};
-  const context = vm.createContext({document: {body: {}}, HTMLElement: class {}, useRef: () => ref, useLayoutEffect: () => {},
+  const context = vm.createContext({document: {body: {}}, HTMLElement: class {}, useFrontStyle: style => style, useRef: () => ref, useLayoutEffect: () => {},
     topLayer: () => top ? ref.current : {}, React: {createElement: (type, attrs) => ({type, props: attrs})},
     createPortal: content => content});
   vm.runInContext(script, context);

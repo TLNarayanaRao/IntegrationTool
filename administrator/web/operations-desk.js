@@ -175,7 +175,7 @@ function opdOpen(kind,id,title){
   if(kind==='deployment'||kind==='package'){
     // Clear filters left from earlier, or the application could be hidden by them.
     Object.assign(desk,{query:title,state:'ALL',plane:'ALL',section:kind==='package'?'packages':'deployments'});
-    if(typeof ops!=='undefined')Object.assign(ops,{environment:'',health:'',attention:false,favorites:false});
+    if(typeof ops!=='undefined')Object.assign(ops,{environment:'',team:'',health:'',label:'',attention:false,favorites:false});
     return deskNavigate('applications');
   }
   if(kind==='incident'){rel.tab='incidents';rel.incidentStatus='';return deskNavigate('reliability')}

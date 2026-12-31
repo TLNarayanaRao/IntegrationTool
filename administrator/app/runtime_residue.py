@@ -37,7 +37,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from . import change_control
+from . import access, change_control
 from . import prod_common as pc
 
 LOCK = threading.Lock()
@@ -201,10 +201,8 @@ def count_for(deployment_id: str) -> int:
 
 
 def visible_findings(identity: dict[str, Any]) -> list[dict[str, Any]]:
-    values = findings()
-    if pc.is_technology(identity):
-        return values
-    return [value for value in values if value.get("teamId") == identity.get("teamId")]
+    teams = access.caller_teams(identity)  # None: every team
+    return [value for value in findings() if teams is None or value.get("teamId") in teams]
 
 
 # ------------------------------------------------------------------ actions

@@ -82,8 +82,11 @@ class DebugWithMocks(unittest.TestCase):
 
     def test_mock_only_blocks_unmocked_connector_activities(self):
         view = self.continue_with(project(parser(), thrower(), suites=SUITE), case=1, mock_only=True)
+        self.assertEqual(view['status'], 'completed')  # a parser only works in memory
+        call = Activity(id='call', type='http', name='Call', config={'operation': 'request', 'url': 'http://127.0.0.1:9/'})
+        view = self.continue_with(project(call, thrower(), suites=SUITE), case=1, mock_only=True)
         self.assertEqual(view['status'], 'failed')
-        self.assertTrue(any('blocked Parse' in entry['message'] for entry in view['logs']), view['logs'][-3:])
+        self.assertTrue(any('blocked Call' in entry['message'] for entry in view['logs']), view['logs'][-3:])
 
     def test_suite_selection_is_validated(self):
         item = project(thrower(), suites=SUITE)

@@ -351,7 +351,8 @@ instance and check that stopping the deployment releases any Java listeners.
   replace them. The mirror must provide the versions in the shipped requirements.
 - Vendor failures: verify Linux native library compatibility, JDK/bridge and
   driver locations. OS prerequisites and licensed drivers are not downloaded.
-- For SAP, use one active listener per registered Program ID on each host and
+- For SAP, use one active listener per registered Program ID on each host, or
+  set `MINA_SAP_SHARED_PROGRAM_ID=1` in every instance of the same application, and
   give its transaction store a writable, persistent path. Back up the TID
   properties file and sibling `.committed` directory together. See
   [SAP listener throughput qualification](SAP_INTEGRATION.md#qualifying-sap-idoc-listener-throughput).
@@ -463,7 +464,7 @@ Legal lifecycle transitions are enforced. Package deletion is blocked while any 
 
 Control Plane checks every delivery team's deployments in the background. Use **Applications → Needs attention** for problem deployments, or open **Manage → Overview** to inspect the last scheduled check, individual worker signals and the last 30 health status transitions. Use **Refresh health** to fetch the latest status. Delivery-team credentials see their own deployments. Technology Team operators can filter by team.
 
-The monitor uses existing process and agent signals. Current MINA workers and newly exported Engine Python archives also write a local event-loop heartbeat every five seconds. Once a worker publishes a heartbeat, it becomes `UNRESPONSIVE` if that heartbeat stops for 30 seconds while the process stays alive. Older archives and custom commands can report basic process health. Kubernetes uses replica readiness and reports `DEGRADED` when fewer replicas are ready than requested. An overdue data-plane health report is `STALE`. A stopped or failed worker, an unresponsive runtime, and an overdue agent report have separate lifecycle and health status fields.
+The monitor uses existing process and agent signals. Current MINA workers and newly exported Engine Python archives also write a local event-loop heartbeat every five seconds. An application is `PENDING` (*The application is still starting*) until its Starter Tasks run and its HTTP listeners are open, and `HEALTHY` from then on, so releases, staged rollouts and pipelines that wait for `HEALTHY` do not continue before it can answer. Once a worker publishes a heartbeat, it becomes `UNRESPONSIVE` if that heartbeat stops for 30 seconds while the process stays alive. Older archives and custom commands can report basic process health; a worker that sends no heartbeat counts as starting for its first 20 seconds. Kubernetes uses replica readiness and reports `DEGRADED` when fewer replicas are ready than requested. An overdue data-plane health report is `STALE`. A stopped or failed worker, an unresponsive runtime, and an overdue agent report have separate lifecycle and health status fields.
 
 No application HTTP endpoint is required. The checks cover runtime liveness and readiness. Verify external provider connectivity or business delivery separately with a functional test. You can disable health monitoring for an individual deployment in **Configuration**. Health monitoring records and reports issues while keeping restart decisions with the operator or the existing data-plane supervisor.
 
@@ -728,8 +729,11 @@ deployments only; Application Viewers can only read.
   is checked again before it runs, and **Stop at the first failed action**
   skips the remaining actions. Results are kept for each action.
 - **Freeze calendar** (Technology Team). Add weekly freezes in UTC, for example
-  Friday 16:00 to 08:00, which ends on Monday morning, or a freeze between two
-  dates of up to one year. Limit a freeze to environments, machines or both.
+  Friday 16:00 to 08:00 with **Until day** set to Monday for a whole weekend.
+  Without an until day, a freeze ends the same or the next day; 00:00 to 00:00
+  is a whole day. You can also add a freeze between two dates of up to one year.
+  Limit a freeze to environments, machines or both. Running rollouts pause
+  while a freeze applies to them.
   During a freeze, deployment changes in scope get HTTP 423, the same response
   as a maintenance-window freeze. Stop and kill are still allowed. A Technology
   Team operator can override with the `X-MINA-Freeze-Override: <reason>` header

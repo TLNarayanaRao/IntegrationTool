@@ -105,7 +105,7 @@ class RequestTreeTests(unittest.TestCase):
         self.assertEqual(parts[1]['fileName'], 'report.bin')
         self.assertEqual(parts[1]['mimeHeaders']['content-id'], '<file1>')
     def test_invalid_header_pairs_and_mime_choices_fail_before_sending(self):
-        for headers in ({'DynamicHeaders':[{'name':'Accept','value':'a'},{'name':'accept','value':'b'}]},{'DynamicHeaders':[{'name':'Bad\r\nName','value':'x'}]},{'DynamicHeaders':[{'name':'X-Name','value':'é'}]},{'DynamicHeaders':[{'name':'X-Name'}]}):
+        for headers in ({'DynamicHeaders':[{'name':'Accept','value':'a'},{'name':'accept','value':'b'}]},{'DynamicHeaders':[{'name':'Bad\r\nName','value':'x'}]},{'DynamicHeaders':[{'name':'X-Name','value':'\ud83d'}]},{'DynamicHeaders':[{'name':'X-Name'}]}):
             with self.assertRaises(HTTPFault):request({'RestInputRequest':{'Config':{'requestURI':self.base},'Headers':headers}})
         for part in ({'textContent':'a','binaryContent':'Yg=='},{'binaryContent':'not base64'},{'mimeHeaders':{'content-id':'empty'}}):
             with self.assertRaises(HTTPFault):request({'RestInputRequest':{'Config':{'requestURI':self.base},'mimeEnvelopeElement':{'mimePart':[part]}}})

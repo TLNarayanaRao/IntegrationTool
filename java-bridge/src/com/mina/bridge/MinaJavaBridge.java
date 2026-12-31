@@ -278,6 +278,7 @@ public final class MinaJavaBridge {
     private static Map<String, Object> sapWorker(Object destination) throws Exception {
         PROTOCOL.println(json(map("event", "ready", "ok", true, "pid", ProcessHandle.current().pid()))); PROTOCOL.flush();
         boolean contextOpen = false;
+        long used = System.nanoTime();
         try (BufferedReader commands = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
             String line;
             while ((line = commands.readLine()) != null) {
@@ -285,6 +286,11 @@ public final class MinaJavaBridge {
                 String action = parts.length > 0 ? parts[0] : "", requestId = parts.length > 1 ? parts[1] : "";
                 Map<String, Object> result = new LinkedHashMap<>();
                 try {
+                    // SAP or a firewall may have ended the pooled connection meanwhile. Find out before
+                    // the call: afterwards nobody knows whether SAP ran it. JCo replaces a connection that failed.
+                    if (!contextOpen && (action.equals("call") || action.equals("begin")) && System.nanoTime() - used > 10_000_000_000L) {
+                        try { invoke(destination, "ping"); } catch (Exception stale) { invoke(destination, "ping"); }
+                    }
                     if (action.equals("begin")) { if (!contextOpen) { jcoContext(destination, "begin"); contextOpen = true; } result.put("contextOpen", true); }
                     else if (action.equals("end")) { if (contextOpen) { jcoContext(destination, "end"); contextOpen = false; } result.put("contextOpen", false); }
                     else if (action.equals("commit")) {
@@ -314,6 +320,7 @@ public final class MinaJavaBridge {
                 } catch (Throwable error) {
                     result.clear(); putError(result, error);
                 }
+                used = System.nanoTime();
                 result.put("requestId", requestId); PROTOCOL.println(json(result)); PROTOCOL.flush();
             }
         } finally {
@@ -419,20 +426,15 @@ public final class MinaJavaBridge {
                 setParameterPath(changing, key.substring(9), response.getProperty(key));
                 continue;
             }
-            if (!key.startsWith("table.") || tables == null) continue;
-            String[] parts = key.split("\\.", 4);
-            if (parts.length != 4) continue;
-            Object table = invoke(tables, "getTable", parts[1]);
-            if (table == null) continue;
-            int row = Integer.parseInt(parts[2]);
-            while (((Number) invoke(table, "getNumRows")).intValue() <= row) invoke(table, "appendRow");
-            invoke(table, "setValue", parts[3], response.getProperty(key));
+            if (key.startsWith("cell.")) setCell(new Object[]{exports, changing, tables}, key.substring(5), response.getProperty(key));
         }
+        fillTableRows(new Object[]{tables, exports, changing}, response, "table.");
     }
 
     /** Run a real JCo RFC server and emit one UTF-8 JSON event per inbound call. */
     private static Map<String, Object> listen(String serverName, Properties p) throws Exception {
-        acquireListenerLock(p.getProperty("jco.server.progid", "sap-listener"));
+        // Instances of one application may share a program ID on purpose; SAP then spreads the calls over them.
+        if (!Boolean.parseBoolean(p.getProperty("sharedProgramId"))) acquireListenerLock(p.getProperty("jco.server.progid", "sap-listener"));
         PROTOCOL.println(json(map("event", "jco_log", "level", "INFO", "phase", "server_initialization", "message", "Initializing SAP JCo RFC server", "serverName", serverName, "programId", p.getProperty("jco.server.progid"), "gatewayHost", p.getProperty("jco.server.gwhost"), "gatewayService", p.getProperty("jco.server.gwserv"))));
         PROTOCOL.flush();
         Class<?> environment = Class.forName("com.sap.conn.jco.ext.Environment");
@@ -613,6 +615,7 @@ public final class MinaJavaBridge {
                 .filter(method -> method.getName().equals("setCallHandlerFactory") && method.getParameterCount() == 1 && method.getParameterTypes()[0].isAssignableFrom(factoryType))
                 .findFirst().orElseThrow(() -> new NoSuchMethodException("JCoServer.setCallHandlerFactory"));
         setFactory.invoke(jcoServer, handlerFactory);
+        watchSapGateway(jcoServer, serverType);
         serverType.getMethod("start").invoke(jcoServer);
         PROTOCOL.println(json(map("event", "jco_log", "level", "INFO", "phase", "server_started", "message", "SAP JCo RFC server started", "programId", server.getProperty("jco.server.progid"), "gatewayHost", server.getProperty("jco.server.gwhost"), "gatewayService", server.getProperty("jco.server.gwserv"), "connectionCount", server.getProperty("jco.server.connection_count"))));
         PROTOCOL.flush();
@@ -620,6 +623,38 @@ public final class MinaJavaBridge {
         PROTOCOL.flush();
         synchronized (MinaJavaBridge.class) { MinaJavaBridge.class.wait(); }
         return map("message", "SAP JCo listener stopped");
+    }
+
+    /** Report when JCo loses the gateway and when it is registered again; JCo reconnects by itself. */
+    private static void watchSapGateway(Object jcoServer, Class<?> serverType) {
+        AtomicLong reported = new AtomicLong();
+        for (Method method : serverType.getMethods()) {
+            if (!Set.of("addServerErrorListener", "addServerExceptionListener", "addServerStateChangedListener").contains(method.getName()) || method.getParameterCount() != 1) continue;
+            Class<?> type = method.getParameterTypes()[0];
+            Object listener = Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (proxy, called, args) -> {
+                if (called.getName().equals("hashCode")) return System.identityHashCode(proxy);
+                if (called.getName().equals("equals")) return proxy == args[0];
+                if (called.getName().equals("toString")) return "MINA SAP gateway watch";
+                if (called.getName().equals("serverStateChangeOccurred")) {
+                    String state = String.valueOf(args[2]).toUpperCase(Locale.ROOT);
+                    if (state.equals("STOPPED")) connectionLost("the SAP JCo server stopped");
+                    reported.set(0);
+                    PROTOCOL.println(json(map("event", "jco_log", "level", state.equals("DEAD") ? "WARNING" : "INFO", "phase", "gateway_state", "state", state,
+                            "message", "SAP JCo server state changed from " + args[1] + " to " + state)));
+                } else {
+                    // JCo repeats this for every attempt; one line in five minutes is enough.
+                    long now = System.nanoTime(), last = reported.get();
+                    if (last != 0 && now - last < 300_000_000_000L || !reported.compareAndSet(last, now)) return null;
+                    Object error = args[args.length - 1];
+                    PROTOCOL.println(json(map("event", "jco_log", "level", "WARNING", "phase", "gateway_error", "message", "SAP JCo server reported an error",
+                            "errorType", error == null ? "" : error.getClass().getName(), "error", optionalString(error, "getMessage"))));
+                }
+                PROTOCOL.flush();
+                return null;
+            });
+            try { method.invoke(jcoServer, listener); }
+            catch (ReflectiveOperationException | RuntimeException unsupported) { System.err.println("SAP JCo server events are not available: " + unsupported); }
+        }
     }
 
     /**
@@ -789,30 +824,68 @@ public final class MinaJavaBridge {
         // In JCo, RFC table parameters (for example RFC_READ_TABLE's FIELDS
         // and OPTIONS) live in the function table-parameter list, not in the
         // scalar import record.
-        Object tables = invoke(function, "getTableParameterList");
-        for (String key : p.stringPropertyNames()) {
-            if (!key.startsWith("tableArg.")) continue;
-            String[] parts = key.split("\\.", 4);
-            if (parts.length != 4) continue;
-            Object table = invoke(tables, "getTable", parts[1]);
-            if (table == null) continue;
-            int row = Integer.parseInt(parts[2]);
-            while (((Number) invoke(table, "getNumRows")).intValue() <= row) invoke(table, "appendRow");
-            invoke(table, "setValue", parts[3], p.getProperty(key));
-        }
+        Object[] lists = {invoke(function, "getTableParameterList"), invoke(function, "getImportParameterList"), invoke(function, "getChangingParameterList")};
+        fillTableRows(lists, p, "tableArg.");
+        for (String key : p.stringPropertyNames()) if (key.startsWith("cell.")) setCell(lists, key.substring(5), p.getProperty(key));
     }
 
     private static void fillReadTable(Object function, Properties p) throws Exception {
-        Object tables = invoke(function, "getTableParameterList");
+        fillTableRows(new Object[]{invoke(function, "getTableParameterList")}, p, "readTable.");
+    }
+
+    /** Write "prefix.TABLE.row.FIELD" values. Properties are unordered, so rows
+     * are grouped first and the table is positioned on a row before writing it. */
+    private static void fillTableRows(Object[] lists, Properties p, String prefix) throws Exception {
+        Map<String, TreeMap<Integer, Map<String, String>>> values = new TreeMap<>();
         for (String key : p.stringPropertyNames()) {
-            if (!key.startsWith("readTable.")) continue;
-            String[] parts = key.split("\\.", 4);
-            if (parts.length != 4) continue;
-            Object table = invoke(tables, "getTable", parts[1]);
-            int row = Integer.parseInt(parts[2]);
-            while (((Number) invoke(table, "getNumRows")).intValue() <= row) invoke(table, "appendRow");
-            invoke(table, "setValue", parts[3], p.getProperty(key));
+            if (!key.startsWith(prefix)) continue;
+            String[] parts = key.substring(prefix.length()).split("\\.", 3);
+            if (parts.length != 3) continue;
+            values.computeIfAbsent(parts[0], name -> new TreeMap<>())
+                  .computeIfAbsent(Integer.parseInt(parts[1]), row -> new LinkedHashMap<>()).put(parts[2], p.getProperty(key));
         }
+        for (Map.Entry<String, TreeMap<Integer, Map<String, String>>> entry : values.entrySet()) {
+            Object table = invoke(parameterList(lists, entry.getKey()), "getTable", entry.getKey());
+            for (Map.Entry<Integer, Map<String, String>> row : entry.getValue().entrySet()) {
+                positionRow(table, row.getKey());
+                for (Map.Entry<String, String> cell : row.getValue().entrySet()) setParameterPath(table, cell.getKey(), cell.getValue());
+            }
+        }
+    }
+
+    private static void positionRow(Object table, int row) throws Exception {
+        int count = ((Number) invoke(table, "getNumRows")).intValue();
+        for (; count <= row; count++) invoke(table, "appendRow");
+        invoke(table, "setRow", row);
+    }
+
+    /** Write one value of a nested parameter: "HEADER>ITEMS>#0>MATNR" is field
+     * MATNR of the first row of table ITEMS inside structure HEADER. */
+    private static void setCell(Object[] lists, String path, String value) throws Exception {
+        String[] parts = path.split(">");
+        Object current = parameterList(lists, parts[0]);
+        for (int index = 0; index < parts.length - 1; index++) {
+            if (parts[index + 1].startsWith("#")) {
+                current = invoke(current, "getTable", parts[index]);
+                positionRow(current, Integer.parseInt(parts[++index].substring(1)));
+            } else current = invoke(current, "getStructure", parts[index]);
+        }
+        String field = parts[parts.length - 1];
+        // A table of single values has one unnamed line field.
+        if (field.startsWith("#")) invoke(current, "setValue", 0, value); else invoke(current, "setValue", field, value);
+    }
+
+    /** Newer RFCs declare table types as import/export/changing parameters instead of TABLES. */
+    private static Object parameterList(Object[] lists, String name) throws Exception {
+        for (Object list : lists) if (list != null && hasField(list, name)) return list;
+        throw new IllegalArgumentException("SAP parameter was not found: " + name);
+    }
+
+    private static boolean hasField(Object list, String name) throws Exception {
+        Object metadata = invoke(list, "getMetaData");
+        int count = ((Number) invoke(metadata, "getFieldCount")).intValue();
+        for (int index = 0; index < count; index++) if (name.equalsIgnoreCase(String.valueOf(invoke(metadata, "getName", index)))) return true;
+        return false;
     }
 
     /** One JCo record field as JSON. DATS/TIMS (java.util.Date) and RAW (byte[])
@@ -865,6 +938,7 @@ public final class MinaJavaBridge {
     private static Map<String, Object> jms(String operation, Properties p) throws Exception {
         Object factory;
         InitialContext context = null;
+        trustCertificates(p);
         if (bool(p, "jndiEnabled", false)) {
             Hashtable<String, String> environment = new Hashtable<>();
             put(environment, Context.INITIAL_CONTEXT_FACTORY, required(p, "jndiContextFactory"));
@@ -882,6 +956,7 @@ public final class MinaJavaBridge {
                 invoke(factory, "setServerUrl", required(p, "serverUrl"));
             }
         }
+        configureFactory(factory, p);
         Object connection = null, session = null;
         try {
             String username = p.getProperty("username", ""), password = p.getProperty("password", "");
@@ -892,24 +967,26 @@ public final class MinaJavaBridge {
                 ? invoke(factory, "createConnection")
                 : invoke(factory, "createConnection", username, password);
             if (!p.getProperty("clientId", "").isBlank()) invoke(connection, "setClientID", p.getProperty("clientId"));
+            watchJmsConnection(operation, connection, p);
             invoke(connection, "start");
             if (operation.equals("test")) return map("message", "Native JMS connection succeeded");
             session = invoke(connection, "createSession", false, operation.equals("listen") ? 2 : 1);
-            if (operation.equals("sender_worker")) return jmsSenderWorker(session, context);
+            if (operation.equals("sender_worker")) return jmsSenderWorker(connection, session, context);
             String destinationName = required(p, "destination");
             Object destination;
             if (context != null && bool(p, "jndiDestination", false)) destination = context.lookup(destinationName);
             else destination = invoke(session, bool(p, "topic", false) ? "createTopic" : "createQueue", destinationName);
             if (operation.equals("listen")) {
-                Object consumer = p.getProperty("selector", "").isBlank() ? invoke(session, "createConsumer", destination) : invoke(session, "createConsumer", destination, p.getProperty("selector"));
+                Object consumer = jmsConsumer(session, destination, p);
                 try (BufferedReader commands = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
                     PROTOCOL.println(json(map("event", "listening", "received", false, "destination", destinationName, "ok", true)));
                     PROTOCOL.flush();
                     while (true) {
                         Object message = invoke(consumer, "receive", 1000L);
                         if (message == null) continue;
+                        JMS_USED.set(System.nanoTime());
                         String deliveryId = UUID.randomUUID().toString();
-                        Map<String, Object> first = jmsReceived(message);
+                        Map<String, Object> first = jmsReceived(message, p);
                         Map<String, Object> event = new LinkedHashMap<>(first);
                         event.putAll(map("event", "message", "deliveryId", deliveryId, "destination", destinationName, "ok", true));
                         int limit = Math.max(1, Math.min(10000, integer(p, "maxMessages", 1)));
@@ -921,7 +998,7 @@ public final class MinaJavaBridge {
                                 if (next == null) break;
                                 if (invoke(next, "getJMSReplyTo") != null)
                                     throw new IllegalArgumentException("Use maximum messages 1 for JMS requests requiring replies");
-                                batch.add(jmsReceived(next));
+                                batch.add(jmsReceived(next, p));
                             }
                             event.put("messages", batch);
                             event.put("count", batch.size());
@@ -930,17 +1007,25 @@ public final class MinaJavaBridge {
                         PROTOCOL.flush();
                         String decision;
                         do { decision = commands.readLine(); if (decision == null) throw new EOFException("JMS acknowledgement channel closed"); }
-                        while (!decision.equals("commit\t" + deliveryId) && !decision.equals("rollback\t" + deliveryId) && !decision.startsWith("reply\t" + deliveryId + "\t"));
-                        if (decision.startsWith("reply\t")) {
+                        while (!decision.equals("commit\t" + deliveryId) && !decision.equals("rollback\t" + deliveryId) && !decision.startsWith("reply\t" + deliveryId + "\t") && !decision.startsWith("message\t" + deliveryId + "\t"));
+                        if (decision.startsWith("reply\t") || decision.startsWith("message\t")) {
                             String[] parts = decision.split("\t", -1);
-                            if (parts.length % 2 != 1) throw new IllegalArgumentException("Invalid reply properties");
+                            boolean typed = decision.startsWith("message\t");
+                            if (!typed && parts.length % 2 != 1) throw new IllegalArgumentException("Invalid reply properties");
                             Object replyDestination = invoke(message, "getJMSReplyTo");
                             if (replyDestination == null) throw new IllegalStateException("JMS request does not contain JMSReplyTo");
                             Object producer = invoke(session, "createProducer", replyDestination);
                             try {
                                 String replyBody = new String(Base64.getDecoder().decode(parts[2]), StandardCharsets.UTF_8);
-                                Object reply = invoke(session, "createTextMessage", replyBody);
-                                for (int i = 3; i < parts.length; i += 2) {
+                                Object reply;
+                                if (typed) {
+                                    Properties values = new Properties();
+                                    values.load(new StringReader(replyBody));
+                                    reply = jmsMessage(session, values);
+                                    jmsProperties(reply, values);
+                                    configureProducer(producer, values);
+                                } else reply = invoke(session, "createTextMessage", replyBody);
+                                for (int i = 3; !typed && i < parts.length; i += 2) {
                                     String name = new String(Base64.getDecoder().decode(parts[i]), StandardCharsets.UTF_8);
                                     String value = new String(Base64.getDecoder().decode(parts[i+1]), StandardCharsets.UTF_8);
                                     invoke(reply, "setStringProperty", name, value);
@@ -966,45 +1051,7 @@ public final class MinaJavaBridge {
                     return jmsSend(session, producer, destinationName, p);
                 } finally { close(producer); }
             }
-            if (operation.equals("request")) {
-                Object producer = invoke(session, "createProducer", destination);
-                Object replyDestination = p.getProperty("replyTo", "").isBlank()
-                    ? invoke(session, "createTemporaryQueue")
-                    : invoke(session, bool(p, "replyTopic", false) ? "createTopic" : "createQueue", p.getProperty("replyTo"));
-                String correlation = p.getProperty("correlationId", "");
-                if (correlation.isBlank()) correlation = UUID.randomUUID().toString();
-                // A shared reply queue must never consume a different request's reply.
-                Object consumer = p.getProperty("replyTo", "").isBlank()
-                    ? invoke(session, "createConsumer", replyDestination)
-                    : invoke(session, "createConsumer", replyDestination,
-                             "JMSCorrelationID = '" + correlation.replace("'", "''") + "'");
-                try {
-                    Object request = invoke(session, "createTextMessage", p.getProperty("body", ""));
-                    invoke(request, "setJMSReplyTo", replyDestination);
-                    invoke(request, "setJMSCorrelationID", correlation);
-                    setIfPresent(request, "setJMSType", p, "messageType");
-                    for (String name : p.stringPropertyNames()) if (name.startsWith("messageProperty.")) invoke(request, "setStringProperty", name.substring(16), p.getProperty(name));
-                    invoke(producer, "setDeliveryMode", bool(p, "persistent", true) ? 2 : 1);
-                    invoke(producer, "setPriority", integer(p, "priority", 4));
-                    invoke(producer, "setTimeToLive", number(p, "expiration", 0));
-                    invoke(producer, "send", request);
-                    Object response = invoke(consumer, "receive", number(p, "timeoutMs", 30000));
-                    if (response == null) return map("received", false, "body", null, "requestMessageId", invoke(request, "getJMSMessageID"));
-                    Object body;
-                    try { body = invoke(response, "getText"); } catch (Exception ignored) { body = String.valueOf(response); }
-                    Map<String, Object> headers = new LinkedHashMap<>();
-                    copyHeader(headers, response, "JMSMessageID", "getJMSMessageID");
-                    copyHeader(headers, response, "JMSCorrelationID", "getJMSCorrelationID");
-                    Map<String, Object> properties = new LinkedHashMap<>();
-                    Enumeration<?> names = (Enumeration<?>) invoke(response, "getPropertyNames");
-                    while (names.hasMoreElements()) {
-                        String name = String.valueOf(names.nextElement());
-                        properties.put(name, invoke(response, "getObjectProperty", name));
-                    }
-                    return map("received", true, "body", body, "headers", headers, "properties", properties,
-                               "requestMessageId", invoke(request, "getJMSMessageID"));
-                } finally { close(consumer); close(producer); }
-            }
+            if (operation.equals("request")) return jmsRequest(session, destination, p);
             if (operation.equals("receive")) return jmsReceive(session, context, p, destination);
             throw new IllegalArgumentException("Unsupported JMS operation: " + operation);
         } finally {
@@ -1015,7 +1062,7 @@ public final class MinaJavaBridge {
     private static Map<String, Object> jmsReceive(Object session, InitialContext context, Properties p, Object suppliedDestination) throws Exception {
         String name = required(p, "destination");
         Object destination = suppliedDestination != null ? suppliedDestination : context != null && bool(p, "jndiDestination", false) ? context.lookup(name) : invoke(session, bool(p, "topic", false) ? "createTopic" : "createQueue", name);
-        Object consumer = p.getProperty("selector", "").isBlank() ? invoke(session, "createConsumer", destination) : invoke(session, "createConsumer", destination, p.getProperty("selector"));
+        Object consumer = jmsConsumer(session, destination, p);
         try {
             int maximum = Math.max(1, Math.min(10000, integer(p, "maxMessages", 1)));
             long timeoutMs = number(p, "timeoutMs", 30000);
@@ -1023,7 +1070,7 @@ public final class MinaJavaBridge {
             Object message = invoke(consumer, "receive", timeoutMs);
             List<Map<String, Object>> messages = new ArrayList<>();
             while (message != null) {
-                messages.add(jmsReceived(message));
+                messages.add(jmsReceived(message, p));
                 if (bool(p, "clientAcknowledge", false)) invoke(message, "acknowledge");
                 if (messages.size() >= maximum) break;
                 // A single batch deadline includes all delivery waits.
@@ -1044,17 +1091,311 @@ public final class MinaJavaBridge {
         } finally { close(consumer); }
     }
 
-    private static Map<String, Object> jmsReceived(Object message) throws Exception {
-        Object body;
-        try { body = invoke(message, "getText"); } catch (Exception ignored) { body = String.valueOf(message); }
+    private static Map<String, Object> jmsReceived(Object message, Properties p) throws Exception {
+        Map<String, Object> content = jmsBody(message, p);
         Map<String, Object> headers = new LinkedHashMap<>();
         copyHeader(headers, message, "JMSMessageID", "getJMSMessageID"); copyHeader(headers, message, "JMSCorrelationID", "getJMSCorrelationID"); copyHeader(headers, message, "JMSReplyTo", "getJMSReplyTo");
         copyHeader(headers, message, "JMSType", "getJMSType"); copyHeader(headers, message, "JMSTimestamp", "getJMSTimestamp");
         copyHeader(headers, message, "JMSPriority", "getJMSPriority"); copyHeader(headers, message, "JMSRedelivered", "getJMSRedelivered");
+        copyHeader(headers, message, "JMSDeliveryMode", "getJMSDeliveryMode"); copyHeader(headers, message, "JMSExpiration", "getJMSExpiration");
         Map<String, Object> properties = new LinkedHashMap<>();
         Enumeration<?> names = (Enumeration<?>) invoke(message, "getPropertyNames");
         while (names.hasMoreElements()) { String name = String.valueOf(names.nextElement()); properties.put(name, invoke(message, "getObjectProperty", name)); }
-        return map("received", true, "body", body, "headers", headers, "properties", properties, "count", 1);
+        content.putAll(map("received", true, "headers", headers, "properties", properties, "count", 1));
+        return content;
+    }
+
+    private static boolean isMessage(Object message, String contract) {
+        Deque<Class<?>> types = new ArrayDeque<>();
+        for (Class<?> type = message.getClass(); type != null; type = type.getSuperclass()) types.addAll(Arrays.asList(type.getInterfaces()));
+        while (!types.isEmpty()) {
+            Class<?> type = types.removeFirst();
+            if (type.getSimpleName().equals(contract)) return true;
+            types.addAll(Arrays.asList(type.getInterfaces()));
+        }
+        return false;
+    }
+
+    /** The body of a received message as "body", with its "bodyType". Bytes that
+     * are not UTF-8 text are base64 and marked with bodyEncoding=base64. */
+    private static Map<String, Object> jmsBody(Object message, Properties p) throws Exception {
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (isMessage(message, "MapMessage")) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            Enumeration<?> names = (Enumeration<?>) invoke(message, "getMapNames");
+            while (names.hasMoreElements()) { String name = String.valueOf(names.nextElement()); body.put(name, plainValue(invoke(message, "getObject", name))); }
+            result.put("body", body); result.put("bodyType", "Map");
+        } else if (isMessage(message, "BytesMessage")) {
+            long length = ((Number) invoke(message, "getBodyLength")).longValue();
+            if (length > 268435456L) throw new IllegalArgumentException("The JMS bytes message is larger than 256 MiB");
+            byte[] data = new byte[(int) length];
+            if (length > 0) invoke(message, "readBytes", (Object) data);
+            String text = null;
+            if (!bool(p, "bodyBase64", false)) {
+                try { text = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(data)).toString(); }
+                catch (java.nio.charset.CharacterCodingException binary) { }
+            }
+            result.put("body", text != null ? text : Base64.getEncoder().encodeToString(data));
+            result.put("bodyType", "Bytes");
+            if (text == null) result.put("bodyEncoding", "base64");
+        } else if (isMessage(message, "StreamMessage")) {
+            List<Object> items = new ArrayList<>();
+            while (true) {
+                try { items.add(plainValue(invoke(message, "readObject"))); }
+                catch (InvocationTargetException end) {
+                    if (end.getCause() != null && end.getCause().getClass().getSimpleName().contains("EOF")) break;
+                    throw end;
+                }
+            }
+            result.put("body", items); result.put("bodyType", "Stream");
+        } else if (isMessage(message, "ObjectMessage")) {
+            // Reading it would run Java deserialization on data from the broker.
+            result.put("body", null); result.put("bodyType", "Object");
+        } else {
+            Object text = null;
+            if (isMessage(message, "TextMessage") || has(message, "getText")) { text = invoke(message, "getText"); result.put("body", text); result.put("bodyType", "Text"); }
+            else { result.put("body", null); result.put("bodyType", "Simple"); }
+        }
+        return result;
+    }
+
+    private static Object plainValue(Object value) {
+        return value instanceof byte[] ? Base64.getEncoder().encodeToString((byte[]) value) : value instanceof Character ? String.valueOf(value) : value;
+    }
+
+    private static Object typedValue(String type, String value) {
+        switch (type) {
+            case "null": return null;
+            case "boolean": return Boolean.valueOf(value);
+            case "int": return Integer.valueOf(value);
+            case "long": return Long.valueOf(value);
+            case "double": return Double.valueOf(value);
+            case "bytes": return Base64.getDecoder().decode(value);
+            default: return value;
+        }
+    }
+
+    private static String typeSuffix(String type) {
+        switch (type) {
+            case "boolean": return "Boolean"; case "int": return "Int"; case "long": return "Long";
+            case "double": return "Double"; case "bytes": return "Bytes"; default: return "String";
+        }
+    }
+
+    private static Object jmsMessage(Object session, Properties p) throws Exception {
+        String type = p.getProperty("bodyType", "text"), body = p.getProperty("body", "");
+        if (type.equals("none")) return invoke(session, "createMessage");
+        if (type.equals("bytes")) {
+            Object message = invoke(session, "createBytesMessage");
+            invoke(message, "writeBytes", (Object) Base64.getDecoder().decode(body));
+            return message;
+        }
+        if (type.equals("map") || type.equals("stream")) {
+            boolean stream = type.equals("stream");
+            Object message = invoke(session, stream ? "createStreamMessage" : "createMapMessage");
+            int count = integer(p, "entryCount", 0);
+            for (int index = 0; index < count; index++) {
+                String valueType = p.getProperty("entry." + index + ".type", "string");
+                Object value = typedValue(valueType, p.getProperty("entry." + index + ".value", ""));
+                if (stream) invoke(message, "write" + typeSuffix(valueType), value);
+                else invoke(message, "set" + typeSuffix(valueType), p.getProperty("entry." + index + ".name", ""), value);
+            }
+            return message;
+        }
+        return invoke(session, "createTextMessage", body);
+    }
+
+    private static void jmsProperties(Object message, Properties p) throws Exception {
+        for (String name : p.stringPropertyNames()) if (name.startsWith("messageProperty.")) {
+            String property = name.substring(16), type = p.getProperty("messagePropertyType." + property, "string");
+            invoke(message, "set" + typeSuffix(type) + "Property", property, typedValue(type, p.getProperty(name)));
+        }
+    }
+
+    private static Object jmsConsumer(Object session, Object destination, Properties p) throws Exception {
+        String selector = emptyToNull(p.getProperty("selector", ""));
+        String name = p.getProperty("subscriptionName", "").trim();
+        boolean durable = bool(p, "durable", false), shared = bool(p, "sharedSubscription", false);
+        if (bool(p, "topic", false) && (durable || shared)) {
+            if (name.isEmpty()) throw new IllegalArgumentException("A durable or shared subscription needs a subscription name");
+            if (shared) return invoke(session, durable ? "createSharedDurableConsumer" : "createSharedConsumer", destination, name, selector);
+            return invoke(session, "createDurableSubscriber", destination, name, selector, false);
+        }
+        return selector == null ? invoke(session, "createConsumer", destination) : invoke(session, "createConsumer", destination, selector);
+    }
+
+    private static final AtomicLong JMS_USED = new AtomicLong(System.nanoTime()), JMS_PENDING = new AtomicLong();
+    /** Clients that exchange heartbeats with their broker and report a silent connection themselves. */
+    private static final List<String> JMS_HEARTBEAT = List.of("org.apache.activemq.", "org.hornetq.", "com.ibm.", "org.apache.qpid.", "com.solacesystems.");
+
+    /**
+     * End this process when the provider lost its connection. Without this a consumer whose
+     * broker restarted can wait for ever: receive() only returns null. MINA starts a new process,
+     * which also reads renewed certificates and resolves the broker name again.
+     */
+    private static void watchJmsConnection(String operation, Object connection, Properties p) {
+        if (!operation.equals("listen") && !operation.equals("sender_worker")) return;
+        for (Method method : connection.getClass().getMethods()) {
+            if (!method.getName().equals("setExceptionListener") || method.getParameterCount() != 1 || !method.getParameterTypes()[0].isInterface()) continue;
+            Class<?> type = method.getParameterTypes()[0];
+            Object listener = Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (proxy, called, args) -> {
+                switch (called.getName()) {
+                    case "hashCode": return System.identityHashCode(proxy);
+                    case "equals": return proxy == args[0];
+                    case "toString": return "MINA JMS connection watch";
+                    default:
+                }
+                Object error = args == null ? null : args[0];
+                String code = optionalString(error, "getErrorCode");
+                // The provider moved to another broker of its list by itself.
+                if (!code.equals("FAILOVER") && !code.startsWith("FT-SWITCH")) connectionLost(optionalString(error, "getMessage"));
+                return null;
+            });
+            try { invoke(connection, "setExceptionListener", listener); }
+            catch (Exception unsupported) { System.err.println("The JMS provider does not report lost connections: " + unsupported); }
+            break;
+        }
+        long seconds = number(p, "idleProbeSeconds", 60), limit = number(p, "idleProbeTimeoutSeconds", 30);
+        if (seconds <= 0 || JMS_HEARTBEAT.stream().anyMatch(connection.getClass().getName()::startsWith)) return;
+        Thread watch = new Thread(() -> {
+            try {
+                while (true) {
+                    long idle = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - JMS_USED.get());
+                    if (idle < seconds * 1000) { Thread.sleep(seconds * 1000 - idle); continue; }
+                    Thread probe = new Thread(() -> probeJms(connection), "mina-jms-probe");
+                    probe.setDaemon(true);
+                    probe.start();
+                    probe.join(limit * 1000);
+                    if (probe.isAlive()) connectionLost("the broker did not answer for " + limit + " seconds");
+                    Thread.sleep(seconds * 1000);
+                }
+            } catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+        }, "mina-jms-idle-watch");
+        watch.setDaemon(true);
+        watch.start();
+    }
+
+    /** One round trip to the broker. An error is an answer as well, for example a missing permission. */
+    private static void probeJms(Object connection) {
+        Object session = null, queue = null;
+        try {
+            session = invoke(connection, "createSession", false, 1);
+            queue = invoke(session, "createTemporaryQueue");
+            invoke(queue, "delete");
+        } catch (Throwable answered) { } finally { close(session); }
+    }
+
+    private static void connectionLost(String reason) {
+        // Calls in work receive their own error from the provider; the caller then ends this process.
+        // Otherwise no call is accepted from here on, so MINA knows that one without an answer was
+        // never started and can send it over a new connection.
+        if (!JMS_PENDING.compareAndSet(0, Long.MIN_VALUE / 2)) return;
+        PROTOCOL.println(json(map("event", "connection_lost", "ok", false, "message", "The connection was lost: " + reason)));
+        PROTOCOL.flush();
+        if (trustFile != null) try { Files.deleteIfExists(trustFile); } catch (IOException ignored) { }
+        // Closing the connection or a shutdown hook of the provider can wait for the lost peer.
+        Runtime.getRuntime().halt(1);
+    }
+
+    /** Apply the connection settings that JMS leaves to each provider's factory. */
+    private static void configureFactory(Object factory, Properties p) throws Exception {
+        boolean ems = factory.getClass().getName().startsWith("com.tibco.");
+        int attempts = integer(p, "reconnectAttempts", 0), delay = integer(p, "reconnectDelayMs", 0);
+        if (attempts > 0) {
+            if (has(factory, "setReconnAttemptCount", int.class)) invoke(factory, "setReconnAttemptCount", attempts);
+            else if (has(factory, "setReconnectAttempts", int.class)) invoke(factory, "setReconnectAttempts", attempts);
+        }
+        if (delay > 0) {
+            if (has(factory, "setReconnAttemptDelay", int.class)) invoke(factory, "setReconnAttemptDelay", delay);
+            else if (has(factory, "setRetryInterval", long.class)) invoke(factory, "setRetryInterval", (long) delay);
+        }
+        if (integer(p, "parallelSessions", 1) > 1) {
+            // Clients read ahead by default (Artemis 1 MB, ActiveMQ 1000 messages), which
+            // gives the whole backlog to one session while the others stay idle.
+            if (has(factory, "setConsumerWindowSize", int.class) && Integer.valueOf(1024 * 1024).equals(invoke(factory, "getConsumerWindowSize")))
+                invoke(factory, "setConsumerWindowSize", 0);
+            else if (has(factory, "getPrefetchPolicy")) {
+                Object policy = invoke(factory, "getPrefetchPolicy");
+                if (Integer.valueOf(1000).equals(invoke(policy, "getQueuePrefetch"))) invoke(policy, "setQueuePrefetch", 1);
+            }
+        }
+        if (ems && bool(p, "sslEnabled", false) && has(factory, "setSSLTrustedCertificate", String.class))
+            for (String file : p.getProperty("sslTrustedCertificates", "").split("[;,]")) if (!file.isBlank()) invoke(factory, "setSSLTrustedCertificate", file.trim());
+    }
+
+    private static Path trustFile;
+
+    /** Trust the configured CA certificates (PEM, JKS or PKCS12) in this bridge process. */
+    private static void trustCertificates(Properties p) throws Exception {
+        String configured = p.getProperty("sslTrustedCertificates", "").trim();
+        if (!bool(p, "sslEnabled", false) || configured.isEmpty()) return;
+        String lower = configured.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".jks") || lower.endsWith(".p12") || lower.endsWith(".pfx")) {
+            if (!Files.isReadable(Path.of(configured))) throw new IllegalArgumentException("SSL trusted certificates file cannot be read: " + configured);
+            System.setProperty("javax.net.ssl.trustStore", configured);
+            return;
+        }
+        java.security.KeyStore store = java.security.KeyStore.getInstance("PKCS12");
+        store.load(null, null);
+        int count = 0;
+        for (String file : configured.split("[;,]")) {
+            if (file.isBlank()) continue;
+            Path path = Path.of(file.trim());
+            if (!Files.isReadable(path)) throw new IllegalArgumentException("SSL trusted certificates file cannot be read: " + path);
+            try (InputStream input = Files.newInputStream(path)) {
+                for (java.security.cert.Certificate certificate : java.security.cert.CertificateFactory.getInstance("X.509").generateCertificates(input))
+                    store.setCertificateEntry("mina-" + (++count), certificate);
+            }
+        }
+        Path file = Files.createTempFile("mina-jms-trust", ".p12");
+        file.toFile().deleteOnExit();
+        trustFile = file;
+        // Public certificates only; the password is required by the format.
+        try (OutputStream output = Files.newOutputStream(file)) { store.store(output, "changeit".toCharArray()); }
+        System.setProperty("javax.net.ssl.trustStore", file.toString());
+        System.setProperty("javax.net.ssl.trustStoreType", "PKCS12");
+        System.setProperty("javax.net.ssl.trustStorePassword", "changeit");
+    }
+
+    /** Send a request and wait for its reply on this session. */
+    private static Map<String, Object> jmsRequest(Object session, Object destination, Properties p) throws Exception {
+        boolean temporary = p.getProperty("replyTo", "").isBlank();
+        Object producer = null, consumer = null, replyDestination = null;
+        String correlation = p.getProperty("correlationId", "");
+        if (correlation.isBlank()) correlation = UUID.randomUUID().toString();
+        try {
+            producer = invoke(session, "createProducer", destination);
+            replyDestination = temporary ? invoke(session, "createTemporaryQueue")
+                : invoke(session, bool(p, "replyTopic", false) ? "createTopic" : "createQueue", p.getProperty("replyTo"));
+            // A shared reply queue must never consume a different request's reply.
+            consumer = temporary ? invoke(session, "createConsumer", replyDestination)
+                : invoke(session, "createConsumer", replyDestination, "JMSCorrelationID = '" + correlation.replace("'", "''") + "'");
+            Object request = jmsMessage(session, p);
+            invoke(request, "setJMSReplyTo", replyDestination);
+            invoke(request, "setJMSCorrelationID", correlation);
+            setIfPresent(request, "setJMSType", p, "messageType");
+            jmsProperties(request, p);
+            configureProducer(producer, p);
+            invoke(producer, "send", request);
+            Object response = invoke(consumer, "receive", number(p, "timeoutMs", 30000));
+            if (response == null) return map("received", false, "body", null, "requestMessageId", invoke(request, "getJMSMessageID"));
+            Map<String, Object> result = jmsReceived(response, p);
+            result.remove("count");
+            result.put("requestMessageId", invoke(request, "getJMSMessageID"));
+            return result;
+        } finally {
+            close(consumer); close(producer);
+            if (temporary && replyDestination != null) try { invoke(replyDestination, "delete"); } catch (Exception ignored) { }
+        }
+    }
+
+    private static void configureProducer(Object producer, Properties p) throws Exception {
+        invoke(producer, "setDeliveryMode", bool(p, "persistent", true) ? 2 : 1);
+        invoke(producer, "setPriority", integer(p, "priority", 4));
+        invoke(producer, "setTimeToLive", number(p, "expiration", 0));
+        // Producers are reused: a call without the option must reset it.
+        for (String[] hint : new String[][]{{"disableMessageId", "setDisableMessageID"}, {"disableTimestamp", "setDisableMessageTimestamp"}})
+            if (has(producer, hint[1], boolean.class)) invoke(producer, hint[1], bool(p, hint[0], false));
     }
 
     private static Map<String, Object> jdbc(String operation, Properties p) throws Exception {
@@ -1087,66 +1428,145 @@ public final class MinaJavaBridge {
 
     /** Send through a serialized JMS session while retaining provider completion. */
     private static Map<String, Object> jmsSend(Object session, Object producer, String destinationName, Properties p) throws Exception {
-        Object message = invoke(session, "createTextMessage", p.getProperty("body", ""));
+        Object message = jmsMessage(session, p);
         setIfPresent(message, "setJMSCorrelationID", p, "correlationId");
         setIfPresent(message, "setJMSType", p, "messageType");
         if (!p.getProperty("replyTo", "").isBlank()) {
             Object replyDestination = invoke(session, bool(p, "replyTopic", false) ? "createTopic" : "createQueue", p.getProperty("replyTo"));
             invoke(message, "setJMSReplyTo", replyDestination);
         }
-        for (String name : p.stringPropertyNames()) if (name.startsWith("messageProperty.")) invoke(message, "setStringProperty", name.substring(16), p.getProperty(name));
-        invoke(producer, "setDeliveryMode", bool(p, "persistent", true) ? 2 : 1);
-        invoke(producer, "setPriority", integer(p, "priority", 4));
-        invoke(producer, "setTimeToLive", number(p, "expiration", 0));
+        jmsProperties(message, p);
+        configureProducer(producer, p);
         long started = System.nanoTime();
         invoke(producer, "send", message);
         return map("messageId", invoke(message, "getJMSMessageID"), "destination", destinationName, "published", true,
                    "providerSendMs", (System.nanoTime() - started) / 1000000.0);
     }
 
-    private static Map<String, Object> jmsSenderWorker(Object session, InitialContext context) throws Exception {
-        Map<String, Object> producers = new LinkedHashMap<>();
+    private static final int JMS_SEND_SESSIONS = 8;
+
+    /** One JMS session with its own thread and producers; a session must not be shared between threads. */
+    private static final class JmsLane extends Thread {
+        private static final String[] END = new String[0];
+        private final Object session;
+        private final InitialContext context;
+        private final java.util.concurrent.BlockingQueue<Object[]> work = new java.util.concurrent.LinkedBlockingQueue<>();
+        final java.util.concurrent.atomic.AtomicInteger pending = new java.util.concurrent.atomic.AtomicInteger();
+        private final Map<String, Object> producers = new LinkedHashMap<>();
+
+        JmsLane(Object session, InitialContext context, int index) {
+            super("mina-jms-session-" + index);
+            setDaemon(true);
+            this.session = session; this.context = context;
+        }
+
+        void submit(String action, String requestId, Properties call) {
+            if (JMS_PENDING.incrementAndGet() <= 0) return;  // connectionLost() is ending this process
+            pending.incrementAndGet();
+            work.add(new Object[] {action, requestId, call});
+        }
+
+        void finish() { work.add(END); }
+
+        private Object destination(Properties call, String name) throws Exception {
+            if (context == null || !bool(call, "jndiDestination", false))
+                return invoke(session, bool(call, "topic", false) ? "createTopic" : "createQueue", name);
+            synchronized (context) { return context.lookup(name); }
+        }
+
+        private Map<String, Object> execute(String action, Properties call) throws Exception {
+            String name = required(call, "destination");
+            if (action.equals("receive")) return jmsReceive(session, context, call, null);
+            if (action.equals("request")) return jmsRequest(session, destination(call, name), call);
+            String cacheKey = bool(call, "topic", false) + ":" + bool(call, "jndiDestination", false) + ":" + name;
+            Object producer = producers.get(cacheKey);
+            if (producer == null) {
+                if (producers.size() >= 32) close(producers.remove(producers.keySet().iterator().next()));
+                producer = invoke(session, "createProducer", destination(call, name));
+                producers.put(cacheKey, producer);
+            }
+            return jmsSend(session, producer, name, call);
+        }
+
+        @Override public void run() {
+            try {
+                while (true) {
+                    Object[] item = work.take();
+                    if (item.length == 0) return;
+                    Map<String, Object> result;
+                    try {
+                        result = execute((String) item[0], (Properties) item[2]);
+                        result.put("ok", true);
+                    } catch (Throwable error) { result = jmsFailure(error); }
+                    // Free before the reply is visible: the caller's next message then uses the same session.
+                    pending.decrementAndGet();
+                    jmsReply(result, (String) item[1]);
+                    JMS_USED.set(System.nanoTime());
+                    JMS_PENDING.decrementAndGet();
+                }
+            } catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+            finally { for (Object producer : producers.values()) close(producer); }
+        }
+    }
+
+    private static Map<String, Object> jmsFailure(Throwable error) {
+        error = rootCause(error);  // the reason of the provider, not InvocationTargetException
+        return map("ok", false, "message", String.valueOf(error.getMessage() == null ? error : error.getMessage()));
+    }
+
+    private static void jmsReply(Map<String, Object> result, String requestId) {
+        result.put("requestId", requestId);
+        String line = json(result);
+        synchronized (PROTOCOL) { PROTOCOL.println(line); PROTOCOL.flush(); }
+    }
+
+    /**
+     * Sends of parallel jobs use up to JMS_SEND_SESSIONS sessions of one connection, so
+     * they do not wait for each other's broker confirmation. Order is kept where it is
+     * defined: a free first session is always used first, and non-persistent messages
+     * (which the provider may confirm before they are stored) never leave it.
+     * Nothing is replayed after a failure; the caller retires this process.
+     */
+    private static Map<String, Object> jmsSenderWorker(Object connection, Object session, InitialContext context) throws Exception {
+        List<JmsLane> lanes = new ArrayList<>();
+        List<Object> sessions = new ArrayList<>();
+        lanes.add(new JmsLane(session, context, 0));
+        lanes.get(0).start();
+        int limit = JMS_SEND_SESSIONS;
         try (BufferedReader commands = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
             PROTOCOL.println(json(map("event", "ready", "ok", true))); PROTOCOL.flush();
             String line;
             while ((line = commands.readLine()) != null) {
                 String[] parts = line.split("\t", 3);
                 if (parts[0].equals("stop")) break;
-                Map<String, Object> result;
-                boolean failed = false;
+                String requestId = parts.length > 1 ? parts[1] : "";
+                Properties call = new Properties();
                 try {
-                    if ((!parts[0].equals("send") && !parts[0].equals("receive")) || parts.length < 3) throw new IllegalArgumentException("Invalid JMS sender command");
-                    Properties call = new Properties();
+                    if (!Set.of("send", "receive", "request").contains(parts[0]) || parts.length < 3) throw new IllegalArgumentException("Invalid JMS sender command");
                     call.load(new StringReader(new String(Base64.getDecoder().decode(parts[2]), StandardCharsets.UTF_8)));
-                    String destinationName = required(call, "destination");
-                    if (parts[0].equals("receive")) result = jmsReceive(session, context, call, null);
-                    else {
-                    String cacheKey = bool(call, "topic", false) + ":" + bool(call, "jndiDestination", false) + ":" + destinationName;
-                    Object producer = producers.get(cacheKey);
-                    if (producer == null) {
-                        Object destination = context != null && bool(call, "jndiDestination", false)
-                            ? context.lookup(destinationName)
-                            : invoke(session, bool(call, "topic", false) ? "createTopic" : "createQueue", destinationName);
-                        if (producers.size() >= 32) {
-                            String oldest = producers.keySet().iterator().next();
-                            close(producers.remove(oldest));
-                        }
-                        producer = invoke(session, "createProducer", destination);
-                        producers.put(cacheKey, producer);
+                } catch (Exception error) { jmsReply(jmsFailure(error), requestId); continue; }
+                JmsLane lane = lanes.get(0);
+                if (parts[0].equals("send") && bool(call, "persistent", true) && lane.pending.get() > 0) {
+                    for (JmsLane candidate : lanes) if (candidate.pending.get() < lane.pending.get()) lane = candidate;
+                    if (lane.pending.get() > 0 && lanes.size() < limit) {
+                        try {
+                            Object extra = invoke(connection, "createSession", false, 1);
+                            sessions.add(extra);
+                            lane = new JmsLane(extra, context, lanes.size());
+                            lanes.add(lane);
+                            lane.start();
+                        } catch (Exception refused) { limit = lanes.size(); } // The provider allows no more sessions.
                     }
-                    result = jmsSend(session, producer, destinationName, call);
-                    }
-                    result.put("ok", true);
-                } catch (Throwable error) {
-                    result = map("ok", false, "message", String.valueOf(error.getMessage() == null ? error : error.getMessage()));
-                    failed = true;
                 }
-                result.put("requestId", parts.length > 1 ? parts[1] : "");
-                PROTOCOL.println(json(result)); PROTOCOL.flush();
-                // Never replay an uncertain send. A later caller may establish a new connection.
-                if (failed) break;
+                lane.submit(parts[0], requestId, call);
             }
-        } finally { for (Object producer : producers.values()) close(producer); }
+        } finally {
+            // Let sends that were already accepted finish before the connection closes.
+            for (JmsLane lane : lanes) lane.finish();
+            long deadline = System.nanoTime() + 4_000_000_000L;
+            for (JmsLane lane : lanes) lane.join(Math.max(1, (deadline - System.nanoTime()) / 1_000_000));
+            for (Object extra : sessions) close(extra);
+        }
         return map("stopped", true);
     }
 
@@ -1371,7 +1791,25 @@ public final class MinaJavaBridge {
         return String.valueOf(value);
     }
 
+    /** Method lookups per receiver class, method name and argument classes. A large
+     * RFC table needs several calls per cell; scanning getMethods() each time
+     * dominated the whole call. */
+    private static final Map<List<Object>, Method> METHODS = new ConcurrentHashMap<>();
+
     private static Object invoke(Object target, String name, Object... args) throws Exception {
+        Object[] signature = new Object[args.length + 2];
+        signature[0] = target.getClass(); signature[1] = name;
+        for (int index = 0; index < args.length; index++) signature[index + 2] = args[index] == null ? Void.class : args[index].getClass();
+        List<Object> key = Arrays.asList(signature);
+        Method method = METHODS.get(key);
+        if (method == null) {
+            method = findMethod(target, name, args);
+            if (METHODS.size() < 5000) METHODS.put(key, method);
+        }
+        return method.invoke(target, args);
+    }
+
+    private static Method findMethod(Object target, String name, Object[] args) throws Exception {
         Method selected = null;
         for (Method method : target.getClass().getMethods()) {
             if (!compatible(method, name, args)) continue;
@@ -1384,11 +1822,17 @@ public final class MinaJavaBridge {
         // that class is still inaccessible to callers in another package. Use
         // the equivalent method declared by its public JMS interface instead.
         Method callable = publicContractMethod(target.getClass(), name, args);
-        if (callable != null) return callable.invoke(target, args);
+        if (callable != null) return callable;
         if (!selected.canAccess(target) && !selected.trySetAccessible()) {
             throw new IllegalAccessException("Cannot access " + selected + " through " + target.getClass().getName());
         }
-        return selected.invoke(target, args);
+        return selected;
+    }
+
+    private static boolean has(Object target, String name, Class<?>... types) {
+        for (Method method : target.getClass().getMethods())
+            if (method.getName().equals(name) && Arrays.equals(method.getParameterTypes(), types)) return true;
+        return false;
     }
 
     private static String optionalString(Object target, String method) {
@@ -1456,6 +1900,8 @@ public final class MinaJavaBridge {
     private static void put(Properties target, String key, String value) { if (value != null && !value.isBlank()) target.setProperty(key, value); }
     private static Map<String,Object> map(Object... values) { Map<String,Object> result = new LinkedHashMap<>(); for (int i=0; i<values.length; i+=2) result.put(String.valueOf(values[i]), values[i+1]); return result; }
 
+    // Only ASCII leaves the JVM: no console code page, no line reader and no half of an emoji can change a character.
+    private static final char[] HEX = "0123456789abcdef".toCharArray();
     private static String json(Object value) {
         if (value == null) return "null";
         // SAP CURR/QUAN/DEC values arrive as BigDecimal; never emit "1E+3" exponent notation.
@@ -1465,7 +1911,7 @@ public final class MinaJavaBridge {
         if (value instanceof Map<?,?>) { StringJoiner join = new StringJoiner(",", "{", "}"); for (Map.Entry<?,?> entry : ((Map<?,?>) value).entrySet()) join.add(json(String.valueOf(entry.getKey())) + ":" + json(entry.getValue())); return join.toString(); }
         if (value instanceof Iterable<?>) { StringJoiner join = new StringJoiner(",", "[", "]"); for (Object item : (Iterable<?>) value) join.add(json(item)); return join.toString(); }
         String text = String.valueOf(value); StringBuilder out = new StringBuilder("\"");
-        for (char ch : text.toCharArray()) { if (ch == '\\' || ch == '"') out.append('\\').append(ch); else if (ch == '\n') out.append("\\n"); else if (ch == '\r') out.append("\\r"); else if (ch == '\t') out.append("\\t"); else if (ch < 32) out.append(String.format("\\u%04x", (int) ch)); else out.append(ch); }
+        for (char ch : text.toCharArray()) { if (ch == '\\' || ch == '"') out.append('\\').append(ch); else if (ch == '\n') out.append("\\n"); else if (ch == '\r') out.append("\\r"); else if (ch == '\t') out.append("\\t"); else if (ch < 32 || ch > 126) out.append("\\u").append(HEX[ch >> 12]).append(HEX[ch >> 8 & 15]).append(HEX[ch >> 4 & 15]).append(HEX[ch & 15]); else out.append(ch); }
         return out.append('"').toString();
     }
 }

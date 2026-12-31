@@ -10,21 +10,29 @@ LOG_DIR=logs
 
 fail() { echo "$*" >&2; exit 1; }
 
+process_command() {  # small container images have no ps, or one without -p
+    if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' < "/proc/$1/cmdline"; else ps -p "$1" -o args= 2>/dev/null; fi
+}
+
 application_pid() {  # prints the process id while the application runs
     [ -f "$PID_FILE" ] || return 1
     pid=$(cat "$PID_FILE")
     case $pid in ''|*[!0-9]*) return 1 ;; esac
     kill -0 "$pid" 2>/dev/null || return 1
     # The number may belong to another program after a reboot.
-    case $(ps -p "$pid" -o args= 2>/dev/null) in *run.py*) echo "$pid" ;; *) return 1 ;; esac
+    case $(process_command "$pid") in *run.py*) echo "$pid" ;; *) return 1 ;; esac
 }
 
 with_settings() {  # runs a command with the values of app.env, which are never evaluated
     count=$#
+    number=0
     if [ -f app.env ]; then
         while IFS= read -r line || [ -n "$line" ]; do
+            number=$((number + 1))
             line=$(printf '%s' "$line" | tr -d '\r')
-            case $line in '#'*|'') continue ;; *=*) set -- "$@" "$line" ;; *) fail "app.env: not NAME=value: $line" ;; esac
+            line=${line#"${line%%[![:space:]]*}"}  # leading blanks
+            line=${line#export }
+            case $line in '#'*|'') continue ;; *=*) set -- "$@" "$line" ;; *) fail "app.env: line $number is not NAME=value" ;; esac
         done < app.env
     fi
     # Move the command behind the settings: env NAME=value ... command
@@ -77,7 +85,7 @@ stop() {
     echo "Stopping process $pid; jobs in flight finish first"
     kill -TERM "$pid"
     waited=0
-    while kill -0 "$pid" 2>/dev/null; do
+    while application_pid >/dev/null; do  # an ended process nobody waited for still answers kill -0
         [ "$waited" -lt "${STOP_SECONDS:-60}" ] || fail "Still running after $waited seconds. Run stop again to wait longer, or: kill -9 $pid"
         sleep 1
         waited=$((waited + 1))
@@ -96,6 +104,6 @@ case $command in
     stop) stop ;;
     restart) stop && start "$@" ;;
     status) if pid=$(application_pid); then echo "Running (process $pid)"; else echo "Not running"; exit 3; fi ;;
-    logs) tail -n "${LINES_SHOWN:-100}" -f "$LOG_DIR/application.log" ;;
+    logs) tail -n "${LINES_SHOWN:-100}" -F "$LOG_DIR/application.log" ;;
     *) sed -n '2,4s/^# *//p' "$(basename "$0")"; exit 2 ;;
 esac

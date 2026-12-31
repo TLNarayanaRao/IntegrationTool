@@ -13,6 +13,7 @@ import re
 from .faults import RuntimeFault
 from .json_exact import loads_exact
 from .http_transport import http_status_fault, request as http_request
+from .text_safety import decode_received
 
 _OPERATION_NAME = re.compile(r'^[_A-Za-z][_0-9A-Za-z]*$')
 # Activity keys that belong to GraphQL or to HTTP features that cannot apply.
@@ -45,7 +46,7 @@ def request_body(cfg):
     variables = cfg.get('variables')
     if isinstance(variables, str):
         try:
-            variables = json.loads(variables) if variables.strip() else None
+            variables = loads_exact(variables) if variables.strip() else None
         except ValueError:
             raise _invalid('GraphQL variables must be a JSON object', 'INVALID_VARIABLES') from None
     if variables is not None and not isinstance(variables, dict):
@@ -89,7 +90,7 @@ def invoke(cfg, resource_type=None, connection=None):
         raise http_status_fault(status, response.get('headers') or {})
     payload = response.get('body')
     if isinstance(payload, (bytes, bytearray)):
-        payload = payload.decode('utf-8', 'replace')
+        payload = decode_received(payload)
     if isinstance(payload, str):
         try:
             # application/graphql-response+json arrives as text; keep numbers exact

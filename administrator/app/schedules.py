@@ -75,10 +75,10 @@ def _update(deployment_id: str, change) -> dict[str, Any]:
         values = documents()
         current = values.get(deployment_id) if isinstance(values.get(deployment_id), dict) else \
             {"starters": {}, "blackouts": [], "pauseDuringMaintenance": False}
-        change(current)
-        now = pc.utcnow()
+        now = pc.utcnow()  # drop long-expired windows first: they must not count towards the limit
         current["blackouts"] = [value for value in current.get("blackouts", []) if value.get("type") == "daily"
                                 or (pc.parse_time(value.get("endsAt")) or now) > now - timedelta(days=7)]
+        change(current)
         values[deployment_id] = current
         known = {item["id"] for item in pc.deployments()}
         oc.save(SCHEDULES_FILE, {key: value for key, value in values.items() if key in known})
@@ -187,12 +187,16 @@ def validated_blackout(payload: BlackoutRequest, item: dict[str, Any]) -> dict[s
     unknown = [value for value in payload.starterIds if value not in known]
     if unknown:
         raise HTTPException(404, f"Unknown Starter Tasks: {', '.join(unknown[:5])}")
+    if not pc.text(payload.name, 120):
+        raise HTTPException(422, "A name is required")
     blackout = {"id": pc.new_id(), "name": pc.text(payload.name, 120), "type": payload.type,
                 "starterIds": list(dict.fromkeys(payload.starterIds)), "reason": pc.text(payload.reason, 500)}
     if payload.type == "once":
-        starts, ends = pc.require_time(payload.startsAt, "startsAt"), pc.require_time(payload.endsAt, "endsAt")
+        starts, ends = pc.require_date(payload.startsAt, "startsAt"), pc.require_date(payload.endsAt, "endsAt")
         if ends <= starts:
             raise HTTPException(422, "endsAt must be after startsAt")
+        if ends <= pc.utcnow():
+            raise HTTPException(422, "The blackout window has already ended")
         if ends - starts > timedelta(days=31):
             raise HTTPException(422, "A blackout window can last at most 31 days")
         blackout.update(startsAt=starts.isoformat(), endsAt=ends.isoformat())
@@ -214,14 +218,14 @@ def register(router: APIRouter) -> None:
     @router.get("/schedules")
     def schedules_overview(request: Request):
         output = []
-        with oc.read_pass():  # schedule documents and the package inventory are read once
+        with oc.read_pass(), pc.batch():  # schedules, maintenance windows and the package inventory are read once
             for item in pc.visible_deployments(request):
                 if not oc.is_python_runtime(item):
                     continue
                 value = view(item)
                 if value["timers"]:
                     output.append(value)
-        return output
+        return pc.core().plain_json(output)
 
     @router.get("/schedules/{deployment_id}")
     def schedule_detail(deployment_id: str, request: Request):

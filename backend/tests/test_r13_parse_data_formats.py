@@ -71,7 +71,9 @@ class ParseDataTyping(unittest.TestCase):
     def test_binary_input_decodes_like_a_file(self):
         self.assertEqual(parse(b'\xef\xbb\xbfa,b\r\n1,\xc3\xa9\r\n')['records'], [{'a': '1', 'b': '\u00e9'}])
         self.assertEqual(parse('a\n\u00e9\n'.encode('latin-1'), fileEncoding='latin-1')['records'], [{'a': '\u00e9'}])
-        self.assert_fault(lambda: parse(b'a\n\xff\n'), 'ParseDataException', 'position')
+        # Windows-1252 bytes without a configured encoding are read, an explicit encoding is strict.
+        self.assertEqual(parse(b'a\n\xff\n')['records'], [{'a': '\u00ff'}])
+        self.assert_fault(lambda: parse(b'a\n\xff\n', fileEncoding='utf-8'), 'ParseDataException', 'position')
 
     def test_batched_file_cursor_still_resumes_without_whole_file_seek_cookies(self):
         with tempfile.TemporaryDirectory() as directory:

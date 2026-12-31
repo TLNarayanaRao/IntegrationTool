@@ -147,12 +147,14 @@ def view(item: dict[str, Any], effective: dict[str, Any] | None = None) -> dict[
     effective = effective or effective_document(item)
     status = oc.status_of(item["id"]) or {}
     live = oc.merged_starter_status(item["id"])
+    lost = {row["taskId"]: row for row in oc.reconnecting(item)}
     revisions = [instance.get("controlRevision") for instance in status.get("instances") or []]
     applied = min((value for value in revisions if isinstance(value, int)), default=None) if revisions else None
     rows = []
     for starter in oc.starters(item):
         rows.append({**starter, "settings": (doc.get("starters") or {}).get(starter["taskId"], {}),
-                     "effective": effective["starters"].get(starter["taskId"], {}), "status": live.get(starter["taskId"])})
+                     "effective": effective["starters"].get(starter["taskId"], {}), "status": live.get(starter["taskId"]),
+                     "reconnecting": lost.get(starter["taskId"])})
     return {"deploymentId": item["id"], "application": item.get("application"), "environment": item.get("environment"),
             "state": item.get("state"), "dataPlaneId": pc.plane_of(item), "revision": doc.get("revision", 0),
             "updatedAt": doc.get("updatedAt"), "updatedBy": doc.get("updatedBy"), "effectiveRevision": effective["revision"],
@@ -168,7 +170,7 @@ def register(router: APIRouter) -> None:
         with oc.read_pass():
             items = [item for item in pc.visible_deployments(request) if oc.is_python_runtime(item)]
             effective = effective_documents(items)
-            return [view(item, effective[item["id"]]) for item in items]
+            return pc.core().plain_json([view(item, effective[item["id"]]) for item in items])
 
     @router.get("/intake/{deployment_id}")
     def intake_detail(deployment_id: str, request: Request):

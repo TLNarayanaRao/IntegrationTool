@@ -20,6 +20,9 @@ from functools import lru_cache
 from typing import Any
 from xml.etree import ElementTree as ET
 
+from .json_exact import dumps_exact, scalar_text
+from .text_safety import split_lines, tolerant_xml
+
 
 class ScriptTransformError(ValueError):
     pass
@@ -109,23 +112,15 @@ def _arithmetic(operator: str, left: Any, right: Any) -> Any:
     return left % right
 
 
-def _dumps_exact(value: Any, **kwargs) -> str:
-    """json.dumps that writes Decimal values as exact JSON numbers."""
-    tokens: dict[str, str] = {}
-    nonce = uuid.uuid4().hex
-
-    def default(item: Any) -> Any:
-        if isinstance(item, Decimal):
-            if not item.is_finite(): raise ValueError('Out of range decimal values are not JSON compliant')
-            token = f'@@mina-decimal-{nonce}-{len(tokens)}@@'
-            tokens[token] = str(item)
-            return token
-        raise TypeError(f'Object of type {type(item).__name__} is not JSON serializable')
-
-    content = json.dumps(value, default=default, **kwargs)
-    for token, text in tokens.items():
-        content = content.replace(f'"{token}"', text)
-    return content
+def _string(value: Any) -> str:
+    """Text of a script value: JSON spelling, not Python's True, None or {'a': 1}."""
+    if value is None: return ''
+    if isinstance(value, str): return value
+    if isinstance(value, bool): return 'true' if value else 'false'
+    if isinstance(value, (dict, list, tuple)): return dumps_exact(value, ensure_ascii=False, separators=(',', ':'), default=str)
+    if isinstance(value, Decimal) and value.is_finite(): return format(value, 'f')  # 100, not 1E+2
+    text = scalar_text(value)
+    return str(value) if text is None else text
 
 
 def _equal(left: Any, right: Any) -> bool:
@@ -249,7 +244,7 @@ class Parser:
             elif self.peek('as'):
                 self.take(); target = self.take()[1].lower()
                 if not self.evaluating: continue
-                if target == 'string': value = '' if value is None else str(value).lower() if isinstance(value, bool) else str(value)
+                if target == 'string': value = _string(value)
                 elif target in ('number', 'decimal'): value = _to_number(value)
                 elif target in ('integer', 'int'): value = None if value in (None, '') else int(value)
                 elif target in ('boolean', 'bool'): value = value if isinstance(value, bool) else str(value).lower() in ('true', '1', 'yes', 'on')
@@ -306,7 +301,7 @@ class Parser:
                     value = unique
                 else:
                     grouped: dict[str, list[Any]] = {}
-                    for item, _, result in results: grouped.setdefault(str(result), []).append(item)
+                    for item, _, result in results: grouped.setdefault('null' if result is None else _string(result), []).append(item)
                     value = grouped
             else: break
         return value
@@ -364,13 +359,13 @@ class Parser:
         if library: return library(*args)
         value = args[0] if args else None
         functions = {
-            'upper': lambda: None if value is None else str(value).upper(), 'lower': lambda: None if value is None else str(value).lower(),
-            'trim': lambda: None if value is None else str(value).strip(), 'sizeOf': lambda: len(value or []),
+            'upper': lambda: None if value is None else _string(value).upper(), 'lower': lambda: None if value is None else _string(value).lower(),
+            'trim': lambda: None if value is None else _string(value).strip(), 'sizeOf': lambda: len(value or []),
             'isEmpty': lambda: value in (None, '', [], {}), 'flatten': lambda: [nested for item in (value or []) for nested in (item if isinstance(item, list) else [item])],
             'keysOf': lambda: list((value or {}).keys()), 'valuesOf': lambda: list((value or {}).values()),
             'distinctBy': lambda: list(dict.fromkeys(value or [])), 'sum': lambda: sum(value or []),
             'min': lambda: min(value) if value else None, 'max': lambda: max(value) if value else None, 'avg': lambda: sum(value) / len(value) if value else None,
-            'joinBy': lambda: str(args[1] if len(args) > 1 else '').join(map(str, value or [])),
+            'joinBy': lambda: str(args[1] if len(args) > 1 else '').join(map(_string, value or [])),
             'splitBy': lambda: str(value or '').split(str(args[1] if len(args) > 1 else '')),
             'replace': lambda: str(value or '').replace(str(args[1]), str(args[2])),
             'contains': lambda: args[1] in (value or []), 'startsWith': lambda: str(value or '').startswith(str(args[1])),
@@ -384,9 +379,9 @@ class Parser:
             'uuid': lambda: str(uuid.uuid4()), 'now': lambda: datetime.now(timezone.utc).isoformat(),
             'typeOf': lambda: 'Null' if value is None else 'Object' if isinstance(value, dict) else 'Array' if isinstance(value, list) else 'Boolean' if isinstance(value, bool) else 'Number' if isinstance(value, (int, float, Decimal)) else 'String',
             'read': lambda: _decode_payload(value, str(args[1] if len(args) > 1 else 'application/json')),
-            'write': lambda: _xml(value) if len(args) > 1 and str(args[1]).lower() in ('application/xml', 'text/xml') else _csv(value) if len(args) > 1 and str(args[1]).lower() in ('text/csv', 'application/csv') else _dumps_exact(value, separators=(',', ':')),
+            'write': lambda: _xml(value) if len(args) > 1 and str(args[1]).lower() in ('application/xml', 'text/xml') else _csv(value) if len(args) > 1 and str(args[1]).lower() in ('text/csv', 'application/csv') else dumps_exact(value, separators=(',', ':')),
         }
-        if name in ('asString', 'string'): return '' if value is None else str(value)
+        if name in ('asString', 'string'): return _string(value)
         if name in ('asNumber', 'number'): return _to_number(value)
         if name in ('asBoolean', 'boolean'): return value if isinstance(value, bool) else str(value).lower() in ('true', '1', 'yes')
         if name not in functions: raise ScriptTransformError(f'Unsupported transform function {name!r}')
@@ -396,7 +391,7 @@ class Parser:
 def _header_statements(header):
     current = ''; depth = 0
     lex = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|//[^\n]*|[(){}\[\]]''')
-    for raw in header.splitlines():
+    for raw in split_lines(header):
         line = raw.strip()
         if not line or line.startswith('//'): continue
         if current and depth == 0 and not current.rstrip().endswith('='):
@@ -454,12 +449,12 @@ def _xml(value: Any) -> str:
         element = ET.Element(name)
         if isinstance(item, dict):
             for key, child in item.items():
-                if key.startswith('@'): element.set(key[1:], '' if child is None else str(child).lower() if isinstance(child, bool) else str(child))
-                elif key == '#text': element.text = '' if child is None else str(child)
+                if key.startswith('@'): element.set(key[1:], _string(child))
+                elif key == '#text': element.text = _string(child)
                 elif isinstance(child, list):
                     for entry in child: element.append(build(key, entry))
                 else: element.append(build(key, child))
-        elif item is not None: element.text = str(item).lower() if isinstance(item, bool) else str(item)
+        elif item is not None: element.text = _string(item)
         return element
     name, item = next(iter(value.items()))
     return ET.tostring(build(name, item), encoding='unicode')
@@ -496,7 +491,7 @@ def _csv(value: Any) -> str:
     fields = list(dict.fromkeys(key for row in rows for key in row))
     stream = io.StringIO(newline='')
     writer = csv.DictWriter(stream, fieldnames=fields, lineterminator='\n')
-    writer.writeheader(); writer.writerows(rows)
+    writer.writeheader(); writer.writerows({key: _string(item) for key, item in row.items()} for row in rows)
     return stream.getvalue()
 
 
@@ -525,10 +520,15 @@ def _decode_payload(value: Any, mime_type: str) -> Any:
         from lxml import etree
         parser = etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True,
                                  huge_tree=False, remove_comments=True, remove_pis=True, encoding='UTF-8')
-        try: root = etree.fromstring(text.encode('utf-8'), parser)
-        except etree.XMLSyntaxError as exc: raise ScriptTransformError(f'Invalid XML input: {exc}') from exc
+        restore = lambda item: item
+        try: root = etree.fromstring(text.encode('utf-8', 'xmlcharrefreplace'), parser)
+        except etree.XMLSyntaxError as exc:
+            document = tolerant_xml(text)  # control characters and emoji halves from systems that do not check them
+            if document is None: raise ScriptTransformError(f'Invalid XML input: {exc}') from exc
+            try: root, restore = etree.fromstring(document.text.encode('utf-8'), parser), document.value
+            except etree.XMLSyntaxError: raise ScriptTransformError(f'Invalid XML input: {exc}') from exc
         if root.getroottree().docinfo.doctype: raise ScriptTransformError('XML DTDs are disabled in transforms')
-        return {root.tag: convert(root)}
+        return {root.tag: restore(convert(root))}
     if mime in ('text/csv', 'application/csv'):
         return list(csv_objects(io.StringIO(text.removeprefix('\ufeff'), newline='')))
     return text
@@ -551,7 +551,7 @@ def _execute_details(script: str, *, payload: Any = None, attributes: Any = None
             raise ScriptTransformError(f'Unsupported transform output MIME type {mime!r}')
         if mime in ('application/xml', 'text/xml'): result = _xml(result)
         elif mime in ('application/csv', 'text/csv'): result = _csv(result)
-        elif mime.startswith('text/'): result = '' if result is None else str(result)
+        elif mime.startswith('text/'): result = _string(result)
     except (ScriptTransformError, ArithmeticError, TypeError, ValueError, LookupError, RecursionError) as exc:
         # Rendering the result in the output MIME type is the documented OUTPUT fault.
         error = exc if isinstance(exc, ScriptTransformError) else ScriptTransformError(f'Transform output failed: {exc}')

@@ -1,4 +1,5 @@
 import { useId, useState, type ReactNode } from "react";
+import { readTextFile } from "./textFile";
 import { X } from "lucide-react";
 import ModalLayer from "./ModalLayer";
 import { CSV_PREVIEW_LIMIT, inspectHttpUrl, previewDelimited } from "./dailyToolHelpers";
@@ -59,14 +60,14 @@ export function CsvPreview({ onClose, initialInput }: { initialInput?: string; o
       <label>Delimiter<select value={delimiter} onChange={event => { setDelimiter(event.target.value as typeof delimiter); reset(); }}>
         <option value=",">Comma</option><option value=";">Semicolon</option><option value={"\t"}>Tab</option>
       </select></label>
-      <label>Load UTF-8 file<input type="file" accept=".csv,.tsv,.txt" onChange={async event => {
+      <label>Load file<input type="file" accept=".csv,.tsv,.txt" onChange={async event => {
         const file = event.currentTarget.files?.[0]; event.currentTarget.value = "";
         if (!file) return;
         reset();
         if (file.size > CSV_PREVIEW_LIMIT) { setError("Choose a file of up to 2 MiB."); return; }
         setLoading(true);
-        try { setInput(new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer())); }
-        catch { setError("Unable to read the file as UTF-8."); }
+        try { setInput(await readTextFile(file)); }
+        catch { setError("Unable to read the file."); }
         finally { setLoading(false); }
       }}/></label>
     </fieldset>

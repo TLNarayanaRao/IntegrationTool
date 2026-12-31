@@ -182,16 +182,22 @@ def flatten_schema(schema: Any, path: str = '', repeating: bool = False, repeat_
                     complex_type = next((child for child in declaration if local(child) == 'complexType'), None)
                     if complex_type is None and type_name not in active: complex_type = types.get(type_name)
                     if complex_type is not None: declarations(complex_type)
+                    def xsd_name(value):
+                        simple_type = types.get(value)
+                        if simple_type is not None:
+                            restriction = next((node for node in simple_type.iter() if local(node) == 'restriction'), None)
+                            if restriction is not None: value = restriction.attrib.get('base', 'string').split(':')[-1]
+                        return {'decimal':'number','double':'number','float':'number','int':'integer','long':'integer','dateTime':'string'}.get(value, value)
+                    # <amount currency="EUR">5</amount>: the text next to the attributes is a value of its own.
+                    simple = next((child for child in complex_type if local(child) == 'simpleContent'), None) if complex_type is not None else None
+                    if simple is not None and direct:
+                        base = next((child.attrib.get('base', 'string') for child in simple if local(child) in ('extension', 'restriction')), 'string').split(':')[-1]
+                        rows.append({'path': f'{current}.#text', 'name': '#text', 'type': xsd_name(base), 'required': False, 'nillable': False, 'repeating': repeated, 'repeatPath': current_repeat})
                     if direct:
                         for child, child_optional, child_repeat in direct:
                             rows.extend(walk(child, current, repeated, current_repeat, (*active, type_name), optional or child_optional, child_repeat))
                     else:
-                        xsd_type = declaration.attrib.get('type', 'string').split(':')[-1]
-                        simple_type = types.get(xsd_type)
-                        if simple_type is not None:
-                            restriction = next((node for node in simple_type.iter() if local(node) == 'restriction'), None)
-                            if restriction is not None: xsd_type = restriction.attrib.get('base', 'string').split(':')[-1]
-                        normalized = {'decimal':'number','double':'number','float':'number','int':'integer','long':'integer','dateTime':'string'}.get(xsd_type, xsd_type)
+                        normalized = xsd_name(declaration.attrib.get('type', 'string').split(':')[-1])
                         rows.append({'path': current, 'name': ('@' if local(element) == 'attribute' else '') + name, 'type': normalized, 'required': element.attrib.get('use') == 'required' if local(element) == 'attribute' else not optional and element.attrib.get('minOccurs', '1') != '0', 'nillable': declaration.get('nillable') in ('true', '1'), 'repeating': repeated, 'repeatPath': current_repeat})
                     return rows
                 selected=root.get('{urn:mina:schema-selection}element')
@@ -209,18 +215,35 @@ def flatten_schema(schema: Any, path: str = '', repeating: bool = False, repeat_
             if not isinstance(resolved, dict): return {}, active
             node = {**resolved, **{key: value for key, value in node.items() if key != '$ref'}}
             active = (*active, reference)
+        if isinstance(node, dict) and isinstance(node.get('allOf'), list) and all(isinstance(part, dict) for part in node['allOf']):
+            # Every part of allOf describes the same value.
+            merged, properties, required, used = {}, {}, [], active
+            for part in (*node['allOf'], {key: value for key, value in node.items() if key != 'allOf'}):
+                part, part_active = resolve(part, active)
+                used = (*used, *(item for item in part_active if item not in used))
+                merged.update(part)
+                properties.update(part['properties'] if isinstance(part.get('properties'), dict) else {})
+                required += part['required'] if isinstance(part.get('required'), list) else []
+            node, active = {**merged, **({'properties': properties} if properties else {}), 'required': required}, used
         return node, active
+    def is_kind(node, kind):
+        """The type itself, or the type or null."""
+        value = node.get('type')
+        return value == kind or isinstance(value, list) and kind in value and set(map(str, value)) <= {kind, 'null'}
     schema, _active = resolve(schema, _active)
     if len(_active) > 32: return []
-    if isinstance(schema, dict) and ('properties' in schema or schema.get('type') == 'object'):
-        required = set(schema.get('required', []))
-        for name, child in schema.get('properties', {}).items():
+    if isinstance(schema, dict) and is_kind(schema, 'array') and isinstance(schema.get('items'), dict):
+        definition, item_active = resolve(schema['items'], _active)
+        return flatten_schema(definition, path, True, path, _root, item_active) if is_kind(definition, 'object') or 'properties' in definition else []
+    if isinstance(schema, dict) and ('properties' in schema or is_kind(schema, 'object')):
+        required = {name for name in schema['required'] if isinstance(name, str)} if isinstance(schema.get('required'), list) else set()
+        for name, child in (schema.get('properties') or {}).items():
             child_path = f'{path}.{name}'.strip('.')
             child, child_active = resolve(child, _active)
-            child_repeating = isinstance(child, dict) and child.get('type') == 'array'
+            child_repeating = isinstance(child, dict) and is_kind(child, 'array')
             definition, child_active = resolve(child.get('items', {}) if child_repeating else child, child_active)
             next_repeat_path = child_path if child_repeating else repeat_path
-            if isinstance(definition, dict) and (definition.get('type') == 'object' or 'properties' in definition): fields.extend(flatten_schema(definition, child_path, repeating or child_repeating, next_repeat_path, _root, child_active))
+            if isinstance(definition, dict) and (is_kind(definition, 'object') or 'properties' in definition): fields.extend(flatten_schema(definition, child_path, repeating or child_repeating, next_repeat_path, _root, child_active))
             else: fields.append({'path': child_path, 'name': name, 'type': ('|'.join(definition['type']) if isinstance(definition.get('type'), list) else definition.get('type', 'any')) if isinstance(definition, dict) else type(definition).__name__, 'required': name in required, 'repeating': repeating or child_repeating, 'repeatPath': next_repeat_path})
         return fields
     if isinstance(schema, dict):
@@ -317,7 +340,7 @@ def get_path(value: Any, path: str, missing=None, *, single=False, flatten=False
                 position = len(current) + int(part)
                 if position < 0: return missing
                 return walk(current[position], index + 1)
-            if not part.isdigit():
+            if not part.isdecimal():
                 if single:
                     raise ValueError(f'{path}: select an array item with a one-based position such as [1]')
                 # XPath-style traversal through a sequence preserves the sequence.
@@ -379,11 +402,12 @@ def fill_properties(text, properties, _depth=0):
     return re.sub(r'\$\{([^{}]+)\}', lambda match: _text(read(match[1])) if known(match[1]) else match[0], text)
 
 
+# Field names may use any script and emojis, so every character past ASCII is part of a name.
 # A focus is (item, group, grouping key, one-based position, source parent). An ordinary
 # nested loop inherits its enclosing group but establishes its own item focus.
 _FOCUS_PATH = re.compile(
     r'(?P<head>current\(\)|current-element\(\)|current-group\(\)|current-grouping-key\(\)|parent-item\(\)|position\(\)|\.\.|\.)'
-    r'(?P<tail>(?:\[\d+\])*(?:/[\w@#%~.:-]+(?:\[\d+\])*)*)$'
+    r'(?P<tail>(?:\[\d+\])*(?:/[\w@#%~.:\x80-\U0010ffff-]+(?:\[\d+\])*)*)$'
 )
 
 
@@ -430,7 +454,7 @@ def mapping_collection_path(expression, enclosing='', *, group_source='', allow_
     reference = re.fullmatch(r'\$\{([^}]+)\}', selection)
     if reference:
         return reference[1]
-    if allow_bare and re.fullmatch(r'[\w@#%~:-]+(?:\[\d+\]|\.[\w@#%~:-]+)*', selection):
+    if allow_bare and re.fullmatch(r'[\w@#%~:\x80-\U0010ffff-]+(?:\[\d+\]|\.[\w@#%~:\x80-\U0010ffff-]+)*', selection):
         return selection
     return ''
 
@@ -623,6 +647,11 @@ def _numeric_values(values):
     return numbers
 
 
+def _utf8(text) -> bytes:
+    from .text_safety import utf8_bytes
+    return utf8_bytes(text)
+
+
 def _text(value) -> str:
     """Text form of a mapped value: JSON spelling for booleans, objects and arrays."""
     if value is None: return ''
@@ -632,6 +661,9 @@ def _text(value) -> str:
         try: from .json_exact import dumps_exact as render
         except ImportError: render = json.dumps
         return render(value, ensure_ascii=False, separators=(',', ':'), default=str)
+    if isinstance(value, Decimal) and value.is_finite(): return format(value, 'f')  # 100, not 1E+2
+    if isinstance(value, (date, time)): return value.isoformat()  # database and Excel values
+    if isinstance(value, (bytes, bytearray)): return base64.b64encode(value).decode('ascii')
     return str(value)
 
 
@@ -674,7 +706,8 @@ def _integer_value(value):
 
 
 def _date_value(value: Any) -> datetime:
-    if isinstance(value, datetime): return value
+    # Excel cells and database timestamps without a zone are UTC, as the same value written as text.
+    if isinstance(value, datetime): return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
     if isinstance(value, date): return datetime.combine(value, time(), timezone.utc)
     text = str(value or '').strip().replace('Z', '+00:00')
     try: parsed = datetime.fromisoformat(text)
@@ -712,33 +745,41 @@ def _render_xml(value: Any, root_name: str = 'root', pretty: bool = False) -> st
                 return candidate.decode() if isinstance(candidate, bytes) else candidate
         if 'root' in value and 'value' in value:
             root_name, value = value['root'], value['value']
-    root_name = re.sub(r'[^A-Za-z0-9_.-]', '_', str(root_name or 'root')) or 'root'
+    from .data_formats import xml_element_name
+    from .text_safety import xml_problem
+
+    def content(item: Any, owner: str) -> str:
+        text = _text(item)
+        if isinstance(text, str) and (problem := xml_problem(text, owner)):
+            raise ValueError(problem)
+        return text
 
     def build(name: str, item: Any):
-        element = ElementTree.Element(re.sub(r'[^A-Za-z0-9_.-]', '_', str(name)) or 'item')
+        element = ElementTree.Element(xml_element_name(re.sub(r'[^\w.-]', '_', str(name)) or 'item'))
         if isinstance(item, dict):
             for key, child in item.items():
                 key = str(key)
                 # _text: true/false and exact decimals as written, never Python's True/False.
                 if key.startswith('@'):
-                    element.set(key[1:], _text(child))
+                    element.set(xml_element_name(key[1:], 'attribute'), content(child, f'attribute {key[1:]!r}'))
                 elif key == '#text':
-                    element.text = _text(child)
+                    element.text = content(child, f'element {name!r}')
                 elif isinstance(child, list):
                     for entry in child:
                         element.append(build(key, entry))
                 else:
                     element.append(build(key, child))
         elif item is not None:
-            element.text = _text(item)
+            element.text = content(item, f'element {name!r}')
         return element
 
     if isinstance(value, list):
         value = {'item': value}
-    root = build(root_name, value)
+    root = build(root_name or 'root', value)
     if pretty:
         ElementTree.indent(root, space='  ')
-    return ElementTree.tostring(root, encoding='unicode')
+    # A parser reads a bare carriage return as a line feed.
+    return ElementTree.tostring(root, encoding='unicode').replace('\r', '&#13;')
 
 
 def _select_records(key, rows, args):
@@ -1237,8 +1278,9 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
     if key == 'concat': return ''.join(_text(item) for item in [value, *args])
     if key in ('uppercase','upper'): return text.upper()
     if key in ('lowercase','lower'): return text.lower()
-    if key == 'trim': return text.strip()
-    if key == 'normalizespace': return ' '.join(text.split())
+    # As in XPath, only space, tab and line ends: other Unicode spaces are part of the text.
+    if key == 'trim': return text.strip(' \t\r\n')
+    if key == 'normalizespace': return re.sub('[ \t\r\n]+', ' ', text).strip(' ')
     if key == 'normalizephone':
         digits = re.sub(r'[^0-9]', '', text)
         if not digits: raise ValueError('Phone number has no digits.')
@@ -1397,23 +1439,25 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
     if key == 'reverse': return text[::-1]
     if key == 'jsonparse': return json.loads(text, parse_float=_exact_json_float, parse_constant=_finite_number)
     if key in ('renderxml', 'xmlrender'): return _render_xml(value, str(args[0]) if args and args[0] not in (None, '') else 'root', bool(args[1]) if len(args) > 1 else False)
-    if key == 'base64encode': return base64.b64encode(text.encode()).decode()
+    if key == 'base64encode': return base64.b64encode(_utf8(text)).decode()
     if key == 'base64decode':
         try: return base64.b64decode(re.sub(r'[ \t\r\n]', '', text), validate=True).decode()
         except ValueError as error: raise ValueError('Expected valid Base64 containing UTF-8 text') from error
-    if key == 'hexencode': return text.encode().hex()
+    if key == 'hexencode': return _utf8(text).hex()
     if key == 'hexdecode':
         try: return bytes.fromhex(text).decode()
         except ValueError as error: raise ValueError('Expected hexadecimal digits encoding UTF-8 text') from error
-    if key == 'urlencode': return urllib.parse.quote(text, safe='')
-    if key == 'urldecode': return urllib.parse.unquote(text)
+    if key == 'urlencode': return urllib.parse.quote(_utf8(text), safe='')
+    if key == 'urldecode':
+        from .text_safety import percent_decoded
+        return percent_decoded(text)
     if key == 'uuid': return str(uuid.uuid4())
     if key == 'hash':
         algorithm = str(args[0] if args and args[0] is not None else 'sha256').replace('-', '').lower()
         if algorithm not in ('md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512', 'sha3_256', 'sha3_512', 'blake2b', 'blake2s'):
             raise ValueError(f'Unsupported hash algorithm {algorithm!r}. Use md5, sha1, sha224, sha256, sha384, sha512, '
                              'sha3_256, sha3_512, blake2b or blake2s.')
-        return hashlib.new(algorithm, text.encode()).hexdigest()
+        return hashlib.new(algorithm, _utf8(text)).hexdigest()
     raise ValueError(f'Unsupported mapper function {name!r}')
 
 
@@ -2024,7 +2068,7 @@ def _any_item_condition(condition, resolve):
             if isinstance(current, list):
                 repeated = {}
                 for ref, parts in remaining.items():
-                    if parts and parts[0].isdigit():
+                    if parts and parts[0].isdecimal():
                         values[ref] = get_path(current, '.'.join(parts))
                     else:
                         repeated[ref] = parts
@@ -2252,6 +2296,20 @@ def active_mapping_rules(rules):
             and not below_inactive_loop(rule)]
 
 
+@lru_cache(maxsize=1)
+def _mapper_function_names() -> frozenset:
+    """Every function _apply_function accepts, read from its source once: it takes some 40 ms."""
+    import inspect
+    functions = {'true', 'false', 'current', 'currentelement', 'currentgroup', 'currentgroupingkey', 'parentitem', 'position', 'xpath', 'xpath1', 'xpath2',
+                 'getminaproperty', 'project:getminaproperty'}
+    for node in ast.walk(ast.parse(inspect.getsource(_apply_function))):
+        if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == 'key':
+            for comparator in node.comparators:
+                for item in ast.walk(comparator):
+                    if isinstance(item, ast.Constant) and isinstance(item.value, str): functions.add(item.value)
+    return frozenset(functions)
+
+
 def validate_mapping_rules(mappings: Any, schema: Any = None, input_types: dict | None = None, custom_functions: list | None = None) -> list[str]:
     """Reject invalid literal mappings before compiling a deployable archive.
 
@@ -2269,15 +2327,7 @@ def validate_mapping_rules(mappings: Any, schema: Any = None, input_types: dict 
     string_types = {'string', 'binary', 'normalizedstring', 'token', 'date', 'datetime', 'time', 'anyuri', 'language', 'name', 'ncname', 'id', 'idref', 'hexbinary', 'base64binary'}
     numeric_types = {'number', 'decimal', 'double', 'float'}
     integer_types = {'integer', 'int', 'long', 'short', 'byte', 'nonnegativeinteger', 'positiveinteger'}
-    import inspect
-    function_tree = ast.parse(inspect.getsource(_apply_function))
-    functions = {'true', 'false', 'current', 'currentelement', 'currentgroup', 'currentgroupingkey', 'parentitem', 'position', 'xpath', 'xpath1', 'xpath2'}
-    for node in ast.walk(function_tree):
-        if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == 'key':
-            for comparator in node.comparators:
-                for item in ast.walk(comparator):
-                    if isinstance(item, ast.Constant) and isinstance(item.value, str): functions.add(item.value)
-
+    functions = set(_mapper_function_names())
     functions.update(('custom:' + item['name']).lower().replace('-', '').replace('_', '') for item in custom_functions or [] if item.get('name'))
 
     def syntax(value, label):
@@ -2334,7 +2384,7 @@ def validate_mapping_rules(mappings: Any, schema: Any = None, input_types: dict 
                 except (SyntaxError, ValueError):
                     errors.append(f'{label}: close the string with matching single or double quotes')
                     return
-            elif is_loop_focus_expression(text) or '${' in text or re.fullmatch(r'[\w:-]+\(.*\)', text, re.S) or re.fullmatch(r'[A-Za-z_@][\w@-]*(?:\.[\w@-]+|\[\d+\])+', text):
+            elif is_loop_focus_expression(text) or '${' in text or re.fullmatch(r'[\w:-]+\(.*\)', text, re.S) or re.fullmatch(r'[A-Za-z_@\x80-\U0010ffff][\w@\x80-\U0010ffff-]*(?:\.[\w@\x80-\U0010ffff-]+|\[\d+\])+', text):
                 return
             else:
                 try: parsed = json.loads(text)
@@ -2608,7 +2658,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
     def merge_loop(output, target, generated, loop):
         if loop.get('duplicateOf') and not generated: return
         existing = get_path(output, target)
-        if options.get('inputMappingSemantics') and isinstance(existing, dict) and existing and all(str(key).isdigit() for key in existing):
+        if options.get('inputMappingSemantics') and isinstance(existing, dict) and existing and all(str(key).isdecimal() for key in existing):
             existing = [existing[key] for key in sorted(existing, key=int)]
         previous = existing if isinstance(existing, list) else [existing] if existing is not None else []
         # render_loop owns its output. Avoid cloning the entire subtree at each ancestor.
@@ -2631,7 +2681,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             if not text: return None
             focused, value = resolve_loop_focus(text, loop_contexts or task_group_focus)
             if focused: return value
-            if grouping_key and depth == 0 and re.fullmatch(r'[\w@#-]+', text):
+            if grouping_key and depth == 0 and re.fullmatch(r'[\w@#\x80-\U0010ffff-]+', text):
                 return get_path(scope, text)
             # Literals are parsed once per distinct text, not once per record.
             kind, literal = (_cached_literal if len(text) <= 256 else _literal)(text)
@@ -2672,6 +2722,11 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                                          document.get('properties') if isinstance(document, dict) else None)
                     tick()
                     return result
+                if name in ('getminaproperty', 'project:getminaproperty'):
+                    # The same reading as inside xpath1/xpath2: a property that is not there gives empty text.
+                    if len(values) != 1: raise ValueError('getMinaProperty expects one property name')
+                    found = property_value(properties, str(values[0] or ''))
+                    return '' if found is None else found
                 if function_name.startswith('custom:'):
                     name = function_name.split(':', 1)[1]
                     definition = custom_functions.get(name)
@@ -3051,7 +3106,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         remaining = maximum_kb * 1024
         encoder = json.JSONEncoder(ensure_ascii=False, separators=(',', ':'), allow_nan=False, default=str)
         for chunk in encoder.iterencode(result):
-            remaining -= len(chunk.encode('utf-8'))
+            remaining -= len(chunk.encode('utf-8', 'backslashreplace'))
             if remaining < 0:
                 raise ValueError(f'Mapped output exceeds {maximum_kb} KB limit')
         if (clock.monotonic() - started) * 1000 > maximum_ms:

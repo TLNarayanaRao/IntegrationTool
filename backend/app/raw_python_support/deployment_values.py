@@ -13,10 +13,16 @@ def deployment_overrides(file: str, inline: str) -> dict[str, Any]:
         if not source:
             continue
         try:
-            supplied = json.loads(Path(source).read_text(encoding='utf-8-sig') if name.endswith('_FILE') else source)
+            supplied = json.loads(Path(source).expanduser().read_text(encoding='utf-8-sig') if name.endswith('_FILE') else source)
             if not isinstance(supplied, dict):
-                raise ValueError()
-        except (OSError, ValueError, RecursionError):
+                raise ValueError(f'{name} must provide a readable JSON object, not a JSON {"list" if isinstance(supplied, list) else "value"}')
+        except OSError as error:  # the reason is safe to show; the content never is
+            raise ValueError(f'{name} must provide a readable JSON object: {error.strerror or type(error).__name__}') from None
+        except json.JSONDecodeError as error:  # its position is safe to show, its text is not
+            raise ValueError(f'{name} must provide a readable JSON object: not valid JSON at line {error.lineno}, column {error.colno}') from None
+        except (ValueError, RuntimeError) as error:  # RuntimeError: nested too deeply, or ~ without a home folder
+            if str(error).startswith(name):
+                raise
             raise ValueError(f'{name} must provide a readable JSON object') from None
         overrides.update(supplied)
     return overrides

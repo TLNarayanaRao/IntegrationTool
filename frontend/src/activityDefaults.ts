@@ -37,11 +37,11 @@ export function defaultActivityConfig(d: Definition, { resources, callTarget, ad
         groupId: "mina",
         maxMessages: 1,
       });
-    if (d.type === "ems") Object.assign(config, { messagingStyle: d.operation?.includes("topic") ? "Topic" : "Queue", messageType: "Text", acknowledgeMode: ["queue_receiver", "topic_subscriber"].includes(d.operation || "") ? "Auto" : undefined, deliveryMode: "Persistent", priority: 4, expiration: 0, queue: d.operation === "queue_receiver" ? "${properties.connections.ems.destination}" : undefined, topic: d.operation === "topic_subscriber" ? "${properties.connections.ems.destination}" : undefined, maxSessions: "${properties.connections.ems.sessionCount}", flowLimit: "${properties.connections.ems.flowLimit}", receiveTimeout: "${properties.connections.ems.receiveTimeoutMs}", dynamicProperties: "{}" });
+    if (d.type === "ems") Object.assign(config, { messagingStyle: d.operation?.includes("topic") ? "Topic" : "Queue", messageType: "Text", acknowledgeMode: ["queue_receiver", "topic_subscriber"].includes(d.operation || "") ? "Auto" : undefined, deliveryMode: "Persistent", priority: 4, expiration: 0, queue: d.operation === "queue_receiver" ? "${properties.connections.ems.destination}" : undefined, topic: d.operation === "topic_subscriber" ? "${properties.connections.ems.destination}" : undefined, maxSessions: "${properties.connections.ems.sessionCount}", receiveTimeout: "${properties.connections.ems.receiveTimeoutMs}", dynamicProperties: "{}" });
     if (d.type === "jms") config.resourceId = preferredJmsConnection(resources, d.variant === "jboss")?.id || "";
     if (d.variant) config.variant = d.variant;
     if (d.type === "jms") Object.assign(config, { messagingStyle: "Queue", messageType: "Text", acknowledgeMode: ["get_queue_message", "receive_message", "wait_request"].includes(d.operation || "") ? "Auto" : undefined, deliveryMode: "Persistent", priority: 4, expiration: 0, maxSessions: 1, receiveTimeout: 30000, requestTimeout: 30000, dynamicProperties: "{}" });
-    if (d.type === "kafka") Object.assign(config, { acknowledgeMode: d.operation === "receive" || d.operation === "get" ? "Auto" : undefined, keySerializer: "String", valueSerializer: "String", keyDeserializer: "String", valueDeserializer: "String", waitForDelivery: false, acks: "all", compressionType: "none", retries: 3, bufferMemory: 33554432, batchSize: 16384, lingerMs: 0, maxRequestSize: 1048576, enableIdempotence: false, enableAutoCommit: true, autoOffsetReset: "earliest", fetchMinBytes: 1, maxPollRecords: 1, sessionTimeoutMs: 45000, heartbeatIntervalMs: 3000, additionalProperties: "{}" });
+    if (d.type === "kafka") Object.assign(config, { acknowledgeMode: d.operation === "receive" || d.operation === "get" ? "Auto" : undefined, keySerializer: "String", valueSerializer: "String", keyDeserializer: "String", valueDeserializer: "String", waitForDelivery: false, acks: "all", compressionType: "none", retries: 3, bufferMemory: 33554432, batchSize: 16384, lingerMs: 0, maxRequestSize: 1048576, enableIdempotence: false, enableAutoCommit: d.operation !== "receive", autoOffsetReset: "earliest", fetchMinBytes: 1, maxPollRecords: 1, sessionTimeoutMs: 45000, heartbeatIntervalMs: 3000, additionalProperties: "{}" });
     if (d.type === "pubsub") Object.assign(config, { acknowledgeMode: d.operation === "subscribe" ? "Auto" : undefined, receiveTimeout: 10, publishTimeout: 60, waitForDelivery: false, batchMaxMessages: 100, batchMaxBytes: 1048576, attributes: {}, data: "${last}" });
     if (d.type === "sap")
       Object.assign(config, {
@@ -51,8 +51,11 @@ export function defaultActivityConfig(d: Definition, { resources, callTarget, ad
         inputFormat: "XML",
         payload: "${last}",
         idocOutputMode: "XML",
+        ...(["post_idoc", "idoc_renderer", "idoc_reader"].includes(d.operation || "") ? { longValuePolicy: "Cut and warn" } : {}),
         messagingSource: "NoMessaging",
         idocType: resources.find((r) => r.type === "sap")?.config?.selectedIdoc?.idocType || "",
+        // The parser takes its structure from an XSD or the task's IDoc Listener, not from a connection.
+        ...(d.operation === "idoc_parser" ? { resourceId: undefined, idocType: "" } : {}),
       });
     if (d.type === "jdbc")
       Object.assign(config, {
@@ -119,9 +122,11 @@ export function defaultActivityConfig(d: Definition, { resources, callTarget, ad
       hl7_parse: { hl7DecodeValues: true },
       hl7_render: { hl7Terminator: "CR", hl7EscapeValues: true },
       hl7_ack: { ackCode: "AA" },
-      mllp_send: { host: "", port: 2575, tls: false, tlsVerify: true, timeoutSeconds: 30, waitForAck: true },
+      mllp_receive: { host: "", port: 2575, acknowledgeMode: "After job succeeds", messageTypes: "", tls: false, maxConcurrentMessages: 1, maxConnections: 100, timeoutSeconds: 30 },
+    mllp_reply: { ackCode: "AA" },
+    mllp_send: { host: "", port: 2575, tls: false, tlsVerify: true, timeoutSeconds: 30, waitForAck: true },
       mqtt_publish: { host: "", port: 1883, tls: false, tlsVerify: true, topic: "", qos: 1, retain: false, timeoutSeconds: 30 },
-      mqtt_receive: { host: "", port: 1883, tls: false, tlsVerify: true, topicFilter: "", qos: 1, maxMessages: 1, waitSeconds: 10, parseJson: true, encoding: "utf-8", cleanSession: true },
+      mqtt_receive: { host: "", port: 1883, tls: false, tlsVerify: true, topicFilter: "", qos: 1, maxMessages: 1, waitSeconds: 10, parseJson: true, encoding: "utf-8", cleanSession: true, acknowledgeMode: "Auto" },
       yaml_parse: { yamlMultiDocument: false },
       protobuf_parse: { descriptorSetFile: "", messageType: "", protobufProtoFieldNames: true, protobufIncludeDefaults: false, protobufEnumsAsNumbers: false },
       protobuf_render: { descriptorSetFile: "", messageType: "", protobufIgnoreUnknownFields: false },

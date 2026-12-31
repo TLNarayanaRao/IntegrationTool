@@ -10,7 +10,8 @@ from pathlib import Path
 import sqlite3
 import uuid
 
-from .json_exact import exact_float
+from .json_exact import exact_float, jsonable, scalar_text
+from .text_safety import json_surrogates
 
 
 MAX_VALUE_BYTES = 16 * 1024
@@ -46,6 +47,8 @@ def _name(value, label):
 def _encode(value):
     if value is None:
         raise WatermarkStateError('Map a watermark value before saving')
+    # MAX(updated_at) of a database and an Excel date cell are kept as ISO 8601 text.
+    value = jsonable(value) if type(value) in (dict, list) or scalar_text(value) is not None else value
     # JSON's default encoder coerces dictionary keys and tuples. Reject those
     # conversions because a watermark must retain its exact JSON type on read.
     pending = [iter((value,))]
@@ -88,7 +91,7 @@ def _encode(value):
                 return token
             raise TypeError(f'Object of type {type(item).__name__} is not JSON serializable')
         encoder = json.JSONEncoder(ensure_ascii=False, separators=(',', ':'), allow_nan=False, default=decimal_token)
-        for chunk in encoder.iterencode(value):
+        for chunk in map(json_surrogates, encoder.iterencode(value)):
             size += len(chunk.encode('utf-8'))
             if size > MAX_VALUE_BYTES + 80 * len(decimals):  # Tokens are rechecked after replacement.
                 raise WatermarkStateError('Watermark values are limited to 16 KiB of JSON')

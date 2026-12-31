@@ -24,11 +24,11 @@ DIGEST = re.compile(r'^[0-9a-f]{64}$')
 def _time(value) -> str | None:
     try:
         moment = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+        if moment.tzinfo is None:
+            return None
+        return moment.astimezone(timezone.utc).isoformat(timespec='microseconds')
     except (TypeError, ValueError, OverflowError):
         return None
-    if moment.tzinfo is None:
-        return None
-    return moment.astimezone(timezone.utc).isoformat(timespec='microseconds')
 
 
 def clean_fields(raw) -> list[dict]:

@@ -4,7 +4,7 @@ import { mcpToolTasks, starterMode, taskEntryActivities } from "./taskEntry";
 export type LaunchMode = "run" | "debug" | "subtask";
 export type SetupMode = LaunchMode | "debug-input";
 export type SubtaskInputFormat = "json" | "xml";
-export type LaunchOptions = { input: unknown; environment: string; capture: boolean; testSubtask?: boolean; inputFormat?: SubtaskInputFormat; retainHistoryInput?: boolean; debugTestMode?: boolean; pauseAtEntry?: boolean;
+export type LaunchOptions = { input: unknown; environment: string; capture: boolean; testSubtask?: boolean; inputFormat?: SubtaskInputFormat; retainHistoryInput?: boolean; taskProperties?: Record<string, unknown>; debugTestMode?: boolean; pauseAtEntry?: boolean;
   /** Debug with mocks: MYPYUnit suite whose mocks replace those activities (and optionally one case of it). */
   mockSuite?: string; mockCase?: number; mockOnly?: boolean };
 
@@ -59,8 +59,8 @@ export function selectedLaunchMode(mode: SetupMode, task?: LaunchTask): LaunchMo
   return mode === "run" && task?.kind === "subtask" ? "subtask" : mode;
 }
 
-export function parseLaunchInput(source: string): Record<string, unknown> {
-  const parsed: unknown = JSON.parse(source);
+export function parseLaunchInput(source: string, parse: (text: string) => unknown = JSON.parse): Record<string, unknown> {
+  const parsed: unknown = parse(source);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Initial input must be a JSON object.");
   return parsed as Record<string, unknown>;
 }

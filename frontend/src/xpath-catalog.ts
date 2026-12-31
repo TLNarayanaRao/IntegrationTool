@@ -91,7 +91,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "value"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?) as xs:string",
       "description": "Decode Base64 and return the bytes as uppercase hexadecimal text.",
       "example": {
         "args": [
@@ -107,7 +107,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "value"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()*) as xs:string",
       "description": "Join the string values of sequence items without a separator.",
       "example": {
         "args": [
@@ -124,7 +124,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "value"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?) as xs:string",
       "description": "Decode hexadecimal text and encode the bytes as Base64.",
       "example": {
         "args": [
@@ -141,7 +141,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "length"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?, xs:numeric) as xs:string",
       "description": "Return up to the requested number of characters from the start of a string.",
       "example": {
         "args": [
@@ -158,7 +158,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "value"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?) as xs:string",
       "description": "Convert the input text to lowercase.",
       "example": {
         "args": [
@@ -175,7 +175,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "length"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?, xs:numeric) as xs:string",
       "description": "Return up to the requested number of characters from the end of a string.",
       "example": {
         "args": [
@@ -193,7 +193,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "delimiter"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?, item()?) as xs:string",
       "description": "Return text after the last delimiter. Return empty text if the delimiter is missing or empty.",
       "example": {
         "args": [
@@ -211,7 +211,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "delimiter"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?, item()?) as xs:string",
       "description": "Return text before the last delimiter. Return empty text if the delimiter is missing or empty.",
       "example": {
         "args": [
@@ -226,7 +226,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       "name": "ext:timestamp",
       "args": [],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function() as xs:integer",
       "description": "Return the number of milliseconds elapsed since midnight UTC on January 1, 1970.",
       "example": {
         "args": [],
@@ -242,7 +242,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "value"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?) as xs:string",
       "description": "Remove leading and trailing XML whitespace while preserving whitespace inside the string.",
       "example": {
         "args": [
@@ -258,7 +258,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "value"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?) as xs:string",
       "description": "Convert the input text to uppercase.",
       "example": {
         "args": [
@@ -275,7 +275,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "right"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(xs:boolean, xs:boolean) as xs:boolean",
       "description": "Return true when exactly one of the two boolean arguments is true.",
       "example": {
         "args": [
@@ -292,7 +292,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "property name"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(xs:string) as xs:anyAtomicType",
       "description": "Read a project property using its configured name. A missing property returns empty text.",
       "example": {
         "args": [
@@ -898,7 +898,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
           "xs:date('2026-03-14Z')"
         ],
         "expression": "adjust-date-to-timezone(xs:date('2026-03-14Z'))",
-        "result": "\"2026-03-14\""
+        "result": "\"2026-03-14Z\""
       }
     },
     {
@@ -932,7 +932,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
           "xs:dateTime('2026-03-14T15:09:26.5Z')"
         ],
         "expression": "adjust-dateTime-to-timezone(xs:dateTime('2026-03-14T15:09:26.5Z'))",
-        "result": "\"2026-03-14T15:09:26.5\""
+        "result": "\"2026-03-14T15:09:26.5Z\""
       }
     },
     {
@@ -966,7 +966,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
           "xs:time('15:09:26.5Z')"
         ],
         "expression": "adjust-time-to-timezone(xs:time('15:09:26.5Z'))",
-        "result": "\"15:09:26.5\""
+        "result": "\"15:09:26.5Z\""
       }
     },
     {
@@ -1248,7 +1248,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
           "xs:dateTime('2026-03-14T15:09:26.5Z')"
         ],
         "expression": "seconds-from-dateTime(xs:dateTime('2026-03-14T15:09:26.5Z'))",
-        "result": "\"26.500000\""
+        "result": "26.5"
       }
     },
     {
@@ -1264,7 +1264,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
           "xs:duration('P2Y3M4DT5H6M7.5S')"
         ],
         "expression": "seconds-from-duration(xs:duration('P2Y3M4DT5H6M7.5S'))",
-        "result": "\"7.500000\""
+        "result": "7.5"
       }
     },
     {
@@ -1280,7 +1280,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
           "xs:time('15:09:26.5Z')"
         ],
         "expression": "seconds-from-time(xs:time('15:09:26.5Z'))",
-        "result": "\"26.5\""
+        "result": "26.5"
       }
     },
     {
@@ -1385,7 +1385,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "value"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?) as xs:string",
       "description": "Decode Base64 and return the bytes as uppercase hexadecimal text.",
       "example": {
         "args": [
@@ -1401,7 +1401,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "value"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()*) as xs:string",
       "description": "Join the string values of sequence items without a separator.",
       "example": {
         "args": [
@@ -1418,7 +1418,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "value"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?) as xs:string",
       "description": "Decode hexadecimal text and encode the bytes as Base64.",
       "example": {
         "args": [
@@ -1435,7 +1435,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "length"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?, xs:numeric) as xs:string",
       "description": "Return up to the requested number of characters from the start of a string.",
       "example": {
         "args": [
@@ -1452,7 +1452,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "value"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?) as xs:string",
       "description": "Convert the input text to lowercase.",
       "example": {
         "args": [
@@ -1469,7 +1469,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "length"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?, xs:numeric) as xs:string",
       "description": "Return up to the requested number of characters from the end of a string.",
       "example": {
         "args": [
@@ -1487,7 +1487,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "delimiter"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?, item()?) as xs:string",
       "description": "Return text after the last delimiter. Return empty text if the delimiter is missing or empty.",
       "example": {
         "args": [
@@ -1505,7 +1505,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "delimiter"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?, item()?) as xs:string",
       "description": "Return text before the last delimiter. Return empty text if the delimiter is missing or empty.",
       "example": {
         "args": [
@@ -1520,7 +1520,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       "name": "ext:timestamp",
       "args": [],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function() as xs:integer",
       "description": "Return the number of milliseconds elapsed since midnight UTC on January 1, 1970.",
       "example": {
         "args": [],
@@ -1536,7 +1536,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "value"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?) as xs:string",
       "description": "Remove leading and trailing XML whitespace while preserving whitespace inside the string.",
       "example": {
         "args": [
@@ -1552,7 +1552,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "value"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(item()?) as xs:string",
       "description": "Convert the input text to uppercase.",
       "example": {
         "args": [
@@ -1569,7 +1569,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "right"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(xs:boolean, xs:boolean) as xs:boolean",
       "description": "Return true when exactly one of the two boolean arguments is true.",
       "example": {
         "args": [
@@ -1586,14 +1586,14 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "property name"
       ],
       "category": "Extension functions",
-      "signature": "",
+      "signature": "function(xs:string) as xs:anyAtomicType",
       "description": "Read a project property using its configured name. A missing property returns empty text.",
       "example": {
         "args": [
           "'region'"
         ],
         "expression": "project:getMinaProperty('region')",
-        "result": "[\"us-east\"]",
+        "result": "\"us-east\"",
         "properties": {
           "region": "us-east"
         }
@@ -1662,6 +1662,42 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         "result": "[]",
         "xml": "<orders xmlns:p=\"urn:mina:example\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xml:lang=\"en-US\" xml:base=\"https://example.org/orders/\"><price>12</price><price>8</price><p:item xml:id=\"a1\">  12  </p:item><missing xsi:nil=\"true\"/></orders>",
         "note": "Inline XML has no document URI, so this example returns an empty sequence."
+      }
+    },
+    {
+      "name": "element-with-id",
+      "args": [
+        "ID values"
+      ],
+      "category": "Nodes and namespaces",
+      "description": "Find an element by its XML ID. The optional node chooses which tree to search.",
+      "signature": "function(xs:string*) as element()*",
+      "example": {
+        "args": [
+          "'a1'"
+        ],
+        "expression": "element-with-id('a1')",
+        "result": "[{\"@{http://www.w3.org/XML/1998/namespace}id\": \"a1\", \"#text\": \"  12  \"}]",
+        "xml": "<orders xmlns:p=\"urn:mina:example\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xml:lang=\"en-US\" xml:base=\"https://example.org/orders/\"><price>12</price><price>8</price><p:item xml:id=\"a1\">  12  </p:item><missing xsi:nil=\"true\"/></orders>"
+      }
+    },
+    {
+      "name": "element-with-id",
+      "args": [
+        "ID values",
+        "node"
+      ],
+      "category": "Nodes and namespaces",
+      "description": "Find an element by its XML ID. The optional node chooses which tree to search.",
+      "signature": "function(xs:string*, node()) as element()*",
+      "example": {
+        "args": [
+          "'a1'",
+          "/orders"
+        ],
+        "expression": "element-with-id('a1', /orders)",
+        "result": "[{\"@{http://www.w3.org/XML/1998/namespace}id\": \"a1\", \"#text\": \"  12  \"}]",
+        "xml": "<orders xmlns:p=\"urn:mina:example\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xml:lang=\"en-US\" xml:base=\"https://example.org/orders/\"><price>12</price><price>8</price><p:item xml:id=\"a1\">  12  </p:item><missing xsi:nil=\"true\"/></orders>"
       }
     },
     {
@@ -1788,7 +1824,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
           "/orders/p:item"
         ],
         "expression": "lang('en', /orders/p:item)",
-        "result": "false",
+        "result": "true",
         "xml": "<orders xmlns:p=\"urn:mina:example\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xml:lang=\"en-US\" xml:base=\"https://example.org/orders/\"><price>12</price><price>8</price><p:item xml:id=\"a1\">  12  </p:item><missing xsi:nil=\"true\"/></orders>"
       }
     },
@@ -2077,7 +2113,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
           "3.2"
         ],
         "expression": "ceiling(3.2)",
-        "result": "\"4\""
+        "result": "4"
       }
     },
     {
@@ -2093,7 +2129,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
           "3.8"
         ],
         "expression": "floor(3.8)",
-        "result": "\"3\""
+        "result": "3"
       }
     },
     {
@@ -2206,7 +2242,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
           "3.6"
         ],
         "expression": "round(3.6)",
-        "result": "\"4\""
+        "result": "4"
       }
     },
     {
@@ -2222,7 +2258,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
           "12.25"
         ],
         "expression": "round-half-to-even(12.25)",
-        "result": "\"12\""
+        "result": "12"
       }
     },
     {
@@ -2240,7 +2276,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
           "1"
         ],
         "expression": "round-half-to-even(12.25, 1)",
-        "result": "\"12.2\""
+        "result": "12.2"
       }
     },
     {
@@ -2715,42 +2751,6 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       }
     },
     {
-      "name": "element-with-id",
-      "args": [
-        "argument 1"
-      ],
-      "category": "Standard XPath",
-      "description": "Find an element by its XML ID. The optional node chooses which tree to search.",
-      "signature": "function(xs:string*) as element()*",
-      "example": {
-        "args": [
-          "'a1'"
-        ],
-        "expression": "element-with-id('a1')",
-        "result": "[{\"@{http://www.w3.org/XML/1998/namespace}id\": \"a1\", \"#text\": \"  12  \"}]",
-        "xml": "<orders xmlns:p=\"urn:mina:example\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xml:lang=\"en-US\" xml:base=\"https://example.org/orders/\"><price>12</price><price>8</price><p:item xml:id=\"a1\">  12  </p:item><missing xsi:nil=\"true\"/></orders>"
-      }
-    },
-    {
-      "name": "element-with-id",
-      "args": [
-        "argument 1",
-        "argument 2"
-      ],
-      "category": "Standard XPath",
-      "description": "Find an element by its XML ID. The optional node chooses which tree to search.",
-      "signature": "function(xs:string*, node()) as element()*",
-      "example": {
-        "args": [
-          "'a1'",
-          "/orders"
-        ],
-        "expression": "element-with-id('a1', /orders)",
-        "result": "[{\"@{http://www.w3.org/XML/1998/namespace}id\": \"a1\", \"#text\": \"  12  \"}]",
-        "xml": "<orders xmlns:p=\"urn:mina:example\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xml:lang=\"en-US\" xml:base=\"https://example.org/orders/\"><price>12</price><price>8</price><p:item xml:id=\"a1\">  12  </p:item><missing xsi:nil=\"true\"/></orders>"
-      }
-    },
-    {
       "name": "codepoint-equal",
       "args": [
         "first text",
@@ -3186,7 +3186,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       "args": [
         "text",
         "token",
-        "argument 3"
+        "collation"
       ],
       "category": "Strings",
       "description": "Return text after the first occurrence of a token.",
@@ -3224,7 +3224,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       "args": [
         "text",
         "token",
-        "argument 3"
+        "collation"
       ],
       "category": "Strings",
       "description": "Return text before the first occurrence of a token.",
@@ -3366,7 +3366,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema ENTITIES.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:ENTITY*",
       "example": {
         "args": [
           "'first second'"
@@ -3382,7 +3382,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema ENTITY.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:ENTITY?",
       "example": {
         "args": [
           "'order'"
@@ -3398,7 +3398,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema ID.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:ID?",
       "example": {
         "args": [
           "'a1'"
@@ -3414,7 +3414,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema IDREF.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:IDREF?",
       "example": {
         "args": [
           "'a1'"
@@ -3430,7 +3430,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema IDREFS.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:IDREF*",
       "example": {
         "args": [
           "'a1 a2'"
@@ -3446,7 +3446,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema NCName.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:NCName?",
       "example": {
         "args": [
           "'item'"
@@ -3462,7 +3462,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema NMTOKEN.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:NMTOKEN?",
       "example": {
         "args": [
           "'ORD-123'"
@@ -3478,7 +3478,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema NMTOKENS.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:NMTOKEN*",
       "example": {
         "args": [
           "'ORD-1 ORD-2'"
@@ -3494,7 +3494,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema Name.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:Name?",
       "example": {
         "args": [
           "'p:item'"
@@ -3510,7 +3510,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema QName.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:QName?",
       "example": {
         "args": [
           "'p:item'"
@@ -3527,7 +3527,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema anyURI.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:anyURI?",
       "example": {
         "args": [
           "'https://example.org/orders'"
@@ -3543,7 +3543,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema base64Binary.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:base64Binary?",
       "example": {
         "args": [
           "'TUlOQQ=='"
@@ -3559,7 +3559,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema boolean.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:boolean?",
       "example": {
         "args": [
           "'true'"
@@ -3575,7 +3575,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema byte.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:byte?",
       "example": {
         "args": [
           "'12'"
@@ -3591,7 +3591,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema date.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:date?",
       "example": {
         "args": [
           "'2026-03-14Z'"
@@ -3607,7 +3607,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema dateTime.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:dateTime?",
       "example": {
         "args": [
           "'2026-03-14T15:09:26Z'"
@@ -3623,7 +3623,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema dayTimeDuration.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:dayTimeDuration?",
       "example": {
         "args": [
           "'P2DT3H'"
@@ -3639,13 +3639,13 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema decimal.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:decimal?",
       "example": {
         "args": [
           "'12.50'"
         ],
         "expression": "xs:decimal('12.50')",
-        "result": "\"12.50\""
+        "result": "12.5"
       }
     },
     {
@@ -3655,7 +3655,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema double.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:double?",
       "example": {
         "args": [
           "'1.25E2'"
@@ -3671,7 +3671,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema duration.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:duration?",
       "example": {
         "args": [
           "'P1Y2M3DT4H'"
@@ -3687,7 +3687,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema float.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:float?",
       "example": {
         "args": [
           "'1.25E2'"
@@ -3703,7 +3703,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema gDay.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:gDay?",
       "example": {
         "args": [
           "'---14'"
@@ -3719,7 +3719,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema gMonth.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:gMonth?",
       "example": {
         "args": [
           "'--03'"
@@ -3735,7 +3735,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema gMonthDay.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:gMonthDay?",
       "example": {
         "args": [
           "'--03-14'"
@@ -3751,7 +3751,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema gYear.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:gYear?",
       "example": {
         "args": [
           "'2026'"
@@ -3767,7 +3767,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema gYearMonth.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:gYearMonth?",
       "example": {
         "args": [
           "'2026-03'"
@@ -3783,7 +3783,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema hexBinary.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:hexBinary?",
       "example": {
         "args": [
           "'4D494E41'"
@@ -3799,7 +3799,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema int.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:int?",
       "example": {
         "args": [
           "'42'"
@@ -3815,7 +3815,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema integer.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:integer?",
       "example": {
         "args": [
           "'42'"
@@ -3831,7 +3831,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema language.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:language?",
       "example": {
         "args": [
           "'en-US'"
@@ -3847,7 +3847,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema long.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:long?",
       "example": {
         "args": [
           "'3000000000'"
@@ -3863,7 +3863,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema negativeInteger.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:negativeInteger?",
       "example": {
         "args": [
           "'-5'"
@@ -3879,7 +3879,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema nonNegativeInteger.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:nonNegativeInteger?",
       "example": {
         "args": [
           "'0'"
@@ -3895,7 +3895,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema nonPositiveInteger.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:nonPositiveInteger?",
       "example": {
         "args": [
           "'0'"
@@ -3911,7 +3911,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema normalizedString.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:normalizedString?",
       "example": {
         "args": [
           "'pending   review'"
@@ -3927,7 +3927,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema positiveInteger.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:positiveInteger?",
       "example": {
         "args": [
           "'5'"
@@ -3943,7 +3943,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema short.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:short?",
       "example": {
         "args": [
           "'120'"
@@ -3959,7 +3959,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema string.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:string?",
       "example": {
         "args": [
           "'ORD-123'"
@@ -3975,7 +3975,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema time.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:time?",
       "example": {
         "args": [
           "'15:09:26Z'"
@@ -3991,7 +3991,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema token.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:token?",
       "example": {
         "args": [
           "'  pending   review  '"
@@ -4007,7 +4007,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema unsignedByte.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:unsignedByte?",
       "example": {
         "args": [
           "'250'"
@@ -4023,7 +4023,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema unsignedInt.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:unsignedInt?",
       "example": {
         "args": [
           "'4000000000'"
@@ -4039,7 +4039,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema unsignedLong.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:unsignedLong?",
       "example": {
         "args": [
           "'9000000000000000000'"
@@ -4055,7 +4055,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema unsignedShort.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:unsignedShort?",
       "example": {
         "args": [
           "'65000'"
@@ -4071,7 +4071,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema untypedAtomic.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:untypedAtomic?",
       "example": {
         "args": [
           "'ORD-123'"
@@ -4087,7 +4087,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
       ],
       "category": "XML Schema constructors",
       "description": "Convert a value to XML Schema yearMonthDuration.",
-      "signature": "",
+      "signature": "function(xs:anyAtomicType?) as xs:yearMonthDuration?",
       "example": {
         "args": [
           "'P2Y3M'"

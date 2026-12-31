@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import PlainTextResponse
 
-from . import alert_rules, expiry, promotions, rollouts
+from . import alert_rules, expiry, notifications, ops_common, promotions, rollouts
 from . import prod_common as pc
 
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
@@ -71,6 +71,8 @@ def render(identity: dict[str, Any]) -> str:
         out.metric("mina_deployment_desired_instances", "gauge", "Configured worker instances.", int(item.get("desiredInstances") or 1), labels)
         live = sum(1 for worker in item.get("instances") or [] if isinstance(worker, dict) and worker.get("state") == "RUNNING")
         out.metric("mina_deployment_reported_instances", "gauge", "Worker instances recorded as RUNNING.", live, labels)
+    out.metric("mina_starters_reconnecting", "gauge", "Starter Tasks of running deployments without a connection to their server.",
+               sum(len(ops_common.reconnecting(item)) for item in deployments))
     rollout_states = Counter(value.get("status") for value in rollouts.rollouts() if technology or value.get("teamId") == team)
     for status in sorted(rollouts.ACTIVE | rollouts.TERMINAL):
         out.metric("mina_rollouts", "gauge", "Staged rollouts by status (retained history).", rollout_states.get(status, 0), {"status": status})
@@ -105,6 +107,7 @@ def render(identity: dict[str, Any]) -> str:
         tracked = Counter(item.get("status") for item in expiry.inventory())
         for status in ("OK", "EXPIRING", "EXPIRED"):
             out.metric("mina_tracked_credentials", "gauge", "Tracked certificates and secrets by expiry status.", tracked.get(status, 0), {"status": status})
+        out.metric("mina_notifications_waiting", "gauge", "Notifications kept until their channel answers again.", notifications.waiting_count())
         with core.METRICS_LOCK:
             total, errors = int(core.REQUEST_METRICS.get("total") or 0), int(core.REQUEST_METRICS.get("errors") or 0)
         out.metric("mina_http_requests_total", "counter", "API requests served since start.", total)

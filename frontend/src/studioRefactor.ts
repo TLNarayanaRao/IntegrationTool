@@ -7,6 +7,8 @@
 // replacing text, so a rename never touches similar names, constants or
 // unrelated data. A rename refuses anything it cannot rewrite with certainty.
 import { propertyReference } from "./propertyNames";
+import { studioEnvironmentEnabled } from "./studioObjectName";
+import { loopVariableNames } from "./loopVariables";
 import type { SearchLocation } from "./projectSearch";
 import type { TaskVariable } from "./TaskVariablesDialog";
 
@@ -55,7 +57,7 @@ const STOP = "Studio cannot prove these mentions are safe to rewrite. Update the
 const visible = (item: { library_origin?: unknown }) => !item.library_origin;
 const assetPath = (asset: { package_path?: string; name: string }) => `${asset.package_path || "Default"}/${asset.name}`;
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const isProduction = (environment: string) => /^(prod|production)$/i.test(environment.trim());
+const isProduction = (environment: string) => !studioEnvironmentEnabled(environment);
 
 /* ------------------------------------------------------------------ owners and locations */
 
@@ -254,20 +256,7 @@ export function variableSearchRows(project: RefactorProject) {
 const variableToken = (name: string, flags = "") => new RegExp(`\\$\\{vars\\.${escapeRegExp(name)}(?=[.\\[}])`, flags);
 
 // Variables a group sets for its members. They shadow task variables of the same name.
-function groupScopedNames(task: RefactorTask) {
-  const names = new Set<string>();
-  for (const group of task.groups || []) {
-    const config = group.config || {};
-    names.add(String(config.indexVariable || "index"));
-    names.add(String(config.currentElementName || config.itemVariable || "currentElement"));
-    names.add(String(config.accumulatorVariable || `${group.id}Results`));
-    for (const local of Array.isArray(config.localVariables) ? config.localVariables : []) {
-      if (typeof local === "string") names.add(local);
-      else if (local && typeof local.name === "string") names.add(local.name);
-    }
-  }
-  return names;
-}
+const groupScopedNames = (task: RefactorTask) => new Set((task.groups || []).flatMap(loopVariableNames));
 
 const isVariableActivity = (activity: RActivity) => activity.type === "basic" &&
   ["assign", "get_process_variable"].includes(activity.config?.operation);
@@ -398,8 +387,8 @@ export function rewritePropertyText(text: string, from: string, to: string, keys
   return text.replace(TOKEN, (token, body: string) => {
     const reference = propertyReference(body, keys);
     return reference && reference.key === from ? `\${${reference.prefix}${to}${reference.suffix}}` : token;
-  }).replace(new RegExp(`(getMinaProperty\\(\\s*)(['"])${escapeRegExp(from)}\\2(\\s*\\))`, "g"),
-    (_match, open: string, quote: string, close: string) => `${open}${quote}${to}${quote}${close}`);
+  }).replace(new RegExp(`(getMinaProperty\\s*\\(\\s*\\\\*(['"]))${escapeRegExp(from)}(\\\\*\\2\\s*\\))`, "g"),
+    (_match, open: string, _quote: string, close: string) => `${open}${to}${close}`);
 }
 
 export function validatePropertyRename(project: RefactorProject, from: string, to: string): string {
@@ -458,9 +447,10 @@ export function planPropertyRename<P extends RefactorProject>(project: P, from: 
       const owner: Owner = { name: item.key, kind: "Property", where: `${environment}.properties`, context: `${environment}.properties`,
         location: () => ({ kind: "property", key: item.key === from ? to : item.key, environment }) };
       let next = item;
-      if (typeof item.value === "string" && item.data_type !== "password") {
-        const value = rewrite(item.value);
-        if (value !== item.value) { changes.push(changeRow(owner, [item.key], item.value, value)); next = { ...next, value }; }
+      if (typeof item.value === "string") {
+        // A stored password is encrypted and names no property; one that is a reference follows the rename, without showing the rest.
+        const value = rewrite(item.value), secret = item.data_type === "password";
+        if (value !== item.value) { changes.push(changeRow(owner, [item.key], secret ? `properties.${from}` : item.value, secret ? `properties.${to}` : value)); next = { ...next, value }; }
       }
       if (item.key === from) {
         changes.push(changeRow(owner, ["key"], from, to));
@@ -528,7 +518,7 @@ export function planPropertyEditorSave<P extends RefactorProject>(project: P, en
     next = plan.project;
     changes += plan.changes.length;
     warnings.push(...plan.warnings);
-    values = values.map(item => typeof item.value === "string" && item.data_type !== "password"
+    values = values.map(item => typeof item.value === "string"
       ? { ...item, value: rewritePropertyText(item.value, from, to, keys) } : item);
   }
   return { error: "", project: { ...next, properties: { ...next.properties, [environment]: values } }, renamed: ordered, changes, warnings };

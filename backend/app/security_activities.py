@@ -21,7 +21,7 @@ import uuid
 from decimal import Decimal
 
 from .faults import MinaFault
-from .json_exact import dumps_exact, loads_exact
+from .json_exact import canonical_json, dumps_exact, loads_exact
 
 OPERATIONS = frozenset({'jwt_sign', 'jwt_verify', 'encrypt_payload', 'decrypt_payload', 'sign_payload', 'verify_signature'})
 CONFIGURATION = 'SECURITY_CONFIGURATION'
@@ -139,13 +139,15 @@ def _b64decode(value, label, fault_type=CONFIGURATION):
         raise _fault(f'{label} must be Base64 text', fault_type) from None
 
 
-def canonical_bytes(payload, content_base64=None):
+def canonical_bytes(payload, content_base64=None, mapped=False):
     """Bytes that are signed or encrypted, and their content type.
 
     Text is UTF-8, bytes are used verbatim and JSON values use canonical JSON:
     sorted keys, no insignificant whitespace and exact decimals.
     """
-    if content_base64 not in (None, ''):
+    if mapped and content_base64 == '':
+        data, kind = b'', 'binary'  # an empty file, not a reason to take the payload
+    elif content_base64 not in (None, ''):
         data, kind = _b64decode(content_base64, 'contentBase64'), 'binary'
     elif isinstance(payload, (bytes, bytearray, memoryview)):
         data, kind = bytes(payload), 'binary'
@@ -153,14 +155,17 @@ def canonical_bytes(payload, content_base64=None):
         data, kind = payload.encode('utf-8'), 'text'
     else:
         try:
-            data = dumps_exact(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False,
-                               allow_nan=False).encode('utf-8')
+            data = canonical_json(payload).encode('utf-8')
         except (TypeError, ValueError) as error:
             raise _fault(f'Payload cannot be serialized as canonical JSON: {error}') from None
         kind = 'json'
     if len(data) > MAX_BYTES:
         raise _fault('Payload exceeds the 64 MiB security activity limit')
     return data, kind
+
+
+def _content(config, payload):
+    return canonical_bytes(payload, config.get('contentBase64'), 'contentBase64' in (config.get('inputMappings') or {}))
 
 
 def _pem(value, label):
@@ -461,7 +466,7 @@ def _encrypt(config, payload):
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import padding, rsa
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    plaintext, content_type = canonical_bytes(payload, config.get('contentBase64'))
+    plaintext, content_type = _content(config, payload)
     mode = _text(config, 'encryptionMode', 'AES-256-GCM') or 'AES-256-GCM'
     kid = _key_id(config)
     if mode == 'AES-256-GCM':
@@ -600,7 +605,7 @@ def _signature_encoding(config):
 
 def _sign(config, payload):
     from cryptography.hazmat.primitives.asymmetric import ec, padding
-    data, content_type = canonical_bytes(payload, config.get('contentBase64'))
+    data, content_type = _content(config, payload)
     algorithm, encoding = _signature_algorithm(config), _signature_encoding(config)
     if algorithm.startswith('HMAC'):
         secret = _hmac_secret(config, 'signingSecret', 'signingSecret')
@@ -635,7 +640,7 @@ def _decode_signature(value, encoding):
 def _verify(config, payload):
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric import ec, padding
-    data, content_type = canonical_bytes(payload, config.get('contentBase64'))
+    data, content_type = _content(config, payload)
     algorithm, encoding = _signature_algorithm(config), _signature_encoding(config)
     fail = _flag(config.get('failOnInvalid'), True)
     result = {'algorithm': algorithm, 'keyId': _key_id(config), 'contentType': content_type,

@@ -1,5 +1,6 @@
 from __future__ import annotations
-from .json_exact import dumps_exact
+from .json_exact import dumps_exact, loads_exact
+from .text_safety import json_surrogates, split_lines, utf8_bytes
 from .retry_policy import retry_boolean as flag
 
 import json
@@ -16,6 +17,10 @@ import time
 import hashlib
 import atexit
 import logging
+import math
+import uuid
+from concurrent.futures import Future, TimeoutError as FutureTimeout
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -97,6 +102,36 @@ def _untrack_process(scope: str, process: subprocess.Popen) -> None:
         if not values: _active_processes.pop(scope, None)
 
 
+def _flatten_sap_cells(values: dict[str, Any], path: str, value: Any) -> None:
+    """Values below a nested table: `cell.HEADER>ITEMS>#0>MATNR` (see MinaJavaBridge.setCell)."""
+    if isinstance(value, dict):
+        for name, item in value.items(): _flatten_sap_cells(values, f'{path}>{name}', item)
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value): _flatten_sap_cells(values, f'{path}>#{index}', item)
+    else:
+        values[f'cell.{path}'] = '' if value is None else value
+
+
+def flatten_sap_parameter(values: dict[str, Any], prefix: str, path: str, value: Any) -> None:
+    """One RFC parameter as bridge values; lists are ABAP tables at any depth."""
+    if isinstance(value, dict):
+        for name, item in value.items(): flatten_sap_parameter(values, prefix, f'{path}.{name}', item)
+    elif isinstance(value, (list, tuple)):
+        _flatten_sap_cells(values, path.replace('.', '>'), value)
+    else:
+        values[f'{prefix}.{path}'] = '' if value is None else value
+
+
+def flatten_sap_rows(values: dict[str, Any], prefix: str, table: str, rows: list) -> None:
+    for index, row in enumerate(rows):
+        if isinstance(row, dict):
+            for name, item in row.items():
+                if isinstance(item, (dict, list, tuple)): _flatten_sap_cells(values, f'{table}>#{index}>{name}', item)
+                else: values[f'{prefix}.{table}.{index}.{name}'] = '' if item is None else item
+        elif row is not None:
+            _flatten_sap_cells(values, f'{table}>#{index}', row)
+
+
 class SapJcoListener:
     def __init__(self, process: subprocess.Popen, descriptor: Path, max_pending_events: int = 32):
         self.process = process
@@ -139,6 +174,7 @@ class SapJcoListener:
             return "\n".join(list(self._stderr_tail.queue)[-20:]).strip()
 
     def _read_events(self) -> None:
+        descriptor_removed = False
         try:
             while True:
                 line = self.process.stdout.readline() if self.process.stdout else ""
@@ -153,8 +189,11 @@ class SapJcoListener:
                     continue
                 # The JVM loaded its startup properties (SAP password included)
                 # before emitting any protocol message; remove them from disk.
-                try: self.descriptor.unlink(missing_ok=True)
-                except OSError: pass
+                if not descriptor_removed:
+                    try:
+                        self.descriptor.unlink(missing_ok=True)
+                        descriptor_removed = True
+                    except OSError: pass  # tried again with the next message
                 if not self._put_event(output): return
         except Exception as exc:
             self._put_event({"event": "bridge_error", "message": f"SAP JCo listener reader failed: {exc}"})
@@ -222,45 +261,41 @@ class SapJcoListener:
                     tables = response.get("tables") if isinstance(response.get("tables"), dict) else {}
                     # CHANGING parameters are returned to the SAP caller as well.
                     changing = response.get("changing") if isinstance(response.get("changing"), dict) else {}
-                    flattened_exports: list[tuple[str, Any]] = []
-                    def flatten_export(prefix: str, value: Any) -> None:
-                        if isinstance(value, dict):
-                            for child_key, child_value in value.items():
-                                flatten_export(f"{prefix}.{child_key}", child_value)
-                        else:
-                            flattened_exports.append((prefix, value))
-                    for key, value in exports.items():
-                        flatten_export(f"export.{key}", value)
-                    for key, value in changing.items():
-                        flatten_export(f"changing.{key}", value)
-                    for key, value in flattened_exports:
+                    values: dict[str, Any] = {}
+                    for prefix, group in (("export", exports), ("changing", changing)):
+                        for key, value in group.items():
+                            flatten_sap_parameter(values, prefix, str(key), value)
+                    for table_name, rows in tables.items():
+                        flatten_sap_rows(values, "table", str(table_name), rows if isinstance(rows, list) else [rows])
+                    for key, value in values.items():
                         encoded = base64.b64encode(str(value if value is not None else "").encode("utf-8")).decode("ascii")
                         self.process.stdin.write(f"set\t{delivery_id}\t{key}\t{encoded}\n")
-                    for table_name, rows in tables.items():
-                        rows = rows if isinstance(rows, list) else [rows]
-                        for index, row in enumerate(rows):
-                            if not isinstance(row, dict): continue
-                            for key, value in row.items():
-                                encoded = base64.b64encode(str(value if value is not None else "").encode("utf-8")).decode("ascii")
-                                self.process.stdin.write(f"set\t{delivery_id}\ttable.{table_name}.{index}.{key}\t{encoded}\n")
                 self.process.stdin.write(command)
                 self.process.stdin.flush()
         except (BrokenPipeError, OSError) as exc:
             raise JavaBridgeError(f"SAP JCo listener acknowledgement failed: {exc}") from exc
 
-    def reply_jms(self, delivery_id: str, payload: Any, properties=None) -> None:
+    def reply_jms(self, delivery_id: str, payload: Any, properties=None, message=None) -> None:
         """Reply on the live provider session so temporary JMS destinations remain valid."""
         if not delivery_id or not self.process.stdin or self.process.poll() is not None:
             raise JavaBridgeError("JMS listener is not available to reply to the request")
-        payload = _jms_text_body(payload)
-        body = payload if isinstance(payload, str) else dumps_exact(payload, default=str)
-        encoded = base64.b64encode(body.encode('utf-8')).decode('ascii')
-        for key, value in (properties or {}).items():
-            for part in (key, value):
-                encoded += '\t' + base64.b64encode(str(part).encode('utf-8')).decode('ascii')
+        command = 'reply'
+        if message is None and all(isinstance(value, str) for value in (properties or {}).values()):
+            payload = _jms_text_body(payload)
+            body = payload if isinstance(payload, str) else dumps_exact(payload, default=str)
+            encoded = base64.b64encode(utf8_bytes(body, 'The JMS reply')).decode('ascii')
+            for key, value in (properties or {}).items():
+                for part in (key, value):
+                    encoded += '\t' + base64.b64encode(str(part).encode('utf-8')).decode('ascii')
+        else:
+            # Typed properties, other body types and delivery options travel as one descriptor.
+            command = 'message'
+            values = {**jms_message_values(payload, (message or {}).get('messageType'), properties), **_jms_delivery_values(message or {})}
+            encoded = base64.b64encode(''.join(f'{_escape_property(key)}={_escape_property(value)}\n'
+                for key, value in values.items() if value is not None).encode('utf-8')).decode('ascii')
         try:
             with self._command_lock:
-                self.process.stdin.write(f"reply\t{delivery_id}\t{encoded}\n")
+                self.process.stdin.write(f"{command}\t{delivery_id}\t{encoded}\n")
                 self.process.stdin.flush()
         except (BrokenPipeError, OSError) as exc:
             raise JavaBridgeError(f"JMS listener reply failed: {exc}") from exc
@@ -337,14 +372,11 @@ class SapJcoWorker:
     def request(self, action: str, values: dict[str, Any] | None = None, timeout: float = 35) -> dict[str, Any]:
         if self._closed.is_set() or self.process.poll() is not None or not self.process.stdin or self.process.stdin.closed:
             raise JavaBridgeError(f"{self.connector_name} worker is not running")
-        request_id = str(__import__('uuid').uuid4())
-        encoded = ""
-        if values is not None:
-            body = "".join(f"{_escape_property(key)}={_escape_property(value)}\n" for key, value in values.items() if value is not None)
-            encoded = base64.b64encode(body.encode("utf-8")).decode("ascii")
+        request_id = str(uuid.uuid4())
+        command = self._command(action, request_id, values)
         with self._lock:
             try:
-                self.process.stdin.write(f"{action}\t{request_id}" + (f"\t{encoded}" if values is not None else "") + "\n"); self.process.stdin.flush()
+                self.process.stdin.write(command); self.process.stdin.flush()
                 deadline = time.monotonic() + timeout
                 while True:
                     if self._closed.is_set(): raise JavaBridgeError(f"{self.connector_name} worker was stopped")
@@ -362,6 +394,16 @@ class SapJcoWorker:
                 # ValueError: the worker was closed (evicted) and its stdin is a
                 # closed file. BrokenPipeError is an OSError.
                 raise JavaBridgeError(f"{self.connector_name} worker request failed: {exc}") from exc
+        return self._checked(response)
+
+    @staticmethod
+    def _command(action: str, request_id: str, values: dict[str, Any] | None) -> str:
+        if values is None:
+            return f"{action}\t{request_id}\n"
+        body = "".join(f"{_escape_property(key)}={_escape_property(value)}\n" for key, value in values.items() if value is not None)
+        return f"{action}\t{request_id}\t{base64.b64encode(utf8_bytes(body, 'The Java connector request')).decode('ascii')}\n"
+
+    def _checked(self, response: dict[str, Any]) -> dict[str, Any]:
         if not response.get("ok", False):
             # The worker answered, so it is healthy; keep its reply (for example a tRFC TID).
             error = JavaBridgeError(str(response.get("message") or f"{self.connector_name} worker call failed"))
@@ -388,6 +430,67 @@ class SapJcoWorker:
             except OSError: pass
         self._stdout_thread.join(timeout=1); self._stderr_thread.join(timeout=1)
         self.descriptor.unlink(missing_ok=True)
+
+
+class JmsSenderWorker(SapJcoWorker):
+    """The persistent JMS sender JVM. Several calls can be in flight at once;
+    each reply goes to the caller with that request ID."""
+    _lost = False  # the JVM ended because its idle connection broke; it started no call without a reply
+
+    def __init__(self, *args, **kwargs):
+        self._pending: dict[str, Future] = {}
+        self._pending_lock, self._ended = threading.Lock(), False
+        super().__init__(*args, **kwargs)
+
+    def _read_stdout(self) -> None:
+        try:
+            while line := (self.process.stdout.readline() if self.process.stdout else ""):
+                value = _protocol_message(line)
+                if value is None:
+                    if line.strip(): _logger.warning("Ignoring non-protocol %s worker output: %s", self.connector_name, line.strip()[:500])
+                elif value.get("requestId"):
+                    with self._pending_lock: waiting = self._pending.pop(value["requestId"], None)
+                    if waiting is not None: waiting.set_result(value)
+                else:
+                    if value.get("event") == "connection_lost": self._lost = True
+                    self._responses.put(value)
+        except (OSError, ValueError):
+            pass  # the pipe closed with the process
+        finally:
+            with self._pending_lock:
+                self._ended = True
+                waiting, self._pending = list(self._pending.values()), {}
+            for item in waiting: item.set_result(None)
+
+    def _ended_error(self, message: str) -> JavaBridgeError:
+        error = JavaBridgeError(f"{self.connector_name} worker {message}")
+        error.not_sent = self._lost and not self._closed.is_set()
+        return error
+
+    def request(self, action: str, values: dict[str, Any] | None = None, timeout: float = 35) -> dict[str, Any]:
+        if self._closed.is_set() or self.process.poll() is not None or not self.process.stdin or self.process.stdin.closed:
+            raise self._ended_error("is not running")
+        request_id, reply = str(uuid.uuid4()), Future()
+        command = self._command(action, request_id, values)
+        with self._pending_lock:
+            if self._ended: raise self._ended_error("exited")
+            self._pending[request_id] = reply
+        try:
+            with self._lock:
+                self.process.stdin.write(command); self.process.stdin.flush()
+            response = reply.result(timeout)
+        except FutureTimeout:
+            error = JavaBridgeError(f"{self.connector_name} worker request timed out after {timeout:g} seconds")
+            error.timed_out = True
+            raise error from None
+        except (OSError, ValueError) as exc:
+            self._stdout_thread.join(timeout=2)  # its last line tells why the JVM ended
+            raise self._ended_error(f"request failed: {exc}") from exc
+        finally:
+            with self._pending_lock: self._pending.pop(request_id, None)
+        if response is None:
+            raise self._ended_error("was stopped" if self._closed.is_set() else "exited")
+        return self._checked(response)
 
 
 def _application_root() -> Path:
@@ -597,8 +700,8 @@ def _classpath(config: dict[str, Any], family: str) -> tuple[str, list[Path]]:
     return os.pathsep.join([str(classes), *(str(jar) for jar in jars)]), jars
 
 
-_PROPERTY_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\f": "\\f",
-                     "=": "\\=", ":": "\\:", "#": "\\#", "!": "\\!", " ": "\\ "}
+_PROPERTY_ESCAPES = str.maketrans({"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\f": "\\f",
+                                   "=": "\\=", ":": "\\:", "#": "\\#", "!": "\\!", " ": "\\ "})
 
 
 def _escape_property(value: Any) -> str:
@@ -609,7 +712,8 @@ def _escape_property(value: Any) -> str:
     that Properties.load would otherwise strip from values.
     """
     text = "" if value is None else str(value)
-    return "".join(_PROPERTY_ESCAPES.get(character, character) for character in text)
+    # Half of an emoji travels as its \\uD83D escape, which Properties.load reads.
+    return json_surrogates(text.translate(_PROPERTY_ESCAPES))
 
 
 def _protocol_message(line: str) -> dict[str, Any] | None:
@@ -658,7 +762,7 @@ def invoke(command: str, config: dict[str, Any], values: dict[str, Any] | None =
         Path(descriptor.name).unlink(missing_ok=True)
     stdout = stdout or ""
     stderr = stderr or ""
-    lines = [line for line in stdout.splitlines() if line.strip()]
+    lines = [line for line in split_lines(stdout) if line.strip()]
     if not lines:
         detail = stderr.strip() or f"Java bridge exited with code {process.returncode}"
         raise JavaBridgeError(detail)
@@ -747,10 +851,14 @@ def start_sap_listener(config: dict[str, Any], values: dict[str, Any]) -> SapJco
     process_env = _java_environment(config, 'sap')
     program = str(values.get("jco.server.progid") or "")
     gateway = f"{values.get('jco.server.gwhost') or ''}:{values.get('jco.server.gwserv') or ''}"
-    machine_lock = MachineListenerLock.acquire(f"sap-{gateway}-{program}", f"SAP program ID '{program}' on gateway {gateway}") if program else None
+    # Several instances of one application may register the same program ID, and
+    # SAP spreads the IDocs over them. It has to be asked for: otherwise a second
+    # Studio on the machine would silently take part of another developer's IDocs.
+    shared = flag(os.environ.get("MINA_SAP_SHARED_PROGRAM_ID"))
+    machine_lock = MachineListenerLock.acquire(f"sap-{gateway}-{program}", f"SAP program ID '{program}' on gateway {gateway}") if program and not shared else None
     descriptor = tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".properties", delete=False)
     with descriptor:
-        for key, value in {"command": "sap.listen", **values}.items():
+        for key, value in {"command": "sap.listen", **({"sharedProgramId": "true"} if shared else {}), **values}.items():
             if value is not None: descriptor.write(f"{_escape_property(key)}={_escape_property(value)}\n")
     try:
         process = subprocess.Popen(
@@ -867,11 +975,33 @@ def jms_values(config: dict[str, Any]) -> dict[str, Any]:
         "jndiContextFactory": config.get("jndiContextFactory"),
         "jndiProviderUrl": config.get("jndiProviderUrl"),
         "jndiUsername": config.get("jndiUsername"), "jndiPassword": config.get("jndiPassword"),
+        "sslEnabled": str(flag(config.get("sslEnabled"))).lower(), "sslTrustedCertificates": config.get("sslTrustedCertificates"),
+        "reconnectAttempts": config.get("reconnectAttempts"), "reconnectDelayMs": config.get("reconnectDelayMs"),
     }
 
 
+def _separate_jms_factories(config: dict[str, Any]) -> bool:
+    return (str(config.get("messagingStyle") or "").strip().lower() == "queue/topic"
+            and str(config.get("connectionFactoryType") or "").strip().lower() == "jndi")
+
+
+def _jms_session_values(config: dict[str, Any], topic_subscriber: bool = False, topic: bool = False) -> dict[str, Any]:
+    """Connection settings for one bridge process.
+
+    A provider accepts a client ID only once at a time, and only topic
+    subscriptions need the exact one. Every other connection adds a suffix, so
+    sending with a connection cannot lock out its own durable subscriber.
+    """
+    values = jms_values(config)
+    if _separate_jms_factories(config):
+        values["connectionFactory"] = config.get("topicConnectionFactory" if topic else "queueConnectionFactory") or values["connectionFactory"]
+    if str(values.get("clientId") or "").strip() and not topic_subscriber:
+        values["clientId"] = f"{values['clientId']}-{uuid.uuid4().hex[:8]}"
+    return values
+
+
 def test_jms(config: dict[str, Any]) -> dict[str, Any]:
-    return invoke("jms.test", config, jms_values(config), family="jms", timeout=float(config.get("connectionTimeoutSeconds") or 30) + 5)
+    return invoke("jms.test", config, _jms_session_values(config), family="jms", timeout=float(config.get("connectionTimeoutSeconds") or 30) + 5)
 
 
 _jms_senders_lock = threading.Lock()
@@ -903,7 +1033,7 @@ def _reap_idle_jms_senders() -> None:
     with _jms_senders_lock:
         for key, entry in list(_jms_senders.items()):
             if time.monotonic() - entry.get('lastUsed', time.monotonic()) < 60: continue
-            if not entry['lock'].acquire(blocking=False): continue
+            if entry.get('active') or not entry['lock'].acquire(blocking=False): continue
             # 'idle', not True: a send that already looked this entry up
             # starts a new sender instead of failing (see _send_jms_reused).
             entry['stopped'] = 'idle'
@@ -942,13 +1072,13 @@ def _start_jms_sender(config: dict[str, Any], values: dict[str, Any]) -> SapJcoW
     process = None
     try:
         with descriptor:
-            for key, value in {'command': 'jms.sender_worker', **values}.items():
+            for key, value in {'command': 'jms.sender_worker', 'idleProbeSeconds': os.environ.get('MINA_JMS_PROBE_SECONDS'), **values}.items():
                 if value is not None: descriptor.write(f'{_escape_property(key)}={_escape_property(value)}\n')
         process = subprocess.Popen(_java_command(config, classpath, descriptor.name, family='jms'),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             encoding='utf-8', errors='replace', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), bufsize=1)
         _track_process(str(config.get('_executionScope') or ''), process)
-        return SapJcoWorker(process, Path(descriptor.name), [jar.name for jar in jars],
+        return JmsSenderWorker(process, Path(descriptor.name), [jar.name for jar in jars],
             float(config.get('connectionTimeoutSeconds') or 30) + 5, 'JMS sender')
     except Exception:
         if process is not None and process.poll() is None:
@@ -959,19 +1089,40 @@ def _start_jms_sender(config: dict[str, Any], values: dict[str, Any]) -> SapJcoW
         if process is not None: _untrack_process(str(config.get('_executionScope') or ''), process)
 
 
-def _send_jms_reused(config: dict[str, Any], values: dict[str, Any], timeout: float, operation: str = "send") -> dict:
+def _call_jms_pooled(config: dict[str, Any], values: dict[str, Any], timeout: float, operation: str) -> dict:
+    """Request/reply and single Get: use a free warm session, up to four per connection.
+
+    These calls wait for the broker, so they never queue behind each other; when
+    all sessions are busy the call starts its own short-lived process.
+    """
+    for slot in range(4):
+        result = _send_jms_reused(config, values, timeout, operation, slot=slot)
+        if result is not None:
+            return result
+    return invoke('jms.' + operation, config, values, family='jms', timeout=timeout)
+
+
+def _send_jms_reused(config: dict[str, Any], values: dict[str, Any], timeout: float, operation: str = "send", slot: int | None = None,
+                     again: bool = True) -> dict:
     global _jms_reaper_started
     # Scope isolation keeps Debug Stop from closing another application's sender.
     identity = config if operation == "send" else {**config, "_bridgeRole": "receive",
         "_destination":values.get('destination'), "_selector":values.get('selector'),
         "_topic":values.get('topic'), "_jndiDestination":values.get('jndiDestination')}
+    if _separate_jms_factories(config):
+        identity = {**identity, "_topic": values.get('topic')}
+    role = operation
+    if slot is not None:
+        role = f'pooled-{operation}'
+        identity = {**config, "_bridgeRole": role, "_slot": slot,
+                    "_topic": values.get('topic') if _separate_jms_factories(config) else None}
     key = hashlib.sha256(json.dumps(identity, sort_keys=True, default=str).encode()).hexdigest()
     with _jms_senders_lock:
         entry = _jms_senders.get(key)
         # Receive fanout must not exhaust the existing publisher cache budget.
         limit = 8 if operation == 'send' else 4
-        if entry is None and sum(item.get('operation','send') == operation for item in _jms_senders.values()) < limit:
-            entry = {'lock': threading.Lock(), 'worker': None, 'operation':operation,
+        if entry is None and sum(item.get('operation','send') == role for item in _jms_senders.values()) < limit:
+            entry = {'lock': threading.Lock(), 'worker': None, 'operation':role, 'active': 0,
                      'scope': str(config.get('_executionScope') or ''), 'stopped': False, 'lastUsed': time.monotonic()}
             _jms_senders[key] = entry
         if _jms_senders and not _jms_reaper_started:
@@ -980,83 +1131,191 @@ def _send_jms_reused(config: dict[str, Any], values: dict[str, Any], timeout: fl
     if entry is None:
         # Bound persistent JVMs when dynamic destinations/configuration have high cardinality.
         return invoke('jms.' + operation, config, values, family='jms', timeout=timeout)
-    connection_values = jms_values(config)
+    connection_values = {name: values.get(name) for name in jms_values(config)}
     request_values = {name: value for name, value in values.items() if name not in connection_values}
     waiting = time.perf_counter()
-    with entry['lock']:
+    if not entry['lock'].acquire(blocking=slot is None):
+        return None  # This warm session is waiting for another message.
+    # Sends of parallel jobs share the JVM, which has a session for each of them;
+    # the lock only covers starting it. Receive and request keep the JVM to themselves.
+    held, worker = True, None
+    try:
         session_wait_ms = (time.perf_counter() - waiting) * 1000
         if entry['stopped'] == 'idle':
-            # The idle reaper retired this sender between the lookup and the
-            # lock; it is no longer registered, so the retry starts a new one.
-            return _send_jms_reused(config, values, timeout, operation)
-        if entry['stopped']: raise JavaBridgeError('JMS sender was stopped')
+            # The idle reaper or a failed send retired this sender between the lookup
+            # and the lock; it is no longer registered, so the retry starts a new one.
+            entry['lock'].release(); held = False
+            return _send_jms_reused(config, values, timeout, operation, slot, again)
+        if entry['stopped']: raise JavaBridgeError(entry.get('startError') or 'JMS sender was stopped')
         worker = entry.get('worker')
         reused = worker is not None and worker.process.poll() is None
-        try:
-            if not reused:
-                if worker: worker.close()
-                # The persistent JVM opens its connection before reading
-                # commands. Send message data only on its stdin command pipe.
-                worker = _start_jms_sender(config, connection_values)
-                entry['worker'] = worker
-            if entry['stopped']: raise JavaBridgeError('JMS sender was stopped')
+        if not reused:
+            if worker: worker.close()
+            worker = None
+            # The persistent JVM opens its connection before reading
+            # commands. Send message data only on its stdin command pipe.
+            try: worker = _start_jms_sender(config, connection_values)
+            except Exception as exc:
+                # Callers already waiting get the reason, not one connection attempt each.
+                _retire_jms_sender(key, entry, True)
+                entry['startError'] = str(exc)
+                raise
+            entry['worker'] = worker
+        with _jms_senders_lock:
+            entry['active'] += 1
             _track_process(entry['scope'], worker.process)
+        try:
+            if entry['stopped']: raise JavaBridgeError('JMS sender was stopped')
+            if operation == 'send':
+                entry['lock'].release(); held = False
             result = worker.request(operation, request_values, timeout=timeout)
             if operation == 'send':
                 result['sessionWaitMs'] = round(session_wait_ms, 3)
             return {**result, ('senderReused' if operation == 'send' else 'receiverReused'): reused}
-        except Exception:
+        except Exception as exc:
+            # Never replay an uncertain send. Later callers use a new connection.
+            again = again and getattr(exc, 'not_sent', False) and entry['stopped'] in (False, 'idle')
+            _retire_jms_sender(key, entry, 'idle')
+            if not again: raise
+        finally:
             with _jms_senders_lock:
-                if _jms_senders.get(key) is entry: del _jms_senders[key]
-            entry['stopped'] = True
-            if worker:
+                entry['active'] -= 1
+                entry['lastUsed'] = time.monotonic()
+                last = not entry['active']
+                if last: _untrack_process(entry['scope'], worker.process)
+            # The last caller closes a retired sender, so one failure does not
+            # interrupt messages of other jobs that are still being sent.
+            if last and entry['stopped']:
                 if worker.process.poll() is None:
                     try: worker.process.terminate()
                     except OSError: pass
                 worker.close()
-            raise
-        finally:
-            entry['lastUsed'] = time.monotonic()
-            if worker: _untrack_process(entry['scope'], worker.process)
+    finally:
+        if held: entry['lock'].release()
+    # The connection was found broken before this message was handed to it.
+    return _send_jms_reused(config, values, timeout, operation, slot, False)
+
+
+def _retire_jms_sender(key: str, entry: dict, reason) -> None:
+    with _jms_senders_lock:
+        if _jms_senders.get(key) is entry: del _jms_senders[key]
+        entry['stopped'] = entry['stopped'] or reason
 
 
 def _jms_text_body(payload: Any) -> Any:
-    """The bridge creates TextMessages: binary bodies must be UTF-8 text.
-
-    dumps_exact(bytes) raised a bare TypeError (send) or published the Python
-    repr "b'...'" (reply).
-    """
+    """A text message body: bytes must be UTF-8 text."""
     if not isinstance(payload, (bytes, bytearray, memoryview)):
         return payload
     try:
         return bytes(payload).decode('utf-8')
     except UnicodeDecodeError as exc:
-        from .faults import MinaFault
-        raise MinaFault('JMS binary message body is not UTF-8 text; the bridge sends TextMessage bodies. '
-                        'Map base64 text instead.', fault_type='JMSMessageCreateException') from exc
+        raise _jms_message_fault('The JMS message body is binary data, not UTF-8 text. Select the Bytes message type.') from exc
+
+
+def _jms_message_fault(message: str):
+    from .faults import MinaFault
+    return MinaFault(message, fault_type='JMSMessageCreateException')
+
+
+def _jms_typed(value: Any) -> tuple[str, Any] | None:
+    """The JMS type name and text form of one property or map value."""
+    if value is None: return None
+    if isinstance(value, bool): return 'boolean', str(value).lower()
+    if isinstance(value, int):
+        if -2 ** 31 <= value < 2 ** 31: return 'int', value
+        return ('long', value) if -2 ** 63 <= value < 2 ** 63 else ('string', str(value))
+    if isinstance(value, (float, Decimal)): return ('double', str(value)) if math.isfinite(value) else ('string', str(value))
+    if isinstance(value, (bytes, bytearray, memoryview)): return 'bytes', base64.b64encode(bytes(value)).decode('ascii')
+    return 'string', value if isinstance(value, str) else dumps_exact(value, default=str) if isinstance(value, (dict, list, tuple)) else str(value)
+
+
+def jms_message_values(payload: Any, message_type: Any = None, properties: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Describe a JMS message (body type, body and typed properties) for the bridge."""
+    kind = str(message_type or 'Text').strip().lower()
+    values: dict[str, Any] = {}
+    if kind == 'bytes':
+        data = payload if isinstance(payload, (bytes, bytearray, memoryview)) else (
+            '' if payload is None else payload if isinstance(payload, str) else dumps_exact(payload, default=str)).encode('utf-8')
+        values.update(bodyType='bytes', body=base64.b64encode(bytes(data)).decode('ascii'))
+    elif kind in ('map', 'stream'):
+        content = payload
+        if isinstance(content, (str, bytes)):
+            try: content = loads_exact(content)
+            except ValueError: content = None
+        if kind == 'map' and not isinstance(content, dict):
+            raise _jms_message_fault('A JMS Map message needs an object of names and values as its body')
+        if kind == 'stream' and not isinstance(content, (list, tuple)):
+            raise _jms_message_fault('A JMS Stream message needs a list of values as its body')
+        entries = [(name, value) for name, value in (content.items() if kind == 'map' else (('', value) for value in content))]
+        typed = [(name, _jms_typed(value) or ('string', '')) for name, value in entries if value is not None or kind == 'stream']
+        values.update(bodyType=kind, body='', entryCount=len(typed))
+        for index, (name, (value_type, value)) in enumerate(typed):
+            values.update({f'entry.{index}.name': name, f'entry.{index}.type': value_type, f'entry.{index}.value': value})
+    elif kind == 'simple':
+        values.update(bodyType='none', body='')
+    else:
+        # Object messages would need the receiver's Java classes, so they are sent as text.
+        payload = _jms_text_body(payload)
+        values['body'] = payload if isinstance(payload, str) else dumps_exact(payload)
+    for key, value in (properties or {}).items():
+        if (typed_value := _jms_typed(value)) is None: continue
+        value_type, value = typed_value
+        if value_type == 'bytes': value_type = 'string'  # JMS properties cannot hold binary values
+        values[f'messageProperty.{key}'] = value
+        if value_type != 'string': values[f'messagePropertyType.{key}'] = value_type
+    return values
+
+
+def jms_message_body(message: dict[str, Any]) -> Any:
+    """The MINA value of a received message body: parsed JSON, text, bytes, an object or a list."""
+    body = message.get('body')
+    if message.pop('bodyEncoding', None) == 'base64' and isinstance(body, str):
+        return base64.b64decode(body)
+    if isinstance(body, str):
+        try: return loads_exact(body)
+        except ValueError: pass
+    return body
+
+
+def _jms_delivery_values(options: dict[str, Any]) -> dict[str, Any]:
+    def number(name, default):
+        value = options.get(name)
+        return default if value in (None, '') else int(float(value))
+    return {"persistent": str(str(options.get("deliveryMode") or "Persistent").lower() == "persistent").lower(),
+            "priority": number("priority", 4), "expiration": number("expiration", 0),
+            "disableMessageId": str(flag(options.get("disableMessageId"))).lower(),
+            "disableTimestamp": str(flag(options.get("disableTimestamp"))).lower()}
+
+
+def _jms_subscription_values(options: dict[str, Any]) -> dict[str, Any]:
+    return {"durable": str(flag(options.get("durable"))).lower(), "sharedSubscription": str(flag(options.get("sharedSubscription"))).lower(),
+            "subscriptionName": options.get("subscriptionName"),
+            "bodyBase64": str(str(options.get("messageType") or '').strip().lower() == 'bytes').lower()}
 
 
 def execute_jms(config: dict[str, Any], operation: str, destination: str, payload: Any = None, options: dict[str, Any] | None = None) -> dict[str, Any]:
     options = options or {}
-    payload = _jms_text_body(payload)
+    topic = flag(options.get("topic"))
+    wait = options.get("requestTimeout") if operation == 'request' else None
     values = {
-        **jms_values(config), "destination": destination, "topic": str(flag(options.get("topic"))).lower(),
-        "jndiDestination": str(flag(options.get("jndiDestination", config.get("jndiDestination")))).lower(), "body": payload if isinstance(payload, str) else dumps_exact(payload),
-        "selector": options.get("messageSelector"), "timeoutMs": options.get("receiveTimeout", 30000),
+        **_jms_session_values(config, topic and operation == 'receive', topic), "destination": destination, "topic": str(topic).lower(),
+        "jndiDestination": str(flag(options.get("jndiDestination", config.get("jndiDestination")))).lower(),
+        "selector": options.get("messageSelector"), "timeoutMs": int(float(wait or options.get("receiveTimeout") or 30000)),
         "maxMessages": max(1, min(10000, int(options.get("maxMessages") or 1))),
-        "sessionCount": options.get("maxSessions", options.get("sessionCount", 1)), "flowLimit": options.get("flowLimit", 0),
-        "clientAcknowledge": str(flag(options.get("clientAcknowledge"))).lower(), "persistent": str(str(options.get("deliveryMode", "Persistent")).lower() == "persistent").lower(),
-        "priority": options.get("priority", 4), "expiration": options.get("expiration", 0), "correlationId": options.get("correlationId"), "messageType": options.get("type"),
-        "replyTo": options.get("replyTo"), "replyTopic": str(flag(options.get("replyTopic"))).lower(),
+        "clientAcknowledge": str(flag(options.get("clientAcknowledge"))).lower(),
+        "correlationId": options.get("correlationId"), "messageType": options.get("type"),
+        "replyTo": None if operation == 'request' and flag(options.get("temporaryReplyDestination")) else options.get("replyTo"),
+        "replyTopic": str(flag(options.get("replyTopic"))).lower(), **_jms_delivery_values(options),
+        **_jms_subscription_values(options), **jms_message_values(payload, options.get("messageType") if operation != 'receive' else None, options.get("properties")),
     }
-    for key, value in (options.get("properties") or {}).items():
-        values[f"messageProperty.{key}"] = value
-    timeout = max(10, float(values['timeoutMs'] or 0) / 1000 + 10)
+    timeout = max(10, values['timeoutMs'] / 1000 + 10)
     if operation == 'send': return _send_jms_reused(config, values, timeout)
-    # Explicit JMS client IDs have provider-wide uniqueness/lifetime rules.
-    # Preserve one-shot ownership for those connections.
-    if operation == 'receive' and values['maxMessages'] > 1 and not str(config.get('clientId') or '').strip():
-        return _send_jms_reused(config, values, timeout, operation='receive')
+    if operation == 'request': return _call_jms_pooled(config, values, timeout, operation)
+    # A client ID has provider-wide uniqueness/lifetime rules on a topic
+    # subscription. Preserve one-shot ownership for those connections.
+    if operation == 'receive' and not str(config.get('clientId') or '').strip():
+        if values['maxMessages'] > 1: return _send_jms_reused(config, values, timeout, operation='receive')
+        return _call_jms_pooled(config, values, timeout, operation)
     return invoke(f"jms.{operation}", config, values, family="jms", timeout=timeout)
 
 
@@ -1064,11 +1323,13 @@ def start_jms_listener(config: dict[str, Any], destination: str, options: dict[s
     """Keep one provider session alive until each delivery is confirmed/recovered."""
     options = options or {}
     classpath, _ = _classpath(config, "jms")
-    values = {**jms_values(config), "destination": destination,
+    values = {**_jms_session_values(config, flag(options.get("topic")), flag(options.get("topic"))), **_jms_subscription_values(options), "destination": destination,
               "topic": str(flag(options.get("topic"))).lower(),
               "jndiDestination": str(flag(options.get("jndiDestination", config.get("jndiDestination")))).lower(),
               "reportSettlement": str(flag(options.get("confirmOnSuccess")) or flag(options.get("reportSettlement"))).lower(),
               "maxMessages": max(1, min(10000, int(options.get("clientBatchSize") or 1))),
+              "parallelSessions": options.get("parallelSessions"),
+              "idleProbeSeconds": os.environ.get("MINA_JMS_PROBE_SECONDS"),
               "selector": options.get("messageSelector")}
     descriptor = tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".properties", delete=False)
     with descriptor:
@@ -1087,13 +1348,13 @@ def start_jms_listener(config: dict[str, Any], destination: str, options: dict[s
 _NO_REPLY = object()
 
 
-async def settle_jms_delivery(listener: SapJcoListener, delivery_id: str, success: bool, *, reply=_NO_REPLY, properties=None) -> None:
+async def settle_jms_delivery(listener: SapJcoListener, delivery_id: str, success: bool, *, reply=_NO_REPLY, properties=None, message=None) -> None:
     """Wait for the JMS provider to finish the acknowledgement or recovery."""
     try:
         if reply is _NO_REPLY:
             await asyncio.to_thread(listener.acknowledge, delivery_id, success)
         else:
-            await asyncio.to_thread(listener.reply_jms, delivery_id, reply, properties)
+            await asyncio.to_thread(listener.reply_jms, delivery_id, reply, properties, *([message] if message else []))
         result = await listener.next_event(timeout=30)
         if result.get('event') != 'settled' or result.get('deliveryId') != delivery_id:
             raise JavaBridgeError('JMS bridge did not confirm the expected delivery. Rebuild the Java bridge.')

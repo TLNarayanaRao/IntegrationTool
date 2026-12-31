@@ -73,7 +73,7 @@ class RawPythonTests(unittest.TestCase):
 
     def test_generated_python_runs_without_mina_runtime_or_json_descriptors(self):
         files = engine_python_files(self.project(), {'dev': [{'key': 'x', 'value': 1, 'data_type': 'integer'}, {'key': 'kafka.servers', 'value': 'localhost:9092', 'data_type': 'string'}]})
-        self.assertTrue(all(name.endswith('.py') for name in files if not name.startswith('legal/')))
+        self.assertTrue(all(name.endswith('.py') for name in files if not name.startswith(('legal/', '.dockerignore'))))
         self.assertIn('legal/SBOM.cdx.json',files)
         self.assertNotIn('mina_dsl.py', '\n'.join(files))
         self.assertNotIn(b'${', files['application/config.py'])
@@ -270,7 +270,7 @@ class RawPythonTests(unittest.TestCase):
                 subprocess.list2cmdline(args) if os.name == 'nt' else shlex.join(args))
             files = generate(project, {'local': []})
             self.assertTrue(any(name.endswith('/java_activity.py') for name in files))
-            self.assertTrue(all(name.endswith('.py') or name.startswith('legal/') for name in files))
+            self.assertTrue(all(name.endswith('.py') or name.startswith('legal/') or name == '.dockerignore' for name in files))
             archive = root / 'workflow.pympkg'
             with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as bundle:
                 for name, body in files.items():

@@ -114,6 +114,19 @@ class HTTPExtendedLiveTests(unittest.IsolatedAsyncioTestCase):
                 'url':f'ws://127.0.0.1:{port}/', 'maxEvents':2, 'body':'hello', 'activityTimeoutSeconds':5})
         self.assertEqual(result['events'], [{'type':'text','data':'reply'},{'type':'binary','data':'AP8='}])
 
+    async def test_websocket_exchange_keeps_every_emoji(self):
+        from websockets.asyncio.server import serve as serve_websocket
+        from test_r25_emoji_formats import texts
+        message = '\n'.join(text for _, text in texts())
+        async def echo(connection):
+            received = await connection.recv()
+            await connection.send(received)
+            await connection.send([received[start:start + 999] for start in range(0, len(received), 999)])  # fragments
+        async with serve_websocket(echo, '127.0.0.1', 0) as server:
+            result = await asyncio.to_thread(transport.request, {'operation':'websocket_exchange',
+                'url':f'ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/', 'maxEvents':2, 'body':message, 'activityTimeoutSeconds':10})
+        self.assertEqual([{'type':'text','data':message}] * 2, result['events'])
+
     async def test_webhook_and_callback_with_origin_policy_and_combined_keys(self):
         spec = {'openapi':'3.1.0','components':{'securitySchemes':{
             'client':{'type':'apiKey','in':'header','name':'X-Client-Key'},

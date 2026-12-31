@@ -75,6 +75,38 @@ class ExportCommandLineTests(unittest.TestCase):
         rows = [json.loads(line) for line in target.read_text(encoding='utf-8').splitlines()]
         self.assertEqual((counts, [row['status'] for row in rows]), ({'completed': 2, 'failed': 1}, ['completed', 'failed', 'completed']))
 
+    def test_a_stopped_batch_continues_after_its_last_result(self):
+        source, target = self.root / 'resume.jsonl', self.root / 'resume-out.jsonl'
+        source.write_text(''.join(json.dumps({'word': str(number)}) + '\n' for number in range(6)), encoding='utf-8')
+        options = ('--task', 'double', '--batch-file', source, '--output-file', target, '--resume')
+        result = self.run_app(*options)  # Nothing written yet: a normal run
+        self.assertEqual(result.returncode, 0, result.stderr)
+        complete = target.read_bytes()
+        rows = complete.splitlines(keepends=True)
+        kept = rows[0].replace(b'"0"', b'"kept"') + b'{"line":2,"status":"failed","error":"x"}\n'
+        target.write_bytes(kept + rows[2][:9])  # stopped in the middle of line 3
+        result = self.run_app(*options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(target.read_bytes(), kept + b''.join(rows[2:]))
+        self.assertIn('continues after line 2', result.stderr)
+        before = target.read_bytes()
+        self.assertEqual(self.run_app(*options).returncode, 0)  # Everything is done: nothing runs again
+        self.assertEqual(target.read_bytes(), before)
+        self.assertEqual(self.run_app(*options[:-1]).returncode, 0)  # Without --resume the file starts again
+        self.assertEqual(target.read_bytes(), complete)
+
+    def test_resume_never_changes_a_file_that_is_no_result_file(self):
+        source, target = self.root / 'resume-in.jsonl', self.root / 'notes.txt'
+        source.write_text('{}\n', encoding='utf-8')
+        for text in ('my notes\nmore\n', '{"line":2,"status":"completed"}\n{"line":1,"status":"completed"}\n{}\n', '[]\n[]\n'):
+            target.write_text(text, encoding='utf-8')
+            result = self.run_app('--task', 'double', '--batch-file', source, '--output-file', target, '--resume')
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn('not a result file', result.stderr)
+            self.assertEqual(target.read_text(encoding='utf-8'), text)
+        result = self.run_app('--task', 'double', '--batch-file', source, '--resume')
+        self.assertEqual(result.returncode, 2)
+
     def test_a_replay_file_must_be_a_job_record(self):
         source = self.root / 'replay.json'
         source.write_text('[]', encoding='utf-8')

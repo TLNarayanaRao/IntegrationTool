@@ -9,7 +9,7 @@ artifact, the newest ``keepVersions`` versions and everything younger than
   ``protectUndeployed`` is off, so their backups stay restorable),
 * the previous version of a deployment (its rollback / revert target),
 * the target or previous version of an active or recent (30 days) rollout,
-* in an open promotion or release,
+* in an open promotion or release, or needed by an open change request,
 * pinned in the policy (``"<teamId>/<artifact>:<version>"``).
 
 ``GET`` previews; ``POST .../apply`` deletes (``dryRun`` defaults to true) with
@@ -24,7 +24,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from . import promotions, rollouts
+from . import change_requests, promotions, rollouts
 from . import prod_common as pc
 
 POLICY_FILE = "package-retention.json"
@@ -103,6 +103,8 @@ def protected_versions(settings: dict[str, Any]) -> dict[tuple[str, str], str]:
                 protect(release.get("teamId"), release.get("packageId"), f"release {release.get('status')}")
     except Exception:  # pragma: no cover - releases not installed
         pass
+    for (team, package_id), change in change_requests.needed_packages().items():
+        protect(team, package_id, f"change request {change.get('title')} ({change.get('status')})")
     for pin in settings.get("pinned") or []:
         team, _, package_id = str(pin).partition("/")
         if package_id:
@@ -113,14 +115,15 @@ def protected_versions(settings: dict[str, Any]) -> dict[tuple[str, str], str]:
 def preview(identity: dict[str, Any], team_id: str | None = None) -> dict[str, Any]:
     core = pc.core()
     settings = policy()
-    if team_id and not pc.is_technology(identity) and team_id != identity.get("teamId"):
+    readable = pc.readable_teams(identity)  # None: every team
+    if team_id and readable is not None and team_id not in readable:
         raise HTTPException(403, "A delivery team can manage only its own packages")
     scope = team_id or (None if pc.is_technology(identity) else identity.get("teamId"))
     protected = protected_versions(settings)
     groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for package in core.package_inventory():
         team = package.get("teamId", core.TECHNOLOGY_TEAM_ID)
-        if scope and team != scope:
+        if team_id and team != team_id or readable is not None and team not in readable:
             continue
         artifact = package.get("artifact") or str(package.get("packageId", "")).partition(":")[0]
         groups[(team, artifact)].append(package)

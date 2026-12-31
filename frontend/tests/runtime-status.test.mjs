@@ -38,7 +38,7 @@ function harness({healthy = true, desktop = false, progress} = {}) {
   const context = vm.createContext({
     exports:{}, create, Fragment:"fragment", window, AbortController,
     Date:class extends Date {static now() {return clock;}},
-    require(name) {return name === "react" ? hooks : name === "lucide-react" ? new Proxy({}, {get:(_,key)=>String(key)}) : {default:"modal"};},
+    require(name) {return name === "react" ? hooks : name === "lucide-react" ? new Proxy({}, {get:(_,key)=>String(key)}) : {default:"modal",useFrontStyle:style => style};},
     fetch:async url => ({ok:url === "/api/health" ? healthy : !!progress, status:url === "/api/health" ? healthy ? 200 : 503 : progress ? 200 : 404,
       json:async () => url === "/api/health" ? {status:healthy ? "ok" : "error"} : progress || {detail:"Not Found"}}),
   });

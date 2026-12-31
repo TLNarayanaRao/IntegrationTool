@@ -4,6 +4,23 @@ import { starterMode } from "./taskEntry";
 type Activity = { id: string; name: string; type: string; config: Record<string, any> };
 type Route = { taskId: string; activityId: string; name: string };
 
+/** An MLLP listener needs its port for itself: a second MLLP Receive or an HTTP server on it cannot start. */
+export function listenerPortConflicts(tasks: readonly { id: string; name: string; library_origin?: unknown; activities: Activity[] }[],
+  resources: readonly { id: string; config?: Record<string, any> }[], fill: (value: any) => any) {
+  const seen = new Map<string, { host: string; mllp: boolean; name: string }[]>();
+  return tasks.flatMap(task => task.library_origin ? [] : task.activities.flatMap(activity => {
+    const mllp = activity.type === "basic" && activity.config.operation === "mllp_receive";
+    if (!mllp && starterMode(activity) !== "http") return [];
+    const config: Record<string, any> = { ...resources.find(item => item.id === fill(activity.config.resourceId))?.config, ...activity.config };
+    const port = String(fill(config.port) ?? "").trim() || (mllp ? "" : "8080"), host = String(fill(config.host) ?? "").trim().toLowerCase();
+    if (!port || port.includes("${")) return [];
+    const everywhere = (value: string) => ["", "0.0.0.0", "::", "*"].includes(value), others = seen.get(port) || [];
+    const previous = others.find(item => (mllp || item.mllp) && (item.host === host || everywhere(host) || everywhere(item.host)));
+    seen.set(port, [...others, { host, mllp, name: `${activity.name} in ${task.name}` }]);
+    return previous ? [{ taskId: task.id, activityId: activity.id, name: activity.name, port, previous: previous.name }] : [];
+  }));
+}
+
 export function duplicateHttpRoutes(tasks: readonly { id: string; name: string; library_origin?: unknown; activities: Activity[] }[],
   resources: readonly { id: string; config?: Record<string, any> }[], fill: (value: any) => any) {
   const seen = new Map<string, Route & { task: string }>();

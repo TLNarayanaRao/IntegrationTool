@@ -397,8 +397,8 @@ body[data-ambient] {
     color-mix(in srgb, var(--panel) 76%, transparent) 54%,
     color-mix(in srgb, var(--shell) 72%, transparent));
   --ambient-dialog: linear-gradient(150deg,
-    color-mix(in srgb, color-mix(in srgb, var(--panel2) 92%, white) 90%, transparent),
-    color-mix(in srgb, var(--shell) 86%, transparent) 74%);
+    color-mix(in srgb, var(--panel2) 92%, white),
+    var(--shell) 74%);
   --ambient-highlight: color-mix(in srgb, color-mix(in srgb, var(--accent2) 72%, white) 34%, transparent);
 }
 

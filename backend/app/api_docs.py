@@ -433,11 +433,11 @@ class HostedAPIDocs:
                     self.pending+=1
                     try:await asyncio.to_thread(authorize,self.connection,scope['method'],target,request_headers,b'',scope.get('_mina_verified_mtls',False))
                     finally:self.pending-=1
-                if path==SPEC_PATH:body=json.dumps(self.spec,ensure_ascii=False).encode()
+                if path==SPEC_PATH:body=json.dumps(self.spec,ensure_ascii=False).encode('utf-8','backslashreplace')
                 else:
                     host=request_headers.get('host','localhost')
                     origin=self.connection.get('apiPublicBaseUrl') or scope.get('scheme','http')+'://'+host
-                    body=json.dumps(postman_collection(self.spec,origin),ensure_ascii=False,indent=2).encode()
+                    body=json.dumps(postman_collection(self.spec,origin),ensure_ascii=False,indent=2).encode('utf-8','backslashreplace')
                     headers.append((b'content-disposition',b'attachment; filename="MINA-API.postman_collection.json"'))
         except HTTPFault as error:
             status=error.status;body=json.dumps({'error':str(error)}).encode()

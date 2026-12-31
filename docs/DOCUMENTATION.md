@@ -46,6 +46,12 @@ Type in **Find in explorer…** above the tree to show only the tasks, connectio
 
 These keys act on the explorer row, not on the activity selected in the canvas. Drag an item onto a package to move it there. Drag a Sub Task onto the canvas to add a **Call Sub Task** activity that already points to it. You can paste a task, connection or schema into another open project. Studio links it to connections, schemas and Sub Tasks that have the same name there, and lists the ones it could not find.
 
+On the canvas, hold **Ctrl** or **Shift** and click to add an activity to the selection or take it out. The arrow keys move the selected activities; hold **Shift** for larger steps. Right-click an activity and choose **Select Following Activities** or **Select Previous Activities** to select everything connected after or before it.
+
+**Ctrl+C**, **Ctrl+X** and **Ctrl+V** also copy and move canvas activities between open projects. Studio links the pasted activities to connections, schemas and Sub Tasks that have the same name there, and lists the objects and properties it could not find.
+
+An activity that you drop inside a loop box becomes part of the innermost loop at that place. Studio notes this in the log.
+
 Right-click a task and choose **Task Details** to edit its description and to see which tasks call it and which tasks it calls. **New Starter Task** lists every installed activity that can start a task.
 
 To move an arrow, select it, then drag the round handle at either end onto another activity. Dragging the end where the arrow starts changes its source, and dragging the arrowhead changes its target. The type, condition, label and color stay. Press **Escape** to keep the arrow where it was. The button that starts a new arrow is at the upper right of an activity, clear of existing arrows.
@@ -100,10 +106,22 @@ Build each condition from a field, an operator and a value. Operators include
 equals, greater than, is empty, contains and is one of (`FR, DE`). Inside a
 loop, conditions and inputs can use loop paths such as `./qty` or `current()/sku`.
 **Edit as expression** switches to text, and **Use guided builder** switches
-back when the text is a simple condition. **Result** shows the generated
-expression. **Test with sample data** runs it on the activity's sample input.
-Values that read the current loop item only have a value inside the loop, so
-check those with **Map & Test**.
+back when the text is a simple condition.
+
+While you type in a mapping field, Studio suggests functions, source fields and
+project properties. Any part of a name in any letter case is enough: `mina`,
+`GETMINA` and `property` all find `getMinaProperty`. **Enter** or **Tab** inserts
+the highlighted suggestion and selects its first argument.
+
+**Result** shows the calculated value, not the text you typed, and **Mapping**
+shows the expression that is saved. When the expression reads source fields,
+enter values under **Try with**; they start with the values of the last run and
+are never saved. Properties are read from the selected environment. A password
+property is never sent, so its result is not shown. In a DataCompose activity,
+**Test with sample data** runs the rule on the activity's sample input. Values that
+read the current loop item only have a value inside the loop, so check those with
+**Map & Test**.
+
 **Apply** or **Ctrl+Enter** saves the change. In a text field, **Escape**
 only leaves the field; press **Escape** again to close the assistant without
 changes. A field that already has conditions shows **Edit…** to reopen them
@@ -360,11 +378,11 @@ Open the **Tools** menu next to **Run**. Commands are listed alphabetically.
 
 - **XML Editor**, **JSON Editor**, **Compare Files**, and **Large File Viewer** open in the same file workspace. Large File Viewer handles logs, text, and binary files in bounded windows. [File utilities guide](FILE_UTILITIES.md)
 - **URL Inspector** shows the origin, path, raw query and fragment of an HTTP or HTTPS URL. It decodes query parameters in order and keeps duplicate names. Inspection runs locally.
-- **CSV Preview** accepts pasted text or a UTF-8 file up to 2 MiB. Choose comma, semicolon, or tab and preview the first 100 records with source line numbers. Quoted delimiters and multiline values stay inside their fields.
+- **CSV Preview** accepts pasted text or a text file up to 2 MiB. Choose comma, semicolon, or tab and preview the first 100 records with source line numbers. Quoted delimiters and multiline values stay inside their fields.
 
 - **Schedule Lab** previews a five-field Timer cron expression. Enter an optional UTC starting time and choose how many triggers to show. Schedule Lab, Run, Debug, and both Python archive formats validate the same cron syntax and calculate triggers in UTC. The display time zone is a second view of those same instants, useful when checking daylight-saving changes. Export the result as JSON to share the expression and timestamps.
 - **Payload Budget** measures a pasted UTF-8 payload or an on-disk file. Enter the destination's byte limit and any envelope or header overhead. The tool shows the raw and padded Base64 totals, remaining space, and the maximum raw payload for each encoding. It measures files from their byte size and runs locally in Studio.
-- **Payload Masking** prepares a JSON test fixture or incident sample for sharing. Paste JSON or load a UTF-8 file. Enter one case-sensitive field path per line, such as `/customer/email` or `/orders/*/shipTo/phone`, and a replacement JSON value. Use `*` for each child, `~1` for `/`, `~0` for `~`, and `~2` for a literal `*` in a key. Preview the match count and unmatched paths, review the output, then copy or download the masked JSON. The tool uses the paths you enter and preserves the formatting and numeric precision of untouched values. Payloads stay in the dialog and processing runs locally.
+- **Payload Masking** prepares a JSON test fixture or incident sample for sharing. Paste JSON or load a file. Enter one case-sensitive field path per line, such as `/customer/email` or `/orders/*/shipTo/phone`, and a replacement JSON value. Use `*` for each child, `~1` for `/`, `~0` for `~`, and `~2` for a literal `*` in a key. Preview the match count and unmatched paths, review the output, then copy or download the masked JSON. The tool uses the paths you enter and preserves the formatting and numeric precision of untouched values. Payloads stay in the dialog and processing runs locally.
 - **Event Fixture Lab** creates a CloudEvents 1.0 sample with JSON data. Structured HTTP mode puts metadata and data in one JSON envelope. Binary HTTP mode places metadata in `ce-*` headers and uses the JSON data as the body. Export the JSON envelope or an `.http` file, then replace the example endpoint with your test listener in your HTTP client. Keep the same source and event ID to test duplicate delivery. Generate a new ID to test a distinct event. The lab creates files locally. [CloudEvents HTTP binding](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/bindings/http-protocol-binding.md)
 - **Encoding Lab** converts UTF-8 text, Base64, Base64URL, and hex locally. It reports the byte count and gives you copyable output. Use hex or Base64 for binary data that cannot be decoded as UTF-8.
 - **Retry Planner** estimates the time a sequence of attempts could take if all reach their timeout. Set the retry count after the first attempt, the per-attempt timeout, and the fixed or exponential delay with a cap. An optional deadline shows the time left or the amount by which the plan exceeds it. The planner calculates a timeline without applying settings to the project.
@@ -402,6 +420,8 @@ discard it.
 
 Use the **Theme** selector to change how Studio looks and feels. **Compact Workbench** uses a shorter ribbon and denser explorer rows. **Blueprint Board** uses a drafting grid and framed canvas activities. **Reading Room** uses larger labels, wider spacing, and a paper-like canvas. Existing themes are still available, and Studio remembers your choice.
 
+Select **MINA Phoenix** at the top of the list for glossy glass panels over crimson and gold ribbons, with the MINA phoenix behind the task canvas. Use **Light** and **Dark** beside the selector to change its appearance. A soft light follows the pointer and embers drift in the background; use **Theme motion** to stop this movement. If animated themes are disabled, or the system asks for reduced motion, the theme stays available without movement. Transition colors that you chose yourself are kept.
+
 Under **Dynamic themes**, choose **Autumn Leaves**, **Winter Snowfall**,
 **Firefly Night**, **Spring Petals**, **Gentle Rain**, **Rising Bubbles**,
 **Northern Lights**, **Meteor Shower**, **Ocean Tides**, or **Lantern Glow**
@@ -423,7 +443,111 @@ The bottom-right **Runtime status** shows startup stages, current Studio operati
 
 The footer and details use the same live runtime health check. If an older runtime does not provide activity-progress details, Studio reports that limitation separately. It does not mark a healthy runtime as unavailable.
 
+**Move a pop-up window.** Drag any pop-up window by its title bar to see the Studio behind it, which stays clear
+and is not greyed out. Double-click the title bar to centre the window again. The title bar always stays within
+reach. The Studio behind the window accepts clicks again after you close the window.
+
 The welcome screen shows packets moving along the integration routes. Use the **Live MINA** controls below the diagram to pause or play the route animation. Until you choose a setting, the packets follow the Windows or browser reduced-motion preference. Studio remembers your choice. Morning Sun and Night Moon use a still diagram.
+
+### Sub Task input and properties
+
+Choose the input structure of a Sub Task in **Start > Configuration > Task input interface**. Start has no
+**Input** tab: the calling task maps the values on its **Call Sub Task** activity. A Start that already had
+mappings which change the input keeps running them. Its Configuration lists them with a button to remove them.
+
+A call can also send **properties**, an optional list of names and values beside the input. Use them for
+business keys such as an order number, without adding them to the input structure.
+
+1. Select the **Call Sub Task** activity and open **Input**.
+2. Next to **Properties**, click **Add property**.
+3. Map **Name** and **Value**. The name can be fixed, such as `orderId`, or an expression.
+
+Inside the Sub Task, read a property with `${context.properties.orderId}`. The **Data** panel shows the task input
+once, under **Start**, with **Properties from the caller** below its fields. It lists the names that callers in the
+project send. Mappings that use `${last...}` or `${input...}` keep working and point to the same fields.
+The **Output** tab of Start lists the same names under **Properties from the caller**. You also find them in
+**Task Details**, in the project's design document, and while debugging in the **Properties from the caller** panel.
+`${context.properties}` is the whole list. Properties go to the called Sub
+Task only. To hand all of them to the next Sub Task, map `${context.properties}` to **Properties** there.
+A property that was not sent is empty, and a value without a name is left out with a warning in the log.
+
+To try a Sub Task on its own, enter **Properties from the caller** in the Run or Debug window, for example
+`{"orderId": "42"}`. A MYPYUnit case has the same field under **Start input**, and **Record a case** sends and keeps
+it. Run, Debug and exported Python engines treat properties in the same way.
+
+**Insights > MINA Review** reports a property that a Sub Task reads but no caller sends, for example because of a
+spelling mistake, and a property that is sent but never read.
+
+### Notes on the canvas
+
+A note rests on the canvas as a grey label with its first words, so it does not cover the activities. Move the mouse
+over it, or select it with the keyboard, to read and edit the whole note.
+
+- **−** and **+** make the text smaller or larger, from 10 to 40 points. The label and the task picture use the same
+  size, and a new note starts with the size you chose last.
+- The dots at the top left move the note, the circles change its colour, and **×** deletes it.
+
+### Find your way in a large task
+
+- Hold **Ctrl** and turn the mouse wheel to zoom at the pointer. The activity under the pointer stays where it is.
+- **View > Show Task Overview**, or the map button above the canvas, opens a small map of the whole task. The frame
+  shows the visible part. Click or drag in the map to move the canvas. Studio remembers whether the map is open.
+- **Attention** has a search box when it lists more than 12 problems. Enter words of the message, the task or the
+  activity. A section shows its first 200 problems; **Show more** lists the rest.
+
+### Saved projects
+
+**Saved projects** lists the project you changed last at the top, with the time of the change and the number of tasks.
+Choose **Name** under **Sort by** for an alphabetical list. The search also finds the short ID that tells projects with
+the same name apart.
+
+The copy button saves a project under a new name. The copy has its own ID and its own artifact name, and keeps the
+connections with their encrypted passwords. The original does not change.
+
+### HTTP request from a cURL command
+
+API guides and the network tools of a browser offer a request as a cURL command. Choose **Edit > HTTP Request from
+cURL**, paste the command, check what Studio read, and choose **Add**. Studio adds a **REST API Invoke** activity with
+the method, path, query, headers and body, and connects it to the HTTP connection for that server. If the project has no
+connection for the same address and sign-in, Studio creates one. Connect the new activity to the flow afterwards.
+
+Commands written for Bash, the Windows command prompt and PowerShell are accepted.
+
+- Passwords, tokens, API keys and cookies are not copied, also when a parameter of the address or a field of a form or JSON
+  body has such a name, for example `api_key` or `client_secret`. **Still to do** lists each one; enter it in the connection
+  or in a password property. Studio goes by the name, so check the body for secrets under other names.
+- `-k` is ignored: the certificate check stays on. Add the server's certificate to the connection instead.
+- Files that the command reads, for example `-d @order.json`, are named so that you can map their content.
+
+### Emojis and special characters
+
+Every character is kept as it arrives, wherever it is in a message: in values, field names, XML text, attributes and
+CDATA, CSV columns and file content. This includes emojis with skin tones, families, flags, accents,
+right-to-left text and rare Asian characters.
+
+- A field can be mapped whatever its name contains, for example `${Start.größe}`, `${Start.名前}` or `./smile😀`.
+- Studio reads a file you choose in the encoding it was written in: UTF-8, UTF-16, the encoding named in the XML
+  declaration, or Windows-1252.
+- XML does not allow some characters, such as spaces and ❤, in element names. Parse Data keeps the exact column names in
+  its records and writes `_` for such characters in its XML text. If two columns would then have the same name, the
+  second gets `_2`.
+- A fixed-width field that is too short for its text is cut before an emoji or accented letter, never inside it.
+- Text that arrives without a declared character set is read as UTF-8, then as Windows-1252. Set **Encoding** when the
+  source uses another one. For binary messages choose Bytes or Byte Array.
+- An older single-byte encoding cannot hold an emoji. In XML and JSON over HTTP it is sent as a reference such as
+  `&#127801;`, which the receiver reads as the same character. In other text the activity stops with an error that names
+  the character. Use UTF-8 when the receiving system allows it.
+- XML cannot hold a few control characters. Render XML stops and names the character and the field. To keep it, set
+  **Characters not allowed in XML** to **Escape**: it is written as `_x0001_`, and a Parse XML with **Escape** turns it
+  back. The setting is also on the JSON activities that use the Generic or XSD schema type.
+- SAP counts an emoji as two positions of a field. A value longer than its SAP field is cut to the length that SAP defines.
+
+### Try a function before you use it
+
+The help of every function lists its signature, inputs, possible results and examples. Type your own values
+in **Try it** and the result appears below, calculated by the same code that runs your flow. **Help > Function
+Reference** lists all functions with a search. For example, `compare('A', 'A')` is `0`, `compare('B', 'A')` is
+`1` and `compare('A', 'B')` is `-1`.
 
 ## Manage the Resources folder
 
@@ -721,9 +845,42 @@ On mismatch defaults to Fail, raising ControlTotalError. Report returns valid, r
 
 ### HTTP connection retries and recovery
 
-For HTTP Request, REST API Invoke and SOAP requests, enabling respect for Retry-After prevents an early connection retry. If the server asks for a longer delay than the configured maximum, the activity handles the original response according to the configured status policy. A rejected OAuth session can be renewed once on eligible reads without consuming a connection retry.
+With OAuth2, a server can refuse a token before it expires, for example after a restart of the sign-in server. MINA then
+requests a new token and sends the request once more, also a POST with its body or files, because an answer of 401 means
+that the server did not process it. After a second 401 the activity fails.
+
+For HTTP Request, REST API Invoke and SOAP requests, enabling respect for Retry-After prevents an early connection retry. If the server asks for a longer delay than the configured maximum, the activity handles the original response according to the configured status policy. Renewing a refused OAuth session does not use up a connection retry.
 
 The connection circuit breaker allows one recovery request after cooldown. That probe does not retry or replay after authentication failure. Older requests still in flight cannot clear a newer failure. Healthy idle routes release their circuit entries. Activity-level retry settings remain separate from connection retries.
+
+### Connections recover by themselves
+
+Connections come back however long the other system was away or how old the connection is, so an application does not
+need a restart. This applies in Run, in exported applications and in applications that the Control Plane deployed.
+
+- **Listeners** (Kafka, Pub/Sub, EMS and other JMS brokers, SAP, RabbitMQ and AMQP, MQTT, files) check a quiet
+  connection regularly, so a connection that a firewall dropped is noticed without any traffic. They try again without
+  a limit on the number of attempts. **Intake controls** in the Control Plane shows *waiting: reconnecting* meanwhile.
+- **Senders, database sessions, Redis and HTTP** check a kept connection before they use it again and open a new one if
+  it is gone.
+- Renewed certificates, tokens and changed server addresses are picked up while the application runs.
+- If a password is refused, MINA tries more slowly so that the account is not locked, and continues once it is
+  corrected.
+- A write whose result is unknown, for example because the link broke while a database was committing, is reported as
+  failed and is not repeated automatically. Messages that were not acknowledged are delivered again, so a job should
+  tolerate a repeated message.
+- For RabbitMQ and AMQP 1.0, **Host** accepts several hosts separated by commas. Each one is tried.
+
+The log has one error when a connection is lost, a warning every five minutes while it is away, and one line with the
+length of the outage when it is back. The defaults suit most systems. These environment variables change them:
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `MINA_RECONNECT_INITIAL_SECONDS` | Wait before the second attempt; it doubles from there | 1 |
+| `MINA_RECONNECT_MAX_SECONDS` | Longest wait between attempts | 30 |
+| `MINA_RECONNECT_SIGNIN_SECONDS` | First wait after a refused sign-in; it grows to ten times this | 30 |
+| `MINA_RECONNECT_LOG_SECONDS` | Time between warnings during an outage | 300 |
+| `MINA_JMS_PROBE_SECONDS` | Time between checks of a quiet JMS or EMS connection; 0 turns them off | 60 |
 
 ### Multipart attachment names
 
@@ -766,6 +923,35 @@ In memory mode, a send captures the message at that point in the flow. Changing 
 Messaging activities evaluate the input mapping once. Expression-like text inside the resulting message stays literal. In-memory AMQP queues are isolated by connection. Unconfirmed client deliveries return to that queue when the workflow ends.
 
 Kafka Send accepts a mapped partition ID, including zero. Kafka Get accepts a partition and an absolute offset. Mapped values override configured ranges and seek positions. An offset alone uses the configured partitions or partition zero. Current uses the consumer group's stored position. Custom ranges allow up to 10,000 assignments across topics. The first record supplies the batch metadata. Use messages for individual records. Memory mode consumes queued records and cannot replay previously removed records.
+
+### Choosing when a message is acknowledged
+
+| Starter | Default | A failed job |
+| --- | --- | --- |
+| Kafka Receive | Commits the offset when the job succeeds | Reads the record again |
+| Pub/Sub Subscriber | Acknowledges when the job succeeds | Gets the message again |
+| EMS and JMS receivers | **Auto** acknowledges on receipt | Loses the message |
+| EMS and JMS receivers set to **After job succeeds** | Acknowledges when the job succeeds | Gets the message again |
+| MQTT Receive | **Auto** acknowledges on receipt | Loses the message |
+| MQTT Receive set to **After job succeeds** | Acknowledges when the job succeeds | Gets the message again |
+
+MQTT Receive also offers **Client**, which waits for **Confirm Message**. Both later modes need **Quality of service** 1, a **Client ID** and **Clean session** off, because the broker otherwise forgets the message when the connection closes. **MINA Review** reports a receiver without them.
+
+Kafka **Enable auto commit** and Pub/Sub **Acknowledge on receipt** switch back to acknowledging before the job ends. New Kafka receivers have auto commit off. A project saved earlier keeps its own setting, so turn it off there if no record may be lost. A Debug session acknowledges on receipt.
+
+A message that always fails is delivered again and again. Set a delivery limit or a dead-letter destination on the broker, or handle the error in the task.
+
+**Running jobs at the same time.** Set **Consumer count** (Kafka), **Session count** (EMS and JMS) or **Jobs at the same time** (Pub/Sub). The limit is 32. With 1, messages are processed in order. On TIBCO EMS, also lower the queue's **prefetch** on the server when jobs are slow, because EMS gives each session several messages in advance.
+
+**Kafka and Avro.** Choose **Avro Schema** as the serializer or deserializer and set the Schema Registry URL on the connection. MINA reads and writes the Confluent format. It uses registered schemas and does not register new ones.
+
+**EMS and JMS message types.** Text carries text, JSON or XML. Bytes carries binary data, Map carries an object of simple values, and Stream carries a list. Received Map and Stream messages become an object or a list. MINA does not open Java Object messages, because that would run code from the message. Number and boolean properties keep their type in selectors.
+
+**Durable topic subscribers.** Turn on **Durable subscriber**, enter a subscription name, and set a **Client ID** on the connection. Messages published while the application is stopped are then delivered when it starts.
+
+**Values longer than their SAP field.** Post IDoc, IDoc Renderer and IDoc Reader have the option **Value longer than its SAP field**. **Cut and warn**, the default, sends the shortened value and names the segment, the field and both lengths in the job log. **Fail** stops before the IDoc is sent. RFC and BAPI parameters are not checked.
+
+**SAP tables inside structures.** Map a list where the function expects a table, at any level. MINA fills table parameters declared under Tables, Import or Changing.
 
 ### Confirming a batch of messages
 

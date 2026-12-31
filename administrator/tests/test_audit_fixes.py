@@ -193,6 +193,7 @@ class ControlPlaneAuditTests(unittest.TestCase):
 
     # 4. Lifecycle writes are serialized; rolling redeploys do not hold the lock.
     def test_rolling_redeploy_waits_for_workers_outside_the_state_lock(self):
+        self.enterContext(patch('administrator.app.deployment_health.LAUNCH_SECONDS', 0))  # this worker command sends no heartbeat
         item = self.deploy()
         path = f"/api/deployments/{item['id']}"
         self.assertEqual(self.client.post(f"{path}/start").status_code, 200)
@@ -406,6 +407,7 @@ class ControlPlaneAuditTests(unittest.TestCase):
 
     # Re-review R10: a rollout that lost its claim keeps the restored old workers.
     def test_rolling_conflict_restores_secrets_and_keeps_restored_workers(self):
+        self.enterContext(patch('administrator.app.deployment_health.LAUNCH_SECONDS', 0))  # this worker command sends no heartbeat
         item = self.deploy()
         path = f"/api/deployments/{item['id']}"
         self.assertEqual(self.client.post(f"{path}/start").status_code, 200)

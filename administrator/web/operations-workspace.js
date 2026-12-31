@@ -3,7 +3,7 @@
 function opsPreference(key, fallback) { try { return localStorage.getItem(`mina.ops.${key}`) || fallback; } catch { return fallback; } }
 function opsSave(key, value) { try { localStorage.setItem(`mina.ops.${key}`,value); } catch { /* Private storage is optional. */ } }
 function opsSavedStars() { try { const values=JSON.parse(opsPreference('stars','[]')); return new Set(Array.isArray(values)?values.filter(x=>typeof x==='string'):[]); } catch { return new Set(); } }
-const ops={layout:opsPreference('layout','cards'),environment:'',team:'',health:'',attention:false,favorites:false,
+const ops={layout:opsPreference('layout','cards'),environment:'',team:'',health:'',label:'',attention:false,favorites:false,
   stars:opsSavedStars(),selected:new Set(),busy:false,sort:'attention',page:0,pageSize:25,live:false,
   refreshTimer:null,request:null,refreshError:'',refreshErrorAt:null,section:''};
 function opsCanManage(item) {
@@ -19,11 +19,32 @@ function opsItems() {
     (!ops.environment || (desk.section==='packages'?(item.environments||[]).includes(ops.environment):item.environment===ops.environment)) &&
     (!ops.team || item.teamId===ops.team) &&
     (!ops.health || (item.health?.status || 'UNKNOWN')===ops.health) &&
+    (!ops.label || desk.section==='packages' || (item.labels||[]).includes(ops.label)) &&
     (!ops.attention || opsNeedsAttention(item)) &&
     (!ops.favorites || ops.stars.has(item.id)));
 }
+function deskDuration(seconds) {
+  const minutes = Math.floor(Math.max(0, Number(seconds) || 0) / 60), hours = Math.floor(minutes / 60), days = Math.floor(hours / 24);
+  if (!minutes) return 'less than a minute';
+  if (!hours) return `${minutes} min`;
+  return days ? `${days} d ${hours % 24} h` : `${hours} h ${minutes % 60} min`;
+}
+// Starters of a running application that lost the connection to their server, with their names.
+function deskLost(item) {
+  if (!Array.isArray(item.reconnecting) || !item.reconnecting.length) return [];
+  const tasks = state.applications.find(value => value.packageId === item.packageId && value.teamId === item.teamId)?.taskInventory || [];
+  const shown = state.inventoryUpdatedAt ? Math.max(0, (Date.now() - state.inventoryUpdatedAt) / 1000) : 0;
+  return item.reconnecting.map(row => ({...row, name: tasks.find(task => task.id === row.taskId)?.name || row.taskId, seconds: Number(row.seconds || 0) + shown}));
+}
+function deskLostText(row) {
+  return `${row.name}: no connection for ${row.atLeast ? 'at least ' : ''}${deskDuration(row.seconds)}`;
+}
+function deskLostNote(item) {
+  const rows = deskLost(item);
+  return rows.length ? `<p class="desk-lost" title="${esc(rows.map(deskLostText).join('\n'))}">⚠ ${esc(deskLostText(rows[0]))}${rows.length > 1 ? ` · ${rows.length - 1} more` : ''}</p>` : '';
+}
 function opsNeedsAttention(item) {
-  return item.state==='FAILED' || ['UNHEALTHY','UNRESPONSIVE','DEGRADED','STALE'].includes(item.health?.status);
+  return item.state==='FAILED' || ['UNHEALTHY','UNRESPONSIVE','DEGRADED','STALE'].includes(item.health?.status) || deskLost(item).some(x=>x.seconds>=60);
 }
 function opsSorted(items) {
   const name=item=>String(item.application || item.applicationName || item.packageId || '');
@@ -53,8 +74,8 @@ function opsInventoryRows(items, packages) {
   return items.map(item=>({
     id:item.id, name:item.application, package:item.packageId, team:teamName(item.teamId), environment:item.environment,
     dataPlane:planeName(item.dataPlaneId || item.machine), namespace:item.namespace, status:item.state,
-    health:item.health?.status, running:(item.instances || []).filter(instance=>instance.state==='RUNNING').length,
-    desired:item.desiredInstances ?? 1,
+    health:item.health?.status, noConnection:deskLost(item).map(x=>`${x.name} (${deskDuration(x.seconds)})`).join(' / '), running:(item.instances || []).filter(instance=>instance.state==='RUNNING').length,
+    desired:item.desiredInstances ?? 1, labels:(item.labels || []).join(' / '),
   }));
 }
 function opsInventoryCsv(rows) {
@@ -68,7 +89,7 @@ function opsInventoryCsv(rows) {
 function opsExport(format) {
   const packages=desk.section==='packages', rows=opsInventoryRows(opsSorted(opsItems()),packages);
   if(!rows.length) return;
-  const contents=format==='csv' ? opsInventoryCsv(rows) : JSON.stringify({asOf:state.inventoryUpdatedAt,rows},null,2);
+  const contents=format==='csv' ? '\uFEFF'+opsInventoryCsv(rows) : JSON.stringify({asOf:state.inventoryUpdatedAt,rows},null,2);
   const url=URL.createObjectURL(new Blob([contents],{type:format==='csv'?'text/csv;charset=utf-8':'application/json'}));
   const link=document.createElement('a');
   link.href=url;
@@ -76,10 +97,13 @@ function opsExport(format) {
   link.click();
   setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
+function opsLabels(item) {
+  return (item.labels||[]).length ? `<div class="ops-labels" aria-label="Labels">${item.labels.map(label=>`<em>${esc(label)}</em>`).join('')}</div>` : '';
+}
 function opsCard(item) {
   const running=(item.instances||[]).filter(x=>x.state==='RUNNING').length;
   const checked=ops.selected.has(item.id), starred=ops.stars.has(item.id);
-  return `<article class="ops-app-card ${desk.selected===item.id?'is-selected':''}"><div class="ops-card-top"><label><input type="checkbox" data-ops-select="${esc(item.id)}" ${checked?'checked':''} ${!opsCanManage(item)||ops.busy?'disabled':''} aria-label="Select ${esc(item.application)} for bulk actions"> Select</label><button data-ops-star="${esc(item.id)}" aria-pressed="${starred}" aria-label="Favorite ${esc(item.application)}">${starred?'★':'☆'}</button>${status(item.state)}</div><button class="ops-card-open" data-desk-deployment="${esc(item.id)}"><span class="ops-avatar">${esc((item.application||'A').slice(0,2).toUpperCase())}</span><strong>${esc(item.application)}</strong><small>${esc(item.packageId)}</small><span>${esc(item.environment)} · ${esc(teamName(item.teamId))}</span><small>${esc(planeName(item.dataPlaneId||item.machine))} / ${esc(item.namespace||'default')}</small></button><div class="ops-card-bottom"><span>${running}/${esc(item.desiredInstances||1)} running</span>${status(item.health?.status||'UNKNOWN')}<button data-desk-deployment="${esc(item.id)}" title="Configuration, starters, logs and history">Manage →</button></div></article>`;
+  return `<article class="ops-app-card ${desk.selected===item.id?'is-selected':''}"><div class="ops-card-top"><label><input type="checkbox" data-ops-select="${esc(item.id)}" ${checked?'checked':''} ${!opsCanManage(item)||ops.busy?'disabled':''} aria-label="Select ${esc(item.application)} for bulk actions"> Select</label><button data-ops-star="${esc(item.id)}" aria-pressed="${starred}" aria-label="Favorite ${esc(item.application)}">${starred?'★':'☆'}</button>${status(item.state)}</div><button class="ops-card-open" data-desk-deployment="${esc(item.id)}"><span class="ops-avatar">${esc((item.application||'A').slice(0,2).toUpperCase())}</span><strong>${esc(item.application)}</strong><small>${esc(item.packageId)}</small><span>${esc(item.environment)} · ${esc(teamName(item.teamId))}</span><small>${esc(planeName(item.dataPlaneId||item.machine))} / ${esc(item.namespace||'default')}</small></button>${deskLostNote(item)}${opsLabels(item)}<div class="ops-card-bottom"><span>${running}/${esc(item.desiredInstances||1)} running</span>${status(item.health?.status||'UNKNOWN')}<button data-desk-deployment="${esc(item.id)}" title="Configuration, starters, logs and history">Manage →</button>${opsCanManage(item)?`<button type="button" data-opd="labels-edit" data-id="${esc(item.id)}" aria-label="Edit the labels of ${esc(item.application)}">Labels</button>`:''}</div></article>`;
 }
 function opsRenderList() {
   const list=q('.desk-list');if(!list)return;
@@ -178,7 +202,10 @@ function opsControls() {
   const packages=desk.section==='packages';
   const environments=[...new Set(state.deployments.map(x=>x.environment).concat(state.applications.flatMap(x=>x.environments||[])).filter(Boolean))].sort();
   const healthFilter = packages ? '' : `<label>Health<select id="opsHealth"><option value="">All health statuses</option>${['HEALTHY','UNRESPONSIVE','STALE','DEGRADED','UNHEALTHY','PENDING','DISABLED','UNKNOWN'].map(value=>`<option ${ops.health===value?'selected':''}>${value}</option>`).join('')}</select></label>`;
-  return `<div class="ops-controls"><div class="ops-view-switch" role="group" aria-label="Application view">${['cards','list','board'].map(view=>`<button data-ops-layout="${view}" aria-pressed="${ops.layout===view}" ${packages?'disabled':''}>${view==='board'?'Status board':view==='cards'?'Cards':'Compact'}</button>`).join('')}</div><label>Environment<select id="opsEnvironment"><option value="">All environments</option>${environments.map(x=>`<option ${ops.environment===x?'selected':''}>${esc(x)}</option>`).join('')}</select></label><label>Team<select id="opsTeam"><option value="">All visible teams</option>${state.teams.map(x=>`<option value="${esc(x.id)}" ${ops.team===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>${healthFilter}<label class="ops-check"><input id="opsAttention" type="checkbox" ${ops.attention?'checked':''} ${packages?'disabled':''}>Needs attention</label><label class="ops-check"><input id="opsFavorites" type="checkbox" ${ops.favorites?'checked':''} ${packages?'disabled':''}>Favorites</label><button data-ops-clear>Clear filters</button></div>${packages?'':`<div class="ops-bulk-bar"><button data-ops-select-visible>Select visible</button><button data-ops-clear-selection>Clear selection</button><b id="opsSelected">0 selected</b><button data-ops-bulk="start">▶ Start</button><button data-ops-bulk="stop">■ Stop</button><button data-ops-bulk="restart">↻ Restart</button><small>Actions require confirmation; server permissions apply.</small></div>`}`;
+  const labels=[...new Set(state.deployments.flatMap(x=>x.labels||[]))].sort((a,b)=>a.localeCompare(b));
+  if(!labels.includes(ops.label))ops.label='';  // the last application with it lost it: do not filter by a choice that is gone
+  const labelFilter=packages||!labels.length?'':`<label>Label<select id="opsLabel"><option value="">All labels</option>${labels.map(x=>`<option ${ops.label===x?'selected':''}>${esc(x)}</option>`).join('')}</select></label>`;
+  return `<div class="ops-controls"><div class="ops-view-switch" role="group" aria-label="Application view">${['cards','list','board'].map(view=>`<button data-ops-layout="${view}" aria-pressed="${ops.layout===view}" ${packages?'disabled':''}>${view==='board'?'Status board':view==='cards'?'Cards':'Compact'}</button>`).join('')}</div><label>Environment<select id="opsEnvironment"><option value="">All environments</option>${environments.map(x=>`<option ${ops.environment===x?'selected':''}>${esc(x)}</option>`).join('')}</select></label><label>Team<select id="opsTeam"><option value="">All visible teams</option>${state.teams.map(x=>`<option value="${esc(x.id)}" ${ops.team===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>${healthFilter}${labelFilter}<label class="ops-check"><input id="opsAttention" type="checkbox" ${ops.attention?'checked':''} ${packages?'disabled':''}>Needs attention</label><label class="ops-check"><input id="opsFavorites" type="checkbox" ${ops.favorites?'checked':''} ${packages?'disabled':''}>Favorites</label><button data-ops-clear>Clear filters</button></div>${packages?'':`<div class="ops-bulk-bar"><button data-ops-select-visible>Select visible</button><button data-ops-clear-selection>Clear selection</button><b id="opsSelected">0 selected</b><button data-ops-bulk="start">▶ Start</button><button data-ops-bulk="stop">■ Stop</button><button data-ops-bulk="restart">↻ Restart</button><small>Actions require confirmation; server permissions apply.</small></div>`}`;
 }
 function opsConfirm(action, targets) {
   return new Promise(resolve=>{
@@ -231,6 +258,8 @@ if(typeof document!=='undefined') {
     for(const [id,key] of [['opsEnvironment','environment'],['opsTeam','team'],['opsAttention','attention'],['opsFavorites','favorites'],['opsSort','sort']]) q('#'+id).onchange=event=>update(ops,key,event);
     const health=q('#opsHealth');
     if(health) health.onchange=event=>update(ops,'health',event);
+    const label=q('#opsLabel');
+    if(label) label.onchange=event=>update(ops,'label',event);
     q('#deskSearch').oninput=event=>update(desk,'query',event);
     q('#deskState').onchange=event=>update(desk,'state',event);
     q('#deskPlane').onchange=event=>update(desk,'plane',event);
@@ -257,12 +286,13 @@ if(typeof document!=='undefined') {
     if(button.dataset.opsStar){const id=button.dataset.opsStar;ops.stars.has(id)?ops.stars.delete(id):ops.stars.add(id);opsSave('stars',JSON.stringify([...ops.stars]));opsRenderList();}
     if(button.hasAttribute('data-ops-select-visible')){opsPageItems(opsItems()).rows.filter(opsCanManage).forEach(x=>ops.selected.add(x.id));opsRenderList();}
     if(button.hasAttribute('data-ops-clear-selection')){ops.selected.clear();opsRenderList();}
-    if(button.hasAttribute('data-ops-clear')){ops.environment='';ops.team='';ops.health='';ops.attention=false;ops.favorites=false;ops.page=0;desk.query='';desk.state='ALL';desk.plane='ALL';renderApplications();}
+    if(button.hasAttribute('data-ops-clear')){ops.environment='';ops.team='';ops.health='';ops.label='';ops.attention=false;ops.favorites=false;ops.page=0;desk.query='';desk.state='ALL';desk.plane='ALL';renderApplications();}
     if(button.dataset.opsPage){ops.page+=Number(button.dataset.opsPage);opsRenderList();}
     if(button.dataset.opsExport)opsExport(button.dataset.opsExport);
     if(button.dataset.opsBulk)opsBulk(button.dataset.opsBulk).catch(error=>toast(error.message,true));
   });
   q('#nav').addEventListener('click',opsScheduleRefresh);
+  setInterval(()=>deskRefreshHome().catch(error=>console.warn('Overview refresh failed',error)),DESK_HOME_SECONDS*1000);
   document.addEventListener('visibilitychange',opsScheduleRefresh);
   document.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'&&!document.querySelector('dialog[open]')){event.preventDefault();if(typeof opdSearch==='function')return opdSearch();deskNavigate('applications');q('#deskSearch')?.focus();}});
 }

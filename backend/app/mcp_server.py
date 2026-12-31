@@ -16,6 +16,7 @@ import re
 
 from .faults import MinaFault, RuntimeFault
 from .json_exact import dumps_exact, loads_exact
+from .text_safety import decode_received
 
 PROTOCOL_VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 MAX_TOOLS = 200
@@ -98,7 +99,7 @@ async def execute(cfg, last, project, caller_id, call):
         return _problem(None, INVALID_REQUEST, f'Unsupported MCP protocol version {version[:40]}', status=400)
     message = request.get('body') if received else request
     if isinstance(message, (bytes, bytearray)):
-        message = bytes(message).decode('utf-8', 'replace')
+        message = decode_received(message)
     if isinstance(message, str):
         try:
             message = loads_exact(message)

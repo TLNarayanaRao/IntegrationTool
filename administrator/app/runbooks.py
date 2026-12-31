@@ -27,7 +27,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from . import alert_rules, failed_jobs, intake_controls, maintenance
+from . import alert_rules, failed_jobs, intake_controls
 from . import ops_common as oc
 from . import prod_common as pc
 
@@ -76,7 +76,7 @@ def runs() -> list[dict[str, Any]]:
 
 def visible(request: Request, runbook: dict[str, Any]) -> bool:
     identity = pc.caller(request)
-    return pc.is_technology(identity) or runbook.get("teamId") == identity.get("teamId")
+    return pc.reads_team(identity, runbook.get("teamId"))
 
 
 def owner(identity: dict[str, Any]) -> dict[str, Any]:
@@ -95,6 +95,8 @@ def validated(payload: RunbookRequest, request: Request) -> dict[str, Any]:
     if (payload.ruleIds or payload.automatic or not payload.deploymentId) and not pc.is_technology(identity):
         raise HTTPException(403, "Runbooks linked to alert rules, automatic runbooks and runbooks without a deployment "
                                  "are managed by the Technology Team")
+    if not pc.text(payload.name, 120):
+        raise HTTPException(422, "A name is required")
     known_rules = {rule["id"] for rule in alert_rules.rules()}
     unknown = [value for value in payload.ruleIds if value not in known_rules]
     if unknown:
@@ -156,9 +158,12 @@ def execute(runbook: dict[str, Any], *, actor_identity: dict[str, Any], deployme
                     result = intake_controls.change(item, actor_identity, f"runbook {runbook['name']}: {reason}", mutate)
                     outcome["detail"] = f"{len(targets)} starter(s), intake revision {result['revision']}"
             elif action["type"] == "restart":
-                window = maintenance.freezing(deployment_id=item["id"], plane_id=pc.plane_of(item))
+                from . import change_control  # it imports this module's neighbours
+                window = change_control.any_freeze(item)
                 if window is not None:
                     outcome.update(status="SKIPPED", detail=f"Change freeze '{window.get('name')}' is active")
+                elif change_control.policy().get("enforceDirectChanges") and change_control.protected(item.get("environment")):
+                    outcome.update(status="SKIPPED", detail=f"{item.get('environment')} is a protected environment: restart it with an approved change request")
                 elif item.get("state") not in {"RUNNING", "STOPPED", "FAILED"}:
                     outcome.update(status="SKIPPED", detail=f"Deployment is {item.get('state')}")
                 else:
@@ -296,6 +301,6 @@ def register(router: APIRouter) -> None:
     @router.get("/runbook-runs")
     def list_runs(request: Request, runbookId: str | None = None, limit: int = 100):
         identity = pc.caller(request)
-        values = [value for value in reversed(runs()) if (pc.is_technology(identity) or value.get("teamId") == identity.get("teamId"))
+        values = [value for value in reversed(runs()) if pc.reads_team(identity, value.get("teamId"))
                   and (not runbookId or value.get("runbookId") == runbookId)]
         return values[:max(1, min(limit, 500))]

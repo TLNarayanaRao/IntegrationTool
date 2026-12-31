@@ -13,6 +13,12 @@ export class JsonNumber {
 
 export type JsonValue = null | boolean | string | JsonNumber | JsonValue[] | { [key: string]: JsonValue };
 
+const own = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
+/** Assign a key of a document. A plain assignment of "__proto__" would replace the prototype and lose the value. */
+const put = (target: { [key: string]: JsonValue }, key: string, value: JsonValue) => {
+  if (key === "__proto__") Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true });
+  else target[key] = value;
+};
 const isObject = (value: unknown): value is { [key: string]: JsonValue } =>
   !!value && typeof value === "object" && !Array.isArray(value) && !(value instanceof JsonNumber);
 
@@ -65,7 +71,7 @@ export function parseJson(text: string): JsonValue {
         if (Object.prototype.hasOwnProperty.call(result, key)) fail(`Duplicate key "${key}"`);
         space();
         if (text[index++] !== ":") fail("Expected ':'");
-        result[key] = value(depth + 1);
+        put(result, key, value(depth + 1));
         space();
         const next = text[index++];
         if (next === "}") return result;
@@ -511,10 +517,10 @@ export function xmlToJson(text: string): JsonValue {
     const elements = node.children.filter((child): child is XmlNode => typeof child !== "string");
     for (const child of elements) {
       const value = convert(child);
-      const existing = result[child.name];
-      if (existing === undefined) result[child.name] = value;
+      const existing = own(result, child.name) ? result[child.name] : undefined;
+      if (existing === undefined) put(result, child.name, value);
       else if (Array.isArray(existing) && Object.prototype.hasOwnProperty.call(result, child.name) && (existing as JsonValue[] & { repeated?: boolean }).repeated) existing.push(value);
-      else { const list = [existing, value] as JsonValue[] & { repeated?: boolean }; list.repeated = true; result[child.name] = list; }
+      else { const list = [existing, value] as JsonValue[] & { repeated?: boolean }; list.repeated = true; put(result, child.name, list); }
     }
     const content = texts.join("");
     if (!elements.length && !node.attributes.length) return content;
@@ -682,7 +688,7 @@ export function parseYaml(text: string): JsonValue {
       const key = match[1].startsWith('"') ? JSON.parse(match[1]) as string : match[1].startsWith("'") ? match[1].slice(1, -1).replace(/''/g, "'") : match[1];
       if (Object.prototype.hasOwnProperty.call(map, key)) fail(line, `duplicate key "${key}".`);
       index++;
-      map[key] = valueAfter((match[2] || "").trim(), indent, line);
+      put(map, key, valueAfter((match[2] || "").trim(), indent, line));
     }
     if (index < lines.length && lines[index].indent > indent) fail(lines[index], "unexpected indentation.");
     return map;
@@ -749,7 +755,7 @@ function mergeSchemas(schemas: Schema[]): Schema {
   if (objects.length) {
     const names: string[] = [];
     for (const schema of objects) for (const name of Object.keys(schema.properties as Schema)) if (!names.includes(name)) names.push(name);
-    result.properties = Object.fromEntries(names.map(name => [name, mergeSchemas(objects.map(schema => (schema.properties as Schema)[name] as Schema).filter(Boolean))]));
+    result.properties = Object.fromEntries(names.map(name => [name, mergeSchemas(objects.filter(schema => own(schema.properties as Schema, name)).map(schema => (schema.properties as Schema)[name] as Schema))]));
     const required = names.filter(name => objects.every(schema => (schema.required as string[]).includes(name)));
     result.required = required;
     result.additionalProperties = true;

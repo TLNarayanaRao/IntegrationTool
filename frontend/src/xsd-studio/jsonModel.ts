@@ -124,7 +124,7 @@ export class JsonModel implements SchemaModel {
     const required = Array.isArray(owner?.required) && owner.required.includes(last);
     const option = typeof last === "number";
     const facets: Facets = {};
-    for (const [facet, key] of Object.entries(FACET_KEYS)) if (own(inner, key!)) (facets as Json)[facet] = facet === "enum" ? inner.enum.map((item: unknown) => typeof item === "string" ? item : JSON.stringify(item)) : numberText(inner[key!]);
+    for (const [facet, key] of Object.entries(FACET_KEYS)) if (own(inner, key!) && (facet !== "enum" || Array.isArray(inner.enum))) (facets as Json)[facet] = facet === "enum" ? inner.enum.map((item: unknown) => typeof item === "string" ? item : JSON.stringify(item)) : numberText(inner[key!]);
     if (list) for (const key of LIST) if (own(outer, key)) (facets as Json)[key] = numberText(outer[key]);
     const plain = !type.startsWith("#");
     const names = !plain || !type || ["object", "any", "array", "null"].includes(type) ? [] : ["integer", "number"].includes(type) ? NUMBER : type === "boolean" ? [] : TEXT;

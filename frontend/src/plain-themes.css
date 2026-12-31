@@ -168,10 +168,6 @@ body[data-theme^="plain-"] .wires g.selected .edge-line {
   stroke: var(--accent) !important;
 }
 body[data-theme^="plain-"] :is(button, .pane-title, .folder, .tabs) > svg { color: var(--accent); }
-body[data-theme^="plain-"] :is(.modal-backdrop) {
-  background: #20283055 !important;
-  backdrop-filter: none !important;
-}
 body[data-theme^="plain-"] :is(.runtime-modal::before, .mina-launch-home::before, .home-aurora, .home-glow) { display: none; }
 body[data-theme^="plain-"] :is(.home-grid, .system-node, .mina-routes path, .live-indicator i, .brand-orbit::after, .mina-core>i) { animation: none; }
 body[data-theme^="plain-"] :is(.mina-core, .mina-routes path) { filter: none; }

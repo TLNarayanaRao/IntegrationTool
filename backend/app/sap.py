@@ -1,13 +1,15 @@
 from __future__ import annotations
-import codecs, hashlib, json, os, re, uuid, time, threading
+import codecs, copy, hashlib, json, marshal, os, re, uuid, time, threading
+from collections import OrderedDict
 from functools import lru_cache
 from xml.etree import ElementTree as ET
 from typing import Any
 from xml.sax.saxutils import escape
+from .text_safety import element_tree, unencodable
 from .xml_names import legacy_name
 from .faults import RuntimeFault
 from .retry_policy import retry_boolean as flag
-from .java_bridge import JavaBridgeError, invoke as invoke_java, start_sap_listener, start_sap_worker, SapJcoListener, SapJcoWorker
+from .java_bridge import JavaBridgeError, invoke as invoke_java, start_sap_listener, start_sap_worker, SapJcoListener, SapJcoWorker, flatten_sap_parameter, flatten_sap_rows
 
 
 # Documented SAP fault types. Every SAP activity failure raised by this module
@@ -168,6 +170,55 @@ def _character_positions(encoding: str) -> bool:
     except LookupError: return False
 
 
+def _units(text: str) -> str:
+    """SAP and Java count UTF-16 units: an emoji takes two positions in SDATA. Written here as its two halves."""
+    return text if text.isascii() else re.sub('[\U00010000-\U0010ffff]', lambda found: chr(0xD7C0 + (ord(found[0]) >> 10)) + chr(0xDC00 + (ord(found[0]) & 0x3FF)), text)
+
+
+def _characters(text: str) -> str:
+    """The reverse of :func:`_units`."""
+    return text if text.isascii() else text.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'surrogatepass')
+
+
+_CONTROL_LAYOUT = [
+    ('TABNAM',10),('MANDT',3),('DOCNUM',16),('DOCREL',4),('STATUS',2),('DIRECT',1),('OUTMOD',1),('EXPRSS',1),('TEST',1),
+    ('IDOCTYP',30),('CIMTYP',30),('MESTYP',30),('MESCOD',3),('MESFCT',3),('STD',1),('STDVRS',6),('STDMES',6),
+    ('SNDPOR',10),('SNDPRT',2),('SNDPFC',2),('SNDPRN',10),('SNDSAD',21),('SNDLAD',70),('RCVPOR',10),('RCVPRT',2),
+    ('RCVPFC',2),('RCVPRN',10),('RCVSAD',21),('RCVLAD',70),('CREDAT',8),('CRETIM',6),('REFINT',14),('REFGRP',14),
+    ('REFMES',14),('ARCKEY',70),('SERIAL',20),
+]
+
+
+class _LongValues:
+    """Values that are longer than their SAP field. Names and lengths only: a value can be business data."""
+
+    def __init__(self):
+        self.found: dict[tuple[str, str], list[int]] = {}
+
+    def add(self, segment: str, field: str, length: int, maximum: int) -> None:
+        entry = self.found.setdefault((segment, field), [0, 0, maximum])
+        entry[0] += 1
+        entry[1] = max(entry[1], length)
+
+    def report(self, cfg: dict, operation: str) -> None:
+        """Raise when the activity asks for it; otherwise leave one warning for the job log."""
+        if not self.found:
+            return
+        policy = str(cfg.get('longValuePolicy') or 'Cut and warn').strip().lower()
+        parts = [f'segment {segment}{f", field {field}" if field else ""}: {length} characters or bytes, SAP keeps {maximum}'
+                 + (f' ({count} times)' if count > 1 else '') for (segment, field), (count, length, maximum) in self.found.items()]
+        text = '; '.join(parts[:10]) + (f'; and {len(parts) - 10} more fields' if len(parts) > 10 else '')
+        details = {'longValues': [{'segment': segment, 'field': field, 'count': count, 'length': length, 'maximum': maximum}
+                                  for (segment, field), (count, length, maximum) in list(self.found.items())[:100]]}
+        if policy == 'fail':
+            raise SapFault(f'The IDoc was not {"rendered" if operation == "idoc_renderer" else "sent"}, because a value is longer than its SAP field. {text}',
+                           fault_type='SAP_IDOC_RENDER', code='VALUE_TOO_LONG', details=details, cause='ValueError')
+        if policy != 'cut and warn':
+            raise SapConfigurationError('Value longer than its SAP field must be "Cut and warn" or "Fail"', code='LONG_VALUE_POLICY')
+        if isinstance(warnings := cfg.get('_activityWarnings'), list):
+            warnings.append(f'A value was cut, because it is longer than its SAP field. {text}')
+
+
 def _worker_alive(worker) -> bool:
     """A pooled JCo worker can still take calls (not closed/evicted, JVM running)."""
     closed = getattr(worker, '_closed', None)
@@ -215,7 +266,7 @@ def _idoc_xml(text: str, fault_type: str = 'SAP_IDOC_PARSE') -> ET.Element:
     if _XML_DECLARATIONS.search(text):
         raise SapFault('IDoc XML must not contain a DTD or entity declarations', fault_type=fault_type,
                        code='XML_DTD_NOT_ALLOWED', cause='ValueError')
-    return ET.fromstring(text)
+    return element_tree(text)
 
 
 @lru_cache(maxsize=16)
@@ -238,9 +289,126 @@ class _IdocMapping(dict):
         except KeyError:
             return default
 
+    def __deepcopy__(self, memo):
+        """Copy like copy.deepcopy, but plain JSON content in C.
+
+        Every step of a job keeps a snapshot of the parsed IDoc, and walking
+        thousands of fields in Python for each was a large part of the time an
+        IDoc took. The aliases share their branch with the content, before and
+        after the copy.
+        """
+        nested = {key: (dict(value), value._aliases) for key, value in self.items() if type(value) is _IdocMapping}
+        plain = {key: None if key in nested else value for key, value in self.items()}
+        try:
+            plain, nested, aliases = marshal.loads(marshal.dumps((plain, nested, self._aliases)))
+        except (ValueError, TypeError, RecursionError):
+            # Something else than JSON values inside: the generic walk.
+            result = memo[id(self)] = _IdocMapping({}, None)
+            for key, value in self.items(): result[key] = copy.deepcopy(value, memo)
+            result._aliases = copy.deepcopy(self._aliases, memo)
+            return result
+        for key, (value, value_aliases) in nested.items(): plain[key] = _IdocMapping(value, value_aliases)
+        return _IdocMapping(plain, aliases)
+
+def _idoc_text(root: ET.Element) -> str:
+    """ET.tostring(root, encoding='unicode') for the namespace-free tree the listener builds."""
+    parts: list[str] = []
+    def write(node):
+        tag, text = node.tag, node.text
+        attributes = ''.join(f' {key}="{value}"' for key, value in node.items())  # SEGMENT="1" only
+        if not text and not len(node):
+            parts.append(f'<{tag}{attributes} />')
+            return
+        if text and ('&' in text or '<' in text or '>' in text):
+            text = text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+        if not len(node):
+            parts.append(f'<{tag}{attributes}>{text}</{tag}>')
+            return
+        parts.append(f'<{tag}{attributes}>{text or ""}')
+        for child in node: write(child)
+        parts.append(f'</{tag}>')
+    write(root)
+    return ''.join(parts)
+
+
 class _IdocIntegrityError(SapFault):
     def __init__(self, message: str):
         super().__init__(message, fault_type='SAP_IDOC_PARSE', code='IDOC_INTEGRITY')
+
+
+def uses_jidoc_library(cfg: dict) -> bool:
+    return str(cfg.get('parserEngine') or '').strip().lower().startswith('sap jidoc')
+
+
+def _connection_idoc(config: dict, idoc_type: str = '') -> dict | None:
+    """The fetched definition of one SAP connection (of idoc_type, when given)."""
+    selected = config.get('selectedIdoc') if isinstance(config.get('selectedIdoc'), dict) else None
+    catalog = config.get('idocCatalog') if isinstance(config.get('idocCatalog'), list) else []
+    if not idoc_type: return selected
+    return next((item for item in [*catalog, selected] if isinstance(item, dict) and item.get('idocType') == idoc_type), None)
+
+
+def idoc_parser_config(cfg: dict, activities, resources: dict, schemas=()) -> dict:
+    """Give an IDoc Parser its IDoc definition; it needs no SAP connection of its own.
+
+    The XSD selected from the project's Schemas decides the structure. Without
+    one, the definition of the task's IDoc Listener is used, or the one a
+    connection of the project fetched for the parser's IDoc type.
+    """
+    from .models import find_schema
+    from .xsd_catalog import inherit_schema_selection
+    connections = [resource for resource in resources.values() if resource.type == 'sap']
+    schema = cfg.get('schemaText')
+    if cfg.get('schemaId'):
+        asset = find_schema(schemas, cfg['schemaId'])
+        if not asset or not asset.content:
+            raise SapConfigurationError('The IDoc schema selected in the IDoc Parser was not found in Schemas', code='IDOC_SCHEMA', cause='ValueError')
+        schema = inherit_schema_selection(asset.content, schema)
+    if isinstance(schema, str) and schema.strip():
+        idoc_type = SapAdapter.schema_idoc_type(schema)
+        definition = {'idocType': idoc_type, 'schema': schema}
+        if not SapAdapter._schema_metadata(schema)[0]:
+            # Without field lengths in the XSD, flat records need a fetched definition.
+            fetched = next(filter(None, (_connection_idoc(item.config, idoc_type) for item in connections)), None) or {}
+            definition.update({key: fetched[key] for key in ('fields', 'segments') if fetched.get(key)})
+        result = {key: value for key, value in cfg.items() if key not in ('idocCatalog', 'extensionType', 'release')}
+        return {**result, 'idocType': idoc_type, 'selectedIdoc': definition, 'idocSchema': schema}
+    if cfg.get('selectedIdoc') or cfg.get('idocCatalog'): return cfg
+    listeners = [item for item in activities if item.type == 'sap' and item.config.get('operation') == 'idoc_listener']
+    idoc_type = str(cfg.get('idocType') or '')
+    for listener in listeners:
+        connection = resources.get(listener.config.get('resourceId'))
+        shared = connection.config if connection else {}
+        wanted = idoc_type or str(listener.config.get('idocType') or '')
+        found = _connection_idoc({**shared, **{key: listener.config[key] for key in ('selectedIdoc', 'idocCatalog') if listener.config.get(key)}}, wanted)
+        if found: return {**cfg, 'selectedIdoc': found, 'idocType': idoc_type or found.get('idocType')}
+        idoc_type = wanted or str(shared.get('idocType') or '')
+    if idoc_type:
+        found = next(filter(None, (_connection_idoc(item.config, idoc_type) for item in connections)), None)
+        return {**cfg, 'idocType': idoc_type, **({'selectedIdoc': found} if found else {})}
+    return cfg
+
+
+def _carries_idoc(value: Any) -> bool:
+    if isinstance(value, bytes): value = value[:64].decode('latin-1')
+    if isinstance(value, str): return value.lstrip('\ufeff \r\n\t').startswith(('<', '{', 'EDI_DC'))
+    if not isinstance(value, dict): return False
+    if 'control' in value or 'IDOC' in value or isinstance(value.get('SAPIDoc'), dict) and value['SAPIDoc']: return True
+    return any(_carries_idoc(value.get(key)) for key in ('payload', 'IDocXML', 'rawIDoc', 'IDoc')) \
+        or any(isinstance(item, dict) and 'IDOC' in item for item in value.values())
+
+
+def idoc_parser_input(configured: dict, cfg: dict, payload: Any, activities, outputs: dict) -> tuple[dict, Any]:
+    """The IDoc to parse: the mapped one, else the previous output, else what the IDoc Listener received."""
+    names = ('IDoc', 'RawIDoc', 'rawIDoc')
+    bindings = configured.get('inputMappings') if isinstance(configured.get('inputMappings'), dict) else {}
+    previous = lambda value: value is None or isinstance(value, str) and value.strip() in ('', '${last}')
+    if not all(previous(source.get(key)) for source in (configured, bindings) for key in (*names, 'payload')):
+        return cfg, payload
+    if not _carries_idoc(payload):
+        payload = next((outputs[item.id].get('output') for item in activities if item.type == 'sap'
+                        and item.config.get('operation') == 'idoc_listener' and item.id in outputs), payload)
+    return {key: value for key, value in cfg.items() if key not in names}, payload
 
 
 class SapAdapter:
@@ -351,13 +519,13 @@ class SapAdapter:
 
     @classmethod
     def _xml_to_json(cls, element: ET.Element) -> Any:
-        children = list(element)
-        if not children:
+        if not len(element):
             return (element.text or '').strip()
         result: dict[str, Any] = {}
-        for child in children:
-            name = cls._xml_name(child.tag)
-            value = cls._xml_to_json(child)
+        for child in element:
+            name = child.tag
+            if '}' in name: name = cls._xml_name(name)
+            value = cls._xml_to_json(child) if len(child) else (child.text or '').strip()
             if name in result: result[name] = result[name] if isinstance(result[name], list) else [result[name]]; result[name].append(value)
             else: result[name] = value
         if element.attrib: result['_attributes'] = dict(element.attrib)
@@ -373,8 +541,11 @@ class SapAdapter:
         selected = cfg.get('selectedIdoc') or {}
         schema = cfg.get('idocSchema') or selected.get('schema')
         if not schema and selected.get('segments'):
-            schema = cls._schema(str(cfg.get('idocType') or selected.get('idocType') or 'IDoc'),
-                                 '', '', selected['segments'], selected.get('fields'))
+            idoc_type = str(cfg.get('idocType') or selected.get('idocType') or 'IDoc')
+            schemas = cls._definition_index(selected.get('fields'), selected['segments'])['schemas']
+            schema = schemas.get(idoc_type)
+            if schema is None:
+                schema = schemas[idoc_type] = cls._schema(idoc_type, '', '', selected['segments'], selected.get('fields'))
         if not isinstance(schema, str) or not schema.strip(): return value
         try: elements, plan = cls._idoc_array_plan(schema)
         except ET.ParseError: return value
@@ -464,6 +635,29 @@ class SapAdapter:
         else: container.text = '' if value is None else str(value)
         return ET.tostring(container, encoding='unicode')
 
+    _definition_cache: 'OrderedDict[tuple, dict]' = OrderedDict()
+    _definition_cache_lock = threading.Lock()
+
+    @classmethod
+    def _definition_index(cls, fields: list[dict] | None, segments: list[dict] | None) -> dict:
+        """What every IDoc of one type needs from its definition, built once.
+
+        An IDoc type has thousands of fields and a starter keeps the same definition
+        for all its messages. The entry holds the two lists, so their ids stay theirs.
+        """
+        key = (id(fields), len(fields or ()), id(segments), len(segments or ()))
+        with cls._definition_cache_lock:
+            entry = cls._definition_cache.get(key)
+            if entry is not None:
+                cls._definition_cache.move_to_end(key)
+                return entry
+        entry = {'source': (fields, segments), 'fields': cls._segment_field_definitions(fields, segments),
+                 'names': cls._segment_logical_names(segments), 'layouts': {}, 'schemas': {}}
+        with cls._definition_cache_lock:
+            cls._definition_cache[key] = entry
+            while len(cls._definition_cache) > 32: cls._definition_cache.popitem(last=False)
+        return entry
+
     @classmethod
     def _segment_field_definitions(cls, fields: list[dict] | None, segments: list[dict] | None) -> dict[str, list[dict]]:
         """Index SAP field metadata by both segment type and segment definition.
@@ -549,7 +743,7 @@ class SapAdapter:
             return {}
         if _character_positions(encoding):
             # Unicode SAP: offsets count characters (see _character_positions).
-            raw: Any = sdata.decode(encoding, errors='strict') if isinstance(sdata, bytes) else ('' if sdata is None else str(sdata))
+            raw: Any = _units(sdata.decode(encoding, errors='strict') if isinstance(sdata, bytes) else ('' if sdata is None else str(sdata)))
             docnum_value: Any = str(row.get('DOCNUM') or '').strip()
             space: Any = ' '
         else:
@@ -569,9 +763,10 @@ class SapAdapter:
             try:
                 # Empty fields remain addressable in mappings.
                 value = raw[start:end].rstrip(space)
-                values[name] = value if isinstance(value, str) else value.decode(encoding, errors='strict')
+                values[name] = _characters(value) if isinstance(value, str) else value.decode(encoding, errors='strict')
             except UnicodeDecodeError:
-                continue
+                # A field boundary inside a double-byte character: show the bytes, do not drop the field.
+                values[name] = value.decode(encoding, errors='backslashreplace')
         return values
 
     @staticmethod
@@ -609,24 +804,18 @@ class SapAdapter:
             records = [raw[offset:offset + 1063] for offset in range(0, len(raw), 1063)]
         else:
             records = [record for record in raw.splitlines() if record]
-        control_names = [
-            ('TABNAM',10),('MANDT',3),('DOCNUM',16),('DOCREL',4),('STATUS',2),('DIRECT',1),('OUTMOD',1),('EXPRSS',1),('TEST',1),
-            ('IDOCTYP',30),('CIMTYP',30),('MESTYP',30),('MESCOD',3),('MESFCT',3),('STD',1),('STDVRS',6),('STDMES',6),
-            ('SNDPOR',10),('SNDPRT',2),('SNDPFC',2),('SNDPRN',10),('SNDSAD',21),('SNDLAD',70),('RCVPOR',10),('RCVPRT',2),
-            ('RCVPFC',2),('RCVPRN',10),('RCVSAD',21),('RCVLAD',70),('CREDAT',8),('CRETIM',6),('REFINT',14),('REFGRP',14),
-            ('REFMES',14),('ARCKEY',70),('SERIAL',20),
-        ]
+        control_names = _CONTROL_LAYOUT
         status_names = [('TABNAM',10),('MANDT',3),('DOCNUM',16),('LOGDAT',8),('LOGTIM',6),('COUNTR',16),('CREDAT',8),('CRETIM',6),('STATUS',2)]
         characters = _character_positions(encoding)
         control: dict[str, str] = {}
         rows: list[dict[str, Any]] = []
         status_records: list[dict[str, str]] = []
         def fields_of(record: bytes, layout: list[tuple[str, int]]) -> dict[str, str]:
-            text: Any = record.decode(encoding, errors=errors) if characters else record
+            text: Any = _units(record.decode(encoding, errors=errors)) if characters else record
             offset, values = 0, {}
             for name, width in layout:
                 value = text[offset:offset + width].rstrip(' ' if characters else b' ')
-                values[name] = value if characters else value.decode(encoding, errors=errors)
+                values[name] = _characters(value) if characters else value.decode(encoding, errors=errors)
                 offset += width
             return values
         for index, record in enumerate(records):
@@ -661,9 +850,68 @@ class SapAdapter:
             raise _IdocIntegrityError('Flat IDoc control and data document numbers do not match')
         parsed = {'control': control, 'data': rows, 'encoding': encoding, 'recordCount': len(records)}
         if status_records: parsed['status'] = status_records
+        names = cls._definition_index(fields, segments)['names'] if segments else {}
+        if names:
+            for row in rows: row['SEGNAM'] = cls._logical_segment(row['SEGNAM'], names)
         return parsed
 
     @classmethod
+    def schema_idoc_type(cls, schema: str) -> str:
+        """The IDoc type an XSD describes: its root element (the one that holds IDOC)."""
+        try: elements, plan = cls._idoc_array_plan(schema)
+        except ET.ParseError as exc:
+            raise SapConfigurationError(f'The IDoc schema is not a well-formed XSD: {exc}', code='IDOC_SCHEMA', cause='ParseError') from exc
+        roots = [name for name, node in elements.items() if any(child == 'IDOC' for child, _, _ in plan[node])] or list(elements)
+        if not roots or not roots[0]:
+            raise SapConfigurationError('The IDoc schema declares no root element; select the XSD of an IDoc type', code='IDOC_SCHEMA', cause='ValueError')
+        return roots[0]
+
+    @classmethod
+    def _nested_schema_metadata(cls, root: ET.Element) -> tuple[list[dict], list[dict]]:
+        """Read the XSD SAP exports from WE60: nested segment elements that carry a SEGMENT attribute."""
+        xs = '{http://www.w3.org/2001/XMLSchema}'
+        local = lambda name: str(name or '').rsplit(':', 1)[-1]
+        types = {node.get('name'): node for node in root if node.tag in (xs + 'complexType', xs + 'simpleType')}
+        segments: list[dict] = []
+        fields: list[dict] = []
+        seen: set[str] = set()
+        def walk(node: ET.Element, parent: str):
+            for element in node:
+                if element.tag != xs + 'element':
+                    if element.tag != xs + 'annotation': walk(element, parent)
+                    continue
+                name = str(element.get('name') or '')
+                content = element.find(xs + 'complexType')
+                if content is None: content = types.get(local(element.get('type')))
+                if content is None or content.tag != xs + 'complexType' or not name or name in seen: continue
+                seen.add(name)
+                segment = name != 'EDI_DC40' and any(item.get('name') == 'SEGMENT' for item in content.findall(xs + 'attribute'))
+                if segment:
+                    segments.append({'SEGMENTTYP': name, 'PARSEG': parent})
+                    offset = 64
+                    for position, field in enumerate(content.findall(f'{xs}sequence/{xs}element'), 1):
+                        simple = field.find(xs + 'simpleType')
+                        if simple is None: simple = types.get(local(field.get('type')))
+                        length = simple.find(f'.//{xs}maxLength') if simple is not None and simple.tag == xs + 'simpleType' else None
+                        width = str(length.get('value')) if length is not None else ''
+                        if not width.isdigit() or int(width) < 1: continue
+                        fields.append({'SEGMENTTYP': name, 'FIELDNAME': field.get('name'), 'FIELD_POS': str(position), 'BYTE_FIRST': str(offset),
+                                       'BYTE_LAST': str(offset + int(width) - 1), 'INTLEN': width})
+                        offset += int(width)
+                walk(content, name if segment else parent)
+        walk(root, '')
+        return fields, segments
+
+    @staticmethod
+    def _logical_segment(name: str, names: dict[str, str]) -> str:
+        """E2EDKA1003 is version 003 of segment E1EDKA1: an XSD names only the segment."""
+        upper = name.upper()
+        if upper in names or upper[1:2] != '2': return name
+        candidate = upper[0] + '1' + upper[2:]
+        return names.get(candidate) or (names.get(candidate[:-3]) if candidate[-3:].isdigit() else None) or name
+
+    @classmethod
+    @lru_cache(maxsize=16)
     def _schema_metadata(cls, schema: str | None) -> tuple[list[dict], list[dict]]:
         """Derive field offsets from a fetched XSD when RFC metadata is absent.
 
@@ -715,7 +963,7 @@ class SapAdapter:
                 fields.append({'SEGMENTTYP': logical, 'FIELDNAME': name, 'FIELD_POS': f'{field_pos:06d}', 'BYTE_FIRST': f'{offset:06d}', 'BYTE_LAST': f'{offset + length - 1:06d}', 'INTLEN': f'{length:06d}'})
                 offset += length
                 field_pos += 1
-        return fields, segments
+        return (fields, segments) if segments else cls._nested_schema_metadata(root)
 
     @classmethod
     def _metadata_for_idoc(cls, selected_idoc: dict) -> tuple[list[dict], list[dict]]:
@@ -753,7 +1001,7 @@ class SapAdapter:
                     node.tag = logical_name
         if not sdata_nodes:
             return
-        field_index = cls._segment_field_definitions(fields, segments)
+        field_index = cls._definition_index(fields, segments)['fields']
         layouts: dict[str, tuple] = {}
         candidates: list[tuple[str, int]] = []
         for _, _, sdata_node in sdata_nodes:
@@ -783,17 +1031,20 @@ class SapAdapter:
                     child.text = value
 
     @classmethod
-    def _xml_to_raw_idoc(cls, value: Any, idoc_type: str, fields: list[dict] | None, segments: list[dict] | None, schema: str | None = None, encoding: str = 'utf-8') -> dict:
+    def _xml_to_raw_idoc(cls, value: Any, idoc_type: str, fields: list[dict] | None, segments: list[dict] | None, schema: str | None = None, encoding: str = 'utf-8',
+                         long_values: _LongValues | None = None) -> dict:
         """Render named XML/JSON fields back into SAP fixed-width IDoc rows.
 
         The renderer is deliberately metadata-driven.  A field is truncated
         to its SAP byte range and a segment is padded to its declared length;
         no value can overwrite the next field or grow an SDATA record.
+        ``long_values`` collects the fields that lose text that way.
         """
+        if long_values is None: long_values = _LongValues()
         if not fields or not segments:
             schema_fields, schema_segments = cls._schema_metadata(schema)
             fields, segments = fields or schema_fields, segments or schema_segments
-        field_index = cls._segment_field_definitions(fields, segments)
+        field_index = cls._definition_index(fields, segments)['fields']
         logical_names = cls._segment_logical_names(segments)
         definition_lengths: dict[str, int] = {}
         physical_names: dict[str, str] = {}
@@ -834,7 +1085,7 @@ class SapAdapter:
         else:
             if isinstance(value, dict) and idoc_type in value:
                 value = value[idoc_type]
-            document = {'xml': ET.fromstring(cls._json_to_xml(value, idoc_type or 'IDoc'))}
+            document = {'xml': element_tree(cls._json_to_xml(value, idoc_type or 'IDoc'))}
         if isinstance(document, dict) and 'xml' in document:
             xml_root = document['xml']
             idoc_nodes = [node for node in xml_root.iter() if cls._xml_name(node.tag) == 'IDOC']
@@ -875,12 +1126,18 @@ class SapAdapter:
             unit = 'character' if characters else 'byte'
             def fit(text: str, width: int) -> Any:
                 """Truncate to the SAP field width (characters or code-page bytes) without splitting a character."""
-                if characters: return text[:width]
+                if characters:
+                    units = _units(text)
+                    return units[:width - 1] if len(units) > width > 0 and '\ud800' <= units[width - 1] <= '\udbff' else units[:width]
                 encoded = text.encode(encoding, errors='strict')[:width]
                 while encoded:
                     try: encoded.decode(encoding, errors='strict'); break
                     except UnicodeDecodeError: encoded = encoded[:-1]
                 return encoded
+            def check(segment: str, field: str, text: str, kept: Any, maximum: int) -> None:
+                supplied = _units(text) if characters else text.encode(encoding, errors='strict')
+                if len(supplied) > len(kept) and supplied[len(kept):].strip():
+                    long_values.add(segment, field, len(supplied.rstrip()), maximum)
             rows = []
             for number, parent_number, depth, node in segment_nodes:
                 logical = cls._xml_name(node.tag)
@@ -889,7 +1146,7 @@ class SapAdapter:
                 definitions = field_index.get(logical.upper()) or field_index.get(physical.upper()) or []
                 max_end = max([int(str(field.get('BYTE_LAST') or '0')) - 63 for field in definitions if str(field.get('BYTE_LAST') or '').isdigit()] or [0])
                 supplied_sdata = next((child.text or '' for child in list(node) if cls._xml_name(child.tag) == 'SDATA'), '')
-                supplied_length = len(supplied_sdata) if characters else len(supplied_sdata.encode(encoding, errors='strict'))
+                supplied_length = len(_units(supplied_sdata)) if characters else len(supplied_sdata.encode(encoding, errors='strict'))
                 segment_length = definition_lengths.get(physical.upper()) or definition_lengths.get(logical.upper()) or max_end or supplied_length
                 if segment_length > 1000:
                     raise SapFault(f'IDoc segment {logical} exceeds the 1000-{unit} SDATA limit', fault_type='SAP_IDOC_RENDER',
@@ -898,6 +1155,7 @@ class SapAdapter:
                 if supplied_sdata:
                     supplied = fit(supplied_sdata, segment_length)
                     buffer[:len(supplied)] = supplied
+                    check(logical, '', supplied_sdata, supplied, segment_length)
                 child_values = {cls._xml_name(child.tag).upper(): (child.text or '') for child in list(node) if cls._xml_name(child.tag) != 'SDATA'}
                 for field in definitions:
                     name = str(field.get('FIELDNAME') or field.get('FIELDNAM') or field.get('FIELD') or '').strip()
@@ -911,11 +1169,18 @@ class SapAdapter:
                     if end <= start or start >= len(buffer):
                         continue
                     width = min(end, len(buffer)) - start
-                    encoded = fit(child_values[name.upper()], width)
+                    try: encoded = fit(child_values[name.upper()], width)
+                    except UnicodeEncodeError as exc:
+                        raise SapFault(unencodable(exc.object, encoding, exc, f'IDoc field {logical}-{name}'), fault_type='SAP_IDOC_RENDER',
+                                       code='CHARACTER', cause='UnicodeEncodeError') from None
+                    check(logical, name, child_values[name.upper()], encoded, width)
                     buffer[start:start + width] = encoded.ljust(width, ' ' if characters else b' ')
                 rows.append({'SEGNAM': physical, 'SEGNUM': number, 'PSGNUM': parent_number, 'HLEVEL': f'{level:02d}',
                              **{key: control[key] for key in ('MANDT', 'DOCNUM') if control.get(key)},
-                             'SDATA': ''.join(buffer) if characters else bytes(buffer).decode(encoding, errors='strict')})
+                             'SDATA': _characters(''.join(buffer)) if characters else bytes(buffer).decode(encoding, errors='strict')})
+            for name, maximum in _CONTROL_LAYOUT:
+                if len(text := _units(str(control.get(name) or '')).rstrip()) > maximum:
+                    long_values.add('EDI_DC40', name, len(text), maximum)
             return {'control': control, 'data': rows}
         return {'control': document.get('control') or {}, 'data': document.get('data') or []}
 
@@ -952,9 +1217,9 @@ class SapAdapter:
         if not fields or not segments:
             schema_fields, schema_segments = cls._schema_metadata(schema)
             fields, segments = fields or schema_fields, segments or schema_segments
-        field_index = cls._segment_field_definitions(fields, segments)
-        logical_names = cls._segment_logical_names(segments)
-        layouts: dict[str, tuple] = {}
+        field_index = cls._definition_index(fields, segments)['fields']
+        logical_names = cls._definition_index(fields, segments)['names']
+        layouts = cls._definition_index(fields, segments)['layouts']
         # SAP numbers top-level data segments HLEVEL 02 (the control record
         # is level 01); some producers start at 01. The first segment is
         # always top-level, so its level (01 or 02) is the base.
@@ -1155,27 +1420,15 @@ class SapAdapter:
             # The bridge then rolls back instead of auto-committing an LUW whose RETURN failed.
             values['failOnBapiReturnError'] = 'true'
         table_values = dict(tables or {})
-        def flatten_argument(prefix: str, value: Any) -> None:
-            if isinstance(value, dict):
-                for child_key, child_value in value.items(): flatten_argument(f'{prefix}.{child_key}', child_value)
-            elif isinstance(value, list) and all(isinstance(row, dict) for row in value):
-                table_values[prefix.split('.', 1)[0]] = value
-            else:
-                values[f'argument.{prefix}'] = '' if value is None else value
-        for key, value in (arguments or {}).items(): flatten_argument(str(key), value)
-        changing_values: dict[str, Any] = {}
-        def flatten_changing(prefix: str, value: Any) -> None:
-            if isinstance(value, dict):
-                for child_key, child_value in value.items(): flatten_changing(f'{prefix}.{child_key}', child_value)
-            else: changing_values[f'changing.{prefix}'] = '' if value is None else value
-        for key, value in (changing or {}).items(): flatten_changing(str(key), value)
-        values.update(changing_values)
+        for group, parameters in (('argument', arguments), ('changing', changing)):
+            for key, value in (parameters or {}).items():
+                if group == 'argument' and isinstance(value, list) and all(isinstance(row, dict) for row in value):
+                    table_values[str(key)] = value
+                else:
+                    flatten_sap_parameter(values, group, str(key), value)
         for table_name, rows in table_values.items():
-            rows = rows if isinstance(rows, list) else [rows]
-            for row_index, row in enumerate(rows):
-                if not isinstance(row, dict): continue
-                prefix = 'readTable' if function_name == 'RFC_READ_TABLE' else 'tableArg'
-                for field, value in row.items(): values[f'{prefix}.{table_name}.{row_index}.{field}'] = value
+            flatten_sap_rows(values, 'readTable' if function_name == 'RFC_READ_TABLE' else 'tableArg',
+                             str(table_name), rows if isinstance(rows, list) else [rows])
         async_tid, tid_key = '', ''
         if protocol in ('trfc', 'qrfc', 't-rfc', 'q-rfc'):
             # Supply the TID so a retry of the same message reuses it and SAP
@@ -1395,6 +1648,9 @@ class SapAdapter:
             'jco.server.progid': program_id,
             'jco.server.repository_destination': destination_name,
             'jco.server.tid_store': cfg.get('tidStorePath') or default_tid_store,
+            # JCo doubles its wait up to this many seconds. Its own default of an hour leaves
+            # the program ID unregistered long after SAP is back.
+            'jco.server.max_startup_delay': max(1, int(float(cfg.get('maxStartupDelay') or 30))),
             'jco.server.connection_count': int(cfg.get('maximumConnections') or cfg.get('connectionCount') or 8),
             'jco.server.ack_timeout_seconds': max(1, int(float(cfg.get('ackTimeoutSeconds') or cfg.get('sapAckTimeoutSeconds') or 300))),
             'jco.server.max_pending_events': max(2, min(4096, int(cfg.get('maxPendingEvents') or int(cfg.get('maximumConnections') or cfg.get('connectionCount') or 8) * 2))),
@@ -1460,17 +1716,21 @@ class SapAdapter:
             diagnostic_fields = ('level', 'phase', 'message', 'serverName', 'programId', 'gatewayHost',
                                  'gatewayService', 'repositoryDestination', 'tidStore', 'functionName',
                                  'connectionCount', 'TID', 'CPIC_ID', 'packageSize', 'errorType', 'error')
+            gateway = {}
             while True:
                 event = await listener.next_event(timeout=startup_timeout if starting_listener else None)
                 if event.get('event') == 'jco_log':
                     diagnostics.append({key: event[key] for key in diagnostic_fields if key in event})
-                    if event.get('level') == 'ERROR':
-                        return {'received': False, 'jcoDiagnostics': diagnostics}
+                    if event.get('phase') == 'gateway_state' and event.get('state') in ('DEAD', 'ALIVE'):
+                        gateway = {'gatewayState': 'connected'} if event['state'] == 'ALIVE' else {
+                            'gatewayState': 'lost', 'gatewayMessage': f"the SAP gateway {cfg.get('gatewayHost')} cannot be reached; SAP JCo registers the program ID again by itself"}
+                    if event.get('level') == 'ERROR' or not starting_listener and str(event.get('phase')).startswith('gateway_'):
+                        return {'received': False, 'jcoDiagnostics': diagnostics, **gateway}
                 elif event.get('event') != 'listening':
                     break
                 elif starting_listener:
                     diagnostics.append({'level': 'INFO', 'phase': 'listening', 'message': 'SAP JCo RFC server is listening for IDocs', 'serverName': event.get('serverName'), 'programId': event.get('programId'), 'gatewayHost': event.get('gatewayHost'), 'gatewayService': event.get('gatewayService'), 'repositoryDestination': event.get('repositoryDestination'), 'jcoServerClass': event.get('jcoServerClass')})
-                    return {'listening': True, 'received': False, 'format': 'XML', 'jcoDiagnostics': diagnostics}
+                    return {'listening': True, 'received': False, 'format': 'XML', 'jcoDiagnostics': diagnostics, **gateway}
             payload = event.get('payload') or {}
             delivery_id = str(event.get('deliveryId') or '').strip() or None
             if rfc_listener:
@@ -1518,7 +1778,7 @@ class SapAdapter:
             # Expose the same named-field representation in both formats.  The
             # raw RFC rows remain available separately for low-level JCo
             # diagnostics, but must not be the primary JSON IDoc payload.
-            xml_payload = ET.tostring(idoc_root, encoding='unicode')
+            xml_payload = _idoc_text(idoc_root)
             parsed_payload = self._normalize_idoc_arrays(self._xml_to_json(idoc_root), cfg)
             idoc_record = parsed_payload.get('IDOC', {}) if isinstance(parsed_payload, dict) else {}
             if isinstance(idoc_record, list): idoc_record = idoc_record[0] if idoc_record else {}
@@ -1841,7 +2101,7 @@ class SapAdapter:
             xml_text = xml_text.removeprefix('\ufeff')
             xml_root = None
             expanded_xml = False
-            if str(cfg.get('parserEngine') or '').lower().startswith('sap jidoc'):
+            if uses_jidoc_library(cfg):
                 if not xml_text.lstrip().startswith('<'):
                     raise SapConfigurationError('SAP JIDocLib validates IDoc XML; select the built-in byte parser for flat EDI_DC40/EDI_DD40 records',
                                                 code='PARSER_ENGINE', cause='RuntimeError')
@@ -1906,7 +2166,7 @@ class SapAdapter:
                     metadata_fields, metadata_segments = self._metadata_for_idoc(selected_idoc)
                     xml_text = self._json_to_xml(raw, str(idoc_type_hint))
                     try:
-                        xml_root = ET.fromstring(xml_text)
+                        xml_root = element_tree(xml_text)
                         self._expand_sdata_tree(xml_root, metadata_fields, metadata_segments, selected_idoc.get('schema'), encoding)
                         expanded_xml = True
                         json_value = self._xml_to_json(xml_root)
@@ -1971,7 +2231,10 @@ class SapAdapter:
             selected_idoc = cfg.get('selectedIdoc') or {}
             metadata_fields, metadata_segments = self._metadata_for_idoc(selected_idoc)
             idoc_type = str(cfg.get('idocType') or selected_idoc.get('idocType') or 'IDoc')
-            rendered = self._xml_to_raw_idoc(payload, idoc_type, metadata_fields, metadata_segments, selected_idoc.get('schema'), str(cfg.get('idocEncoding') or cfg.get('encoding') or 'utf-8'))
+            long_values = _LongValues()
+            rendered = self._xml_to_raw_idoc(payload, idoc_type, metadata_fields, metadata_segments, selected_idoc.get('schema'),
+                                             str(cfg.get('idocEncoding') or cfg.get('encoding') or 'utf-8'), long_values)
+            long_values.report(cfg, operation)
             return {'rawIDoc': rendered, 'SAPIDoc': rendered, 'format': 'RAW', 'idocType': idoc_type, 'schema': selected_idoc.get('schema')}
         if operation not in ('post_idoc', 'idoc_reader'):
             # Every new SAP activity is created with idocInputMode=tRFC, but that
@@ -2106,6 +2369,7 @@ class SapAdapter:
                 if isinstance(source, dict) and 'payload' in source and not ('control' in source or 'data' in source):
                     source = source['payload']
             idoc_type = str(cfg.get('idocType') or selected_idoc.get('idocType') or 'IDoc')
+            long_values = _LongValues()
             rendered = self._xml_to_raw_idoc(
                 source,
                 idoc_type,
@@ -2113,7 +2377,9 @@ class SapAdapter:
                 metadata_segments,
                 selected_idoc.get('schema'),
                 str(cfg.get('idocEncoding') or cfg.get('encoding') or 'utf-8'),
+                long_values,
             )
+            long_values.report(cfg, operation)
             control = rendered.get('control') or {}
             data = rendered.get('data') or []
             if not isinstance(control, dict) or not control:

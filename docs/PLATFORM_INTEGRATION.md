@@ -70,6 +70,33 @@ on the successful path, with the same queue URL and the received receipt handle.
 Set a visibility timeout longer than the expected job and use the queue’s
 dead-letter policy for repeated failures.
 
+## HL7 over MLLP
+
+**MLLP Receive** starts a task for each HL7 v2 message a hospital system sends.
+Follow it with **Parse HL7**. Each starter needs its own port, usually 2575. A
+sender keeps its connection open and waits for the answer, so its messages stay
+in order. **Messages at the same time** lets different senders run in parallel.
+
+| Acknowledge | Answer to the sender |
+| --- | --- |
+| After job succeeds | `AA` when the job completed, `AE` when it failed. The default |
+| On receive | `AA` at once. A message is lost when its job fails later |
+| By the flow | **MLLP Reply** answers, with a code or a complete reply such as a query response |
+
+A message of a type you do not accept, or that is not HL7, gets `AR` and starts
+no job. MSH-15 and MSH-16 of a sender in enhanced mode are followed. When the
+runtime stops during a job, the connection closes without an answer and the
+sender delivers the message again. The same message can therefore arrive twice:
+put **Deduplicate Message** with `controlId` as the key before steps that must
+not repeat.
+
+MLLP has no login. Outside a trusted network, turn on **Use TLS** with a **Client
+CA file**, or enter **Allowed senders**. Rejected connections and messages are
+in the runtime log.
+
+Fields of the parsed message are mapped by position: `${Parse-HL7.values.PID-5.1}`
+is the family name. Repeating fields and segments are under `segments`.
+
 ## PostgreSQL change capture
 
 Run [the database setup script](../scripts/postgres-cdc.sql) as the source

@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { readTextFile } from "./textFile";
 import { Copy, Download, Shield, X } from "lucide-react";
 import ModalLayer from "./ModalLayer";
 import { maskJson, MAX_MASK_PAYLOAD_BYTES } from "./jsonMasker";
@@ -28,8 +29,8 @@ export default function PayloadMasking({ onClose, onDownload, initial }: { initi
     clearResult();
     if (file.size > MAX_MASK_PAYLOAD_BYTES) { setError("Choose a JSON file of up to 2 MiB."); return; }
     setLoading(true);
-    try { setSource(new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer())); }
-    catch { setError("Unable to read this file as UTF-8 text."); }
+    try { setSource(await readTextFile(file)); }
+    catch { setError("Unable to read this file."); }
     finally { setLoading(false); }
   }
 

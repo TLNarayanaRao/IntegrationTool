@@ -11,20 +11,29 @@ Faults (``MqttFault``, a ``RuntimeFault``):
   MQTT_PROTOCOL    malformed or unexpected packets from the broker
   MQTT_SUBSCRIBE   the broker rejected a subscription (SUBACK 0x80)
 
+MQTT Receive acknowledges each message on receipt ("Auto"). "After job succeeds"
+and "Client" keep the connection open and acknowledge when the job ends or when
+Confirm Message runs (see ``receive``).
+
 The password is never logged, returned or copied into fault messages/details.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import codecs
 import json
+import logging
 import socket
 import ssl
 import struct
+import threading
 import time
 import uuid
 
 from .faults import RuntimeFault
+from .json_exact import dumps_exact
+from .text_safety import decode_received, utf8_bytes
 
 OPERATIONS = frozenset({'mqtt_publish', 'mqtt_receive'})
 
@@ -207,9 +216,9 @@ def _payload_bytes(value) -> bytes:
     if isinstance(value, (bytes, bytearray, memoryview)):
         return bytes(value)
     if isinstance(value, str):
-        return value.encode('utf-8')
+        return utf8_bytes(value, 'The MQTT message')
     try:
-        return json.dumps(value, separators=(',', ':'), ensure_ascii=False, default=str).encode('utf-8')
+        return dumps_exact(value, separators=(',', ':'), ensure_ascii=False, default=str).encode('utf-8')
     except (TypeError, ValueError) as exc:
         raise _config(f'message cannot be serialised: {exc}') from None
 
@@ -256,6 +265,7 @@ class MqttClient:
         self._buffer = bytearray()
         self.last_sent = time.monotonic()
         self.pending = []  # PUBLISH packets received while waiting for an ack
+        self.pongs_due = 0  # keep-alive requests the broker has not answered yet
 
     @property
     def _where(self):
@@ -345,6 +355,8 @@ class MqttClient:
         first = self._buffer[0]
         body = bytes(self._buffer[header_len:total])
         del self._buffer[:total]
+        if first >> 4 == PINGRESP:
+            self.pongs_due = max(0, self.pongs_due - 1)
         return first >> 4, first & 0x0F, body
 
     # -- protocol
@@ -423,7 +435,16 @@ class MqttClient:
             raise _fault(f'Invalid SUBACK return code {granted}', 'MQTT_PROTOCOL', 'MALFORMED_PACKET', self._where)
         return granted
 
-    def parse_publish(self, flags, body):
+    def acknowledge(self, qos, packet_id):
+        if qos:
+            self.send(_packet(PUBREC if qos == 2 else PUBACK, 0, struct.pack('!H', packet_id)))
+
+    def confirm_sent(self):
+        """Wait until the broker has read everything sent so far: it answers in order."""
+        self.ping()
+        self._await('PINGRESP', lambda t, f, b: t == PINGRESP and not self.pongs_due)
+
+    def parse_publish(self, flags, body, *, hold=False):
         qos = (flags >> 1) & 0x03
         if qos == 3:
             raise _fault('PUBLISH packet with invalid QoS 3', 'MQTT_PROTOCOL', 'MALFORMED_PACKET', self._where)
@@ -435,15 +456,14 @@ class MqttClient:
                              self._where)
             (packet_id,) = struct.unpack_from('!H', body, offset)
             offset += 2
-        if qos == 1:
-            self.send(_packet(PUBACK, 0, struct.pack('!H', packet_id)))
-        elif qos == 2:
-            self.send(_packet(PUBREC, 0, struct.pack('!H', packet_id)))
+        if not hold:
+            self.acknowledge(qos, packet_id)
         return {'topic': topic, 'payload': body[offset:], 'qos': qos, 'retain': bool(flags & 0x01),
-                'duplicate': bool(flags & 0x08)}
+                'duplicate': bool(flags & 0x08), **({'packetId': packet_id} if hold else {})}
 
     def ping(self):
         self.send(_packet(PINGREQ, 0, b''))
+        self.pongs_due += 1
 
     def disconnect(self):
         if self.sock is not None:
@@ -476,7 +496,7 @@ def _publish(cfg, payload):
 def _decode_payload(raw: bytes, encoding, parse_json):
     if encoding == 'base64':
         return base64.b64encode(raw).decode('ascii')
-    text = raw.decode(encoding, errors='replace')
+    text = decode_received(raw, encoding)
     if parse_json:
         try:
             return json.loads(text)
@@ -485,58 +505,248 @@ def _decode_payload(raw: bytes, encoding, parse_json):
     return text
 
 
-def _receive(cfg, _payload):
-    topic_filter = validate_topic_filter(cfg.get('topicFilter'))
-    qos = _qos(cfg)
-    max_messages = _number(cfg, 'maxMessages', 1, 1, 10000)
-    wait_seconds = _number(cfg, 'waitSeconds', 10, 0, 86400, integer=False)
-    parse_json = _flag(cfg.get('parseJson'), False, 'parseJson')
+def _receive_options(cfg):
+    options = {'topicFilter': validate_topic_filter(cfg.get('topicFilter')), 'qos': _qos(cfg),
+               'maxMessages': _number(cfg, 'maxMessages', 1, 1, 10000),
+               'waitSeconds': _number(cfg, 'waitSeconds', 10, 0, 86400, integer=False),
+               'parseJson': _flag(cfg.get('parseJson'), False, 'parseJson')}
     encoding = str(cfg.get('encoding') or 'utf-8').strip().lower()
     if encoding != 'base64':
         try:
             encoding = codecs.lookup(encoding).name
         except LookupError:
             raise _config(f'Unsupported encoding {encoding!r}; use utf-8 or base64', 'INVALID_ENCODING') from None
-    settings = _connection_settings(cfg)
-    client = MqttClient(settings)
-    messages = []
-    keep_alive = settings['keepAlive']
+    return {**options, 'encoding': encoding}
+
+
+def _collect(client, options, *, hold=False):
+    """Read up to ``maxMessages`` from an open subscription. ``hold`` leaves them unacknowledged."""
+    messages, max_messages = [], options['maxMessages']
+    keep_alive = client.s['keepAlive']
     ping_after = keep_alive * 0.75 if keep_alive else None
+    unanswered = False
 
     def take(flags, body):
-        message = client.parse_publish(flags, body)  # QoS 2 PUBREL/PUBCOMP handled as unsolicited packets
-        message['payload'] = _decode_payload(message['payload'], encoding, parse_json)
+        message = client.parse_publish(flags, body, hold=hold)  # QoS 2 PUBREL/PUBCOMP handled as unsolicited packets
+        message['payload'] = _decode_payload(message['payload'], options['encoding'], options['parseJson'])
         messages.append(message)
 
+    while client.pending and len(messages) < max_messages:
+        _, flags, body = client.pending.pop(0)
+        take(flags, body)
+    end = time.monotonic() + options['waitSeconds']
+    while len(messages) < max_messages:
+        now = time.monotonic()
+        if now >= end:
+            break
+        slice_end = end
+        if ping_after:
+            slice_end = min(end, client.last_sent + ping_after)
+            if slice_end <= now:
+                if unanswered:  # the broker vanished without closing the connection
+                    if messages and not hold:
+                        break
+                    raise _fault('MQTT broker did not answer the keep-alive', 'MQTT_CONNECTION', 'KEEP_ALIVE_TIMEOUT', client._where)
+                client.ping()
+                unanswered = True
+                continue
+        try:
+            packet_type, flags, body = client.read_packet(slice_end)
+        except _PacketTimeout:
+            continue
+        except MqttFault as error:
+            if messages and not hold and error.fault_type in ('MQTT_CONNECTION', 'MQTT_TIMEOUT'):
+                break  # these messages are acknowledged: the broker will not send them again
+            raise
+        unanswered = False
+        if packet_type == PUBLISH:
+            take(flags, body)
+        else:
+            client._handle_unsolicited((packet_type, flags, body), 'PUBLISH')
+    return messages
+
+
+def _receive(cfg, _payload):
+    options = _receive_options(cfg)
+    client = MqttClient(_connection_settings(cfg))
     try:
         client.connect()
-        client.subscribe(topic_filter, qos)
-        while client.pending and len(messages) < max_messages:
-            _, flags, body = client.pending.pop(0)
-            take(flags, body)
-        end = time.monotonic() + wait_seconds
-        while len(messages) < max_messages:
-            now = time.monotonic()
-            if now >= end:
-                break
-            slice_end = end
-            if ping_after:
-                slice_end = min(end, client.last_sent + ping_after)
-                if slice_end <= now:
-                    client.ping()
-                    continue
-            try:
-                packet_type, flags, body = client.read_packet(slice_end)
-            except _PacketTimeout:
-                continue
-            if packet_type == PUBLISH:
-                take(flags, body)
-            else:
-                client._handle_unsolicited((packet_type, flags, body), 'PUBLISH')
+        client.subscribe(options['topicFilter'], options['qos'])
+        messages = _collect(client, options)
         client.disconnect()
     finally:
         client.close()
     return {'count': len(messages), 'messages': messages}
+
+
+# ---------------------------------------------------------------- acknowledgement after receipt
+
+_held = {}  # (host, port, client id) -> the open session of the job that works on its messages
+_held_lock = threading.Lock()
+
+
+class _HeldSession:
+    """One broker connection kept open while a job works on messages it has not acknowledged.
+
+    MQTT acknowledges on the connection that delivered the message, and a second
+    connection with the same client id closes the first. One job therefore owns
+    a client id at a time; further receives of that job use the same connection.
+    """
+
+    def __init__(self, key, owner, settings):
+        self.key, self.owner = key, owner
+        self.client = MqttClient(settings)
+        self.lock = threading.Lock()
+        self.connected, self.filters = False, set()
+        self.unsettled = self.acknowledged = 0
+        self.users = 1  # receives in progress or waiting for the lock
+        self.closed = threading.Event()
+
+    def read(self, options, register):
+        """Receive messages and let ``register(messages)`` return how many handles settle them."""
+        with self.lock:
+            try:
+                if not self.connected:
+                    self.client.connect()
+                    self.connected = True
+                    if self.client.s['keepAlive']:
+                        threading.Thread(target=self._keep_alive, name='mina-mqtt-hold', daemon=True).start()
+                subscription = (options['topicFilter'], options['qos'])
+                if subscription not in self.filters:  # subscribing again would repeat retained messages
+                    if not self.client.subscribe(*subscription):
+                        raise _fault('The MQTT broker allows only quality of service 0 for this topic, so a message cannot '
+                                     'wait for the job. Set Acknowledge mode to Auto, or allow quality of service 1 on the broker',
+                                     'MQTT_SUBSCRIBE', 'QOS_NOT_GRANTED', {**self.client._where, 'topicFilter': options['topicFilter']})
+                    self.filters.add(subscription)
+                messages = _collect(self.client, options, hold=True)
+                self.unsettled += register(messages)
+                return {'count': len(messages), 'messages': messages}
+            except BaseException:
+                self.client.close()  # nothing was acknowledged: the broker sends these messages again
+                raise
+            finally:
+                self.users -= 1
+                self._close_if_done()
+
+    def settle(self, packets, confirm):
+        with self.lock:
+            self.unsettled -= 1
+            try:
+                if confirm and packets:
+                    if self.client.sock is None:
+                        raise _fault('The MQTT connection was lost before the message was acknowledged; the broker will send it again',
+                                     'MQTT_CONNECTION', 'CONNECTION_CLOSED', self.client._where)
+                    try:
+                        for qos, packet_id in packets:
+                            self.client.acknowledge(qos, packet_id)
+                        self.acknowledged += len(packets)
+                        if not self.unsettled:
+                            self.client.confirm_sent()
+                            self.acknowledged = 0
+                    except MqttFault:
+                        self.client.close()
+                        raise
+            finally:
+                self._close_if_done()
+
+    def _close_if_done(self):
+        with _held_lock:
+            if self.unsettled or self.users:
+                return
+            _held.pop(self.key, None)
+        self.closed.set()
+        if self.acknowledged and self.client.sock is not None:
+            try:
+                self.client.confirm_sent()
+            except MqttFault as error:
+                logging.getLogger(__name__).warning('MQTT acknowledgement was not confirmed; messages may arrive again: %s', error)
+        self.client.disconnect()
+
+    def _keep_alive(self):
+        after = self.client.s['keepAlive'] * 0.75
+        while not self.closed.wait(min(after / 3, 10)):
+            if not self.lock.acquire(blocking=False):
+                continue  # a receive in progress sends its own keep-alive
+            try:
+                if self.client.sock is None:
+                    return
+                if time.monotonic() - self.client.last_sent >= after:
+                    self.client.ping()
+            except MqttFault:
+                self.client.close()
+                return
+            finally:
+                self.lock.release()
+
+
+def _claim(key, owner, settings):
+    with _held_lock:
+        session = _held.get(key)
+        if session is None:
+            session = _held[key] = _HeldSession(key, owner, settings)
+            return session
+        if session.owner is owner:
+            session.users += 1
+            return session
+    return None
+
+
+def acknowledge_mode(cfg):
+    """``auto`` (on receipt), ``job`` (after the job succeeds) or ``client`` (Confirm Message)."""
+    mode = str(cfg.get('acknowledgeMode') or 'Auto').strip().lower()
+    known = {'auto': 'auto', 'automatic': 'auto', 'after job succeeds': 'job', 'client': 'client', 'manual': 'client'}
+    if mode not in known:
+        raise _config('Acknowledge mode must be Auto, After job succeeds or Client', 'INVALID_ACKNOWLEDGE_MODE')
+    return known[mode]
+
+
+async def receive(runtime, cfg, ctx):
+    """MQTT Receive inside a job, in Studio and in the exported engine."""
+    cfg, scope = dict(cfg or {}), ctx.get('_deliveryScope')
+    mode = acknowledge_mode(cfg)
+    debugging = bool((ctx.get('context') or {}).get('debugSessionId'))
+    if mode == 'auto' or scope is None:
+        return await asyncio.to_thread(_receive, cfg, None)
+    options, settings = _receive_options(cfg), _connection_settings(cfg)
+    if not options['qos']:
+        raise _config('Set Quality of service to 1. With 0 the broker sends a message once and never again, so it cannot wait '
+                      'for the job', 'ACKNOWLEDGE_QOS')
+    if settings['cleanSession'] or cfg.get('clientId') in (None, ''):
+        raise _config('To get a message again after a failed job, enter a Client ID and turn Clean session off. Otherwise the broker '
+                      'forgets the message when the connection closes', 'ACKNOWLEDGE_SESSION')
+    if mode == 'job' and debugging:  # as with the other brokers, Debug acknowledges on receipt
+        return await asyncio.to_thread(_receive, cfg, None)
+    key = (settings['host'].lower(), settings['port'], settings['clientId'])
+    end = time.monotonic() + options['waitSeconds']
+    while (session := _claim(key, scope, settings)) is None:
+        remaining = end - time.monotonic()
+        if remaining <= 0:  # another job still works on the messages of this client id
+            return {'count': 0, 'messages': [], 'ackId': None, 'ackIds': []}
+        await asyncio.sleep(min(.05, remaining))
+    options['waitSeconds'] = max(0, end - time.monotonic())
+
+    def register(messages):
+        def handle(name, packets):
+            token = runtime.register_acknowledgement('mqtt', name, lambda: asyncio.to_thread(session.settle, packets, True),
+                                                     lambda: asyncio.to_thread(session.settle, packets, False))
+            runtime.acknowledgements[token].update(workflowManaged=True, autoConfirm=mode == 'job')
+            tokens.append(token)
+            return token
+        held = [(message, (message['qos'], message.pop('packetId'))) for message in messages]
+        waiting = [(message, packet) for message, packet in held if packet[0]]
+        if mode == 'job' and waiting:  # the job succeeds or fails as a whole: one decision for all its messages
+            handle(waiting[0][0]['topic'], [packet for _, packet in waiting])
+        for message, packet in held:
+            message['ackId'] = None if not packet[0] else tokens[0] if mode == 'job' else handle(message['topic'], [packet])
+        return len(tokens)
+
+    tokens = []
+
+    def read():
+        output = session.read(options, register)
+        return {**output, 'ackId': tokens[0] if tokens else None, 'ackIds': list(tokens)}
+
+    return await runtime._receive_batch(read, ctx, True)
 
 
 _HANDLERS = {'mqtt_publish': _publish, 'mqtt_receive': _receive}

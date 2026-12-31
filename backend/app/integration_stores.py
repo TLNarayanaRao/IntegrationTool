@@ -337,8 +337,8 @@ def find_changes(scope, cfg):
             elif old == body:
                 continue
             else:
-                before = loads_exact(old)
-                if all(same(_field(before, field), _field(row, field)) for field in fields) if fields else same(before, row):
+                before, after = loads_exact(old), loads_exact(body)  # both as they are stored
+                if all(same(_field(before, field), _field(after, field)) for field in fields) if fields else same(before, after):
                     continue
                 updated.append({'before': before, 'after': row})
             changes.append((name, body))

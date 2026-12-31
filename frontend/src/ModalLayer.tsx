@@ -1,5 +1,7 @@
 import { createPortal } from "react-dom";
 import { useLayoutEffect, useRef, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { enableDialogDrag } from "./dialogDrag";
+import { useFrontStyle } from "./workspaceFront";
 import "./modal-layer.css";
 
 const focusSelector = 'button, input:not([type="hidden"]), select, textarea, a[href], summary, [contenteditable="true"], [tabindex]';
@@ -14,6 +16,7 @@ const topLayer = () => {
  * nested dialog never closes its parent. */
 export default function ModalLayer({ className = "modal-backdrop", onEscape, onKeyDown, ...props }: HTMLAttributes<HTMLDivElement> & { onEscape?: () => void }) {
   const layer = useRef<HTMLDivElement>(null);
+  const style = useFrontStyle(props.style);
   const returnTo = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null);
   useLayoutEffect(() => {
     const root = layer.current;
@@ -38,7 +41,9 @@ export default function ModalLayer({ className = "modal-backdrop", onEscape, onK
       focus(event.shiftKey ? last : controls[0], false);
     };
     document.addEventListener("keydown", keepTabInside, true);
+    const stopDrag = enableDialogDrag(root);
     return () => {
+      stopDrag();
       cancelAnimationFrame(frame);
       document.removeEventListener("keydown", keepTabInside, true);
       if (!root.contains(document.activeElement) && document.activeElement !== document.body) return;
@@ -56,5 +61,5 @@ export default function ModalLayer({ className = "modal-backdrop", onEscape, onK
     event.stopPropagation();
     onEscape();
   } : onKeyDown;
-  return createPortal(<div {...props} onKeyDown={keyDown} ref={layer} tabIndex={-1} className={`${className} viewport-modal-layer`}/>, document.body);
+  return createPortal(<div {...props} style={style} onKeyDown={keyDown} ref={layer} tabIndex={-1} className={`${className} viewport-modal-layer`}/>, document.body);
 }

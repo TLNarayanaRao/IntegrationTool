@@ -1,16 +1,18 @@
 import {useId, useMemo, useState} from 'react';
 import {percent, suiteCoverage, type CoverageResult, type CoverageTask} from './mypyUnitTesting';
+import {parseTestJson} from './MypyUnitValueEditor';
 import './mypyunit-tools.css';
 
 type Row = Record<string, unknown>;
 export type CaseToolRequest = (action: 'record' | 'generate', body: Row) => Promise<unknown>;
-export type LastStudioRun = {taskId: string; input: unknown};
+export type LastStudioRun = {taskId: string; input: unknown; taskProperties?: Row};
 type Recording = {status: string; case: Row; warnings: string[]; mocked: {task: string; activity: string; calls: number}[]};
 type Generated = {taskId: string; contract: string; note: string; cases: Row[]};
 
 const label = (task: CoverageTask) => task.name === task.id ? task.name : `${task.name} · ${task.id}`;
 const message = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
 const pretty = (value: unknown) => JSON.stringify(value, null, 2);
+const sentWith = (run?: LastStudioRun) => run?.taskProperties && Object.keys(run.taskProperties).length ? pretty(run.taskProperties) : '';
 
 /** Build MYPYUnit cases from a live recording or from the Start schema. */
 export default function CaseBuilder({tasks, taskId, environment, lastRun, request, add}: {
@@ -21,6 +23,7 @@ export default function CaseBuilder({tasks, taskId, environment, lastRun, reques
   const initialTask = editable.find(task => task.id === (lastRun?.taskId ?? taskId))?.id ?? editable[0]?.id ?? '';
   const [recordTask, setRecordTask] = useState(initialTask);
   const [input, setInput] = useState(() => lastRun && lastRun.taskId === initialTask ? pretty(lastRun.input ?? {}) : '{}');
+  const [callerProperties, setCallerProperties] = useState(() => lastRun?.taskId === initialTask ? sentWith(lastRun) : '');
   const [name, setName] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [recording, setRecording] = useState<Recording>();
@@ -39,12 +42,18 @@ export default function CaseBuilder({tasks, taskId, environment, lastRun, reques
 
   const record = async () => {
     setError(''); setStatus(''); setRecording(undefined);
-    let value: unknown;
-    try { value = JSON.parse(input || '{}'); } catch { setError('Enter the task input as a JSON object.'); return; }
-    if (!value || typeof value !== 'object' || Array.isArray(value)) { setError('Enter the task input as a JSON object.'); return; }
+    const object = (text: string, what: string) => {
+      let value: unknown;
+      try { value = parseTestJson(text.trim() || '{}'); }
+      catch (failure) { setError(failure instanceof SyntaxError ? `Enter ${what} as a JSON object.` : message(failure)); return; }
+      if (value && typeof value === 'object' && !Array.isArray(value)) return value as Row;
+      setError(`Enter ${what} as a JSON object.`);
+    };
+    const value = object(input, 'the task input'), taskProperties = value && object(callerProperties, 'the properties from the caller');
+    if (!value || !taskProperties) return;
     setBusy('record');
     try {
-      const result = await request('record', {taskId: recordTask, input: value, environment, confirmLive: true, ...(name.trim() ? {name: name.trim()} : {})});
+      const result = await request('record', {taskId: recordTask, input: value, environment, confirmLive: true, ...(Object.keys(taskProperties).length ? {taskProperties} : {}), ...(name.trim() ? {name: name.trim()} : {})});
       setRecording(result as Recording);
     } catch (failure) { setError(message(failure)); }
     finally { setBusy(null); }
@@ -71,9 +80,11 @@ export default function CaseBuilder({tasks, taskId, environment, lastRun, reques
         <label>Case name<input value={name} maxLength={120} disabled={!!busy} placeholder="Recorded case" onChange={event => setName(event.target.value)}/></label>
       </div>
       <label>Task input (JSON object)<textarea rows={5} spellCheck={false} value={input} disabled={!!busy} onChange={event => setInput(event.target.value)}/></label>
+      <label>Properties from the caller (JSON object, optional)<textarea rows={2} spellCheck={false} value={callerProperties} disabled={!!busy} placeholder={'{"orderId": "SO-1"}'}
+        onChange={event => setCallerProperties(event.target.value)}/></label>
       <div className="mypyunit-actions">
         {lastRun && editable.some(task => task.id === lastRun.taskId) && <button type="button" disabled={!!busy} onClick={() => {
-          setRecordTask(lastRun.taskId); setInput(pretty(lastRun.input ?? {})); setRecording(undefined);
+          setRecordTask(lastRun.taskId); setInput(pretty(lastRun.input ?? {})); setCallerProperties(sentWith(lastRun)); setRecording(undefined);
         }}>Use input from last Studio run ({lastRun.taskId})</button>}
       </div>
       <label className="mypyunit-check"><input type="checkbox" checked={confirmed} disabled={!!busy} onChange={event => setConfirmed(event.target.checked)}/>

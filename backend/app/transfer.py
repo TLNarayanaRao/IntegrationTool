@@ -12,6 +12,15 @@ from pathlib import Path
 from contextlib import suppress, ExitStack
 from .sftp import _boolean, open_connection
 from .file_operations import staged_file, byte_limit, check_cancel
+from .text_safety import decode_received, text_bytes
+
+
+def _control_encoding(config):
+    """FTP commands and file names need an encoding that contains ASCII; UTF-16 content still has UTF-8 names."""
+    encoding = str(config.get('encoding') or 'utf-8')
+    try: compatible = 'STOR a\r\n'.encode(encoding) == b'STOR a\r\n'
+    except (LookupError, UnicodeError): compatible = False
+    return encoding if compatible else 'utf-8'
 
 
 class _CheckedReader:
@@ -79,7 +88,7 @@ def transfer(kind, operation, config, payload=None, *, cancel=None):
     value = config.get('content', payload)
     if operation == 'put' and local is None:
         raw = base64.b64decode(value, validate=True) if _boolean(config.get('binary')) and isinstance(value,str) else (
-            value if isinstance(value,bytes) else value.encode(config.get('encoding') or 'utf-8') if isinstance(value,str) else dumps_exact(value).encode('utf-8'))
+            value if isinstance(value,bytes) else text_bytes(value,'',config.get('encoding')) if isinstance(value,str) else dumps_exact(value).encode('utf-8'))
     ssh = client = None;pending_remote=None
     stack=ExitStack()
     try:
@@ -102,8 +111,8 @@ def transfer(kind, operation, config, payload=None, *, cancel=None):
                 context.minimum_version = ssl.TLSVersion.TLSv1_2
                 if config.get('certFile'): context.load_cert_chain(config['certFile'], config.get('keyFile'), config.get('keyPassword'))
                 cls = _ImplicitFTP if _boolean(config.get('implicitTls')) else _SessionReuseFTP
-                client = cls(context=context, encoding=config.get('encoding') or 'utf-8')
-            else: client = ftplib.FTP(encoding=config.get('encoding') or 'utf-8')
+                client = cls(context=context, encoding=_control_encoding(config))
+            else: client = ftplib.FTP(encoding=_control_encoding(config))
             client.connect(str(config.get('host') or ''), int(config.get('port') or (990 if _boolean(config.get('implicitTls')) else 21)), timeout=timeout)
             client.login(str(config.get('username') or 'anonymous'), str(config.get('password') or ''))
             if tls: client.prot_p()
@@ -122,7 +131,16 @@ def transfer(kind, operation, config, payload=None, *, cancel=None):
                     check_cancel(cancel)
                     if maximum and len(entries)>=maximum:raise ValueError('Directory listing exceeds maximum entries')
                     entries.append(name)
-                client.retrlines('NLST'+(' '+remote if remote else ''),entry)
+                try:client.retrlines('NLST'+(' '+remote if remote else ''),entry)
+                except (ftplib.error_perm,ftplib.error_temp) as error:
+                    # Many servers answer 550 or 450 when nothing matches. It is an empty list if the folder exists.
+                    if entries or str(error)[:3] not in ('450','550'):raise
+                    folder=remote.rpartition('/')[0] or ('/' if remote.startswith('/') else '') if any(char in remote for char in '*?[') else remote
+                    here=client.pwd()
+                    if folder:
+                        try:client.cwd(folder)
+                        except ftplib.Error:raise error from None
+                        client.cwd(here)
                 return {'directory':client.pwd(),'entries':entries}
             else: client.cwd(remote); return {'directory':client.pwd(),'remotePath':client.pwd(),'success':True}
         else:
@@ -157,7 +175,7 @@ def transfer(kind, operation, config, payload=None, *, cancel=None):
                 output.flush();os.fsync(output.fileno());stack.close()
                 return {'remotePath':remote,'localPath':str(local),'contentBase64':None,'content':None,'size':size}
             raw=output.getvalue()
-            return {'remotePath':remote,'contentBase64':base64.b64encode(raw).decode(),'content':None if _boolean(config.get('binary')) else raw.decode(config.get('encoding') or 'utf-8',errors='replace'),'size':len(raw)}
+            return {'remotePath':remote,'contentBase64':base64.b64encode(raw).decode(),'content':None if _boolean(config.get('binary')) else decode_received(raw,config.get('encoding')),'size':len(raw)}
         return {'remotePath':remote,'success':True, **({'written':True,'size':upload_size} if operation=='put' else {'deleted':True})}
     except BaseException:
         stack.__exit__(*__import__('sys').exc_info())

@@ -82,10 +82,10 @@ class ProjectLoggingTests(unittest.TestCase):
             try:
                 for index in range(30):
                     append_project_logs(project_id, "Rolling Log Test", [{"level": "INFO", "message": f"record-{index}-" + "x" * 120}])
-                info = project_log_info(project_id)
+                info = project_log_info(project_id, "Rolling Log Test")
                 self.assertLessEqual(info["sizeBytes"], 1024)
                 self.assertTrue(Path(info["path"] + ".1").exists())
-                self.assertTrue(read_project_logs(project_id, limit=100))
+                self.assertTrue(read_project_logs(project_id, "Rolling Log Test", limit=100))
             finally:
                 for key in [key for key in _handlers if key[0] == project_id]:
                     _handlers.pop(key).close()

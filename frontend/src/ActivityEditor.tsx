@@ -1,3 +1,4 @@
+import { errorText } from "./apiError";
 import { avroMappingSchema, isAvroSchemaAsset, isXsdSchema, projectSchemaContract } from "./schemaAssets";
 import XPathFunctionPalette, {XPathFunctionHelp} from "./XPathFunctionPalette";
 import FunctionHelpDialog, {ProjectFunctionExample} from "./FunctionHelpDialog";
@@ -9,6 +10,7 @@ import { editMapperXsd } from "./mapperXsd";
 import EndpointSchemaPicker, { savedSchemaChoice, schemaChoiceName } from "./EndpointSchemaPicker";
 import HttpContentTypePicker, { HttpContentTypeCheckboxes, savedContentTypes } from "./HttpContentTypePicker";
 import HttpRequestParameters, { type RequestParameter } from "./HttpRequestParameters";
+import { inheritedIdocDefinition, isIdocParser, usesJidocLibrary } from "./idocParser";
 import SharedConnectionSelect, { type SharedConnection } from "./SharedConnectionSelect";
 import type { SharedVariable, TaskVariable } from "./TaskVariablesDialog";
 import { PropertiesIcon, SharedVariableIcon, TaskVariableIcon } from "./VariableIcons";
@@ -52,6 +54,7 @@ import { httpPagingFields, httpPagingOutputs, soapContract } from "./activities/
 import { fileContract, jdbcContract } from "./activities/dataContracts";
 import { activityCircuitDefaults, activityCircuitErrors, supportsActivityCircuit, supportsOutboundRetry } from "./activityResilience";
 import { mappingTreeRows, MappingTreeRow } from "./mappingTree";
+import { CALL_PROPERTIES, callPropertyRows, isCallPropertyPath, isCallPropertyRow, receivedPropertyNames, startOverrides, startSuppliesTaskInput } from "./callProperties";
 import { inheritedMapping, mappingOrigin, mappingReferences, mappingSteps, sourceCertainty, taskInputCallers } from "./mappingSourceTrace";
 import { ConnectedMappingItem, ExactSourceButton, MappingConnections, usePreciseDrops } from "./MappingConnections";
 import { markOpenPaths, openPathsOf, validateMapping } from "./mappingValidation";
@@ -219,6 +222,17 @@ function httpInputMappings(config: any, defaults: Field[] = []): any {
     else result[convert(key)] = value;
   }
   return result;
+}
+
+function callPropertyFields(mappings: any): DataField[] {
+  return [
+    d(CALL_PROPERTIES, "Properties", "object", false, "Optional business keys. The Sub Task reads them as ${context.properties.<name>}. Map ${context.properties} here to pass on every property this task received."),
+    ...callPropertyRows(mappings).flatMap(row => [
+      d(`${CALL_PROPERTIES}.${row}`, `Property [${row + 1}]`, "object"),
+      d(`${CALL_PROPERTIES}.${row}.name`, "Name", "string", false, "A fixed name such as orderId, or an expression."),
+      d(`${CALL_PROPERTIES}.${row}.value`, "Value", "any"),
+    ]),
+  ];
 }
 
 function httpRequestOccurrences(fields: DataField[], mappings: any): DataField[] {
@@ -924,11 +938,14 @@ export function activityContract(n: any): Contract {
     const binaryInput = ["Binary", "Dynamic"].includes(cfg.inputStyle);
     const fileInput = ["File", "File path"].includes(cfg.inputSource);
     const inlineFormat = (field: Field) => ({ ...field, when: (c: any) => !c.dataFormatId });
+    const xmlCharacters: Field = { ...f("invalidCharacters", "Characters not allowed in XML", "select",
+      "Emojis and all letters are always kept. XML cannot hold a few control characters. Error stops with the name of the character. Escape keeps it as _x0001_, and a parse with Escape turns it back."), options: ["Error", "Escape"] };
     const fields: Field[] = [
         ...(n.type === "xml"
           ? [
               { ...f(parsing ? "inputStyle" : "outputStyle", parsing ? "Input style" : "Output style", "select"), options: parsing ? ["Text", "Binary", "Dynamic"] : ["Text", "Binary"] },
               f(parsing ? "validateOutput" : "validateInput", parsing ? "Validate parsed output" : "Validate input tree", "boolean"),
+              xmlCharacters,
               ...(parsing ? [] : [f("encoding", "Encoding"), f("suppressXmlDeclaration", "Suppress XML declaration", "boolean"), f("prettyPrint", "Pretty print", "boolean"),
                 f("formatUsingDefaultNamespacePrefix", "Use default namespace", "boolean"), f("rootElement", "XSD root override", "text", "Optional global element name. The first declared root is used by default.")]),
             ]
@@ -937,6 +954,7 @@ export function activityContract(n: any): Contract {
                 { ...f("schemaType", "Schema type", "select"), options: ["Native JSON", "Generic", "XSD"] },
                 ...(cfg.schemaType === "Generic" ? [] : [f(parsing ? "validateOutput" : "validateInput", parsing ? "Validate parsed output" : "Validate input tree", "boolean")]),
                 ...(bwJson ? [
+                  xmlCharacters,
                   { ...f("jsonStyle", "JSON root style", "select"), options: ["None", "JSON with Root", "Anonymous Array"] },
                   f("badgerfish", "Badgerfish conversion", "boolean", "Preserve XML namespace declarations, attributes and text in JSON."),
                   ...(parsing || xsdJson ? [f("rootElement", "XML root element", "text", xsdJson ? "Optional global XSD element name." : "Root name for JSON without a root property. Defaults to root.")] : []),
@@ -968,7 +986,7 @@ export function activityContract(n: any): Contract {
                 ...[
                 ...(parsing ? [f("rootElement", "Output XML root element"), f("recordElement", "Output XML record element")] : []),
                 { ...f("format", "Format", "select"), options: ["delimited", "fixed"] },
-                f("delimiter", "Column separator"),
+                f("delimiter", "Column separator", "text", "For example , ; | or \\t for a tab."),
                 { ...f("separatorRule", "Multi-character separator rule", "select"), options: ["single", "any-character"] },
                 { ...f("lineSeparator", "Line separator", "select"), options: ["Auto", "LF", "CRLF", "CR"] },
                 f("header", "First row is header", "boolean"),
@@ -1050,32 +1068,34 @@ export function activityContract(n: any): Contract {
   }
   if (n.type === "ems" || n.type === "jms") {
     const jms = n.type === "jms", destinationKey = op.includes("queue") || op === "send" ? "queue" : op.includes("topic") || op === "publish" ? "topic" : "destination", jboss = jms && n.config?.variant === "jboss", resource = { ...f("resourceId", jboss ? "JBoss MQ connection" : jms ? "JMS connection" : "EMS connection", "resource"), resourceType: n.type, ...(jboss ? { resourceTypes: ["jboss"] } : {}), required: true },
-      messageType = { ...f("messageType", "Message type", "select"), options: ["Text", "Bytes", "Map", "Object", "Object Ref", "Simple", "Stream", "XML Text"] },
+      messageType = { ...f("messageType", "Message type", "select", "Map needs an object and Stream a list as the message body. Simple sends no body."), options: ["Text", "XML Text", "Bytes", "Map", "Stream", "Simple"] },
+      received = { ...f("messageType", "Message body", "select", "Text reads text, JSON and XML; Map and Stream messages become an object or a list. Bytes returns the binary data unchanged."), options: ["Text", "Bytes"] },
+      subscription = [f("durable", "Durable subscriber", "boolean", "Keeps messages while the application is stopped. Needs a Client ID on the connection, or a shared subscription."), f("sharedSubscription", "Shared subscription", "boolean", "Sessions with the same subscription name share the messages (JMS 2.0)."), { ...f("subscriptionName", "Subscription name"), when: (config: any) => [config.durable, config.sharedSubscription].some(value => String(value) === "true") }],
       style = { ...f("messagingStyle", "Messaging style", "select"), options: ["Queue", "Topic", "Generic"] },
-      ack = { ...f("acknowledgeMode", "Acknowledge mode", "select"), options: ["Auto", "Client", "Dups OK", "Explicit Client", "Explicit Client Dups OK", "Transactional"] },
-      receiver = [resource, f("maxMessages", "Maximum messages per Get (1-10000)", "number", "Defaults to one. Batch Get returns up to this many messages within one total receive timeout."), style, { ...f(destinationKey, "Destination", "text", "Queue or topic name; choose an environment property or enter an expression."), propertyBrowse: true }, messageType, f("messageSelector", "JMS message selector"), ack, { ...f("maxSessions", "Session count", "number", "Resolved from the selected environment at runtime."), propertyBrowse: true }, { ...f("flowLimit", "Flow limit", "number", "Resolved from the selected environment at runtime."), propertyBrowse: true }, { ...f("receiveTimeout", "Receive timeout (ms)", "number", "Resolved from the selected environment at runtime."), propertyBrowse: true }],
+      ack = { ...f("acknowledgeMode", "Acknowledge mode", "select", "Auto acknowledges on receipt. After job succeeds acknowledges when the job this message starts completes; a failed job gets the message again. Client waits for Confirm Message."), options: ["Auto", "After job succeeds", "Client", "Dups OK", "Explicit Client", "Explicit Client Dups OK", "Transactional"] },
+      receiver = [resource, f("maxMessages", "Maximum messages per Get (1-10000)", "number", "Defaults to one. Batch Get returns up to this many messages within one total receive timeout."), style, { ...f(destinationKey, "Destination", "text", "Queue or topic name; choose an environment property or enter an expression."), propertyBrowse: true }, received, f("messageSelector", "JMS message selector"), ack, { ...f("maxSessions", "Session count", "number", "Jobs that run at the same time, each on its own session. 1 keeps the messages in order."), propertyBrowse: true }, { ...f("receiveTimeout", "Receive timeout (ms)", "number", "Resolved from the selected environment at runtime."), propertyBrowse: true }],
       sender = [resource, style, f(destinationKey, "Destination"), messageType,
         { ...f("deliveryMode", "Delivery mode", "select"), options: ["Persistent", "Non-Persistent"] }, f("priority", "Priority (0-9)", "number"), f("expiration", "Expiration (ms)", "number"), f("correlationId", "JMS correlation ID"), f("replyTo", "Reply-to destination"), f("disableMessageId", "Disable JMS message ID", "boolean"), f("disableTimestamp", "Disable JMS timestamp", "boolean"), f("dynamicProperties", "JMS application / dynamic properties (JSON)", "textarea")];
     const configs: Record<string, Field[]> = {
       queue_receiver: receiver,
-      topic_subscriber: [...receiver, f("durable", "Durable subscriber", "boolean"), f("subscriptionName", "Durable subscription name"), f("sharedSubscription", "Shared subscription", "boolean")],
+      topic_subscriber: [...receiver, ...subscription],
       queue_sender: sender,
       topic_publisher: sender,
       send: sender,
       publish: sender,
       request_reply: [...sender, f("requestTimeout", "Request timeout (ms)", "number"), f("temporaryReplyDestination", "Use temporary reply destination", "boolean")],
       reply: [resource, style, f("destination", "Reply destination"), messageType, ...sender.slice(4).filter(field => field.key !== "replyTo")],
-      get_queue_message: [resource, f("maxMessages", "Maximum messages (1-10000)", "number", "Defaults to one. Use bounded batches for bulk processing."), f("queue", "Queue name"), messageType, f("messageSelector", "JMS message selector"), ack, f("receiveTimeout", "Receive timeout (ms)", "number")],
-      receive_message: [resource, style, f("destination", "Destination"), messageType, f("messageSelector", "JMS message selector"), ack, f("maxSessions", "Maximum sessions", "number"), f("flowLimit", "Flow limit", "number"), f("receiveTimeout", "Receive timeout (ms)", "number"), f("durable", "Durable subscription", "boolean"), f("subscriptionName", "Durable subscription name"), f("sharedSubscription", "Shared subscription", "boolean")],
+      get_queue_message: [resource, f("maxMessages", "Maximum messages (1-10000)", "number", "Defaults to one. Use bounded batches for bulk processing."), f("queue", "Queue name"), received, f("messageSelector", "JMS message selector"), ack, f("receiveTimeout", "Receive timeout (ms)", "number")],
+      receive_message: [resource, style, f("destination", "Destination"), received, f("messageSelector", "JMS message selector"), ack, f("maxSessions", "Session count", "number", "Jobs that run at the same time, each on its own session. 1 keeps the messages in order."), f("receiveTimeout", "Receive timeout (ms)", "number"), ...subscription.map(field => ({ ...field, when: (config: any) => config.messagingStyle === "Topic" && (!field.when || field.when(config)) }))],
       send_message: [resource, style, f("destination", "Destination"), messageType, ...sender.slice(4)],
       reply_message: [resource, style, f("destination", "Reply destination"), messageType, ...sender.slice(4).filter(field => field.key !== "replyTo")],
-      wait_request: [resource, style, f("destination", "Destination"), messageType, f("messageSelector", "JMS message selector"), ack, f("receiveTimeout", "Receive timeout (ms)", "number")],
+      wait_request: [resource, style, f("destination", "Destination"), received, f("messageSelector", "JMS message selector"), ack, f("receiveTimeout", "Receive timeout (ms)", "number")],
     };
     const receiving = ["queue_receiver", "topic_subscriber", "get_queue_message", "receive_message", "wait_request"].includes(op);
     return {
       configuration: configs[op] || [resource],
-      input: receiving ? [] : [d("message", "JMS message body", "object|string|binary", true), d("destination", "Dynamic destination override"), d("dynamicProperties", "Dynamic JMS properties", "object"), d("headers", "JMS headers", "object"), ...(["reply", "reply_message"].includes(op) ? [d("requestAckId", "Request acknowledgement handle")] : [])],
-      output: receiving ? [d("body", "JMS message body", "object|string|binary"), d("headers", "JMS standard headers", "object"), d("properties", "JMS application properties", "object"), d("ackId", "Client acknowledgement handle"), d("ackIds", "Batch acknowledgement handles", "array"), d("received", "Message received", "boolean"), d("correlationId", "Correlation ID"), d("replyTo", "Reply destination")] : op === "request_reply" ? [d("received", "Reply received", "boolean"), d("requestMessageId", "Request message ID"), d("body", "Reply message body", "object|string|binary"), d("headers", "Reply JMS headers", "object"), d("properties", "Reply properties", "object")] : [d("messageId", "JMS message ID"), d("destination", "Resolved destination"), d("timestamp", "JMS timestamp", "dateTime")],
+      input: receiving ? [] : [d("message", "JMS message body", "object|string|binary", true), d("destination", "Dynamic destination override"), d("dynamicProperties", "Dynamic JMS properties", "object"), d("headers", "JMS headers", "object", false, "JMSCorrelationID and JMSType are used when the matching field is blank; other names become message properties."), ...(["reply", "reply_message"].includes(op) ? [d("requestAckId", "Request acknowledgement handle")] : [])],
+      output: receiving ? [d("body", "JMS message body", "object|string|binary"), d("headers", "JMS standard headers", "object"), d("properties", "JMS application properties", "object"), d("bodyType", "Message type: Text, Bytes, Map, Stream, Simple or Object"), d("ackId", "Client acknowledgement handle"), d("ackIds", "Batch acknowledgement handles", "array"), d("received", "Message received", "boolean"), d("correlationId", "Correlation ID"), d("replyTo", "Reply destination")] : op === "request_reply" ? [d("received", "Reply received", "boolean"), d("requestMessageId", "Request message ID"), d("body", "Reply message body", "object|string|binary"), d("headers", "Reply JMS headers", "object"), d("properties", "Reply properties", "object")] : [d("messageId", "JMS message ID"), d("destination", "Resolved destination"), d("timestamp", "JMS timestamp", "dateTime")],
       errors: [
         { type: "JMSInvalidInputException", description: "The JMS activity input is invalid." },
         { type: "JMSConnectionException", description: "The shared connection is missing or incomplete, or the JMS bridge could not reach the provider." },
@@ -1088,15 +1108,17 @@ export function activityContract(n: any): Contract {
   }
   if (n.type === "kafka") {
     const resource = { ...f("resourceId", "Kafka connection", "resource"), resourceType: "kafka", required: true },
-      registry = [f("useRegistry", "Use Schema Registry", "boolean"), f("schemaRegistryUrl", "Schema Registry URL"), f("keySchemaSubject", "Key schema subject : version"), f("valueSchemaSubject", "Value schema subject : version")],
-      serialization = [{ ...f("keySerializer", "Key serializer", "select"), options: ["String", "Byte Array", "Avro Schema", "JSON"] }, { ...f("valueSerializer", "Value serializer", "select"), options: ["String", "Byte Array", "Avro Schema", "JSON"] }, ...registry],
-      consumerSerialization = [{ ...f("keyDeserializer", "Key deserializer", "select"), options: ["String", "Byte Array", "Avro Schema", "JSON"] }, { ...f("valueDeserializer", "Value deserializer", "select"), options: ["String", "Byte Array", "Avro Schema", "JSON"] }, ...registry],
-      consumer = [resource, { ...f("groupId", "Consumer group ID"), propertyBrowse: true }, { ...f("topic", "Topic names", "text", "Separate multiple topic names with semicolons."), propertyBrowse: true }, f("assignCustomPartition", "Assign custom partitions", "boolean"), f("partitionIds", "Partition IDs / ranges"), f("consumerCount", "Consumer count", "number"), ...consumerSerialization, { ...f("acknowledgeMode", "Acknowledgement mode", "select"), options: ["Auto", "Manual"] }, f("enableAutoCommit", "Enable auto commit", "boolean"), { ...f("autoOffsetReset", "Auto offset reset", "select"), options: ["earliest", "latest", "error"] }, f("fetchMinBytes", "Fetch minimum bytes", "number"), f("maxPollRecords", "Maximum poll records", "number"), f("sessionTimeoutMs", "Session timeout (ms)", "number"), f("heartbeatIntervalMs", "Heartbeat interval (ms)", "number"), f("additionalProperties", "Additional consumer properties (JSON)", "textarea")],
+      avro = (keys: string[]) => (config: any) => keys.some(key => config[key] === "Avro Schema"),
+      registry = (key: string, value: string) => [{ ...f("useRegistry", "Use Schema Registry", "boolean"), when: avro([key, value]) }, { ...f("schemaRegistryUrl", "Schema Registry URL", "text", "Blank uses the URL of the Kafka connection."), when: avro([key, value]) }],
+      subjects = [{ ...f("keySchemaSubject", "Key schema subject : version", "text", "Blank uses the latest version of <topic>-key."), when: avro(["keySerializer"]) }, { ...f("valueSchemaSubject", "Value schema subject : version", "text", "Blank uses the latest version of <topic>-value."), when: avro(["valueSerializer"]) }],
+      serialization = [{ ...f("keySerializer", "Key serializer", "select"), options: ["String", "Byte Array", "Avro Schema", "JSON"] }, { ...f("valueSerializer", "Value serializer", "select"), options: ["String", "Byte Array", "Avro Schema", "JSON"] }, ...registry("keySerializer", "valueSerializer"), ...subjects],
+      consumerSerialization = [{ ...f("keyDeserializer", "Key deserializer", "select"), options: ["String", "Byte Array", "Avro Schema", "JSON"] }, { ...f("valueDeserializer", "Value deserializer", "select"), options: ["String", "Byte Array", "Avro Schema", "JSON"] }, ...registry("keyDeserializer", "valueDeserializer")],
+      consumer = [resource, { ...f("groupId", "Consumer group ID"), propertyBrowse: true }, { ...f("topic", "Topic names", "text", "Separate multiple topic names with semicolons."), propertyBrowse: true }, f("assignCustomPartition", "Assign custom partitions", "boolean"), f("partitionIds", "Partition IDs / ranges"), f("consumerCount", "Consumer count", "number", "Jobs that run at the same time, each on its own consumer. Use no more than the topic has partitions; 1 keeps the records in order."), ...consumerSerialization, { ...f("acknowledgeMode", "Acknowledgement mode", "select", "Auto commits the offset when the job succeeds; a failed job reads the record again. Manual waits for Confirm Message."), options: ["Auto", "Manual"] }, f("enableAutoCommit", "Enable auto commit", "boolean", "On lets the client commit on a timer, even when a job fails. Leave it off so that no record is lost."), { ...f("autoOffsetReset", "Auto offset reset", "select"), options: ["earliest", "latest", "error"] }, f("fetchMinBytes", "Fetch minimum bytes", "number"), f("maxPollRecords", "Maximum poll records", "number"), f("sessionTimeoutMs", "Session timeout (ms)", "number"), f("heartbeatIntervalMs", "Heartbeat interval (ms)", "number"), f("additionalProperties", "Additional consumer properties (JSON)", "textarea")],
       producer = [resource, { ...f("topic", "Topic name"), propertyBrowse: true }, f("assignCustomPartition", "Assign custom partition", "boolean"), f("partitionId", "Partition ID", "number"), ...serialization, f("waitForDelivery", "Wait for broker confirmation", "boolean", "Off uses Kafka's persistent buffered producer for maximum throughput. Enable only when this activity must return the broker partition and offset."), { ...f("acks", "Acknowledgements", "select"), options: ["all", "1", "0"] }, { ...f("compressionType", "Compression type", "select"), options: ["none", "gzip", "snappy", "lz4", "zstd"] }, f("retries", "Producer retries", "number"), f("bufferMemory", "Buffer memory (bytes)", "number"), f("batchSize", "Batch size", "number"), f("lingerMs", "Linger (ms)", "number"), f("maxRequestSize", "Maximum request size", "number"), f("transactionalId", "Transactional ID"), f("enableIdempotence", "Enable idempotence", "boolean"), f("additionalProperties", "Additional producer properties (JSON)", "textarea")];
     const configs: Record<string, Field[]> = {
       send: producer,
       publish: producer,
-      receive: consumer,
+      receive: [...consumer, f("maxMessages", "Maximum records per job", "number", "One job receives up to this many records that are already waiting.")],
       get: [...consumer, { ...f("seekPosition", "Seek position", "select"), options: ["current", "beginning", "end", "custom"] }, f("customOffset", "Custom offset", "number"), f("maxMessages", "Maximum messages", "number"), f("timeout", "Poll timeout (seconds)", "number")],
     };
     const receiving = ["receive", "get"].includes(op);
@@ -1116,10 +1138,11 @@ export function activityContract(n: any): Contract {
   if (n.type === "pubsub") {
     const resource = { ...f("resourceId", "Google Pub/Sub connection", "resource"), resourceType: "pubsub", required: true };
     const receiving = op === "subscribe";
+    const format = (key: string, help: string) => ({ ...f(key, "Data format", "select", help), options: ["String", "JSON", "Byte Array"] });
     return {
-      configuration: receiving ? [resource, f("projectId", "Project ID override"), f("subscription", "Subscription ID"), f("sourceTopic", "Source topic (reference)", "text", "Use a subscription connected to this topic. Pub/Sub pulls messages by subscription ID."), f("maxMessages", "Maximum message fetch count", "number"), { ...f("acknowledgeMode", "Acknowledge mode", "select"), options: ["Auto", "Client"] }, f("receiveTimeout", "Receive timeout (seconds)", "number"), f("sequenceKey", "Sequence key expression"), f("customJobId", "Custom job ID expression")] : [resource, f("projectId", "Project ID override"), f("topic", "Topic ID"), f("orderingKey", "Ordering key"), f("waitForDelivery", "Wait for Google confirmation", "boolean", "Off queues through the persistent batched gRPC publisher for maximum throughput. Enable only when the flow requires Google's message ID."), f("publishTimeout", "Publish timeout (seconds)", "number"), f("batchMaxMessages", "Batch maximum messages", "number"), f("batchMaxBytes", "Batch maximum bytes", "number"), f("batchDelayThresholdMilliseconds", "Batch delay threshold (ms)", "number")],
+      configuration: receiving ? [resource, f("projectId", "Project ID override"), f("subscription", "Subscription ID"), f("sourceTopic", "Source topic (reference)", "text", "Use a subscription connected to this topic. Pub/Sub pulls messages by subscription ID."), format("valueDeserializer", "JSON reads the data as an object or a list."), f("maxMessages", "Maximum message fetch count", "number"), f("maxConcurrentMessages", "Jobs at the same time", "number", "Each job pulls and confirms its own messages. 1 keeps ordered messages in order."), { ...f("acknowledgeMode", "Acknowledge mode", "select", "Auto acknowledges when the job succeeds; a failed job gets the message again. Client waits for Confirm Message."), options: ["Auto", "Client"] }, f("ackOnReceive", "Acknowledge on receipt", "boolean", "On acknowledges before the job runs, so a failed job loses the message."), f("receiveTimeout", "Receive timeout (seconds)", "number"), f("ackDeadlineSeconds", "Ack deadline (seconds)", "number", "Blank uses the connection's value. MINA extends the deadline while the job runs."), f("maxAckExtensionSeconds", "Extend the deadline for at most (seconds)", "number", "Blank means one hour.")] : [resource, f("projectId", "Project ID override"), f("topic", "Topic ID"), format("valueSerializer", "JSON writes any value as JSON; String writes text unchanged."), f("orderingKey", "Ordering key"), f("waitForDelivery", "Wait for Google confirmation", "boolean", "Off queues through the persistent batched gRPC publisher for maximum throughput. Enable only when the flow requires Google's message ID."), f("publishTimeout", "Publish timeout (seconds)", "number"), f("batchMaxMessages", "Batch maximum messages", "number"), f("batchMaxBytes", "Batch maximum bytes", "number"), f("batchDelayThresholdMilliseconds", "Batch delay threshold (ms)", "number")],
       input: receiving ? [] : [d("data", "Message data", "string|binary", true, "Data or at least one attribute is required."), d("attributes", "Message attributes", "object"), d("topic", "Dynamic Topic ID")],
-      output: receiving ? [d("MessageID", "Google message ID"), d("PublishTime", "Publish time", "dateTime"), d("Data", "Message data"), d("Attributes", "Message attributes", "object"), d("AckID", "Client acknowledgement handle"), d("ackId", "Acknowledgement handle"), d("ackIds", "Batch acknowledgement handles", "array"), d("messages", "Received messages", "array"), d("count", "Message count", "integer")] : [d("TopicName", "Published topic name"), d("MessageID", "Google or local queued message ID"), d("providerMessageId", "Google message ID when confirmation is enabled"), d("queued", "Accepted by local publisher", "boolean"), d("deliveryConfirmed", "Confirmed by Google", "boolean"), d("publishLatencyMs", "Activity enqueue latency (ms)", "number")],
+      output: receiving ? [d("MessageID", "Google message ID"), d("PublishTime", "Publish time", "dateTime"), d("Data", "Message data"), d("Attributes", "Message attributes", "object"), d("OrderingKey", "Ordering key"), d("DeliveryAttempt", "Delivery attempt (subscriptions with a dead-letter topic)", "integer"), d("AckID", "Client acknowledgement handle"), d("ackId", "Acknowledgement handle"), d("ackIds", "Batch acknowledgement handles", "array"), d("messages", "Received messages", "array"), d("count", "Message count", "integer")] : [d("TopicName", "Published topic name"), d("MessageID", "Google or local queued message ID"), d("providerMessageId", "Google message ID when confirmation is enabled"), d("queued", "Accepted by local publisher", "boolean"), d("deliveryConfirmed", "Confirmed by Google", "boolean"), d("publishLatencyMs", "Activity enqueue latency (ms)", "number")],
       errors: receiving ? [{ type: "GooglePubSubPluginException", description: "The subscriber could not receive or acknowledge the message." }, { type: "GooglePubSubConnectionException", description: "The Google Pub/Sub connection is unavailable." }] : [{ type: "GooglePublisherException", description: "The message could not be published." }, { type: "GooglePubSubConnectionException", description: "The Google Pub/Sub connection is unavailable." }, { type: "PublisherInvalidInputException", description: "Publisher requires message data or at least one attribute." }],
     };
   }
@@ -1133,6 +1156,10 @@ export function activityContract(n: any): Contract {
         f("extensionType", "Extension / CIM type"),
         f("release", "SAP release"),
       ],
+      longValues = {
+        ...f("longValuePolicy", "Value longer than its SAP field", "select", "Cut and warn sends the shortened value and writes a warning to the job log. Fail stops before the IDoc is sent."),
+        options: ["Cut and warn", "Fail"],
+      },
       protocol = {
         ...f("invocationProtocol", "Invocation protocol", "select", "bgRFC is not supported by the MINA SAP bridge; a saved bgRFC value is rejected instead of running as synchronous RFC."),
         options: ["Request/Reply", "tRFC", "qRFC"],
@@ -1147,7 +1174,6 @@ export function activityContract(n: any): Contract {
             "logongroup",
             "snc",
             "sncwithlogongroup",
-            "websocket",
           ],
         },
         f("transactional", "Transactional", "boolean"),
@@ -1160,12 +1186,9 @@ export function activityContract(n: any): Contract {
         resource,
         f("functionName", "Acknowledgment RFC"),
         f("status", "SAP IDoc status"),
-        f("successMessage", "Success message"),
-        f("errorMessage", "Error message"),
       ],
       idoc_confirmation: [
         resource,
-        f("confirmationMode", "Confirmation mode"),
         f("status", "SAP IDoc status"),
         f("destination", "Confirmation destination"),
         f("functionName", "Confirmation RFC"),
@@ -1191,21 +1214,24 @@ export function activityContract(n: any): Contract {
         { ...f("invocationProtocol", "Invocation protocol", "text", "IDoc inbound delivery uses transactional RFC (tRFC)."), readOnly: true },
       ],
       idoc_parser: [
-        resource,
-        f("sourceDestination", "IDoc source destination"),
-        ...idoc,
-        { ...f("idocEncoding", "Flat IDoc encoding", "text", "Java/Python charset name, for example UTF-8, windows-1252, or ISO-8859-1.") },
-        { ...f("idocRecordDelimiter", "Flat record delimiter", "text", "Use an escaped delimiter such as \\r\\n or a custom token when SDATA can contain line breaks.") },
-        { ...f("invalidCharacterPolicy", "Invalid byte policy", "select"), options: ["strict", "replace"] },
-        { ...f("parserEngine", "Parser engine", "select", "Built-in is always available; SAP JIDocLib requires the licensed sapidoc3.jar."), options: ["Built-in", "SAP JIDocLib (when installed)"] },
-        f("validateIdocType", "Reject mismatched IDoc type or extension", "boolean"),
         { ...f("idocOutputMode", "IDoc output format", "select"), options: ["JSON", "XML"] },
+        f("validateIdocType", "Reject another IDoc type than the schema", "boolean"),
+        f("flatIdocInput", "Input is a flat IDoc file (EDI_DC40 / EDI_DD40 records)", "boolean", "Leave off for the XML that an IDoc Listener delivers."),
+        ...[
+          f("idocEncoding", "Flat IDoc encoding", "text", "Java/Python charset name, for example UTF-8, windows-1252, or ISO-8859-1."),
+          f("idocRecordDelimiter", "Flat record delimiter", "text", "Use an escaped delimiter such as \\r\\n or a custom token when SDATA can contain line breaks."),
+          { ...f("invalidCharacterPolicy", "Invalid byte policy", "select"), options: ["strict", "replace"] },
+        ].map(field => ({ ...field, when: (config: any) => !!config.flatIdocInput || !!config[field.key] })),
+        // Only a parser that already uses SAP's licensed library keeps these two.
+        ...(usesJidocLibrary(n.config) ? [
+          { ...f("parserEngine", "Parser engine", "select", "SAP JIDocLib validates IDoc XML with the licensed sapidoc3.jar of the selected connection. Built-in needs no connection."), options: ["Built-in", "SAP JIDocLib (when installed)"] },
+          resource,
+        ] : []),
       ],
       idoc_reader: [
         resource,
-        f("sourceDestination", "IDoc source destination"),
         ...idoc,
-        f("confirmationMode", "Confirmation mode"),
+        longValues,
       ],
       post_idoc: [
         resource,
@@ -1215,8 +1241,8 @@ export function activityContract(n: any): Contract {
           options: ["tRFC", "qRFC"],
         },
         { ...f("inputFormat", "IDoc payload format", "select"), options: ["XML", "Raw"] },
-        f("confirmationMode", "Confirmation mode"),
         f("queueName", "SAP queue name"),
+        longValues,
       ],
       idoc_renderer: [
         resource,
@@ -1225,6 +1251,7 @@ export function activityContract(n: any): Contract {
           ...f("idocInputMode", "IDoc delivery protocol", "select"),
           options: ["tRFC", "qRFC"],
         },
+        longValues,
       ],
       rfc_bapi_listener: [
         resource,
@@ -1255,7 +1282,6 @@ export function activityContract(n: any): Contract {
       reply_rfc_bapi: [
         resource,
         f("functionName", "RFC / BAPI name"),
-        f("listenerActivity", "RFC BAPI Listener activity"),
       ],
       read_table: [
         resource,
@@ -1311,7 +1337,7 @@ export function activityContract(n: any): Contract {
           ? [
               d("sessionID", "Session ID (required only when terminating)"),
               d("contextTimeout", "Transaction context timeout in milliseconds", "integer"),
-              d("connectionType", "dedicated, logongroup, snc, sncwithlogongroup, or websocket"),
+              d("connectionType", "dedicated, logongroup, snc, or sncwithlogongroup"),
               d("applicationServerHost", "Application server host"),
               d("systemNumber", "System number"),
               d("messageServerHost", "Message server host"),
@@ -1744,7 +1770,7 @@ export function activityContract(n: any): Contract {
     const channel = f("channel", "PostgreSQL change channel", "text", "Use the channel configured on the database trigger. The runtime reads MINA_POSTGRES_CDC_DSN.");
     const visibility = f("visibilitySeconds", "Delivery lease (seconds)", "number", "Choose a lease longer than the longest expected processing time.");
     const interval = f("pollInterval", "Idle poll interval (seconds)", "number");
-    const sqsFields = [d("received", "Message available", "boolean"), d("messageId", "Message ID"), d("body", "Message body"), d("receiptHandle", "Receipt handle")];
+    const sqsFields = [d("received", "Message available", "boolean"), d("messageId", "Message ID"), d("body", "Message body"), d("receiptHandle", "Receipt handle"), d("receiveCount", "Delivery attempt", "integer")];
     const cloudErrors = [{type:"ActivityError", description:"The provider rejected the request, the connection failed, or a required input was missing."}];
     // Email, GraphQL and LDAP activities (backend/app/email_connectors.py, graphql_connector.py, directory_connectors.py).
     const mailConnection = (type: string, label: string) => ({...f("resourceId", label, "resource", `Shared ${type.toUpperCase()} connection that supplies the host, TLS mode and credentials.`), resourceType:type, required:true});
@@ -1826,7 +1852,36 @@ const yamlErrors = [{type:"YAML_PARSE", description:"The text is not valid YAML 
           f("errorSegment", "Error segment", "text", "Segment id for ERR-2, for example PID."), f("errorField", "Error field position", "number")],
         input:[hl7Message, d("ackControlId", "Acknowledgement control id", "string", false, "Defaults to a new unique id."), d("ackVersion", "HL7 version", "string", false, "Defaults to the original message version.")],
         output:[d("message", "ACK message"), d("ackCode", "Acknowledgement code"), d("controlId", "ACK control id"), d("acknowledgedControlId", "Original message control id")], errors:hl7Errors},
-      mllp_send:{configuration:[...networkTls, f("waitForAck", "Wait for the acknowledgement", "boolean", "Read one framed reply and raise HL7_NACK when it rejects the message.")],
+      mllp_receive:{configuration:[{...f("host", "Listen address", "text", "Leave empty to accept senders on every network address of this computer; 127.0.0.1 accepts only programs on it."), propertyBrowse:true},
+          {...f("port", "Port", "number", "MLLP usually uses 2575. Each MLLP Receive starter needs its own port."), required:true, propertyBrowse:true},
+          {...f("acknowledgeMode", "Acknowledge", "select", "After job succeeds answers AA when the job completed and AE when it failed. On receive answers AA at once, so a failing job loses the message for the sender. By the flow leaves the answer to MLLP Reply or Confirm Message; a job that ends without one answers AE."),
+            options:["After job succeeds", "On receive", "By the flow"]},
+          f("messageTypes", "Accepted message types", "text", "Separate several with commas, for example ADT^A01, ADT^A08, ORU. Others are answered with AR and start no job. Leave empty to accept all."),
+          f("allowedClients", "Allowed senders", "text", "IP addresses or networks separated by commas, for example 10.20.0.0/16. MLLP has no login, so set this or use TLS with client certificates outside a trusted network. Leave empty to allow all."),
+          f("maxConcurrentMessages", "Messages at the same time", "number", "Jobs that run in parallel for different senders, from 1 to 32. One sender's messages always stay in order. Defaults to 1."),
+          f("maxConnections", "Maximum senders", "number", "Connections kept open at the same time. Defaults to 100."),
+          f("timeoutSeconds", "Message timeout (seconds)", "number", "Longest time from the first byte of a message to its end, and for sending the answer. Defaults to 30."),
+          f("idleTimeoutSeconds", "Idle timeout (seconds)", "number", "Close a connection that sends nothing for this long. Leave empty to keep it open, as most HL7 systems expect."),
+          f("tls", "Use TLS", "boolean"),
+          ...[{...f("certificateFile", "Server certificate file", "text", "PEM file with the certificate and its chain."), required:true, propertyBrowse:true},
+            {...f("privateKeyFile", "Private key file", "text", "PEM file. Leave empty when the certificate file also holds the key."), propertyBrowse:true},
+            {...f("privateKeyPassword", "Private key password", "text", "Bind it to a secret environment property."), propertyBrowse:true},
+            {...f("certificateAuthorityFile", "Client CA file", "text", "PEM file. When set, a sender must present a certificate this authority signed."), propertyBrowse:true}]
+            .map(field => ({...field, when:(config:any)=>config?.tls === true || config?.tls === "true"}))],
+        input:[], output:[d("message", "HL7 message"), d("messageType", "Message type (MSH-9.1)"), d("triggerEvent", "Trigger event (MSH-9.2)"), d("messageStructure", "Message structure (MSH-9.3)"),
+          d("controlId", "Message control id (MSH-10)"), d("processingId", "Processing id (MSH-11)"), d("version", "HL7 version (MSH-12)"), d("sendingApplication", "Sending application"),
+          d("sendingFacility", "Sending facility"), d("receivingApplication", "Receiving application"), d("receivingFacility", "Receiving facility"), d("timestamp", "Message time (MSH-7)"),
+          d("values", "Values by position, for example PID-5.1", "object"), d("remoteAddress", "Sender address and port"), d("ackId", "Acknowledgement handle"), d("received", "Message received", "boolean")],
+        errors:[]},
+      mllp_reply:{configuration:[{...f("ackCode", "Acknowledgement code", "select", "Used when no reply message is mapped. AA/AE/AR are original-mode codes; CA/CE/CR are enhanced-mode accept codes."), options:["AA", "AE", "AR", "CA", "CE", "CR"]},
+          f("errorCode", "Error code (table 0357)", "text", "Used in ERR-3 when the message is not accepted. Defaults to 207 (application internal error)."),
+          f("errorSegment", "Error segment", "text", "Segment id for ERR-2, for example PID."), f("errorField", "Error field position", "number")],
+        input:[d("message", "Reply message", "string", false, "A complete HL7 reply with an MSA segment, for example a query response. Leave empty to build the acknowledgement from the received message."),
+          d("ackText", "Acknowledgement text (MSA-3)", "string"), d("ackId", "Acknowledgement handle", "string", false, "Defaults to the message that started this job.")],
+        output:[d("replied", "Reply sent", "boolean"), d("ackCode", "Acknowledgement code"), d("controlId", "Reply control id"), d("message", "Reply message")],
+        errors:[{type:"MLLP_REPLY", description:"No received message waits for a reply, it was already answered, or the reply message has no valid MSA segment."},
+          {type:"MLLP_CONNECTION", description:"The sender closed the connection before the reply was sent. It will probably deliver the message again."}, ...hl7Errors.filter(item => item.type !== "HL7_RENDER")]},
+      mllp_send:{configuration:[...networkTls, f("waitForAck", "Wait for the acknowledgement", "boolean", "Read one framed reply. Raises HL7_NACK when it rejects the message and MLLP_PROTOCOL when it does not acknowledge this message. Text is sent in the character set of MSH-18, or UTF-8 when MSH-18 is empty.")],
         input:[d("message", "HL7 message", "string", false, "Defaults to the previous activity output.")],
         output:[d("bytesSent", "Bytes sent", "integer"), d("ack", "ACK message"), d("ackCode", "ACK code (MSA-1)"), d("acknowledgedControlId", "Acknowledged control id")],
         errors:[{type:"MLLP_CONNECTION", description:"The host could not be reached or TLS failed."}, {type:"MLLP_TIMEOUT", description:"No acknowledgement arrived in time."},
@@ -1838,8 +1893,9 @@ const yamlErrors = [{type:"YAML_PARSE", description:"The text is not valid YAML 
       mqtt_receive:{configuration:[...mqttConnection, {...f("topicFilter", "Topic filter", "text", "Topic or filter with + (one level) and # (remaining levels)."), required:true},
           {...f("qos", "Quality of service", "select"), options:["0", "1"]}, f("maxMessages", "Maximum messages", "number", "Stop after this many messages, from 1 to 10,000. Defaults to 1."),
           f("waitSeconds", "Wait (seconds)", "number", "Stop after this long even when fewer messages arrived. Defaults to 10."), f("parseJson", "Parse JSON messages", "boolean"),
-          {...f("encoding", "Message encoding", "select", "base64 returns binary messages unchanged."), options:["utf-8", "base64"]}, f("cleanSession", "Clean session", "boolean", "Off lets the broker keep QoS 1 messages for this client id between runs.")],
-        input:[], output:[d("count", "Messages received", "integer"), d("messages", "Messages", "array"), d("messages.topic", "Message topic"), d("messages.payload", "Message payload", "any"),
+          {...f("encoding", "Message encoding", "select", "base64 returns binary messages unchanged."), options:["utf-8", "base64"]}, f("cleanSession", "Clean session", "boolean", "Off lets the broker keep QoS 1 messages for this client id between runs."),
+          {...f("acknowledgeMode", "Acknowledge mode", "select", "Auto acknowledges on receipt. After job succeeds receives the message again when the job fails. Client waits for Confirm Message. The last two need QoS 1, a Client ID and Clean session off."), options:["Auto", "After job succeeds", "Client"]}],
+        input:[], output:[d("ackId", "Acknowledgement handle"), d("ackIds", "Batch acknowledgement handles", "array"), d("messages.ackId", "Message acknowledgement handle"), d("count", "Messages received", "integer"), d("messages", "Messages", "array"), d("messages.topic", "Message topic"), d("messages.payload", "Message payload", "any"),
           d("messages.qos", "Message QoS", "integer"), d("messages.retain", "Retained message", "boolean"), d("messages.duplicate", "Redelivered", "boolean")], errors:mqttErrors},
       copybook_parse:{configuration:[...copybookFields, f("copybookTrimText", "Trim text", "boolean", "Remove trailing spaces and low-values from text fields."),
           {...f("copybookDecimals", "Decimals", "select", "text keeps every digit exactly (\"123.45\"); number returns a JSON number, which can round very long values."), options:["text", "number"]},
@@ -1880,7 +1936,7 @@ const yamlErrors = [{type:"YAML_PARSE", description:"The text is not valid YAML 
         output:[d("response", "Response", "object"), d("responses", "Stream responses", "array"), d("count", "Stream message count", "integer"), d("truncated", "Stream truncated", "boolean"),
           d("status", "Status"), d("trailers", "Trailing metadata", "object"), d("method", "Method path")], errors:grpcErrors},
       yaml_parse:{configuration:[f("yamlMultiDocument", "Several documents", "boolean", "Read every document separated by --- and return them as a list.")],
-        input:[d("yamlText", "YAML text", "string", false, "Defaults to the previous activity output.")], output:[d("data", "Parsed data", "any"), d("documentCount", "Document count", "integer")], errors:yamlErrors},
+        input:[d("yamlText", "YAML text", "string", false, "Defaults to the previous activity output. Read by the YAML 1.2 rules: only true and false are booleans, and codes such as NO, 01234 or 12:30 stay text.")], output:[d("data", "Parsed data", "any"), d("documentCount", "Document count", "integer")], errors:yamlErrors},
       yaml_render:{configuration:[f("yamlIndent", "Indent", "number", "Spaces per level, from 2 to 9. Defaults to 2."), f("yamlSortKeys", "Sort keys", "boolean"),
           f("yamlExplicitStart", "Start with ---", "boolean"), f("yamlMultiDocument", "Several documents", "boolean", "Write each item of a list as its own document.")],
         input:[d("yamlData", "Data", "any", false, "Defaults to the previous activity output.")], output:[d("text", "YAML text"), d("bytes", "Bytes", "integer")], errors:yamlErrors},
@@ -2330,22 +2386,21 @@ function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: a
     };
   }
   if (node.type === "sap" && node.config?.operation === "idoc_parser") {
-    const resource = resources.find((item: any) => item.id === node.config?.resourceId);
-    const selected = resource?.config?.idocCatalog?.find((item: any) => item.idocType === node.config?.idocType) || resource?.config?.selectedIdoc;
+    const schema = activitySchemaText(node, schemas) || inheritedIdocDefinition(node, task?.activities, resources)?.definition?.schema;
+    // XSD attributes such as @SEGMENT are not separate values of the parsed document.
+    const documentFields = schema ? schemaDataFields(schema).filter(field => !field.key.includes("@")) : [];
     const mode = String(node.config?.idocOutputMode || "JSON").toUpperCase();
-    if (mode === "JSON" && selected?.schema) {
-      const fields = schemaDataFields(selected.schema);
-      if (fields.length) return { ...contract, output: [...fields.map((field: any) => ({ ...field, key: `SAPIDoc.${field.key}` })), d("format", "Output format")] };
+    if (mode === "JSON" && documentFields.length) {
+      return { ...contract, output: [...documentFields.map((field: any) => ({ ...field, key: `SAPIDoc.${field.key}` })), d("format", "Output format")] };
     }
     if (mode === "XML") {
       // XML mode is parsed XML data, not just a serialized payload. Publish
       // the reusable object tree as the primary output; IDocXML/payload remain
       // available when a downstream connector explicitly needs XML text.
-      const fields = selected?.schema ? schemaDataFields(selected.schema) : [];
       return {
         ...contract,
         output: [
-          ...fields.map((field: any) => ({ ...field, key: `xmlObject.${field.key}` })),
+          ...documentFields.map((field: any) => ({ ...field, key: `xmlObject.${field.key}` })),
           d("xmlObject", "Parsed IDoc XML object", "object"),
           d("IDocXML", "Serialized IDoc XML", "string"),
           d("payload", "XML payload", "string"),
@@ -2464,8 +2519,8 @@ function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: a
       mapped.some(path => path.startsWith("payload.") && !inputs.has(path) && inputs.has(path.slice("payload.".length)));
     return {
       ...contract,
-      input: legacyPayloadFields ? [d("payload", "Payload", "object"), ...input.map(field => ({ ...field, key: `payload.${field.key}` }))]
-        : input.length ? input : contract.input,
+      input: [...(legacyPayloadFields ? [d("payload", "Payload", "object"), ...input.map(field => ({ ...field, key: `payload.${field.key}` }))]
+        : input.length ? input : contract.input), ...callPropertyFields(node.config?.inputMappings)],
       output: output.length ? output : contract.output,
     };
   }
@@ -2727,10 +2782,11 @@ function requiredInputDefaults(
       ["value", "source", "xmlString", ...(type === "xml" ? ["bwRenderInput"] : [])].some(key => hasInputValue(supplied(key)))) {
     return { fields: [], defaults };
   }
-  // The runtime unwraps a single payload/result binding at a task boundary.
+  // The runtime unwraps payload/result at a task boundary when nothing is mapped beside it.
   if (type === "end" || type === "call_task") {
     const wrapper = type === "end" ? "result" : "payload";
-    if (Object.keys(inputs).length === 1 && hasInputValue(inputs[wrapper]) && !fields.some(field => field.path === wrapper)) {
+    const targets = Object.keys(inputs).filter(key => key !== "$occurrences" && !isCallPropertyPath(key) && hasInputValue(inputs[key]));
+    if (targets.length && targets.every(key => key === wrapper || key.startsWith(`${wrapper}.`)) && !fields.some(field => field.path === wrapper)) {
       return { fields: fields.map(field => ({ ...field, path: `${wrapper}.${field.path}` })), defaults: {} };
     }
     return { fields, defaults: {} };
@@ -2751,7 +2807,7 @@ export function activityMappingIssues(node:any, task:any, tasks:any[], schemas:a
   const fields = contract ? dataTreeRows(runtimeMappableInputs(node, contract)) : mapperSchemaFields(config, schemas);
   const types = Object.fromEntries(fields.map(field => [field.path, ("validationType" in field && field.validationType) || field.type || "any"]));
   const rules = mapper ? activeDataComposeRules(dataComposeRuleList(config.mappings)) : activityMappingRules(config.inputMappings || {});
-  if (fields.some(field => field.required) && !isEventActivity(node) && !(mapper && (config.xmlStylesheet || config.generatedXmlBinding))) {
+  if (fields.some(field => field.required) && node.type !== "start" && !isEventActivity(node) && !(mapper && (config.xmlStylesheet || config.generatedXmlBinding))) {
     const expressionInputs = contract && isParseRender(node) ? formatInputMappings(config, contract).values : config.inputMappings || {};
     const coverageRules = mapper ? rules : activityMappingRules(expressionInputs);
     const fallback = mapper ? { fields, defaults: {} } : requiredInputDefaults(node, fields, expressionInputs, resources);
@@ -3004,13 +3060,13 @@ export default function ActivityEditor({
 
           </>
         )}
-        {node.type === "script_transform" && <ScriptTransformScriptEditor config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}
+        {node.type === "script_transform" && <ScriptTransformScriptEditor key={JSON.stringify([projectId, task?.id, node.id])} config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}
         {(node.type === "start" || node.type === "end") && (
-          <TaskBoundarySchemaEditor node={node} task={task} config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>
+          <TaskBoundarySchemaEditor node={node} task={task} tasks={tasks} config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>
         )}
     </>
   );
-  if (tab === "documentation") return <Suspense fallback={<div className="activity-tab activity-documentation" role="status">Loading documentation...</div>}><ActivityDocumentation node={node} contract={contract} inputFields={runtimeMappableInputs(node, contract)} structure={(title, fields) => <DocumentationStructure title={title} fields={fields}/>} guidance={<ActivityEditorGuidance type={node.type}/>}/></Suspense>;
+  if (tab === "documentation") return <Suspense fallback={<div className="activity-tab activity-documentation" role="status">Loading documentation...</div>}><ActivityDocumentation node={node} contract={contract} inputFields={node.type === "start" ? [] : runtimeMappableInputs(node, contract)} structure={(title, fields) => <DocumentationStructure title={title} fields={fields}/>} guidance={<ActivityEditorGuidance type={node.type}/>}/></Suspense>;
   if (tab === "configuration")
     return (
       <div className="activity-tab contract-config">
@@ -3076,6 +3132,7 @@ export default function ActivityEditor({
         {node.type === "basic" && ["edi_ack_read", "cloudevent_decode"].includes(cfg.operation) &&
           <p>Map the document in Input. The parser reads the format from the document.</p>}
         {node.type === "avro" && <AvroSchemaEditor config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}
+        {isIdocParser(node) && <IdocParserSchema key={node.id} node={node} task={task} config={cfg} schemas={schemas || []} resources={resources || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}
         {isParseRender(node) && <DataContractSchemaEditor key={node.id} node={node} config={cfg} schemas={schemas || []} direction={cfg.operation === "parse" ? "output" : "input"} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}
 
       </div>
@@ -3135,9 +3192,11 @@ export default function ActivityEditor({
   if (tab === "map_test" && isMapperActivity(node.type))
     return <Suspense fallback={<div className="activity-tab transform-map-test" role="status">Loading Map &amp; Test...</div>}><TransformMapTestEditor key={JSON.stringify([projectId, task?.id, node.id])} task={task} config={cfg} schemas={schemas || []} sources={upstreamSources} customFunctions={customFunctions} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/></Suspense>;
   if (tab === "map_test" && node.type === "script_transform")
-    return <ScriptTransformTestEditor config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>;
+    return <ScriptTransformTestEditor key={JSON.stringify([projectId, task?.id, node.id])} config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>;
   if (tab === "output")
-    return isMapperActivity(node.type) && !cfg.streamEnabled ? <TransformOutputEditor config={cfg} schemas={schemas}/> : <OutputEditor fields={contract.output} config={cfg} set={set} before={(["xml", "json", "flat"].includes(node.type) && cfg.operation === "parse") ? <DataContractSchemaEditor key={node.id} node={node} config={cfg} schemas={schemas || []} direction="output" setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/> : null}/>;
+    return isMapperActivity(node.type) && !cfg.streamEnabled ? <TransformOutputEditor config={cfg} schemas={schemas}/> : <OutputEditor fields={contract.output} config={cfg} set={set} before={(["xml", "json", "flat"].includes(node.type) && cfg.operation === "parse") ? <DataContractSchemaEditor key={node.id} node={node} config={cfg} schemas={schemas || []} direction="output" setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>
+      : isIdocParser(node) ? <IdocParserSchema key={node.id} node={node} task={task} config={cfg} schemas={schemas || []} resources={resources || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/> : null}
+      callProperties={node.type === "start" ? receivedPropertyNames(task, tasks) : undefined}/>;
   if (tab === "advanced")
     return (
       <AdvancedEditor
@@ -3186,6 +3245,7 @@ function InlineMapperFields({ text, save }: { text: string; save: (text: string)
         if (parent?.type !== 'object' || parent.$ref) throw new Error(`${part} must be an inline object or repeating object`);
       }
       parent.properties ??= {};
+      if (remove && !Object.prototype.hasOwnProperty.call(parent.properties, name)) throw new Error(`There is no field ${path.trim()}`);
       if (remove) delete parent.properties[name];
       else {
         const previous = parent.properties[name];
@@ -3293,7 +3353,7 @@ function ActivityNameField({node,task,update}: any) {
     {error && <small className="endpoint-setup-error" role="alert">{error}</small>}</label>;
 }
 
-function TaskBoundarySchemaEditor({ node, task, config, schemas, setConfig }: any) {
+function TaskBoundarySchemaEditor({ node, task, tasks, config, schemas, setConfig }: any) {
   const choose = (id: string) => {
     if (!id) { setConfig({ interfaceSchemaId: "", interfaceSchemaText: "" }); return; }
     if (id === "inline") {
@@ -3311,7 +3371,22 @@ function TaskBoundarySchemaEditor({ node, task, config, schemas, setConfig }: an
   return <div className="transform-schema-editor task-interface-editor"><div className="transform-schema-heading"><Braces/><span><b>{start ? "TASK INPUT INTERFACE" : "TASK RETURN INTERFACE"}</b></span></div><div className="transform-schema-columns single"><section><header><span><b>{start ? "Input schema" : "Output schema"}</b></span><select aria-label={start ? "Task input schema" : "Task output schema"} value={selected} onChange={(event) => choose(event.target.value)}><option value="">{payloadSchema ? `${payloadSchema.name} (task contract)` : hasTaskSchema ? "Task contract" : "Generic object"}</option><option value="inline">Inline schema…</option>{schemas.filter((schema: any) => !isAvroSchemaAsset(schema)).map((schema: any) => <option key={schema.id} value={schema.id}>{schema.name}</option>)}</select></header><XsdStructurePicker label={start ? "Task input structure" : "Task output structure"} text={schemas.find((schema:any)=>schema.id===selected)?.content ? selectedSchemaText(schemas.find((schema:any)=>schema.id===selected).content,config.interfaceSchemaText) : config.interfaceSchemaText || ""} onChange={interfaceSchemaText=>setConfig({interfaceSchemaText})}/>{selected === "inline" && <><details><summary>Edit inline schema</summary><textarea aria-label={start ? "Task input inline schema" : "Task output inline schema"} value={config.interfaceSchemaText || ""} onChange={(event) => setConfig({ interfaceSchemaId: "", interfaceSchemaText: event.target.value })} placeholder="Paste JSON Schema or XSD here…" spellCheck={false}/></details><SchemaHierarchyPreview text={config.interfaceSchemaText || ""} schemaDocuments={schemas}/></>}
     {payloadSchema && <details><summary>Payload schema · {payloadSchema.source_path || payloadSchema.name}</summary><SchemaHierarchyPreview text={config.outputSchema ? JSON.stringify(config.outputSchema) : payloadSchema.content}/></details>}
     {!selected && hasTaskSchema && <details><summary>View task schema structure</summary><SchemaHierarchyPreview text={JSON.stringify(taskSchema)}/></details>}
+    {start && <StartCallProperties names={receivedPropertyNames(task, tasks)} overrides={startOverrides(config)} clear={() => setConfig({ inputMappings: {}, inputMappingTypes: {} })}/>}
   </section></div></div>;
+}
+
+function StartCallProperties({ names, overrides, clear }: { names: string[]; overrides: [string, string][]; clear: () => void }) {
+  return <div className="start-call-properties">
+    <p>The calling task maps this input on its Call Sub Task activity.</p>
+    <p><b>Properties (optional)</b> A caller can also send name/value properties, such as business keys. Read one with <code>{"${context.properties.name}"}</code>.</p>
+    {names.length ? <p>Sent by callers in this project: {names.map((name, index) => <React.Fragment key={name}>{index > 0 && ", "}<code>{name}</code></React.Fragment>)}</p>
+      : <p>No caller in this project sends properties yet.</p>}
+    {overrides.length > 0 && <div role="status">
+      <p>This Start has mappings that change the input it receives. They still run:</p>
+      <ul>{overrides.map(([target, source]) => <li key={target}><code>{target}</code> ← <code>{source}</code></li>)}</ul>
+      <button type="button" onClick={clear}>Remove these mappings</button>
+    </div>}
+  </div>;
 }
 
 function AvroSchemaEditor({ config, schemas, setConfig }: any) {
@@ -3330,12 +3405,23 @@ function AvroSchemaEditor({ config, schemas, setConfig }: any) {
   </section>;
 }
 
+function IdocParserSchema({ node, task, config, schemas, resources, setConfig }: any) {
+  const inherited = config.schemaId || config.schemaText ? undefined : inheritedIdocDefinition(node, task?.activities, resources);
+  const documents = useMemo(() => schemas.filter((schema: any) => isXsdSchema(schema.content || "")), [schemas]);
+  return <>
+    <DataContractSchemaEditor node={node} config={config} schemas={documents} direction="output" setConfig={setConfig}/>
+    {!config.schemaId && !config.schemaText && <small role="note">{inherited
+      ? `No XSD selected: the parser uses IDoc type ${inherited.idocType}${inherited.from ? ` from ${inherited.from}` : ""}.`
+      : "Select the XSD of the IDoc type. Add it under Resources → Schemas first when it is not listed."}</small>}
+  </>;
+}
+
 function DataContractSchemaEditor({ node, config, schemas, direction, setConfig }: any) {
   const [schemaStatus, setSchemaStatus] = useState({busy: false, error: ""});
   const projectSchema = activitySchemaAsset(node, schemas);
   const selected = config.schemaId ? projectSchema?.id || config.schemaId : config.schemaText ? "inline" : "";
   const text = activitySchemaText(node,schemas);
-  const format = node.type === "flat" ? "data record" : node.type.toUpperCase();
+  const format = node.type === "flat" ? "data record" : node.type === "sap" ? "SAP IDOC" : node.type.toUpperCase();
   const choose = (id: string, control?: HTMLSelectElement) => {
     if (!id) { setConfig({ schemaId: "", schemaText: "" }); return; }
     if (id === "inline") {
@@ -3396,7 +3482,7 @@ function JdbcDesigner({ config, resource, properties, setConfig }: any) {
   const request = async (path: string, body: any) => {
     if (!runtimeResource) { setStatus("Select a JDBC shared connection first."); return null; }
     setBusy(true); setStatus("");
-    try { const response = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); const output = await response.json(); if (!response.ok) throw new Error(output.detail || "JDBC operation failed"); return output; }
+    try { const response = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); const output = await response.json(); if (!response.ok) throw new Error(errorText(output, "JDBC operation failed")); return output; }
     catch (error: any) { setStatus(error?.message || "JDBC operation failed"); return null; }
     finally { setBusy(false); }
   };
@@ -3533,7 +3619,7 @@ function useSourcePaneWidth(initial = 250) {
   }, []);
   return { width, begin: (event: React.PointerEvent) => { const box = event.currentTarget.parentElement!.getBoundingClientRect(); drag.current = box.left; event.preventDefault(); } };
 }
-type ActivitySource = { activity: any; distance: number; fields: DataField[]; inputFields?: DataField[]; scope?: string; reference?: string; resourceIcon?: React.ReactNode; certain?: boolean; passes?: string[] | null };
+type ActivitySource = { activity: any; distance: number; fields: DataField[]; inputFields?: DataField[]; callProperties?: string[]; isTaskInput?: boolean; scope?: string; reference?: string; resourceIcon?: React.ReactNode; certain?: boolean; passes?: string[] | null };
 function useActivityMappingSources(node:any, task:any, tasks:any[] = [], schemas:any[] = [], resources:any[] = [], sharedVariables?:SharedVariable[]) {
   const cache = useRef<{keys:any[]; sources:ActivitySource[]; variables:any[]} | null>(null);
   const keys = [node.id, task.id, task.transitions, task.groups, task.task_variables, task.input_schema, task.output_schema, schemas, resources, sharedVariables,
@@ -3582,8 +3668,11 @@ export function upstreamActivitySources(node: any, task: any, tasks: any[] = [],
       : resolvedActivityContract(activity, task, tasks, schemas, resources, sharedVariables).output;
     const sourceReference = includeSource ? (pathDistance === 0 ? "last" : `activities.${activity.id}.output`) : undefined;
     const resourceIcon = activity.type === "basic" ? variableActivityIcon(activity, task, sharedVariables) : undefined;
-    return { activity, distance: pathDistance, fields, reference: sourceReference, resourceIcon,
-      ...(activity.type === "start" ? { inputFields: boundaryFields(task, "start", schemas) } : {}),
+    const inputFields = activity.type === "start" ? boundaryFields(task, "start", schemas) : undefined;
+    // Without a declared structure Start returns the input itself, not an object with a "payload" field.
+    const placeholder = inputFields?.length === 0 && !activity.config?.outputSchema && fields.length === 1 && fields[0].key === "payload";
+    return { activity, distance: pathDistance, fields: placeholder ? [] : fields, reference: sourceReference, resourceIcon,
+      ...(inputFields ? { inputFields, callProperties: receivedPropertyNames(task, tasks), isTaskInput: startSuppliesTaskInput(activity.config, inputFields) } : {}),
       ...(pathDistance === 0 ? { scope: "Transition source output" } : {}) };
   }).filter(Boolean).sort((a: any, b: any) => a.distance - b.distance) as ActivitySource[];
 }
@@ -3754,28 +3843,39 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
     updateCustomFunctions?.([...customFunctions, { id: `function-${Date.now()}`, name, parameters, expression, description: "Project custom XPath function" }]);
     setCreatingFunction(false);
   };
-  const query = search.toLowerCase(), visibleSources = sources.map((source: ActivitySource) => ({ ...source, fields: source.fields.filter((field) => !query || field.label.toLowerCase().includes(query) || field.key.toLowerCase().includes(query) || source.activity.name.toLowerCase().includes(query)) })).filter((source: ActivitySource) => !query || source.activity.name.toLowerCase().includes(query) || source.fields.length);
+  const query = search.toLowerCase(), visibleSources = sources.map((source: ActivitySource) => ({ ...source, fields: source.fields.filter((field) => !query || field.label.toLowerCase().includes(query) || field.key.toLowerCase().includes(query) || source.activity.name.toLowerCase().includes(query)) })).filter((source: ActivitySource) => !query || source.activity.name.toLowerCase().includes(query) || source.fields.length
+    || source.isTaskInput && source.callProperties?.some(name => name.toLowerCase().includes(query)));
   const hasGroupItem = runtimeVariables.some((variable: any) => variable.iterationItem);
   const iterationSources = [
     { label: "Current item", expression: "current-element()", available: hasGroupItem || mappingIterationPaths.includes("current-element()") },
     { label: "Parent item", expression: "parent-item()", available: (hasGroupItem && runtimeVariables.some((variable: any) => variable.iterationDepth > 1)) || mappingIterationPaths.includes("parent-item()") },
   ].filter(({ label, expression, available }) => available && `${label} ${expression}`.toLowerCase().includes(query));
   const inputRows = dataTreeRows(initialInputFields ?? sources.find((source: ActivitySource) => source.activity.type === "start")?.inputFields ?? []);
+  const callProperties: string[] | undefined = sources.find((source: ActivitySource) => source.activity.type === "start")?.callProperties;
   const inputParents = new Set(inputRows.filter(field => field.depth > 0).map(field => field.path.slice(0, field.path.lastIndexOf("."))));
   const propertyFields = properties.filter((property: any) => property.key.toLowerCase().includes(query)).map((property: any) => d(property.key, property.key.split(".").pop() || property.key, property.data_type));
+  // Start is the task input: list it once, under Start, unless an older Start mapping changes it.
+  const inputUnderStart = sources.filter((source: ActivitySource) => source.isTaskInput).length === 1;
+  const callerNote = () => !query && taskInput && taskInput !== "task input" && <small className="task-input-origin">Supplied by {taskInput}</small>;
+  const callerProperties = () => <>
+    {callProperties && !query && item("Properties from the caller", "${context.properties}", "object", false, 0, !!callProperties.length, true, "context.properties")}
+    {callProperties?.filter(name => query ? name.toLowerCase().includes(query) : tree.visible(`context.properties.${name}`))
+      .map(name => item(name, "${context.properties." + name + "}", "any", false, 1, false, true, `context.properties.${name}`))}
+  </>;
   // Upstream activities come first: mappings normally read from them, so their arrows stay in view.
   const taskInputTree = () => <>
     {!query && item("Initial task input", "${input}", "object", false, 0, !!inputRows.length, true, "input")}
-    {!query && taskInput && taskInput !== "task input" && <small className="task-input-origin">Supplied by {taskInput}</small>}
+    {callerNote()}
     {inputRows.filter(field => query ? field.path.toLowerCase().includes(query) || field.label.toLowerCase().includes(query)
       : tree.visible(`input.${field.path}`)).map(field => item(field.label, "${input." + field.path + "}", field.type, false, field.depth + 1,
         inputParents.has(field.path), true, `input.${field.path}`, field.repeating))}
+    {callerProperties()}
   </>;
   const renderData = () => <div className="source-list">
     {iterationSources.length > 0 && <><h4>ITERATION CONTEXT</h4>{iterationSources.map(({ label, expression }) => item(label, expression, "any"))}</>}
     {!dataOnly && <LookupSources query={query} source={selectedSource} item={item}/>}
     <h4>EXECUTION PATH OUTPUTS · {visibleSources.length}</h4>
-    {!visibleSources.length && taskInputTree()}
+    {!visibleSources.length && !inputUnderStart && taskInputTree()}
     {Object.keys(coercions).length > 0 && !query && <h4>SOURCE VIEWS</h4>}
     {Object.entries(coercions).filter(([name]) => !query || name.toLowerCase().includes(query)).map(([name, value]: [string, any]) => {
       const fields = sourceCoercionFields(value);
@@ -3792,16 +3892,18 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
     })}
     {visibleSources.map((source: ActivitySource) => {
       const sourceRows = dataTreeRows(source.fields), reference = source.reference || activityReferenceName(source.activity.name);
-      return <details className="activity-source" key={source.activity.id} open={source.distance === 1 || !!source.scope || !!query}>
+      return <details className="activity-source" key={source.activity.id} open={source.distance === 1 || !!source.scope || !!query || inputUnderStart && source.isTaskInput}>
         <summary><span className="tree-disclosure"/>{source.resourceIcon ?? <Braces aria-hidden="true"/>}<span><b>{source.activity.name}</b><small>{source.scope || (source.distance === 1 ? "Immediate predecessor" : `${source.distance} steps upstream`)} · {source.activity.type}</small></span><code>{source.fields.length}</code></summary>
-        {item("Output", `\${${reference}}`, source.activity.type === "start" ? source.activity.config?.outputSchema?.type || "object" : "object", false, 0, false, true, undefined, undefined, source.resourceIcon)}
+        {source.isTaskInput && inputUnderStart && callerNote()}
+        {item(source.isTaskInput && inputUnderStart ? "Task input" : "Output", `\${${reference}}`, source.activity.type === "start" ? source.activity.config?.outputSchema?.type || "object" : "object", false, 0, false, true, undefined, undefined, source.resourceIcon)}
         {sourceRows.map((field) => {
           const path = `${source.activity.id}.${field.path}`;
           return !query && !tree.visible(path) ? null : item(field.label, `\${${reference}.${field.path}}`, field.type, false, field.depth + 1, field.group, true, path, field.repeating, source.resourceIcon);
         })}
+        {source.isTaskInput && inputUnderStart && callerProperties()}
       </details>;
     })}
-    {visibleSources.length > 0 && <><h4>TASK INPUT</h4>{taskInputTree()}</>}
+    {visibleSources.length > 0 && !inputUnderStart && <><h4>TASK INPUT</h4>{taskInputTree()}</>}
     {!visibleSources.length && <p className="source-empty">No connected upstream activity matches this search.</p>}
     {runtimeVariables.length > 0 && <><h4 className="resource-icon-label"><TaskVariableIcon aria-hidden="true"/>TASK AND LOOP VARIABLES</h4>{runtimeVariables.filter((variable: any) => !query || `${variable.name} ${variable.label}`.toLowerCase().includes(query)).map((variable: any) => variable.fields?.length ? <details className="activity-source group-variable-source" key={variable.name} open><summary><span className="tree-disclosure"/>{taskVariableNames.has(variable.name) ? <TaskVariableIcon aria-hidden="true"/> : <Braces aria-hidden="true"/>}<span><b>{variable.label || variable.name}</b><small>{variable.scope || "Current loop"} · ${variable.name}</small></span><code>{variable.fields.length}</code></summary>{item("Current element", `\${vars.${variable.name}}`, variable.type || "object", false)}{dataTreeRows(variable.fields).map((field) => item(field.label, `\${vars.${variable.name}.${field.path}}`, field.type, false, field.depth + 1, field.group, true, `${variable.name}.${field.path}`, field.repeating))}</details> : item(variable.label || variable.name, `\${vars.${variable.name}}`, variable.type || "any", true))}</>}
     <h4>PROCESS CONTEXT</h4>{item("Task ID", "${context.taskId}", "string", false)}{item("Environment", "${context.environment}", "string", false)}{item("Current activity ID", "${context.activityId}", "string", false)}{item("Application name", "${context.applicationName}", "string", false)}{item("Application version", "${context.applicationVersion}", "string", false)}{item("Host name", "${context.hostName}", "string", false)}
@@ -3837,7 +3939,8 @@ export function mappingCompletionPaths(sources: any[] = [], extraPaths: string[]
         !config.schemaId && !config.schemaText && source.fields.length === 1 &&
         source.fields[0].key === "value" && source.fields[0].type === "json") return [root];
     // A Start without an interface returns whatever the caller sends.
-    if (source.activity.type === "start" && !config?.outputSchema && source.inputFields?.length === 0) return [root];
+    if (source.activity.type === "start" && !config?.outputSchema && source.inputFields?.length === 0)
+      return [root, "context.properties", ...(source.callProperties || []).map(name => `context.properties.${name}`)];
     const fields = dataTreeRows(source.fields);
     for (const field of source.fields) {
       if (!["xml", "json", "object", "any"].includes(String(field.type || "").toLowerCase()) || source.fields.some(other => other.key.startsWith(field.key + "."))) continue;
@@ -3845,7 +3948,8 @@ export function mappingCompletionPaths(sources: any[] = [], extraPaths: string[]
       if (source.distance === 1) open.add(`last.${field.key}`);
     }
     return [root, ...fields.map(field => `${root}.${field.path}`), ...fields.map(field => `activities.${source.activity.id}.output.${field.path}`),
-      ...(source.activity.type === "start" ? dataTreeRows(source.inputFields ?? source.fields).map(field => `input.${field.path}`) : []),
+      ...(source.activity.type === "start" ? [...dataTreeRows(source.inputFields ?? source.fields).map(field => `input.${field.path}`),
+        "context.properties", ...(source.callProperties || []).map(name => `context.properties.${name}`)] : []),
       ...(source.distance === 1 ? fields.map(field => `last.${field.path}`) : [])];
   })];
   markOpenPaths(paths, open);
@@ -4175,7 +4279,7 @@ function InputEditor({ node, fields, mappings, set: commitSet, properties, sourc
   const requestRows = requestTree;
   const wholeMapping = (rule: any) => rule && rule.enabled !== false && !rule.pending && (!rule.operator || rule.operator === "direct" || rule.operator === "copy-of") && mappingSource(rule);
   const mappedParent = (path: string) => {
-    if (requestRows) return;
+    if (requestRows || isCallPropertyPath(path)) return;
     while (path.includes(".")) {
       path = path.slice(0, path.lastIndexOf("."));
       if (wholeMapping(ruleIndex.get(`primary:${path}`))) return path;
@@ -4235,11 +4339,13 @@ function InputEditor({ node, fields, mappings, set: commitSet, properties, sourc
         const isCustomHeaders = ["RestInputRequest.CustomHeaders","DynamicHTTPHeaders.Headers"].includes(field.path);
         const isMimePart = /^RestInputRequest(?:\.mimeEnvelopeElement\.mimePart(?:\.\d+)?)*\.mimeEnvelopeElement\.mimePart$/.test(field.path);
         const isHeaderOccurrence = /^(?:RestInputRequest\.CustomHeaders|DynamicHTTPHeaders\.Headers|RestInputRequest(?:\.mimeEnvelopeElement\.mimePart(?:\.\d+)?)*\.mimeEnvelopeElement\.mimePart)\.\d+$/.test(field.path);
-        const addLabel = isCustomHeaders ? "Add header" : `Add ${field.name}`;
+        const isProperties = node.type === "call_task" && !row.occurrenceId && field.path === CALL_PROPERTIES;
+        const isProperty = node.type === "call_task" && !row.occurrenceId && isCallPropertyRow(field.path);
+        const addLabel = isProperties ? "Add property" : isCustomHeaders ? "Add header" : `Add ${field.name}`;
         const copy = row.rule?.operator === "copy-of";
         const rowValue = row.occurrenceId ? row.rule : mappings[field.path];
         const inherited = row.occurrenceId ? undefined : copied.get(field.path), parent = inherited?.parent;
-        const wholeCopy = !copy && row.hasChildren && !row.loopKey && !row.duplicateRoot && !!wholeMapping(row.rule) && !requestTree;
+        const wholeCopy = !copy && row.hasChildren && !row.loopKey && !row.duplicateRoot && !!wholeMapping(row.rule) && !requestTree && !isCallPropertyPath(field.path);
         const origin = row.kind === "field" && row.rule ? mappingOrigin(row.rule.operator ? row.rule : row.rule.source, sources, taskInput, sourceScope(row)) : "";
         const change = (value:any) => {
           if (row.duplicateRoot && !value) {
@@ -4259,7 +4365,7 @@ function InputEditor({ node, fields, mappings, set: commitSet, properties, sourc
           } else if (!row.occurrenceId && rowValue && typeof rowValue === "object") setValue(field.path,next.value);
           else change(next.value);
         };
-        const assistable = !(requestTree && (isCustomHeaders || isHeaderOccurrence)) && !parent;
+        const assistable = !(requestTree && (isCustomHeaders || isHeaderOccurrence)) && !isProperty && !parent;
         const binding = inherited?.fixed && inherited.expression ? <div className="mapping-binding compact-mapping-binding inherited-binding"><code title={`Copied with ${parent}`}>{inherited.expression}</code></div> : <MappingBinding inherited={!!inherited?.expression && !inherited.missing} onAssist={assistable ? openAssist : undefined} assistId={row.key} structural={structural} sourceScope={sourceScope(row)} expression={copy || row.occurrenceId && !["if","choose","when-otherwise"].includes(row.rule?.operator) ? mappingSource(rowValue) : rowValue ?? (inherited?.missing ? "" : inherited?.expression) ?? ""}
           fieldType={field.type} fieldLabel={`${field.label || field.name}${cardinalitySymbol(field)}`}
           validationType={field.validationType || field.type} sources={sources} extraPaths={[...initialInputPaths, ...runtimeVariables.map((variable:any) => `vars.${variable.name}`), ...mappingFocusPaths(row, focusScopes, runtimeVariables)]} onChange={change}/>;
@@ -4288,13 +4394,15 @@ function InputEditor({ node, fields, mappings, set: commitSet, properties, sourc
           {row.hasChildren ? <TreeToggle path={row.key} label={field.name} collapsed={tree.collapsed.has(row.key)} toggle={tree.toggle}/> : <i className="tree-elbow"/>}
           <span className="target-tree-field"><b>{row.loopKey ? field.name : field.label || field.name}{copy || wholeCopy ? " - [Copy-Of]" : <sup className="cardinality-symbol">{cardinalitySymbol(field)}</sup>}</b><small>{field.type}{parent && !inherited?.missing && ` · Copied with ${parent}`}</small>{inherited?.missing && <small className="mapping-missing" title={`${parent} is copied whole, but its source has no ${field.name}. Map this field yourself.`}>Not in the source structure</small>}{origin && <small className="mapping-origin" title={origin}>From {origin}</small>}{wholeCopy && <button type="button" className="map-each-field" title="Replace this copy with one mapping per field, using for-each for repeating fields" onClick={event => {event.stopPropagation(); mapEachField(row);}}>Map each field</button>}{assistable && <MappingAssistTrigger label={field.label || field.name} open={assistKey === row.key} onToggle={() => { setSelected(field.path); setAssistKey(assistKey === row.key ? null : row.key); }}/>}{row.duplicateRoot && <button type="button" className="remove-duplicate-mapping" aria-label={`Delete duplicate ${field.name}`} onClick={event => {event.stopPropagation(); deleteRule(field.path,row.occurrenceId,true);}}>×</button>}
           {!row.occurrenceId && requestTree && (isCustomHeaders || isMimePart) && !mappings[field.path] && <button type="button" className={isCustomHeaders ? "add-custom-header" : undefined} aria-label={addLabel} title={addLabel} onClick={event=>{event.stopPropagation();addOccurrence(field.path);}}><Plus/>{isCustomHeaders && addLabel}</button>}
-          {requestTree && isHeaderOccurrence && <button type="button" aria-label={`Remove ${field.label}`} title={`Remove ${field.label}`} onClick={event=>{event.stopPropagation();removeOccurrence(field.path);}}><X/></button>}
+          {isProperties && !mappings[field.path] && <button type="button" className="add-custom-header" title="Send a business key with this call" onClick={event=>{event.stopPropagation();addOccurrence(field.path);}}><Plus/>{addLabel}</button>}
+          {(requestTree && isHeaderOccurrence || isProperty) && <button type="button" aria-label={`Remove ${field.label}`} title={`Remove ${field.label}`} onClick={event=>{event.stopPropagation();removeOccurrence(field.path);}}><X/></button>}
           </span>
-          {row.loopKey || (requestTree && isHeaderOccurrence) || (row.hasChildren && !rowValue && !inherited) ? <span/> : mediaLabel
+          {row.loopKey || (requestTree && isHeaderOccurrence) || isProperty || (row.hasChildren && !rowValue && !inherited) ? <span/> : mediaLabel
             ? <div className="input-media-type-controls">{contentTypePicker(field.path, mediaLabel)}{binding}</div>
             : binding}
         </div>{assistKey === row.key && <MappingAssistPanel label={field.label || field.name} type={field.type} repeating={!!field.repeating} structural={!!structural}
           required={field.required} duplicateRoot={row.duplicateRoot} value={rowValue} sources={assistSources} customFunctions={customFunctions} autoMapsChildren={false}
+          inputRoots={["input", ...sources.filter((entry: ActivitySource) => entry.activity.type === "start").map((entry: ActivitySource) => entry.reference || activityReferenceName(entry.activity.name))]}
           paths={mappingCompletionPaths(sources, [...initialInputPaths, ...runtimeVariables.map((variable:any) => `vars.${variable.name}`), ...mappingFocusPaths(row, focusScopes, runtimeVariables)])}
           apply={applyAssist} onClose={() => setAssistKey(null)}/>}</React.Fragment>;
       })}</div>{!fields.length && <div className="contract-empty">No configurable input.</div>}
@@ -4400,7 +4508,8 @@ function transformSchemaFields(config: any): SchemaTreeField[] {
       const visited = new Set<string>();
       const assets = new Map<string, string | null>();
       const relative = (reference: string, base = "") => {
-        const value = decodeURIComponent(reference.replaceAll("\\", "/"));
+        let value = reference.replaceAll("\\", "/");
+        try { value = decodeURIComponent(value); } catch { /* A file name may hold a plain percent sign. */ }
         if (/^(?:[a-z][\w+.-]*:|\/)|[?#\\]/i.test(value)) return "";
         const parts: string[] = [];
         for (const part of (base + value).split("/")) {
@@ -4803,7 +4912,7 @@ function MapperXPathBuilder({ config, target, targetType, savedSource, apply }: 
         xmlNamespaces:config.xmlNamespaces, xmlVariables:config.xmlVariables, sourceTypeOverrides:config.sourceTypeOverrides, validateOutput:false},
     })});
     const result = await response.json();
-    if (!response.ok) throw new Error(result.detail || "XPath test failed");
+    if (!response.ok) throw new Error(errorText(result, "XPath test failed"));
     return result.output?.value ?? null;
   };
   const test = async () => {
@@ -5153,7 +5262,7 @@ export function mapperXmlSchemaDocuments(schemas: any[]) {
   return Object.fromEntries(schemas.map(asset => [asset.source_path || asset.name, asset.content]).filter(([path]) => /\.xsd$/i.test(path)));
 }
 
-function OutputEditor({ fields, config, set, before }: any) {
+function OutputEditor({ fields, config, set, before, callProperties }: any) {
   const rows = dataTreeRows(fields);
   const tree = useTreeCollapse();
   return (
@@ -5196,7 +5305,17 @@ function OutputEditor({ fields, config, set, before }: any) {
             <span>{field.required ? "1" : "0..1"}</span>
           </div>
         ) : <div className="schema-tree-group" key={field.path} style={{ "--output-depth": field.depth } as React.CSSProperties}><code><TreeToggle path={field.path} label={field.label} collapsed={tree.collapsed.has(field.path)} toggle={tree.toggle}/><Braces/>{field.label}</code><span>object</span><span>group</span></div>; })}
+        {callProperties && <>
+          <div className={callProperties.length ? "tree-parent-target" : ""} style={{ "--output-depth": 0 } as React.CSSProperties} title="${context.properties}">
+            <code>{callProperties.length ? <TreeToggle path="context.properties" label="Properties from the caller" collapsed={tree.collapsed.has("context.properties")} toggle={tree.toggle}/> : <i className="tree-elbow"/>}Properties from the caller</code>
+            <span>object</span><span>0..1</span>
+          </div>
+          {!tree.collapsed.has("context.properties") && callProperties.map((name: string) => <div key={`property:${name}`} style={{ "--output-depth": 1 } as React.CSSProperties} title={"${context.properties." + name + "}"}>
+            <code><i className="tree-elbow"/>{name}</code><span>any</span><span>0..1</span>
+          </div>)}
+        </>}
       </div>
+      {callProperties && <p className="output-properties-note">{callProperties.length ? "Later activities read a property with " : "No caller in this project sends properties yet. Add them on the Input tab of the Call Sub Task activity; later activities then read one with "}<code>{"${context.properties." + (callProperties[0] || "name") + "}"}</code>.</p>}
       {!fields.length && (
         <div className="contract-empty">No output schema is published.</div>
       )}

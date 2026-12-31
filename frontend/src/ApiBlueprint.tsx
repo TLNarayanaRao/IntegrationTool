@@ -1,4 +1,5 @@
 import {useState} from "react";
+import { readTextFile } from "./textFile";
 import {CheckCircle2,FileUp,Globe,Play,ShieldCheck,X} from "lucide-react";
 import ModalLayer from "./ModalLayer";
 import {DEFAULT_PACKAGE, PackageDialog, packagePaths} from "./ProjectPackages";
@@ -84,7 +85,7 @@ export default function ApiBlueprint({resources,tasks,packages,projectId,onPrepa
   const chooseOperations=(values:string[])=>{setSelected(values);resetPreview();};
   const destinations=packagePaths([...packages,...newPackages]);
   const updateDocument=(text:string)=>{setDocument(text);setValidated(null);setSelected([]);setMockExamples({});setOperationFilter("");setError("");resetPreview();};
-  const load=async(file?:File)=>{if(!file)return;if(file.size>8*1024*1024){setError("The API document limit is 8 MiB.");return;}setWorking("Loading API document…");try{const text=await file.text();setDocuments({[file.name]:text});setDocumentPath(file.name);updateDocument(text);}catch{setError("The API document could not be read.");}finally{setWorking("");}};
+  const load=async(file?:File)=>{if(!file)return;if(file.size>8*1024*1024){setError("The API document limit is 8 MiB.");return;}setWorking("Loading API document…");try{const text=await readTextFile(file);setDocuments({[file.name]:text});setDocumentPath(file.name);updateDocument(text);}catch{setError("The API document could not be read.");}finally{setWorking("");}};
   const loadFolder=async(files:FileList|null)=>{
     if(!files?.length)return;
     const supported=Array.from(files).filter(file=>/\.(?:raml|ya?ml|json|xml|xsd|txt|md)$/i.test(file.name));
@@ -93,7 +94,7 @@ export default function ApiBlueprint({resources,tasks,packages,projectId,onPrepa
     setWorking("Loading API folder…");
     try{
       const loaded:Record<string,string>={};
-      for(const file of supported){const path=file.webkitRelativePath?file.webkitRelativePath.split('/').slice(1).join('/'):file.name;if(path in loaded)throw new Error(`Duplicate document path: ${path}`);loaded[path]=await file.text();}
+      for(const file of supported){const path=file.webkitRelativePath?file.webkitRelativePath.split('/').slice(1).join('/'):file.name;if(path in loaded)throw new Error(`Duplicate document path: ${path}`);loaded[path]=await readTextFile(file);}
       const paths=Object.keys(loaded).sort();const entry=paths.find(path=>/^(?:openapi|swagger|api)\.(?:raml|ya?ml|json)$/i.test(path))||paths.find(path=>/\.raml$/i.test(path)&&/^#%RAML 1\.0\s*\n/.test(loaded[path]))||paths[0];
       setDocuments(loaded);setDocumentPath(entry);updateDocument(loaded[entry]);
     }catch(error:any){setError(error.message||"The API folder could not be read.");}finally{setWorking("");}

@@ -33,6 +33,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{ou
 html[data-cp-theme] .ops-card-open{display:flex;flex-direction:column;gap:7px;width:100%;border:0;border-radius:0;background:transparent;text-align:left;padding:12px 16px;color:var(--ops-text)}.ops-card-open strong{font-size:17px;overflow-wrap:anywhere}.ops-card-open small{overflow-wrap:anywhere;font-size:11px}.ops-card-open>span:not(.ops-avatar){font-size:12px}.ops-avatar{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;background:var(--ops-raised);color:var(--ops-accent);font-weight:bold}
 .desk-list.ops-layout-list{padding:12px;display:grid;gap:10px;align-content:start}.ops-layout-list .ops-app-card{display:grid;grid-template-columns:130px minmax(0,1fr) 190px}.ops-layout-list .ops-card-open{padding:12px}.ops-layout-list .ops-avatar{display:none}.ops-layout-list .ops-card-bottom{border-top:0;border-left:1px solid var(--ops-border)}
 .desk-list.ops-layout-board{display:flex;gap:14px;padding:16px;overflow:auto;align-items:flex-start}.ops-board-column{flex:0 0 270px;max-width:90vw;background:var(--ops-raised);border-radius:12px;padding:10px}.ops-board-column h3{font-size:11px;letter-spacing:1px;display:flex;justify-content:space-between}.ops-board-column .ops-app-card{margin-top:12px}.ops-empty-column{font-size:12px;padding:12px}
+.ops-labels{display:flex;flex-wrap:wrap;gap:6px;padding:0 14px 10px;grid-column:1/-1}.ops-labels em{font-style:normal;font-size:11px;padding:2px 8px;border:1px solid var(--ops-border);border-radius:999px;overflow-wrap:anywhere}.ops-card-bottom button+button{margin-left:0}
 .ops-confirm ul{max-height:35vh;overflow:auto;padding-left:24px}.ops-confirm li{padding:6px}.ops-confirm li small{display:block;overflow-wrap:anywhere}.ops-results #opsResults{max-height:45vh;overflow:auto}.ops-success{border-left:3px solid var(--ops-good);padding:10px}.ops-warning{border-left:3px solid var(--ops-danger);padding:10px}
 @media(max-width:1000px){body>header .scope{display:none}.ops-theme{margin-left:auto}.ops-layout-list .ops-app-card{display:block}.ops-layout-list .ops-card-bottom{border-left:0;border-top:1px solid var(--ops-border)}}
 @media(prefers-reduced-motion:reduce){.ops-app-card{transition:none}.ops-app-card:hover{transform:none}}
@@ -100,3 +101,17 @@ html[data-cp-theme="light"] .dlv-band.elite { color:#176238; }
   body > header .brand small { display:none; }
   body > header .pill { white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0; }
 }
+
+html[data-cp-theme] #toast { background:var(--ops-surface);color:var(--ops-text);border-color:var(--ops-accent); }
+html[data-cp-theme] #toast.error { color:var(--ops-danger);border-color:var(--ops-danger); }
+
+/* Every status word gets the colour of its meaning; a badge is never split over two lines. */
+.state { white-space:nowrap; }
+html[data-cp-theme] :is(.state.firing,.state.alert,.state.expired,.state.rejected,.state.breached,.state.dropped,.state.down,.state.missing,.state.partially_failed,.state.start_failed,.state.stop_failed,.state.rollback_failed,.state.replay_failed,.state.gave_up,.state.escalated,.state.disconnected,.state.not-reachable,.state.no-connection,.state.needs-attention) { color:var(--ops-danger);border-color:var(--ops-danger); }
+html[data-cp-theme] :is(.state.waiting,.state.queued,.state.retrying,.state.skipped,.state.pending_approval,.state.waiting_approval,.state.expiring,.state.at_risk,.state.warning,.state.paused,.state.off,.state.disabled,.state.revoked,.state.cancelled,.state.aborted,.state.no_data,.state.no-data,.state.discarded,.state.ended,.state.suspended,.state.undeployed,.state.not_configured,.state.unchecked,.state.rolled_back,.state.rolling_back,.state.rollback_skipped,.state.half_open,.state.silent,.state.slow,.state.spike) { color:var(--ops-muted);border-color:var(--ops-muted); }
+
+/* A starter without a connection to its server: list, overview and detail. */
+.desk-lost { margin:0;padding:6px 14px;font-size:12px;overflow-wrap:anywhere;grid-column:1/-1; }
+html[data-cp-theme] :is(.desk-lost,.desk-lost-line,.desk-lost-detail b) { color:var(--ops-danger); }
+.desk-lost-line,.desk-lost-detail small { display:block;overflow-wrap:anywhere; }
+.desk-issue b,.desk-fleet-item b { overflow-wrap:anywhere; }

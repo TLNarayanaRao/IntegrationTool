@@ -40,6 +40,42 @@ reported is kept in `production/event-watch.json`, so a restart does not repeat 
 Scheduled reports go to the channels named in the schedule whatever kinds they
 subscribe to; a disabled channel receives nothing.
 
+### When a channel does not answer
+
+Messages wait for up to 3 days, at most 200 per channel, and are sent when the channel answers again, also after the
+Control Plane restarts. Retries start after 30 seconds and slow down to one every 5 minutes. Reminders about the same
+problem wait only once, and a long backlog for Slack, Teams or mail arrives as one summary. A late message says when
+its event happened.
+
+- **Try now** on the channel sends the waiting messages at once, for example after a repair.
+- **Send again** under **Recent deliveries** repeats a message that was given up.
+- Switching off or deleting a rule that is firing also sends "resolved", so no incident stays open in PagerDuty or Opsgenie.
+- The Prometheus export has `mina_notifications_waiting` and `mina_starters_reconnecting`.
+
+## Starters without a connection
+
+**No connection for 5 min** on an application means that a starter runs but cannot reach its server and keeps trying.
+It shows on the application, in **Overview** under **Needs attention** (after 60 seconds), in **Runtime operations** and
+in the inventory export. "At least" stands before the time when the Control Plane does not know when it began.
+
+Add the alert rule **starter without connection** to be told. **Check against now** shows which applications a rule
+would report, without saving or sending anything.
+
+## A new version that needs a new secret
+
+1. Upload the new version.
+2. Store the secret in the application's **Configuration** tab, or with the operation `update-secrets` and
+   `version=1.4.0` in the pipeline. The pipeline's own release job does this step for you.
+3. Upgrade.
+
+The running version is not restarted and does not receive the secret. Until the upgrade, the tab lists it under **Stored
+for another version, not used now**. A name that no stored version needs is refused.
+
+## Settings of Python packages
+
+Settings of a Python package (`.pympkg`) can be compared between environments and versions, searched and exported.
+Passwords are always left blank. They cannot be changed in the Control Plane: change them in Studio and upload a new version.
+
 ## Change freezes: what stays allowed
 
 During a maintenance-window change freeze, stop, kill and rollback
@@ -143,6 +179,19 @@ window or freeze that covers it, or while another worker operation runs.
 Restarts run with the role the person who saved the policy had at that time.
 Without a policy nothing is restarted automatically.
 
+**Operating hours.** Stops applications at closing time and starts them again at
+opening time, for environments that nobody uses at night or at the weekend. A
+timetable has days, an opening and a closing time, and a time zone: `UTC`, an offset
+such as `+05:30`, or a name such as `Asia/Kolkata`. It covers one application, or a
+whole environment (Technology Team).
+
+- Only what the timetable stopped is started again. What a person stopped stays stopped.
+- A new timetable takes effect at the next opening or closing time, never at once.
+- **Keep running** postpones the next closing by 1 to 72 hours.
+- Closing waits for a change freeze or a maintenance window to end.
+- Protected environments (Change control policy) cannot have operating hours.
+- Every automatic stop and start is listed under **History** and is audited.
+
 **Known errors.** Open failed jobs with the same cause are shown as one row;
 numbers, ids and quoted values in the message are ignored. Record the cause and
 fix once, with a piece of text the message contains and optionally a fault type
@@ -169,6 +218,30 @@ created after the start is not in the list. You cannot remove the access you are
 signed in with. A finished review cannot be changed and can be exported as CSV;
 the newest 60 are kept. The admin key and machine agent keys are not included:
 rotate those.
+
+**Change an SLO or a maintenance window.** Under **Production > SLOs**, choose **Edit** to change the name, task,
+objective, latency threshold or window. Recorded jobs are measured again with the new target. To measure another
+deployment, create a new SLO. Under **Production > Maintenance**, choose **Change** to extend, shorten or move a
+window that has not ended. A window that has started keeps its start, and its scope stays as it is. To end a window
+now, cancel it.
+
+**When a change stops halfway.** If an execution stops with an error, the change ends as Failed or Partially failed
+and the remaining actions are skipped. If the Control Plane restarts during an execution, the change is closed
+shortly after the restart. Check the deployments then, because the action that was running may have taken effect.
+Long executions are not timed out.
+
+**Limits that protect a change.** Package retention keeps every version that an open change request needs, and such
+a package cannot be deleted by hand: complete or cancel the change request first. A change
+planned for a time in the past is checked against the freezes that are active now. Usage totals are exact for any
+number of jobs. Trend charts use at most 200,000 jobs, and the page says so when that limit is reached.
+
+**When the console says that the Control Plane is not answering.** The browser got no answer: the server is stopped or
+restarting, or the network, VPN or proxy is disconnected. The badge at the top shows **NOT CONNECTED**. The console
+tries again every 3 seconds and reloads the page when the server is back. An open form is kept. If you had sent a
+change, check whether it was carried out before you send it again.
+
+**Dependencies.** A delivery team sees the environments of its own deployments, and only the number of other teams'
+deployments that use the same endpoint.
 
 **Coming up.** Change freezes, maintenance windows, scheduled changes, expiry
 dates, on-call handovers, access reviews and announcements in one list by day,
@@ -210,5 +283,33 @@ value is encrypted and must be entered again when the server address changes.
 | Setting | Default |
 |---|---|
 | `MINA_ADMIN_RECOVERY_INTERVAL_SECONDS` | 15 |
+| `MINA_ADMIN_OPERATING_HOURS_INTERVAL_SECONDS` | 30 |
 | `MINA_ADMIN_UNUSUAL_INTERVAL_SECONDS` | 300 |
 | `MINA_ADMIN_UNUSUAL_WINDOW_MINUTES` | 30 |
+
+## Activity, unused applications and labels
+
+**Operations desk → Activity** shows who changed what. Filter by application, action, person, result, team and start time, and download the result as CSV. Delivery teams see their own events.
+
+**Operations desk → Unused applications** lists deployments that have not run, or have run without jobs, for the chosen period (7 to 180 days). Applications without activity metrics are counted as "not measured". Jobs can only be judged within the retention time of the metrics.
+
+**Labels** group applications, for example `nightly` or `payments`. Set up to 10 for each application on its card, then filter by label to select and start, stop or restart a group. The pipeline can use them too: operation `stop` with `apps: all` and the option `label=nightly` (see [Operate applications from the pipeline](../CICD/docs/OPERATIONS.md)).
+
+A service account that is limited to environments needs rights for the current **and** the target environment to restore or revert an application. Restoring secrets needs the `secrets` scope.
+
+## On-call calendar file and handover time zone
+
+**Reliability > On-call > Calendar file** downloads the shifts of the next 90 days as an `.ics` file for
+Outlook, Google Calendar and other calendars. Download it again after you change the rota.
+
+Set **Time zone of the handover**, for example `Europe/Berlin`, to keep the handover at the same clock time
+when daylight saving time starts or ends. Blank keeps a fixed number of hours per shift.
+
+## Rules that changed in December 2026
+
+- With **All my teams**, lists show the records of each of your teams. Changes still use one team.
+- A runbook does not restart an application during a change freeze. When direct changes are not allowed, it
+  does not restart one in a protected environment either.
+- Changing the servers or the connection security of a sign-in realm asks for the bind password again.
+- An application that operating hours stopped is started again when a switched-off timetable is switched on.
+- A filter you have not applied yet is no longer reset by the automatic refresh.

@@ -27,7 +27,7 @@ function harness({effects = [], layoutEffects = [], eventDocument = {}, eventWin
     useEffect: effect => effects.push(effect), useLayoutEffect: effect => layoutEffects.push(effect), useRef: () => ({current: null}), useMemo: compute => compute(),
     mappingCompletionPaths: () => ['input', 'last'], relativeLoopExpression, expandLoopExpression, validateMapping, isComplexSchemaType:()=>false,
     MappingBinding:'mapping-binding', MappingExpressionInput: 'expression-input', ConnectedMappingItem: 'connected-mapping', Braces: 'icon', DataNodeIcon: 'icon', Plus: 'icon',
-    createPortal: v => v, document: {body: {}, ...eventDocument}, window: eventWindow, ResizeObserver: observer, HTMLElement: class {},
+    createPortal: v => v, useFrontStyle: style => style, document: {body: {}, ...eventDocument}, window: eventWindow, ResizeObserver: observer, HTMLElement: class {},
   });
   vm.runInContext(compiled, context);
   return (name, props) => { cursor = 0; return context[name === 'MappingBinding' ? 'MappingBindingContent' : name](props); };

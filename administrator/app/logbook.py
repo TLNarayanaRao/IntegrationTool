@@ -11,7 +11,6 @@ survives redeployments and covers every environment.
 from __future__ import annotations
 
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -116,7 +115,7 @@ def handover(request: Request, hours: int) -> dict[str, Any]:
             "recoveries": [value for value in reversed(auto_recovery.events()) if recent(value.get("at")) and auto_recovery.visible(request, value)][:50],
             "changes": list(reversed(changes))[:100], "changeCount": len(changes),
             "onCall": [{"schedule": value["name"], "name": (oncall.on_call(value) or {}).get("name")} for value in oncall.schedules()
-                       if technology or value.get("teamId") in {identity.get("teamId"), pc.core().TECHNOLOGY_TEAM_ID}][:20]}
+                       if oncall._visible_schedule(identity, value)][:20]}
 
 
 def register(router: APIRouter) -> None:
@@ -185,7 +184,7 @@ def register(router: APIRouter) -> None:
             raise HTTPException(404, "Application not found")
         pc.core().require_application_write(request, item)
         link = payload.documentationUrl.strip()
-        if link and (urlsplit(link).scheme not in {"http", "https"} or not urlsplit(link).hostname):
+        if link and not pc.is_web_link(link):
             raise HTTPException(422, "The documentation link must be an http(s) URL")
         value = {key: pc.text(text, 2000) for key, text in payload.model_dump().items()} | {
             "updatedAt": pc.stamp(), "updatedBy": pc.actor(identity)["name"]}

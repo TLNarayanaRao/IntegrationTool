@@ -179,7 +179,11 @@ test("variable rename refuses collisions, shadowing group variables, dynamic nam
   const target = { kind: "variable", taskId: "main", id: "total" };
   assert.match(r.planVariableRename(project, target, "totalTax").error, /already exists/);
   assert.match(r.planVariableRename(project, target, "copy").error, /already used/);
-  assert.match(r.planVariableRename(project, target, "acc").error, /loop/);
+  const loop = fixture();
+  Object.assign(loop.tasks[0].groups[0], { type: "for_each", config: { ...loop.tasks[0].groups[0].config, accumulateOutput: true } });
+  for (const name of ["acc", "i", "item", "currentElement", "currentIndex"]) assert.match(r.planVariableRename(loop, target, name).error, /loop/, name);
+  // An if block sets none of these for its members, whatever is left in its configuration.
+  assert.equal(r.planVariableRename(project, target, "acc").error, "");
   assert.match(r.planVariableRename(project, target, "2x").error, /letter/);
   assert.match(r.planVariableRename(project, { ...target, taskId: "lib" }, "x").error, /cannot be changed/);
   const dynamic = fixture();
@@ -189,7 +193,7 @@ test("variable rename refuses collisions, shadowing group variables, dynamic nam
   xpath.tasks[0].transitions[0].bw_xpath = { variables: { total: "vars.total" } };
   assert.match(r.planVariableRename(xpath, target, "grandTotal").error, /imported XPath/);
   const shadow = fixture();
-  shadow.tasks[0].groups[0].config.indexVariable = "total";
+  Object.assign(shadow.tasks[0].groups[0], { type: "for_each", config: { ...shadow.tasks[0].groups[0].config, indexVariable: "total" } });
   assert.match(r.planVariableRename(shadow, target, "grandTotal").error, /loop/);
 });
 

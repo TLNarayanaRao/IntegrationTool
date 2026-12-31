@@ -90,7 +90,8 @@ def enqueue(item: dict[str, Any], spec: dict[str, Any], job_input: Any, *, ident
                "teamId": item.get("teamId") or pc.core().TECHNOLOGY_TEAM_ID, "application": item.get("application"),
                "status": "QUEUED", "createdAt": now.isoformat(), "createdBy": pc.actor(identity), "reason": reason,
                "origin": origin, "expiresAt": (now + timedelta(seconds=expiry)).isoformat(), "timeoutSeconds": timeout,
-               "spec": {key: spec.get(key) for key in ("taskId", "entryActivityId", "mode", "inputEncoding")},
+               "spec": {**{key: spec.get(key) for key in ("taskId", "entryActivityId", "mode", "inputEncoding")},
+                        **({"inputTypes": spec["inputTypes"]} if spec.get("inputTypes") else {})},
                "sealedInput": oc.seal(job_input), "attempts": 0}
     with oc.lock():
         values = prune(commands())
@@ -257,7 +258,7 @@ def local_environment(item: dict[str, Any]) -> dict[str, str]:
     core = pc.core()
     environment = core.worker_environment()
     environment["PYTHONUNBUFFERED"] = "1"
-    environment.update(core.deployment_secret_values(item["id"]))
+    environment.update(core.worker_secret_values(item))
     environment.update({"MINA_DEPLOYMENT_ID": item["id"], "MINA_INSTANCE_ID": f"{item['id'][:8]}-replay",
                         "MINA_ENVIRONMENT": item["environment"],
                         "MINA_APPLICATION_DIR": str(core.deployment_package_path(item) / "application")})

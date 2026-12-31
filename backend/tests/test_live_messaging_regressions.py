@@ -89,7 +89,7 @@ class MessagingExportRegressions(unittest.TestCase):
                 consumer.close.assert_not_called()
                 self.assertEqual(result['ackIds'],[token])
                 self.assertEqual(result['messages'], [{'id':'events:0:7', 'topic':'events', 'partition':0,
-                    'offset':7, 'timestamp':12345, 'headers':{'source':b'mina'}, 'key':'AP8=',
+                    'offset':7, 'timestamp':12345, 'headers':{'source':'mina'}, 'key':'AP8=',
                     'data':{'id':7}, 'ackId':token}])
                 await module.runtime.confirm_messages(token)
             asyncio.run(exercise())

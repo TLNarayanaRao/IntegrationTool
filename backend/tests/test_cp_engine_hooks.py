@@ -198,9 +198,9 @@ class RuntimeOpsUnitTests(unittest.TestCase):
         def refuse(name):
             raise AssertionError(name)
         record = json.loads(path.read_text(encoding='utf-8'), parse_constant=refuse)
-        self.assertEqual(record['input'], {'text': 'a?b', 'amount': 'NaN'})
-        self.assertEqual(record['inputLossy'], ['invalid Unicode', 'non-finite number'])
-        self.assertEqual(record['fault'], {'message': 'Bad text ?'})
+        self.assertEqual(record['input'], {'text': 'a\ud800b', 'amount': 'NaN'})
+        self.assertEqual(record['inputLossy'], ['non-finite number'])
+        self.assertEqual(record['fault'], {'message': 'Bad text \ud800'})
         with unittest.mock.patch.object(RuntimeOps, 'encode_input', side_effect=RuntimeError('unexpected')), \
                 self.assertLogs('mina.python', 'WARNING'):
             self.ops.capture_failure(Item(), Item(), {}, Result(), 'entry')  # reported, never raised

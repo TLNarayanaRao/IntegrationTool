@@ -8,9 +8,16 @@
 #                             --runtime-env FILE --profile PROFILE [--secrets FILE] \
 #                             [--keep N] [--health-url URL] [--health-timeout SECONDS]
 #   mina-app-install rollback --app APP [--to RELEASE_ID]
+#   mina-app-install start    --app APP [--health-url URL] [--health-timeout SECONDS]
+#   mina-app-install stop     --app APP
+#   mina-app-install restart  --app APP [--health-url URL] [--health-timeout SECONDS]
+#   mina-app-install logs     --app APP [--lines N]
 #   mina-app-install status   --app APP
 #   mina-app-install list     --app APP
 #   mina-app-install remove   --app APP [--purge-data]
+#
+# stop also disables the service, so a stopped application stays stopped after a reboot; start,
+# restart, rollback and install enable it again.
 #
 # remove (undeploy) stops and disables mina-app@APP and deletes every release and its
 # configuration and secrets. history.log stays (with a "remove" record) unless --purge-data,
@@ -24,7 +31,8 @@
 #   $STATE_ROOT/APP                        MINA_DATA_DIR (owned by the service user)
 # Exit codes: 0 ok, 1 usage/validation, 2 preflight failed (nothing changed),
 #             3 health check failed (rolled back), 4 rollback impossible,
-#             5 the service could not be stopped (remove changed nothing).
+#             5 the service could not be stopped (remove changed nothing),
+#             6 another change of the same application is still running on this host (nothing changed).
 set -Eeuo pipefail
 umask 022
 
@@ -40,6 +48,7 @@ PIP_ARGS=""
 KEEP_RELEASES=5
 UNIT_TEMPLATE=mina-app@
 STABLE_SECONDS=10
+LOCK_WAIT_SECONDS=900
 # shellcheck disable=SC1090
 [[ -f "$CONF_FILE" ]] && source "$CONF_FILE"
 
@@ -50,8 +59,10 @@ die() { printf '[mina-app-install] ERROR: %s\n' "$1" >&2; exit "${2:-1}"; }  # d
 command -v systemctl >/dev/null || die "systemd is required"
 
 ACTION="${1:-}"; shift || true
-APP="" RELEASE_ID="" ARCHIVE="" SHA256="" RUNTIME_ENV="" SECRETS="" PROFILE="" HEALTH_URL="" HEALTH_TIMEOUT=60 TO="" PURGE_DATA=false
+APP="" RELEASE_ID="" ARCHIVE="" SHA256="" RUNTIME_ENV="" SECRETS="" PROFILE="" HEALTH_URL="" HEALTH_TIMEOUT=60 TO="" PURGE_DATA=false LINES_WANTED=200
 while (($#)); do
+  # Without this, an option at the end of the line with no value ended in "unbound variable".
+  if [[ "$1" != --purge-data && $# -lt 2 ]]; then die "$1 needs a value"; fi
   case "$1" in
     --app) APP="$2"; shift 2 ;;
     --release-id) RELEASE_ID="$2"; shift 2 ;;
@@ -64,6 +75,7 @@ while (($#)); do
     --health-url) HEALTH_URL="$2"; shift 2 ;;
     --health-timeout) HEALTH_TIMEOUT="$2"; shift 2 ;;
     --to) TO="$2"; shift 2 ;;
+    --lines) LINES_WANTED="$2"; shift 2 ;;
     --purge-data) PURGE_DATA=true; shift ;;
     *) die "unknown option $1" ;;
   esac
@@ -72,6 +84,8 @@ done
 [[ "$APP" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || die "invalid --app"
 [[ "$KEEP_RELEASES" =~ ^[1-9][0-9]?$ ]] || die "invalid --keep"
 [[ "$HEALTH_TIMEOUT" =~ ^[1-9][0-9]{0,3}$ ]] || die "invalid --health-timeout"
+[[ "$LINES_WANTED" =~ ^[1-9][0-9]{0,4}$ ]] || die "invalid --lines"
+if [[ -n "$HEALTH_URL" && ! "$HEALTH_URL" =~ ^https?://[^[:space:]]+$ ]]; then die "invalid --health-url"; fi
 APP_ROOT="$INSTALL_ROOT/$APP"
 APP_CONFIG="$CONFIG_ROOT/$APP"
 UNIT="${UNIT_TEMPLATE}${APP}.service"
@@ -89,6 +103,16 @@ switch_link() {  # Atomic symlink replacement.
   local target="$1" link="$2"
   ln -sfn -- "$target" "$link.new"
   mv -Tf -- "$link.new" "$link"
+}
+
+only_one() {  # Two changes of one application at the same time would mix their releases and configuration.
+  local lock="$INSTALL_ROOT/.$APP.lock"
+  install -d -m 0755 "$INSTALL_ROOT"
+  exec 9> "$lock"
+  if ! flock -n 9; then
+    log "another change of $APP is running on this host; waiting for it"
+    flock -w "$LOCK_WAIT_SECONDS" 9 || die "another change of $APP is still running on this host; nothing was changed. Try again when it has finished" 6
+  fi
 }
 
 current_release() { [[ -L "$APP_ROOT/current" ]] && basename "$(readlink -- "$APP_ROOT/current")" || true; }
@@ -158,8 +182,7 @@ do_install() {
   [[ "$RELEASE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$ ]] || die "invalid --release-id"
   [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || die "invalid --sha256"
   [[ "$PROFILE" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || die "invalid --profile"
-  if [[ -n "$HEALTH_URL" && ! "$HEALTH_URL" =~ ^https?://[^[:space:]]+$ ]]; then die "invalid --health-url"; fi
-  local archive runtime secrets="" release config previous report rc
+  local archive runtime secrets="" release config previous earlier report rc
   # Staged secrets are removed whatever happens.
   trap 'rm -f -- "${STAGED_SECRETS:-}"' EXIT
   archive="$(staged "$ARCHIVE")"
@@ -236,6 +259,7 @@ for item in data.get("failures", []):
   rm -rf -- "$config.bak"
   if [[ -d "$config" ]]; then mv -T -- "$config" "$config.bak"; fi
   mv -T -- "$config.new" "$config"
+  earlier="$(cat "$APP_ROOT/previous" 2>/dev/null || true)"
   if [[ -n "$previous" && "$previous" != "$RELEASE_ID" ]]; then printf '%s' "$previous" > "$APP_ROOT/previous"; fi
   log "activating $RELEASE_ID (previous: ${previous:-none})"
   if activate "$RELEASE_ID" && service_healthy; then
@@ -257,6 +281,8 @@ for item in data.get("failures", []):
   elif [[ -n "$previous" && "$previous" != "$RELEASE_ID" ]]; then
     log "rolling back to $previous"
     activate "$previous" || die "rollback to $previous failed" 4
+    # Without this a later rollback would "return" to the release that runs already, and report success.
+    if [[ -n "$earlier" && "$earlier" != "$previous" ]]; then printf '%s' "$earlier" > "$APP_ROOT/previous"; else rm -f -- "$APP_ROOT/previous"; fi
     record rollback "$previous"
     if service_healthy; then log "rolled back to $previous"; else log "WARNING: $previous is not healthy either"; fi
   else
@@ -311,13 +337,57 @@ do_remove() {
   log "removed $APP and its configuration and secrets; kept $STATE_ROOT/$APP and $APP_ROOT/history.log (--purge-data deletes them)"
 }
 
+do_start() {  # do_start start|restart
+  local current
+  current="$(current_release)"
+  [[ -n "$current" && -d "$APP_ROOT/releases/$current" ]] || die "$APP is not installed on this host; deploy it first" 4
+  if [[ "$1" == start ]] && systemctl is-active --quiet "$UNIT"; then
+    systemctl enable --quiet "$UNIT" || true
+    log "$UNIT is already running release $current"
+    return 0
+  fi
+  log "$1 $UNIT (release $current)"
+  systemctl enable --quiet "$UNIT" || die "$UNIT could not be enabled" 5
+  systemctl reset-failed "$UNIT" 2>/dev/null || true
+  if systemctl restart "$UNIT" && service_healthy; then
+    record "$1" "$current"
+    log "$UNIT is healthy on release $current"
+    return 0
+  fi
+  log "$1 failed; recent log:"
+  journalctl -u "$UNIT" -n 40 --no-pager >&2 || true
+  record "$1-failed" "$current"
+  die "$UNIT is not healthy after $1" 3
+}
+
+do_stop() {
+  local current
+  current="$(current_release)"
+  [[ -n "$current" ]] || die "$APP is not installed on this host" 4
+  if ! systemctl is-active --quiet "$UNIT" && ! systemctl is-enabled --quiet "$UNIT" 2>/dev/null; then
+    log "$UNIT is already stopped"
+    return 0
+  fi
+  log "stopping $UNIT (release $current); work in progress may finish first"
+  systemctl disable --now --quiet "$UNIT" 2>/dev/null || systemctl stop "$UNIT" 2>/dev/null || true
+  if systemctl is-active --quiet "$UNIT"; then die "$UNIT is still running" 5; fi
+  systemctl reset-failed "$UNIT" 2>/dev/null || true
+  record stop "$current"
+  log "$UNIT is stopped and stays stopped after a reboot"
+}
+
+case "$ACTION" in install|start|restart|stop|rollback|remove) only_one ;; esac
 case "$ACTION" in
   install) do_install ;;
+  start|restart) do_start "$ACTION" ;;
+  stop) do_stop ;;
+  logs) journalctl -u "$UNIT" -n "$LINES_WANTED" --no-pager -o cat ;;
   rollback) do_rollback ;;
   remove) do_remove ;;
   status)
-    printf 'current=%s previous=%s\n' "$(current_release)" "$(cat "$APP_ROOT/previous" 2>/dev/null || true)"
+    printf 'current=%s previous=%s service=%s\n' "$(current_release)" "$(cat "$APP_ROOT/previous" 2>/dev/null || true)" \
+      "$(systemctl is-active "$UNIT" 2>/dev/null || true)"
     systemctl status --no-pager --lines=0 "$UNIT" || true ;;
   list) ls -1t -- "$APP_ROOT/releases" 2>/dev/null || true ;;
-  *) die "usage: mina-app-install install|rollback|status|list|remove --app APP ..." ;;
+  *) die "usage: mina-app-install install|rollback|start|stop|restart|logs|status|list|remove --app APP ..." ;;
 esac

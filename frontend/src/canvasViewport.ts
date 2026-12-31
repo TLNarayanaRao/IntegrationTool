@@ -29,6 +29,22 @@ export function centeredCanvasScroll(center: CanvasPoint, viewport: CanvasSize, 
   };
 }
 
+/** The view after one turn of the wheel: the point under the pointer stays where it is. */
+export function wheelZoomView(wheel: { deltaY: number; deltaMode?: number }, pointer: CanvasPoint, view: CanvasSize & { left: number; top: number }, zoom: number) {
+  // A mouse wheel sends large steps, a touchpad many small ones; Firefox counts lines instead of pixels.
+  const delta = wheel.deltaMode ? wheel.deltaY * 33 : wheel.deltaY;
+  const step = Math.abs(delta) >= 50 ? Math.sign(delta) * .1 : delta * .01;
+  const next = Math.min(MAX_CANVAS_ZOOM, Math.max(MIN_MANUAL_CANVAS_ZOOM, zoom * Math.exp(-step)));
+  const under = { x: (view.left + pointer.x) / zoom, y: (view.top + pointer.y) / zoom };
+  return { zoom: next, center: { x: under.x + (view.width / 2 - pointer.x) / next, y: under.y + (view.height / 2 - pointer.y) / next } };
+}
+
+/** How far the whole task is reduced to fit in the overview. */
+export const overviewScale = (content: CanvasSize, room: CanvasSize) => Math.min(room.width / Math.max(1, content.width), room.height / Math.max(1, content.height));
+
+/** The scroll position that brings a point of the task to the middle of the canvas. */
+export const overviewScroll = (point: CanvasPoint, view: CanvasSize, zoom: number) => centeredCanvasScroll(point, view, zoom);
+
 /** Below this the activity names are hard to read, so show the start of the task instead of shrinking further. */
 export const MIN_FOCUS_CANVAS_ZOOM = 0.8;
 

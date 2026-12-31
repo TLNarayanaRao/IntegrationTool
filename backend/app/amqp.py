@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
+import re
 import ssl
 import threading
 import time
@@ -9,6 +11,8 @@ from concurrent.futures import Future
 from contextlib import ExitStack, contextmanager
 from queue import Empty, Queue
 from typing import Any
+
+from .text_safety import decode_received, text_bytes
 
 
 class AmqpAdapterError(RuntimeError):
@@ -21,14 +25,16 @@ def _as_bool(value: Any) -> bool:
     return value is True or str(value or "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def _host_port(config: dict) -> tuple[str, int]:
-    value = str(config.get("hostPort") or config.get("host") or "").split(",")[0].strip()
-    if not value:
+def _host_ports(config: dict) -> list[tuple[str, int]]:
+    """The brokers of a cluster, separated by commas; each connection tries them in this order."""
+    result = []
+    for value in str(config.get("hostPort") or config.get("host") or "").split(","):
+        if value := value.strip():
+            host, _, port = value.rpartition(":") if ":" in value else (value, "", "")
+            result.append((host, int(port or config.get("port") or (5671 if _as_bool(config.get("sslEnabled")) else 5672))))
+    if not result:
         raise AmqpAdapterError("AMQP Host:Port is required", "AMQPConnectionException")
-    if ":" in value:
-        host, port = value.rsplit(":", 1)
-        return host, int(port)
-    return value, int(config.get("port") or (5671 if _as_bool(config.get("sslEnabled")) else 5672))
+    return result
 
 
 def _rabbit_connection(config: dict):
@@ -36,18 +42,16 @@ def _rabbit_connection(config: dict):
         import pika
     except ImportError as exc:
         raise AmqpAdapterError("RabbitMQ AMQP 0.9.1 requires the pika package", "AMQPConnectionException") from exc
-    host, port = _host_port(config)
     credentials = pika.PlainCredentials(str(config.get("username") or "guest"), str(config.get("password") or "guest"))
-    ssl_options = None
+    context = None
     if _as_bool(config.get("sslEnabled")):
         context = ssl.create_default_context(cafile=config.get("caFile") or None)
         if config.get("clientCertificateFile") and config.get("clientKeyFile"):
             context.load_cert_chain(config.get("clientCertificateFile"), config.get("clientKeyFile"), config.get("clientKeyPassword") or None)
-        ssl_options = pika.SSLOptions(context, host)
     timeout = float(config.get("connectionTimeoutMsec") or 30000) / 1000
-    parameters = pika.ConnectionParameters(host=host, port=port, virtual_host=config.get("virtualHost") or "/", credentials=credentials, socket_timeout=timeout, blocked_connection_timeout=timeout, heartbeat=int(config.get("heartbeatSeconds") or 60), connection_attempts=max(1, int(config.get("retryAttempts") or 1)), retry_delay=float(config.get("retryIntervalMsec") or 3000) / 1000, ssl_options=ssl_options)
+    parameters = [pika.ConnectionParameters(host=host, port=port, virtual_host=config.get("virtualHost") or "/", credentials=credentials, socket_timeout=timeout, blocked_connection_timeout=timeout, heartbeat=int(config.get("heartbeatSeconds") or 60), connection_attempts=max(1, int(config.get("retryAttempts") or 1)), retry_delay=float(config.get("retryIntervalMsec") or 3000) / 1000, ssl_options=pika.SSLOptions(context, host) if context else None) for host, port in _host_ports(config)]
     try:
-        return pika.BlockingConnection(parameters)
+        return pika.BlockingConnection(parameters if len(parameters) > 1 else parameters[0])
     except pika.exceptions.AMQPConnectionError as exc:
         # pika often raises this without any text. Keep the class: retry rules may name it.
         reason, pending = str(exc), [exc.__cause__, exc.__context__, *exc.args]
@@ -56,7 +60,7 @@ def _rabbit_connection(config: dict):
             if isinstance(nested, BaseException):
                 reason = nested.strerror or str(nested) if isinstance(nested, OSError) else str(nested)
                 pending += [getattr(nested, 'exception', None), *getattr(nested, 'exceptions', ()), *nested.args]
-        exc.args = (f"Could not connect to {host}:{port}: {reason or 'connection refused or closed by the broker'}",)
+        exc.args = (f"Could not connect to {', '.join(f'{item.host}:{item.port}' for item in parameters)}: {reason or 'connection refused or closed by the broker'}",)
         raise
 
 
@@ -183,6 +187,18 @@ def _rabbit_receive(config, activity, client_ack):
     return output, settle
 
 
+def _content_charset(props):
+    """The character set in the message's contentType, or its contentEncoding property when that names one."""
+    found = re.search(r'charset\s*=\s*"?([^";\s]+)', str(props.content_type or ""), re.IGNORECASE)
+    for name in (found and found[1], getattr(props, "content_encoding", None)):
+        try:
+            if name and codecs.lookup(str(name))._is_text_encoding:
+                return str(name)
+        except LookupError:
+            pass
+    return None
+
+
 def _rabbit_message(method, props, body, activity):
     return {
         "UserProperties": props.headers or {},
@@ -192,7 +208,7 @@ def _rabbit_message(method, props, body, activity):
             "type": props.type, "contentType": props.content_type, "correlationID": props.correlation_id,
             "redelivered": bool(getattr(method, "redelivered", False)),
         },
-        "body": body if activity.get("messageType") == "BytesMessage" else body.decode(errors="replace"),
+        "body": body if activity.get("messageType") == "BytesMessage" else decode_received(body, _content_charset(props)),
         "messageId": props.message_id or str(uuid.uuid4()),
     }
 
@@ -360,13 +376,13 @@ def _proton_ssl_domain(config: dict):
 
 def _proton_connection(config: dict):
     from proton.utils import BlockingConnection
-    host, port = _host_port(config)
     scheme = "amqps" if _as_bool(config.get("sslEnabled")) else "amqp"
-    options = {}
+    urls = [f"{scheme}://{host}:{port}" for host, port in _host_ports(config)]
+    options = {"urls": urls} if len(urls) > 1 else {}
     domain = _proton_ssl_domain(config)
     if domain is not None:
         options["ssl_domain"] = domain
-    return BlockingConnection(f"{scheme}://{host}:{port}", user=config.get("username") or None,
+    return BlockingConnection(None if len(urls) > 1 else urls[0], user=config.get("username") or None,
                               password=config.get("password") or None,
                               timeout=float(config.get("connectionTimeoutMsec") or 30000) / 1000, **options)
 
@@ -434,7 +450,7 @@ def send(config: dict, activity: dict) -> dict:
                 priority=int(activity["priority"]) if activity.get("priority") not in (None, "") else 4, expiration=str(ttl_ms) if ttl_ms else None,
                 delivery_mode=2 if activity.get("deliveryMode", "Persistent") == "Persistent" else 1, headers=properties)
             channel.basic_publish(exchange=exchange, routing_key=routing_key, mandatory=True,
-                                  body=wire if isinstance(wire, bytes) else wire.encode(), properties=properties)
+                                  body=wire if isinstance(wire, bytes) else text_bytes(wire, activity.get("contentType") or ""), properties=properties)
         except pika.exceptions.UnroutableError as exc:
             raise AmqpAdapterError("RabbitMQ message could not be routed to a queue") from exc
         except pika.exceptions.NackError as exc:

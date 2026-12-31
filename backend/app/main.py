@@ -39,7 +39,8 @@ class JSONResponse(_StarletteJSONResponse):
     (e.g. an xs:decimal returned by the Studio HTTP receiver) instead of 500."""
 
     def render(self, content) -> bytes:
-        return _dumps_exact(content, ensure_ascii=False, allow_nan=False, indent=None, separators=(',', ':')).encode('utf-8')
+        # Half of an emoji has no UTF-8 form; it goes out as the JSON escape it came in as.
+        return _dumps_exact(content, ensure_ascii=False, allow_nan=False, indent=None, separators=(',', ':')).encode('utf-8', 'backslashreplace')
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
 import zlib
@@ -47,7 +48,7 @@ from pydantic import BaseModel, Field, StrictInt, ValidationError
 from .models import AIBuildAssetInspection, AIBuildRequest, CONTINUOUS_EVENT_OPERATIONS, DebugAction, DebugInputCasesRequest, DebugRequest, LibraryPin, ProcessDefinition, Project, RunRequest, SharedResource, SubtaskInputRequest, SubtaskRunRequest, PackagePath, effective_event_activities, find_subtask, mcp_tool_tasks, transport_placeholder_message
 from . import integration_libraries as libraries
 from . import execution_history
-from .store import (STORE_LOCK, InvalidIdentifierError, ProjectRevisionConflict, WorkspaceReadError, backup_project,
+from .store import (STORE_LOCK, InvalidIdentifierError, ProjectRevisionConflict, WorkspaceReadError, backup_project, copy_project,
                     delete_project, get_project, list_projects, list_project_summaries, password_cipher, project_dir,
                     project_exists, project_revision, save_project, safe_component)
 from .password_properties import PasswordProtectionError
@@ -56,6 +57,7 @@ from .runtime import WorkflowRuntime, application_identity
 from .schedule_preview import preview_cron
 from .file_operations import file_poll_events, file_poll_finish, file_poll_redeliver
 from .flow_intake import event_available as _event_available, timer_repeat
+from .retry_policy import ListenerLink
 from .http_transport import HTTPFault
 from .debugger import DebugManager
 from .mapper import active_mapping_rules, execute as execute_mapping, recommend
@@ -88,6 +90,18 @@ async def invalid_request(_request, exc):
     detail = json.loads(json.dumps(jsonable_encoder(exc.errors()), default=str), parse_constant=str)
     return JSONResponse({'detail': detail}, status_code=422)
 
+
+def _half_character_text(error: UnicodeEncodeError) -> str:
+    """JavaScript can cut an emoji in two; neither half can be stored or sent."""
+    # In a project this names the setting, such as config inputMappings message.
+    before = ' '.join(re.sub(r'[^\w.-]+', ' ', str(error.object)[max(0, error.start - 40):error.start]).split())
+    return ('The text contains half of a character, for example an emoji that was cut in two'
+            + (f', near: {before}' if before else '') + '. Delete that character and try again.')
+
+
+@app.exception_handler(UnicodeEncodeError)
+async def half_character_fault(request: Request, error: UnicodeEncodeError):
+    return JSONResponse({'detail': _half_character_text(error)}, status_code=400, headers={'Cache-Control': 'no-store'})
 
 @app.exception_handler(HTTPFault)
 async def http_configuration_fault(request: Request,error: HTTPFault):
@@ -884,6 +898,8 @@ def _event_subscription(item: Project, task, activity, environment: str) -> dict
     else:
         destination = effective.get('destination') or effective.get('queue') or effective.get('topic') or effective.get('subscription') or effective.get('programId') or effective.get('path') or ('configured schedule' if activity.type == 'timer' else 'default')
     technology = activity.type.upper()
+    if effective.get('operation') == 'mllp_receive':
+        technology, resource_name, destination = 'HL7 MLLP', '', f"{effective.get('host') or 'all addresses'}:{effective.get('port') or 'no port'}"
     return {
         'taskId': task.id, 'activityId': activity.id, 'name': activity.name, 'type': activity.type,
         'kind': 'subscription', 'methods': ['EVENT'], 'status': 'ready', 'destination': str(destination),
@@ -900,7 +916,34 @@ def _listener_context(item: Project, task, resources: dict, properties: dict, en
                     **application_identity(item)},
     }
 
-async def _continuous_event_loop(item: Project, task, activity, environment: str, debug_session_id: str | None = None):
+async def _parallel_event_loops(item: Project, task, activity, environment: str, count: int):
+    """Run `count` independent receivers of one message starter (consumer, session or pull loop each)."""
+    link = ListenerLink(activity.name)  # one outage is one log line, not one for each receiver
+    try:
+        await asyncio.gather(*(_continuous_event_loop(item, task, activity, environment, link=link) for _ in range(count)))
+    finally:
+        state_key = _execution_key(item.id)
+        if active_runs.get(state_key) is asyncio.current_task(): active_runs.pop(state_key, None)
+
+def _link_entry(level: str, message: str, activity, task) -> list[dict]:
+    """The log line of a lost or restored listener connection, if there is anything new to say."""
+    return [{'time': log_timestamp(), 'level': level, 'kind': 'listener', 'message': message,
+             'activityId': activity.id, 'taskId': task.id}] if message else []
+
+
+def _gateway_entry(link: ListenerLink, output, activity, task) -> list[dict]:
+    """SAP JCo registers again at the gateway by itself; show when it is gone and when it is back."""
+    state = output.pop('gatewayState', None) if isinstance(output, dict) else None
+    if state == 'lost':
+        failure = link.failed('gateway', ConnectionError(output.get('gatewayMessage') or 'the SAP gateway connection was lost'))
+        return _link_entry(failure.level, failure.message, activity, task)
+    return _link_entry('INFO', link.working('gateway') if state == 'connected' else '', activity, task)
+
+
+async def _continuous_event_loop(item: Project, task, activity, environment: str, debug_session_id: str | None = None,
+                                 link: ListenerLink | None = None):
+    link = link or ListenerLink(activity.name)
+    listener_owner = uuid4().hex
     application_variables = runtime.shared_variables.bind_application(item.id, item.shared_variables)
     project_id = item.id
     state_key = _execution_key(project_id)
@@ -921,6 +964,7 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                     await asyncio.sleep(.1)
                     continue
             context = _listener_context(item, task, resources, properties, environment, debug_session_id)
+            context['_listenerLoop'] = listener_owner  # keeps one broker connection for this loop
             if not debug_session_id:
                 # "Auto" Kafka/Pub/Sub receipts wait for the job outcome: run()
                 # confirms them on success; anything left is released below.
@@ -936,6 +980,9 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                     diagnostic_logs = []
                     for detail in jco_diagnostics:
                         diagnostic_logs.append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'connector', 'connector': 'SAP JCo', **detail, 'activityId': activity.id, 'taskId': task.id})
+                link_logs = _link_entry('INFO', link.working(listener_owner), activity, task) + _gateway_entry(link, output, activity, task)
+                if jco_diagnostics or link_logs:
+                    diagnostic_logs = (diagnostic_logs if jco_diagnostics else []) + link_logs
                     if debug_session_id:
                         session = debugger.sessions.get(debug_session_id)
                         if session: session['logs'].extend(diagnostic_logs)
@@ -945,10 +992,10 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                         _publish_runtime_state(project_id, status='listening', logs=logs, environment=environment)
                     append_project_logs(project_id, item.name, diagnostic_logs, _project_log_directory(item, environment))
                 if not _event_available(output):
-                    retry_delay = 1.0  # the connection is healthy again
-                    await asyncio.sleep(max(.1, float(resolved_config.get('pollInterval', 1) or 1)) if activity.type in ('file', 'basic') else .1)
+                    retry_delay = 1.0  # no failed message is waiting
+                    await asyncio.sleep(max(.1, float(resolved_config.get('pollInterval', 1) or 1)) if activity.type in ('file', 'basic') and activity.config.get('operation') != 'mllp_receive' else .1)
                     continue
-                repeat, timer_delay = timer_repeat(resolved_config) if activity.type == 'timer' else (True, 0.0)
+                repeat, timer_delay = timer_repeat(resolved_config, output) if activity.type == 'timer' else (True, 0.0)
                 if activity.type == 'sap' and isinstance(output, dict):
                     # These are transport-control values, not business payload.
                     # Keep them out of mappings and logs while retaining them
@@ -1031,7 +1078,8 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                         notes = [{'time': log_timestamp(), 'level': 'WARNING', 'kind': 'connector', 'message': problem, 'activityId': activity.id, 'taskId': task.id} for problem in problems]
                         append_project_logs(project_id, item.name, notes, _project_log_directory(item, environment))
                         _publish_runtime_state(project_id, status='listening', logs=(combined_logs + notes)[-500:], environment=environment)
-                if result.status != 'completed' and activity.type not in ('timer', 'file'):
+                if (result.status != 'completed' and activity.type not in ('timer', 'file')
+                        and activity.config.get('operation') != 'mllp_receive'):  # an HL7 sender already has its AE
                     # The released message is redelivered; back off so a poison
                     # message cannot spin the listener (matches engine_main).
                     await asyncio.sleep(retry_delay)
@@ -1051,15 +1099,17 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                 if context.get('_deliveryScope'):
                     try: await runtime.release_delivery_scope(context['_deliveryScope'])
                     except Exception: pass
-                now = log_timestamp()
-                entry = {'time': now, 'level': 'ERROR', 'kind': 'listener', 'message': f'{activity.name} listener error; reconnecting in {retry_delay:g} seconds: {exc}', 'activityId': activity.id, 'taskId': task.id}
-                previous = runtime_states.get(state_key, {})
-                logs = (list(previous.get('logs', [])) + [entry])[-500:]
-                append_project_logs(project_id, item.name, [entry], _project_log_directory(item, environment))
-                _publish_runtime_state(project_id, status='listening', logs=logs, environment=environment)
-                await asyncio.sleep(retry_delay)
-                retry_delay = min(30.0, retry_delay * 2)
+                failure = link.failed(listener_owner, exc)
+                if entries := _link_entry(failure.level, failure.message, activity, task):
+                    if debug_session := debugger.sessions.get(debug_session_id):
+                        debug_session['logs'].extend(entries)
+                    previous = runtime_states.get(state_key, {})
+                    logs = (list(previous.get('logs', [])) + entries)[-500:]
+                    append_project_logs(project_id, item.name, entries, _project_log_directory(item, environment))
+                    _publish_runtime_state(project_id, status='listening', logs=logs, environment=environment)
+                await asyncio.sleep(failure.delay)
     finally:
+        await asyncio.shield(asyncio.to_thread(runtime.close_listener_clients, owner=listener_owner))
         if activity.type == 'sap':
             # Cancelling the Python listener task does not automatically stop
             # the persistent Java/JCo process. Close it when a Debug session
@@ -1096,7 +1146,12 @@ async def _continuous_sap_event_loop(item: Project, task, activity, environment:
         worker_count = max(1, min(64, int(sap_config.get('maxConcurrentIdocs') or sap_config.get('maximumConnections') or sap_config.get('connectionCount') or 8)))
     except (TypeError, ValueError):
         worker_count = 8
+    source = str(sap_config.get('messagingSource') or '').strip().lower().replace(' ', '')
+    if activity.config.get('operation') == 'idoc_listener' and source not in ('', 'nomessaging', 'direct', 'sapjcorfc/idoc_inbound_asynchronous'):
+        worker_count = 1  # IDocs from a broker keep the order and the acknowledgement of that broker
+    listener_owner = uuid4().hex
     retry_delay = 1.0
+    link = ListenerLink(activity.name)
     stop = asyncio.Event()
     # A JCo server is one registered RFC listener, not one listener per
     # application worker.  Reading its event stream concurrently lets workers
@@ -1109,6 +1164,8 @@ async def _continuous_sap_event_loop(item: Project, task, activity, environment:
         nonlocal retry_delay
         while not stop.is_set():
             context = _listener_context(item, task, resources, properties, environment)
+            # A broker-sourced IDoc is confirmed only after its job succeeds.
+            context.update({'_listenerLoop': listener_owner, '_deliveryScope': set(), '_eventReceive': True})
             delivery_id = None
             listener_key = None
             sap_intake_ms = 0.0
@@ -1121,8 +1178,9 @@ async def _continuous_sap_event_loop(item: Project, task, activity, environment:
                     delivery_id = output.pop('_sapDeliveryId', None)
                     listener_key = output.pop('_sapListenerKey', None)
                     sap_intake_ms = output.pop('_sapIntakeMs', 0.0)
-                if diagnostics:
-                    entries = [{'time': log_timestamp(), 'level': 'INFO', 'kind': 'connector', 'connector': 'SAP JCo', **detail, 'activityId': activity.id, 'taskId': task.id} for detail in diagnostics]
+                entries = [{'time': log_timestamp(), 'level': 'INFO', 'kind': 'connector', 'connector': 'SAP JCo', **detail, 'activityId': activity.id, 'taskId': task.id} for detail in diagnostics]
+                entries += _link_entry('INFO', link.working(index), activity, task) + _gateway_entry(link, output, activity, task)
+                if entries:
                     previous = runtime_states.get(state_key, {})
                     combined = (list(previous.get('logs', [])) + entries)[-500:]
                     _publish_runtime_state(project_id, status='listening', logs=combined, environment=environment)
@@ -1139,7 +1197,9 @@ async def _continuous_sap_event_loop(item: Project, task, activity, environment:
                     'invocationProtocol': output.get('invocationProtocol') if isinstance(output, dict) else None,
                 }
                 result = await runtime.run(task, output, resources, properties, activity.id, item, event_output=output,
-                                           transport=transport, environment=environment, application_variables=application_variables)
+                                           transport=transport, environment=environment, application_variables=application_variables,
+                                           delivery_scope=context['_deliveryScope'])
+                await runtime.release_delivery_scope(context['_deliveryScope'])
                 request_reply = activity.config.get('operation') == 'rfc_bapi_listener' and str(transport.get('invocationProtocol') or 'Request/Reply').lower().replace('-', '').replace('/', '') in ('requestreply', 'srfc')
                 if delivery_id and listener_key and request_reply and result.status == 'completed' and not transport.get('completed'):
                     result.status = 'failed'
@@ -1170,23 +1230,31 @@ async def _continuous_sap_event_loop(item: Project, task, activity, environment:
                 await _write_runtime_logs(item, environment, result.logs)
                 if ack_error is not None:
                     raise ack_error
+                if worker_count == 1 and result.status != 'completed' and not delivery_id:
+                    await asyncio.sleep(retry_delay)  # the broker redelivers the IDoc at once
+                    retry_delay = min(30.0, retry_delay * 2)
+                    continue
                 retry_delay = 1.0
             except asyncio.CancelledError:
+                if context['_deliveryScope']:
+                    await asyncio.shield(runtime.release_delivery_scope(context['_deliveryScope']))
                 if delivery_id and listener_key and not transport.get('completed'):
                     try: sap_adapter.acknowledge_idoc(listener_key, delivery_id, False)
                     except Exception: pass
                 raise
             except Exception as exc:
+                await runtime.release_delivery_scope(context['_deliveryScope'])
                 if delivery_id and listener_key and not transport.get('completed'):
                     try: sap_adapter.acknowledge_idoc(listener_key, delivery_id, False)
                     except Exception: pass
-                entry = {'time': log_timestamp(), 'level': 'ERROR', 'kind': 'listener', 'message': f'{activity.name} worker {index} failed; retrying in {retry_delay:g} seconds: {exc}', 'activityId': activity.id, 'taskId': task.id, 'worker': index, 'deliveryId': delivery_id}
-                previous = runtime_states.get(state_key, {})
-                logs = (list(previous.get('logs', [])) + [entry])[-500:]
-                _publish_runtime_state(project_id, status='listening', logs=logs, environment=environment)
-                await _write_runtime_logs(item, environment, [entry])
-                await asyncio.sleep(retry_delay)
-                retry_delay = min(30.0, retry_delay * 2)
+                failure = link.failed(index, exc)
+                if entries := _link_entry(failure.level, failure.message, activity, task):
+                    entries[0].update(worker=index, deliveryId=delivery_id)
+                    previous = runtime_states.get(state_key, {})
+                    logs = (list(previous.get('logs', [])) + entries)[-500:]
+                    _publish_runtime_state(project_id, status='listening', logs=logs, environment=environment)
+                    await _write_runtime_logs(item, environment, entries)
+                await asyncio.sleep(failure.delay)
 
     workers = [asyncio.create_task(worker(index), name=f'sap-idoc-worker-{index}') for index in range(worker_count)]
     try:
@@ -1197,6 +1265,7 @@ async def _continuous_sap_event_loop(item: Project, task, activity, environment:
             if not task_handle.done(): task_handle.cancel()
         try:
             await asyncio.gather(*workers, return_exceptions=True)
+            await asyncio.shield(asyncio.to_thread(runtime.close_listener_clients, owner=listener_owner))
         finally:
             try:
                 sap_adapter.stop_listener(sap_config)
@@ -1217,8 +1286,13 @@ def _start_continuous_listener(item: Project, task, activity, environment: str, 
         resource = next((value for value in item.resources if value.id == cfg.get('resourceId')), None)
         if resource: cfg = {**runtime.resolve(resource.config, context), **cfg}
         sap_adapter.stop_listener(cfg)
+    receivers = 1
+    if not debug_session_id and (activity.type in ('kafka', 'pubsub', 'ems', 'jms') or activity.config.get('operation') == 'mllp_receive'):
+        receivers = runtime.listener_worker_count(activity.type, runtime.resolve(
+            activity.config, {'properties': _environment_values(item, environment), 'input': {}, 'last': {}, 'vars': {}, 'context': {}}))
     listener = asyncio.create_task(
-        _continuous_event_loop(item, task, activity, environment, debug_session_id)
+        _parallel_event_loops(item, task, activity, environment, receivers) if receivers > 1
+        else _continuous_event_loop(item, task, activity, environment, debug_session_id)
         if debug_session_id or activity.type != 'sap'
         else _continuous_sap_event_loop(item, task, activity, environment),
         name=f'{item.id}-{task.id}-{activity.id}-listener',
@@ -1503,7 +1577,22 @@ def create_project(item: dict, response: Response):
             saved = save_project(libraries.studio_project_input(item), enforce_names=True)
             _set_project_revision(response, project_revision(saved.id))
         return libraries.studio_project(saved)
+    except UnicodeEncodeError: raise
     except ValueError as error: raise HTTPException(400, str(error)) from error
+
+
+class ProjectCopyRequest(BaseModel):
+    name: str = Field(max_length=200)
+
+
+@app.post('/api/projects/{project_id}/copy')
+def copy_saved_project(project_id: str, request: ProjectCopyRequest):
+    try:
+        saved = copy_project(project_id, request.name)
+    except UnicodeEncodeError: raise
+    except ValueError as error: raise HTTPException(400, str(error)) from error
+    if saved is None: raise HTTPException(404, 'Project not found')
+    return {'id': saved.id, 'name': saved.name}
 
 
 class LibraryPublishRequest(BaseModel):
@@ -1742,7 +1831,7 @@ def update_project(project_id: str, item: dict, request: Request, response: Resp
         document = libraries.studio_project(saved)
         _record_project_version(project_id, document, autosave=request.headers.get('x-mina-autosave') == 'true')
         return _plain_json_response(document, response)
-    except ProjectRevisionConflict:
+    except (ProjectRevisionConflict, UnicodeEncodeError):
         raise
     except ValueError as error: raise HTTPException(400, str(error)) from error
 
@@ -1856,11 +1945,32 @@ def execution_history_detail(project_id: str, execution_id: str):
     return JSONResponse(entry, headers={'Cache-Control': 'no-store'})
 
 
+def _explain_mypyunit(project, case, observation, missing_mocks):
+    """What the developer needs to correct a failed case: the reason, the actual output and missing mocks."""
+    explain = {}
+    if observation['blocked']:
+        explain['missingMocks'] = missing_mocks(project, case, observation)
+    elif observation['status'] == 'failed':
+        entries = [str(entry.get('message') or '') for entry in observation['logs']
+                   if isinstance(entry, dict) and entry.get('level') == 'ERROR']
+        reason = (observation.get('failure') or {}).get('message') or next(
+            (text for text in reversed(entries) if not text.startswith('Job failed')), '')
+        if reason:
+            explain['reason'] = reason[:2000]
+    elif observation['status'] == 'completed':
+        try:
+            if len(json.dumps(observation['output'], allow_nan=False)) <= 64 * 1024:
+                explain['actual'] = observation['output']
+        except (TypeError, ValueError):
+            pass
+    return explain
+
+
 @app.post('/api/projects/{project_id}/mypyunit')
 async def run_mypyunit(project_id: str, payload: dict):
     from time import perf_counter
 
-    from .mypyunit import check_case, run_case, validate_suite
+    from .mypyunit import activity_names, check_case, missing_mocks, run_case, validate_suite
 
     project = await asyncio.to_thread(get_project, project_id)
     if not project:
@@ -1894,26 +2004,32 @@ async def run_mypyunit(project_id: str, payload: dict):
     if validate_only:
         return {'passed': True, 'complete': True, 'planned': len(selected) * len(modes),
                 'validatedCases': len(cases), 'results': []}
-    complete = True
+    complete, names = True, activity_names(project)
     try:
         async with asyncio.timeout(60):
             for index in sorted(selected):
                 case = cases[index - 1]
                 for mode in modes:
                     started = perf_counter()
+                    limit = min(case.get('timeoutSeconds', 5), 30)
+                    explain = {}
                     try:
-                        observation = await run_case(project, case, environment, properties, mode, min(case.get('timeoutSeconds', 5), 30))
-                        result = check_case(case, observation)
+                        observation = await run_case(project, case, environment, properties, mode, limit)
+                        result = check_case(case, observation, names)
+                        if not result['passed']:
+                            explain = _explain_mypyunit(project, case, observation, missing_mocks)
                     except TimeoutError:
-                        result = {'status': 'timeout', 'passed': False, 'errors': ['Case timed out'], 'coverage': []}
-                    except (ValueError, TypeError):
-                        result = {'status': 'error', 'passed': False, 'errors': ['Case could not execute'], 'coverage': []}
-                    # Report assertion outcomes and coverage without returning payloads or logs.
+                        result = {'status': 'timeout', 'passed': False, 'errors': [f'Case timed out after {limit} seconds'], 'coverage': []}
+                    except Exception as exc:  # noqa: BLE001 - one broken case must not hide the results of the others
+                        result = {'status': 'error', 'passed': False, 'coverage': [],
+                                  'errors': [f'Case could not execute: {str(exc)[:500] or type(exc).__name__}']}
+                    # A passed case reports its outcome and coverage only, without payloads or logs.
                     results.append({'case': index, 'name': case.get('name', ''), 'mode': mode,
                                     'status': result['status'], 'durationMs': round((perf_counter() - started) * 1000, 2),
                                     'passed': result['passed'],
                                     'trace': result.get('trace', []),
-                                    'errors': result['errors'], 'coverage': result['coverage'], 'order': result.get('order', [])})
+                                    'errors': result['errors'], 'coverage': result['coverage'], 'order': result.get('order', []),
+                                    **explain})
     except TimeoutError:
         complete = False
     return {'passed': complete and all(row['passed'] for row in results),
@@ -1999,11 +2115,13 @@ async def _run_loaded(item: Project, http_request: Request, request: SubtaskRunR
     if current_run: active_runs[key] = current_run
     _publish_runtime_state(project_id, status='running', logs=[], endpoints=[], environment=request.environment, clear_outputs=True)
     replay = execution_history.replay_input(request.input, enabled=request.retain_history_input,
-                                            testSubtask=request.test_subtask, inputFormat=getattr(request, 'input_format', 'json'))
+                                            testSubtask=request.test_subtask, inputFormat=getattr(request, 'input_format', 'json'),
+                                            taskProperties=request.task_properties)
     execution_capture = {}
     try:
         result = await runtime.run(task, initial_input, resources, properties,
                                    entry_activity_id=event.id if request.test_subtask else None,
+                                   task_properties=request.task_properties,
                                    project=item, environment=request.environment, execution_capture=execution_capture)
     except asyncio.CancelledError:
         now = log_timestamp()
@@ -2213,7 +2331,8 @@ readable source into the MINA runtime model at startup.
     }
     task_imports: list[str] = []; task_builders: list[str] = []
     for index, task in enumerate(project_payload.get('tasks', [])):
-        module_name = f'task_{index}_{re.sub(r"[^A-Za-z0-9_]+", "_", str(task.get("id") or "task")).strip("_") or "task"}'
+        # Longer names give files that Windows and most file systems cannot unpack; the index keeps them unique.
+        module_name = f'task_{index}_{re.sub(r"[^A-Za-z0-9_]+", "_", str(task.get("id") or "task")).strip("_")[:64] or "task"}'
         builder_name = f'build_task_{index}'
         task_imports.append(f'from .tasks.{module_name} import build_task as {builder_name}')
         task_builders.append(f'        {builder_name}(),')
@@ -2374,7 +2493,8 @@ def _check_archive_paths(names):
         _check_package_path(name)
 
 
-def _cloud_listener_ports(item: Project, environment: str) -> list[int]:
+def _cloud_listener_ports(item: Project, environment: str) -> dict[int, str]:
+    """Listener port to protocol of every HTTP and MLLP starter."""
     properties = _environment_values(item, environment)
     context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}}
     ports = {}
@@ -2382,18 +2502,19 @@ def _cloud_listener_ports(item: Project, environment: str) -> list[int]:
         if task.kind != 'starter':
             continue
         events = effective_event_activities(task.activities, task.transitions)
-        if not events or events[0].type not in ('http_listener', 'rest', 'soap'):
+        mllp = bool(events) and events[0].config.get('operation') == 'mllp_receive'
+        if not events or events[0].type not in ('http_listener', 'rest', 'soap') and not mllp:
             continue
         event = events[0]
         settings = {**_resolved_resource_config(item, event, properties), **runtime.resolve(event.config, context)}
         try:
-            port = int(settings.get('port') or 8080)
+            port = int(settings.get('port') or (2575 if mllp else 8080))
             if not 1 <= port <= 65535:
                 raise ValueError
         except (TypeError, ValueError, OverflowError):
             raise HTTPException(400, f'{task.name} / {event.name} has an invalid listener port in {environment}.') from None
-        ports[port] = None
-    return list(ports)
+        ports.setdefault(port, 'mllp' if mllp else 'http')
+    return dict(sorted(ports.items(), key=lambda entry: entry[1] == 'mllp'))  # the primary port is HTTP when there is one
 
 
 def deployment_property_profile(item: Project, environment: str) -> list[dict]:
@@ -2448,9 +2569,10 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
     unknown_artifacts = selected_artifacts - allowed_artifacts
     if unknown_artifacts:
         raise HTTPException(400, f'Unsupported {target} deployment artifacts: {", ".join(sorted(unknown_artifacts))}')
-    listener_ports = []
+    listener_ports, port_kinds = [], []
     if target == 'cloud' and selected_artifacts & {'dockerfile', 'deployment', 'service'}:
-        listener_ports = _cloud_listener_ports(item, environment)
+        found = _cloud_listener_ports(item, environment)
+        listener_ports, port_kinds = list(found), list(found.values())
     if target == 'cloud' and not listener_ports:
         selected_artifacts.discard('service')
     artifact = str(item.packaging.get('artifact_name') or item.id)
@@ -2581,15 +2703,20 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
         manifest['pythonSource'] = {'entrypoint': 'application/python/project.py', 'formatVersion': 1}
         files['manifest.json'] = json.dumps(manifest, indent=2).encode()
         files.update(python_source_files(sanitized_project))
-    deployment_name = re.sub(r'[^a-z0-9-]+', '-', artifact.lower()).strip('-')[:63] or 'mina-app'
+    deployment_name = re.sub(r'[^a-z0-9-]+', '-', artifact.lower()).strip('-') or 'mina-app'
+    if deployment_name[0].isdigit(): deployment_name = f'app-{deployment_name}'  # a Kubernetes Service name starts with a letter
+    deployment_name = deployment_name[:63].strip('-')
     if target == 'cloud':
-        image = str(item.packaging.get('image') or f'mina/{artifact}:{version}')
+        # An image name is lower case and has no spaces; a tag has no '+'.
+        image_tag = re.sub(r'[^A-Za-z0-9_.-]+', '-', version).strip('.-') or '1.0.0'
+        image = str(item.packaging.get('image') or f'mina/{deployment_name}:{image_tag}')
+        shutdown_seconds = max(1, int(item.packaging.get('gracefulShutdownSeconds') or 30))
         replicas = max(1, int(item.packaging.get('replicas') or 1))
         minimum_replicas = max(1, int(item.packaging.get('minimumReplicas') or replicas))
         maximum_replicas = max(minimum_replicas, int(item.packaging.get('maximumReplicas') or max(3, minimum_replicas)))
         cpu_target = min(100, max(1, int(item.packaging.get('cpuTargetPercent') or 70)))
         service_type = str(item.packaging.get('serviceType') or 'ClusterIP')
-        port_names = ['http' if index == 0 else f'http-{index + 1}' for index in range(len(listener_ports))]
+        port_names = [kind if index == port_kinds.index(kind) else f'{kind}-{index + 1}' for index, kind in enumerate(port_kinds)]
         service_ports = listener_ports.copy()
         if 'service' in selected_artifacts and item.packaging.get('containerPort'):
             try:
@@ -2651,13 +2778,13 @@ stringData:
                 secret_env = '            - name: MINA_SECRET_FILE\n              value: /run/mina/secrets.json\n'
                 secret_mount = '          volumeMounts:\n            - name: mina-secrets\n              mountPath: /run/mina\n              readOnly: true\n'
                 secret_volume = f'      volumes:\n        - name: mina-secrets\n          secret:\n            secretName: {deployment_name}-secrets\n'
-            probes = '''          readinessProbe:
+            probes = f'''          readinessProbe:
             tcpSocket:
-              port: http
+              port: {port_names[0]}
             initialDelaySeconds: 5
           livenessProbe:
             tcpSocket:
-              port: http
+              port: {port_names[0]}
             initialDelaySeconds: 15
 ''' if listener_ports else ''
             files['deployment/cloud/deployment.yaml'] = f'''apiVersion: apps/v1
@@ -2676,6 +2803,8 @@ spec:
       labels:
         app.kubernetes.io/name: {deployment_name}
     spec:
+      # Longer than MINA_SHUTDOWN_GRACE_SECONDS, so the engine can finish its jobs before it is killed.
+      terminationGracePeriodSeconds: {shutdown_seconds + 15}
       containers:
         - name: runtime
           image: {image}
@@ -2687,6 +2816,8 @@ spec:
               value: /opt/mina-app/application
             - name: MINA_HTTP_HOST
               value: "0.0.0.0"
+            - name: MINA_SHUTDOWN_GRACE_SECONDS
+              value: "{shutdown_seconds}"
 {secret_env}{env_from}{secret_mount}{probes}          resources:
             requests: {{cpu: 100m, memory: 256Mi}}
             limits: {{cpu: "1", memory: 1Gi}}
@@ -2773,8 +2904,9 @@ Type=simple
 User=mina
 WorkingDirectory={install_root}
 Environment=MINA_ENVIRONMENT={environment}
+Environment=MINA_SHUTDOWN_GRACE_SECONDS={shutdown_seconds}
 ExecStart=/usr/local/bin/mina-runtime --application {install_root}/application
-TimeoutStopSec={shutdown_seconds}
+TimeoutStopSec={shutdown_seconds + 15}
 Restart=on-failure
 [Install]
 WantedBy=multi-user.target
@@ -2794,6 +2926,7 @@ Write-Host "Installed {artifact} {version} to $InstallRoot. Configure deployment
 '''.encode()
             files['deployment/on-prem/start.ps1'] = f'''param([string]$InstallRoot = "{windows_install_root.replace(chr(34), chr(34) * 2)}")
 $env:MINA_ENVIRONMENT = "{environment}"
+$env:MINA_SHUTDOWN_GRACE_SECONDS = "{shutdown_seconds}"
 $env:MINA_APPLICATION_DIR = Join-Path $InstallRoot "application"
 & mina-runtime --application $env:MINA_APPLICATION_DIR
 '''.encode()
@@ -3617,14 +3750,15 @@ async def test_connection(resource: SharedResource):
         except Exception as exc: return {'ok':False,'message':str(exc)}
     if resource.type in ('ems', 'jms'):
         try:
-            required = {'JMS connection URL':cfg.get('serverUrl'), 'Username':cfg.get('username'), 'Password':cfg.get('password')}
+            # Credentials are optional: the provider decides (see runtime.messaging).
+            required = {'JMS connection URL':cfg.get('serverUrl')}
             is_jndi = str(cfg.get('connectionFactoryType', 'Direct')).lower() == 'jndi'
             if resource.type == 'jms' and is_jboss(cfg):
                 # JBoss connects through its naming service only; credentials are the JBoss application user's.
                 cfg = jboss_config(cfg)
                 required = {'JNDI provider URL':cfg.get('jndiProviderUrl'), 'JNDI connection factory':cfg.get('connectionFactory')}
             elif is_jndi:
-                required.update({'JNDI context factory':cfg.get('jndiContextFactory'), 'JNDI provider URL':cfg.get('jndiProviderUrl'), 'JNDI username':cfg.get('jndiUsername'), 'JNDI password':cfg.get('jndiPassword'), 'JNDI connection factory':cfg.get('connectionFactory')})
+                required = {'JNDI context factory':cfg.get('jndiContextFactory'), 'JNDI provider URL':cfg.get('jndiProviderUrl'), 'JNDI connection factory':cfg.get('connectionFactory')}
             missing = [name for name, value in required.items() if not str(value or '').strip()]
             if missing: return {'ok':False,'message':f"Required connection values are missing: {', '.join(missing)}"}
             output = await asyncio.to_thread(test_jms, cfg)
@@ -3822,6 +3956,13 @@ def mapper_xpath_functions(version: str = '1.0'):
         raise HTTPException(400, 'Unsupported XPath version')
     return {'functions': xpath_function_palette(version)}
 
+@app.post('/api/mapper/xpath/trial')
+def mapper_xpath_trial(payload: dict):
+    """The live box of the XPath function help. Nothing is saved or run."""
+    from .function_trial import xpath_trial
+    try: return xpath_trial(payload.get('version'), payload.get('expression'), payload.get('xml'), payload.get('properties'))
+    except ValueError as exc: raise HTTPException(400, str(exc)) from exc
+
 @app.post('/api/studio/record-preview')
 def record_preview(payload: dict):
     from .record_tools import preview, MinaFault
@@ -3852,7 +3993,12 @@ def mapper_test(payload: dict):
                 raise ValueError(f'Invalid JSON sample at line {exc.lineno}, column {exc.colno}: {exc.msg}') from exc
         else:
             test_input = payload.get('input', {})
-        mapped = test_mapping(options, test_input, executor=execute_mapping, collect_rule_errors=True,
+        properties = preview_properties(payload.get('properties'))
+
+        def run_mapping(document, rules, settings):
+            return execute_mapping({**document, 'properties': properties} if properties else document, rules, settings)
+
+        mapped = test_mapping(options, test_input, executor=run_mapping, collect_rule_errors=True,
                               sample_format='json' if 'inputJson' in payload else None)
         from .transformation import preview_output
         output_text, output_format = preview_output(options, mapped)
@@ -3864,6 +4010,36 @@ def mapper_test(payload: dict):
         return JSONResponse({'detail': f'Mapping failed: {exc}', 'mappingErrors': exc.errors,
                              'mappingErrorsTruncated': exc.truncated}, status_code=400)
     except Exception as exc: raise HTTPException(400, f'Mapping failed: {exc}')
+
+def preview_properties(items):
+    """Property values as a run has them: typed by their data type."""
+    from .models import EnvironmentProperty
+
+    if not items: return {}
+    if not isinstance(items, list) or len(items) > 5000: raise ValueError('Properties must be a list')
+    return {item.key: item.value for item in (EnvironmentProperty.model_validate(entry) for entry in items)}
+
+
+@app.post('/api/mapper/evaluate')
+def mapper_evaluate(payload: dict):
+    """The value one mapping gives for the source values typed next to it. Nothing is saved or run."""
+    rule, document = payload.get('rule'), payload.get('document') or {}
+    if not isinstance(rule, dict) or not isinstance(document, dict):
+        raise HTTPException(400, 'Send the mapping rule and its source values as objects')
+    functions = payload.get('customFunctions') or []
+    if not isinstance(functions, list) or any(not isinstance(item, dict) for item in functions):
+        raise HTTPException(400, 'Project functions must be a list')
+    try:
+        document = {**document, 'properties': preview_properties(payload.get('properties'))}
+        for name in ('activities', 'vars'):
+            if not isinstance(document.setdefault(name, {}), dict): raise ValueError(f'{name} must be an object')
+        output = execute_mapping(document, [{**rule, 'target': 'value'}], {
+            'inputMappingSemantics': True, 'validateOutput': False, 'onMappingError': 'fail', 'nullPolicy': 'keep', 'customFunctions': functions})
+    except Exception as exc:
+        raise HTTPException(400, str(exc).removeprefix('value: ') or 'The value could not be calculated') from exc
+    present = isinstance(output, dict) and 'value' in output
+    return {'present': present, 'value': output['value'] if present else None}
+
 
 @app.post('/api/mapper/suite')
 def mapper_suite(payload: dict):
@@ -4081,7 +4257,8 @@ async def _debug_loaded(item: Project, http_request: Request, request: DebugRequ
         mock_label = (f'{request.mock_suite} case {request.mock_case}' if request.mock_case else request.mock_suite) if mocks else ''
         view = debugger.start(item, task_id, request.input, {resource.id:resource for resource in item.resources}, properties, request.breakpoints, request.environment, request.breakpoint_conditions, request.watches, request.pause_on_error, request.capture_trace,
                               breakpoint_rules=[rule.model_dump() for rule in request.breakpoint_rules], test_mode=request.test_mode,
-                              mocks=mocks, mock_only=request.mock_only, mock_label=mock_label, pause_error_types=request.pause_error_types)
+                              mocks=mocks, mock_only=request.mock_only, mock_label=mock_label, pause_error_types=request.pause_error_types,
+                              task_properties=request.task_properties)
         debugger.sessions[view['sessionId']].update(_executionKey=key, _retainForBatch=key != project_id,
                                                     pauseOnUnhandled=bool(request.pause_on_unhandled))
         if request.test_mode:
@@ -4101,7 +4278,8 @@ async def _debug_loaded(item: Project, http_request: Request, request: DebugRequ
         state = debugger.sessions[view['sessionId']]
         state['historyOutputs'] = request.retain_history_input
         state['historyReplay'] = execution_history.replay_input(request.input, enabled=request.retain_history_input,
-                                                               capture=request.capture_trace, debugTestMode=request.test_mode)
+                                                               capture=request.capture_trace, debugTestMode=request.test_mode,
+                                                               taskProperties=request.task_properties)
         state['endpoints'] = endpoints
         state['logs'][:] = diagnostics + _lifecycle_logs(item, endpoints) + state['logs']
         _publish_runtime_state(project_id, status=state['status'], logs=state['logs'], endpoints=endpoints,
@@ -4271,6 +4449,12 @@ async def launch_execution_batch(project_id: str, http_request: Request,
                 if bind in http_binds:
                     raise HTTPException(409, f'{task.name} and {http_binds[bind]} use HTTP port {bind}. Select separate ports or launch the shared API as one task.')
                 http_binds[bind] = task.name
+            elif event.type == 'basic' and event.config.get('operation') == 'mllp_receive':
+                bind = str(runtime.resolve(event.config, context).get('port') or '')
+                if bind.isdigit() and int(bind) in http_binds:
+                    raise HTTPException(409, f'{task.name} and {http_binds[int(bind)]} use port {bind}. Select separate ports.')
+                if bind.isdigit():
+                    http_binds[int(bind)] = task.name
             elif event.type == 'sap' and _is_continuous_event(event):
                 config = {**_resolved_resource_config(item, event, properties), **runtime.resolve(event.config, context)}
                 bind = tuple(str(config.get(field) or '').strip().lower() for field in ('gatewayHost', 'gatewayService', 'programId'))
@@ -4412,8 +4596,8 @@ def _soap_text(request: Request, raw: bytes) -> str:
     from email.message import Message
     from .http_messages import xml_encoding
     media = Message(); media['content-type'] = request.headers.get('content-type', '')
-    try: return raw.decode(media.get_content_charset() or xml_encoding(raw, media.get_content_type()) or 'utf-8', errors='replace')
-    except LookupError: return raw.decode(errors='replace')
+    from .text_safety import decode_received
+    return decode_received(raw, media.get_content_charset() or xml_encoding(raw, media.get_content_type()))
 
 
 def _soap_preview_fault(request: Request, result) -> Response:

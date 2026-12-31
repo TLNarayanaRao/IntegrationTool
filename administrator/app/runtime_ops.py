@@ -57,7 +57,7 @@ def clean_status(value: dict[str, Any]) -> dict[str, Any] | None:
             "type": pc.text(row.get("type"), 40), "paused": row.get("paused") is True,
             **{key: int(_number(row.get(key)) or 0) for key in ("inFlight", "admitted", "rejected", "completed", "failed",
                                                                 "consecutiveFailures", "breakerTrips")},
-            "breaker": row.get("breaker") if row.get("breaker") in BREAKER_STATES else "CLOSED",
+            "breaker": next((state for state in BREAKER_STATES if state == row.get("breaker")), "CLOSED"),  # any JSON type may arrive
             "breakerRetryInSeconds": _number(row.get("breakerRetryInSeconds")),
             **{key: pc.text(row.get(key), 64) or None for key in ("waitingFor", "lastRejected", "lastJobAt", "nextRunAt")}}
     revision = value.get("controlRevision")
@@ -165,6 +165,7 @@ def install(app: FastAPI, core: Any) -> None:
         breakers = sum(1 for item in deployments for value in oc.merged_starter_status(item["id"]).values() if value.get("breaker") == "OPEN")
         return {"time": pc.stamp(), "deployments": len(deployments), "openFailedJobs": open_jobs, "pendingCommands": len(pending),
                 "pausedStarters": paused, "openBreakers": breakers,
+                "reconnectingStarters": sum(len(oc.reconnecting(item)) for item in deployments),
                 "runbooks": sum(1 for value in runbooks.runbooks() if runbooks.visible(request, value))}
 
     @router.post("/tick")
@@ -177,8 +178,9 @@ def install(app: FastAPI, core: Any) -> None:
     def agent_sync(plane_id: str, request: Request, mode: str | None = None):
         core.require_runtime_agent(request, plane_id)
         oc.agent_seen(plane_id, mode)
-        return {"serverTime": pc.utcnow().isoformat(), "commands": runtime_commands.deliver(plane_id),
-                "controls": intake_controls.plane_documents(plane_id) if mode not in {"kubernetes", "standalone"} else {}}
+        return oc.json_answer({
+            "serverTime": pc.utcnow().isoformat(), "commands": runtime_commands.deliver(plane_id),
+            "controls": intake_controls.plane_documents(plane_id) if mode not in {"kubernetes", "standalone"} else {}})
 
     @agent_router.post("/deployments/{deployment_id}/status")
     def agent_status(plane_id: str, deployment_id: str, payload: StatusRequest, request: Request):

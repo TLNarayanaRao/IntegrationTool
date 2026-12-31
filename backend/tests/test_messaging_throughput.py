@@ -83,15 +83,16 @@ class MessagingThroughput(unittest.TestCase):
 
     def test_get_batch_limit_is_bounded_and_defaults_to_one(self):
         with patch.object(java_bridge, 'invoke', return_value={}) as invoke:
-            java_bridge.execute_jms({}, 'receive', 'qa')
-            self.assertEqual(invoke.call_args.args[2]['maxMessages'], 1)
+            with patch.object(java_bridge, '_call_jms_pooled', return_value={}) as pooled:
+                java_bridge.execute_jms({}, 'receive', 'qa')
+                self.assertEqual(pooled.call_args.args[1]['maxMessages'], 1)
             with patch.object(java_bridge, '_send_jms_reused', return_value={}) as reuse:
                 java_bridge.execute_jms({}, 'receive', 'qa', options={'maxMessages': 50000})
                 self.assertEqual(reuse.call_args.args[1]['maxMessages'], 10000)
                 self.assertEqual(reuse.call_args.kwargs['operation'], 'receive')
-            invoke.assert_called_once()
+            invoke.assert_not_called()
             java_bridge.execute_jms({'clientId':'explicit-owner'}, 'receive', 'qa', options={'maxMessages':2})
-            self.assertEqual(invoke.call_count,2)
+            self.assertEqual(invoke.call_count,1)
 
     def test_kafka_empty_batch_waits_once_and_does_not_block_event_loop(self):
         polling = threading.Event(); release = threading.Event(); instance = MagicMock()

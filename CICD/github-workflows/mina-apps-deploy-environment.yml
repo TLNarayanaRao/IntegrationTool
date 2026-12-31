@@ -19,6 +19,19 @@ on:
       dry_run:
         type: boolean
         default: false
+      # Control Plane releases only:
+      strategy:
+        type: string
+        default: auto
+      bake_seconds:
+        type: string
+        default: ''
+      wait_minutes:
+        type: string
+        default: '50'
+      comment:
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -28,7 +41,7 @@ jobs:
     name: Deploy to ${{ inputs.environment }}
     # Self-hosted runners that can reach on-prem hosts: set MINA_RUNS_ON to e.g. ["self-hosted","mina-deploy"].
     runs-on: ${{ fromJSON(vars.MINA_RUNS_ON || '"ubuntu-24.04"') }}
-    timeout-minutes: 60
+    timeout-minutes: 360   # a release can wait for approvals; wait_minutes ends it earlier
     environment:
       name: ${{ inputs.environment }}
       url: ${{ vars.MINA_ENVIRONMENT_URL }}
@@ -83,12 +96,12 @@ jobs:
           MINA_SECRETS_JSON: ${{ secrets.MINA_SECRETS_JSON }}
         run: |
           umask 077
-          python CICD/scripts/mina_export.py secrets --dist dist --environment "$MINA_ENV" \
+          python CICD/scripts/mina_export.py secrets --dist dist --environment "$MINA_ENV" --apps "$MINA_APPS" \
             --out-dir "$RUNNER_TEMP/mina-secrets"
 
       - name: Preflight with this environment's secrets
         run: |
-          python CICD/scripts/mina_export.py verify --dist dist --environment "$MINA_ENV" \
+          python CICD/scripts/mina_export.py verify --dist dist --environment "$MINA_ENV" --apps "$MINA_APPS" \
             --secrets-dir "$RUNNER_TEMP/mina-secrets" --require-secrets \
             --install-requirements "$RUNNER_TEMP/mina-check-venv"
 
@@ -165,9 +178,14 @@ jobs:
           MINA_DELIVERY_TEAM: ${{ inputs.delivery_team }}
           MINA_ALLOW_HTTP: ${{ vars.MINA_ALLOW_HTTP }}   # 1 accepts an http:// URL on an isolated network
           MINA_CONTROL_PLANE_MODE_OVERRIDE: ${{ vars.MINA_CONTROL_PLANE_MODE }}
+          MINA_VERIFY_ROLLBACK: ${{ vars.MINA_VERIFY_ROLLBACK || 'true' }}   # false: only report a failed verify_url
           MINA_CONTROL_PLANE_CREATE_DATA_PLANE: ${{ vars.MINA_CONTROL_PLANE_CREATE_DATA_PLANE }}
           MINA_CONTROL_PLANE_CREATE_NAMESPACE: ${{ vars.MINA_CONTROL_PLANE_CREATE_NAMESPACE }}
           MINA_RELEASE_PLAN_ONLY: ${{ inputs.dry_run }}
+          MINA_RELEASE_STRATEGY: ${{ inputs.strategy != 'auto' && inputs.strategy || '' }}
+          MINA_RELEASE_BAKE_SECONDS: ${{ inputs.bake_seconds }}
+          MINA_RELEASE_WAIT_MINUTES: ${{ inputs.wait_minutes }}
+          MINA_RELEASE_COMMENT: ${{ inputs.comment }}
           MINA_DATA_PLANE: ${{ vars.MINA_DATA_PLANE }}
           MINA_CAPABILITY_ID: ${{ vars.MINA_CAPABILITY_ID }}
           MINA_NAMESPACE: ${{ vars.MINA_NAMESPACE }}
@@ -187,14 +205,21 @@ jobs:
         env:
           TARGET: ${{ steps.target.outputs.target }}
           TEAM: ${{ inputs.delivery_team }}
+          RESULT: ${{ job.status }}
+          FROM_RUN: ${{ github.event.inputs.from_run_id }}
         run: |
           {
-            echo "### MINA deploy: $MINA_ENV ($TARGET)$( [[ "$MINA_DRY_RUN" == true ]] && echo ' - dry run')"
+            echo "### MINA deploy: $MINA_ENV (${TARGET:-no target}) - $RESULT$( [[ "$MINA_DRY_RUN" == true ]] && echo ' - dry run')"
+            if [[ "$FROM_RUN" =~ ^[0-9]+$ ]]; then
+              echo "Archives of the earlier run [$FROM_RUN]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$FROM_RUN), unchanged"
+            else
+              echo "Built from commit \`${GITHUB_SHA:0:12}\`"
+            fi
             [[ "$TARGET" != control-plane ]] || echo "Delivery team: ${TEAM:-as configured for the app or environment}"
             echo ""
             echo "| App | Version | Archive SHA-256 |"
             echo "|---|---|---|"
-            python -c 'import json; [print("| %s | %s | `%s` |" % (r["app"], r["version"], r["sha256"])) for r in json.load(open("dist/releases.json"))["releases"]]'
+            python -c 'import json, os; wanted = os.environ["MINA_APPS"].replace(",", " ").split(); [print("| %s | %s | `%s` |" % (r["app"], r["version"], r["sha256"])) for r in json.load(open("dist/releases.json"))["releases"] if not wanted or r["app"] in wanted]'
           } >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Remove credentials from the runner

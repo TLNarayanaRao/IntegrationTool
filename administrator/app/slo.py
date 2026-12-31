@@ -25,13 +25,16 @@ WINDOWS = (("1h", timedelta(hours=1)), ("6h", timedelta(hours=6)), ("24h", timed
 MAX_JOBS = 200_000
 
 
-class SloRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=160)
-    deploymentId: str = Field(min_length=1, max_length=160)
+class SloUpdate(BaseModel):
+    name: pc.Name = Field(min_length=1, max_length=160)
     taskId: str | None = Field(default=None, max_length=250)
     objectivePercent: float = Field(default=99.0, ge=50, le=99.999)
     latencyThresholdMs: float | None = Field(default=None, gt=0, le=86_400_000)
     windowDays: int = Field(default=30, ge=1, le=90)
+
+
+class SloRequest(SloUpdate):
+    deploymentId: str = Field(min_length=1, max_length=160)
 
 
 def job_source(deployment_id: str, since, until=None, task: str | None = None) -> tuple[str, list]:
@@ -50,7 +53,8 @@ def jobs(deployment_id: str, since, until=None, task: str | None = None) -> tupl
     return [(float(row[0] or 0), int(row[1] or 0)) for row in rows], len(rows) >= MAX_JOBS
 
 
-def job_statistics(deployment_id: str, since, task: str | None, threshold: float | None) -> dict[str, Any]:
+def job_statistics(deployment_id: str, since, task: str | None, threshold: float | None,
+                   percentiles: bool = True) -> dict[str, Any]:
     """Exact job totals and percentiles, aggregated in SQLite.
 
     Loading at most MAX_JOBS jobs in arbitrary order made busy windows report
@@ -61,20 +65,25 @@ def job_statistics(deployment_id: str, since, task: str | None, threshold: float
     bad_clause = "failed > 0" + (f" OR value > {float(threshold)!r}" if threshold else "")
     totals = pc.activity_query(f"SELECT count(*), coalesce(sum(CASE WHEN {bad_clause} THEN 1 ELSE 0 END), 0) FROM ({sql})", values)
     total, bad = (int(totals[0][0]), int(totals[0][1])) if totals else (0, 0)
+    if not percentiles:
+        return {"total": total, "bad": bad}
     p50, p95, p99 = pc.ranked_values(f"SELECT value FROM ({sql})", values, total, (.5, .95, .99))
     return {"total": total, "bad": bad, "p50Ms": p50, "p95Ms": p95, "p99Ms": p99}
 
 
-def availability(deployment_id: str, since) -> dict[str, Any]:
-    """Share of observed time in HEALTHY, from the Control Plane's health sampler transitions."""
-    history = (pc.core().read_json(pc.core().deployment_health_store(), {}).get(deployment_id) or {}).get("history") or []
+def availability(deployment_id: str, since, until=None) -> dict[str, Any]:
+    """Share of observed time between ``since`` and ``until`` (default now) in HEALTHY, from the Control Plane's health sampler transitions."""
+    core = pc.core()
+    store = pc.once("deployment-health-store", lambda: core.read_json(core.deployment_health_store(), {}))
+    history = (store.get(deployment_id) or {}).get("history") or []
     points = sorted(((pc.parse_time(event.get("observedAt")), event.get("status")) for event in history
                      if pc.parse_time(event.get("observedAt"))), key=lambda value: value[0])
     if not points:
         return {"availabilityPercent": None, "observedSeconds": 0}
-    current, healthy, observed = pc.utcnow(), 0.0, 0.0
+    current = min(until, pc.utcnow()) if until else pc.utcnow()
+    healthy, observed = 0.0, 0.0
     for index, (moment, status) in enumerate(points):
-        end = points[index + 1][0] if index + 1 < len(points) else current
+        end = min(points[index + 1][0], current) if index + 1 < len(points) else current
         start = max(moment, since)
         if end <= start:
             continue
@@ -87,9 +96,23 @@ def availability(deployment_id: str, since) -> dict[str, Any]:
     return {"availabilityPercent": round(healthy * 100 / observed, 3) if observed else None, "observedSeconds": int(observed)}
 
 
+def allowed_ratio(slo: dict[str, Any]) -> float:
+    return max(1e-9, 1 - float(slo["objectivePercent"]) / 100)
+
+
+def evaluate_all(values: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``evaluate`` of many SLOs that reads the shared stores once, not once per SLO."""
+    with pc.batch():
+        return [evaluate(value) for value in values]
+
+
 def evaluate(slo: dict[str, Any]) -> dict[str, Any]:
-    objective = float(slo["objectivePercent"])
-    allowed_bad_ratio = max(1e-9, 1 - objective / 100)
+    with pc.batch():
+        return _evaluate(slo)
+
+
+def _evaluate(slo: dict[str, Any]) -> dict[str, Any]:
+    allowed_bad_ratio = allowed_ratio(slo)
     threshold = slo.get("latencyThresholdMs")
     output = []
     days = int(slo.get("windowDays") or 30)
@@ -118,9 +141,9 @@ def evaluate(slo: dict[str, Any]) -> dict[str, Any]:
     status = "NO_DATA"
     if budget:
         status = "BREACHED" if budget["remainingPercent"] <= 0 else "AT_RISK" if budget["remainingPercent"] < 25 else "MET"
-    item = pc.deployment(slo["deploymentId"]) or {}
+    item = pc.deployment_index().get(slo["deploymentId"]) or {}
     return {**slo, "application": item.get("application"), "environment": item.get("environment"),
-            "metricsEnabled": pc.metrics_enabled(slo["deploymentId"]), "windows": output, "errorBudget": budget,
+            "metricsEnabled": slo["deploymentId"] in pc.once("metrics-enabled", pc.metrics_enabled_deployments), "windows": output, "errorBudget": budget,
             "status": status, "evaluatedAt": pc.stamp()}
 
 
@@ -132,6 +155,10 @@ def burn_rate(slo_id: str, window: str = "1h") -> float | None:
     slo = next((value for value in slos() if value.get("id") == slo_id), None)
     if slo is None:
         return None
+    if window == "1h":  # every SLO has this window: alert rules read it without computing the others
+        stats = job_statistics(slo["deploymentId"], pc.utcnow() - dict(WINDOWS)["1h"], slo.get("taskId"),
+                               slo.get("latencyThresholdMs"), percentiles=False)
+        return round((stats["bad"] / stats["total"]) / allowed_ratio(slo), 3) if stats["total"] else None
     return next((item["burnRate"] for item in evaluate(slo)["windows"] if item["window"] == window), None)
 
 
@@ -143,7 +170,7 @@ def register(router: APIRouter) -> None:
     @router.get("/slos")
     def list_slos(request: Request):
         _, allowed = visible(request)
-        return [evaluate(slo) for slo in slos() if slo.get("deploymentId") in allowed]
+        return evaluate_all([slo for slo in slos() if slo.get("deploymentId") in allowed])
 
     @router.post("/slos")
     def create_slo(payload: SloRequest, request: Request):
@@ -171,6 +198,24 @@ def register(router: APIRouter) -> None:
         slo = next((value for value in slos() if value.get("id") == slo_id and value.get("deploymentId") in allowed), None)
         if slo is None:
             raise HTTPException(404, "SLO not found")
+        return evaluate(slo)
+
+    @router.put("/slos/{slo_id}")
+    def update_slo(slo_id: str, payload: SloUpdate, request: Request):
+        """Change the target of an SLO. Its id stays, so alert rules on its burn rate keep working."""
+        identity, allowed = visible(request)
+        with pc.core().STATE_LOCK:
+            values = slos()
+            slo = next((value for value in values if value.get("id") == slo_id and value.get("deploymentId") in allowed), None)
+            if slo is None:
+                raise HTTPException(404, "SLO not found")
+            if not pc.can_write(identity, allowed[slo["deploymentId"]]):
+                raise HTTPException(403, "Application Viewer access is read-only")
+            before = slo["objectivePercent"]
+            slo.update(payload.model_dump(), updatedBy=identity.get("name"), updatedAt=pc.stamp())
+            pc.save(SLO_FILE, values)
+        pc.audit("slo.update", slo_id, f"{slo['name']} {before}% -> {slo['objectivePercent']}%, latency {slo['latencyThresholdMs'] or '-'} ms, "
+                 f"{slo['windowDays']} days", identity=identity, team_id=slo.get("teamId"))
         return evaluate(slo)
 
     @router.delete("/slos/{slo_id}")

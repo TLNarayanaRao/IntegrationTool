@@ -136,6 +136,10 @@ def run_checks(promotion: dict[str, Any]) -> list[dict[str, Any]]:
     checks.append({"check": "target-deployments", "passed": bool(running),
                    "detail": f"{len(running)} running {stage['name']} deployment(s) to upgrade" if running else
                    f"Deploy the application to {stage['environment']} once (and start it) before promoting"})
+    if len(running) > rollouts.MAX_DEPLOYMENTS:
+        checks.append({"check": "rollout-size", "passed": False,
+                       "detail": f"{len(running)} deployments to upgrade; one rollout can change at most {rollouts.MAX_DEPLOYMENTS}. "
+                                 "Upgrade some of them with a rollout first"})
     missing = []
     for item in running:
         _, absent = core.missing_deployment_secrets(item, stage["environment"], package)
@@ -156,6 +160,9 @@ def can_approve(identity: dict[str, Any], promotion: dict[str, Any]) -> bool:
 
 
 def same_person(identity: dict[str, Any], who: dict[str, Any]) -> bool:
+    first, second = str(identity.get("principalId") or ""), str(who.get("principalId") or "")
+    if first.startswith("ldap:") and first.casefold() == second.casefold():
+        return True  # records made before sign-in took the directory's spelling of a user name
     return (identity.get("principalId") or "") == (who.get("principalId") or "") and (identity.get("name") or "") == (who.get("name") or "")
 
 
@@ -195,7 +202,7 @@ def sync() -> None:
 
 
 def visible(identity: dict[str, Any], promotion: dict[str, Any]) -> bool:
-    return pc.is_technology(identity) or promotion.get("teamId") == identity.get("teamId")
+    return pc.reads_team(identity, promotion.get("teamId"))
 
 
 def load_one(promotion_id: str, identity: dict[str, Any], values: list[dict[str, Any]]) -> dict[str, Any]:

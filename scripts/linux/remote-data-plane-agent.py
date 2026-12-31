@@ -17,7 +17,7 @@ sys.path.insert(0, str(HERE.parent.parent))
 from administrator.app.activity_metric_wire import MAX_BATCHES_PER_LOG, read_batch
 from administrator.app import api_policy_wire
 from administrator.app.compat import worker_environment
-from administrator.app.deployment_health import check_workers, prepare_worker_heartbeat
+from administrator.app.deployment_health import check_workers, prepare_worker_heartbeat, worker_phase
 from administrator.app import worker_shutdown
 from administrator.app import log_files
 
@@ -671,6 +671,37 @@ def runtime_ops_sync():
             json_call("POST", f"/api/data-planes/{PLANE}/agent/ops/commands/{command['id']}/result",
                       {"status": "FAILED", "message": UNSUPPORTED_COMMAND})
 
+noticed = set()  # local events that already ended a wait early, so that none is acted on twice
+
+def starting_deployments():
+    """Deployments with a worker that has not reported ready yet."""
+    return {deployment_id for deployment_id, state in workers.items()
+            if any(process.poll() is None and worker_phase(LOG_ROOT / f"{deployment_id[:8]}-{index}.log") in ("launching", "starting")
+                   for index, process in enumerate(state.get("processes", []), 1))}
+
+def local_events(starting):
+    """What happened on this host since the last cycle: exits, due restarts, finished starts."""
+    clock = _monotonic()
+    events = {("exited", deployment_id, process.pid) for deployment_id, state in workers.items() if deployment_id not in restart_at
+              for process in state.get("processes", []) if process.poll() is not None}
+    events |= {("restart", deployment_id, due) for deployment_id, due in restart_at.items() if clock >= due}
+    return events | {("started", deployment_id, clock) for deployment_id in starting - starting_deployments()}
+
+def wait_for_next_cycle(sleep=time.sleep):
+    """Sleep for the poll interval, but act at once on something that happened on this host.
+
+    With a 30 second interval a crashed worker was noticed up to 30 seconds late,
+    its restart "in 2 s" took 30, and a started application stayed PENDING."""
+    starting, end = starting_deployments(), _monotonic() + INTERVAL
+    known = {process.pid for state in workers.values() for process in state.get("processes", [])}
+    noticed.intersection_update({event for event in noticed if event[2] in known or event[2] == restart_at.get(event[1])})
+    while (left := end - _monotonic()) > 0:
+        sleep(min(1, left))
+        fresh = local_events(starting) - noticed
+        if fresh:
+            noticed.update(fresh)
+            return
+
 def main():
     global KEY
     KEY = check_transport()
@@ -709,7 +740,7 @@ def main():
             # produced an unhelpful "agent cycle failed:" line. Include the
             # exception class and repr so operators can act on the cause.
             print(f"agent cycle failed during {stage} [{type(exc).__name__}]: {exc!r}", file=sys.stderr, flush=True)
-        time.sleep(INTERVAL)
+        wait_for_next_cycle()
 
 if __name__ == "__main__":
     try: main()

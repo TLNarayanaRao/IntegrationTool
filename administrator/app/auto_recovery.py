@@ -41,7 +41,7 @@ Status = Literal["UNHEALTHY", "UNRESPONSIVE", "DEGRADED"]
 
 
 class PolicyRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
+    name: pc.Name = Field(min_length=1, max_length=120)
     deploymentId: str | None = Field(default=None, max_length=160)
     environment: str | None = Field(default=None, max_length=120)
     statuses: list[Status] = Field(default_factory=lambda: ["UNHEALTHY", "UNRESPONSIVE"], min_length=1, max_length=3)
@@ -74,6 +74,10 @@ def _blocked(item: dict[str, Any]) -> str | None:
                    if maintenance.in_scope(value, deployment_id=item["id"], plane_id=pc.plane_of(item))), None)
     if window is not None:
         return f"maintenance window '{window.get('name')}' is active"
+    from . import change_control  # imported here: change_control imports modules that import this one
+    freeze = change_control.any_freeze(item)
+    if freeze is not None:
+        return f"change freeze '{freeze.get('name')}' is active"
     try:
         pc.core().require_no_rollout(item)
     except HTTPException:
@@ -131,6 +135,8 @@ def evaluate() -> list[dict[str, Any]]:
                     if done:
                         output.append(done)
                         restarts += done["result"] != "GAVE_UP"
+            elif health["status"] in {"UNHEALTHY", "UNRESPONSIVE", "DEGRADED"}:
+                entry.pop("since", None)  # not a status of this policy: its waiting time starts again
             # PENDING and STALE say nothing yet: keep what is known.
             state[item["id"]] = entry
         state = {key: value for key, value in state.items() if key in covered and value}

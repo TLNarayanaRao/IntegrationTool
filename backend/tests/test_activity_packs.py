@@ -100,9 +100,10 @@ class ActivityPackTests(unittest.TestCase):
 
     def test_ems_connection_requires_only_direct_fields_and_completes(self):
         client = TestClient(app)
-        missing = client.post('/api/connections/test', json={'id':'ems','type':'ems','name':'EMS','config':{'serverUrl':'tcp://ems:7222'}}).json()
+        missing = client.post('/api/connections/test', json={'id':'ems','type':'ems','name':'EMS','config':{'username':'admin'}}).json()
         self.assertFalse(missing['ok'])
-        self.assertIn('Username', missing['message'])
+        self.assertIn('JMS connection URL', missing['message'])
+        self.assertNotIn('Username', missing['message'])  # optional: the provider decides
         with patch('app.main.test_jms', return_value={'ok':True, 'message':'Native JMS connection succeeded', 'loadedJars':['tibjms.jar']} ) as bridge:
             response = client.post('/api/connections/test', json={'id':'ems','type':'ems','name':'EMS','config':{'serverUrl':'tcp://ems.example:7222','username':'admin','password':'secret','connectionTimeoutSeconds':3}})
         self.assertEqual(response.status_code, 200)

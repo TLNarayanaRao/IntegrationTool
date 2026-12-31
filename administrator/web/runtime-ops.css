@@ -4,6 +4,8 @@
 .rops-filter{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;padding:14px 19px}
 .rops-filter .prod-field{min-width:160px;flex:1 1 160px;margin:0}
 .rops-filter .prod-check{margin-bottom:8px}
+.rops-found{align-self:center;color:var(--muted);font-size:12px}
+#ropsPanel>.rops-filter{padding-left:0;padding-right:0}
 .rops-filter button[type=submit]{width:auto;padding:8px 14px}
 .rops-bulk,.rops-pager{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 19px}
 .rops-bulk button,.rops-pager button{width:auto;padding:6px 10px;border:1px solid var(--line);font-size:12px}

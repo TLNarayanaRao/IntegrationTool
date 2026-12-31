@@ -7,23 +7,24 @@ from http import HTTPStatus
 from xml.etree import ElementTree
 from .http_contracts import (response_schema, schema_errors, request_schema, media_schema, response_content,
                              parse_json, hosted_response_content, media_family, media_name, negotiate_media,
-                             negotiates_hosted_response, text_response_encoding)
+                             negotiates_hosted_response)
 from .http_messages import multi_values, soap_fault_envelope, soap_multipart, xml_encoding
 from .http_security import api_key
 from .json_exact import dumps_exact
 from .http_policy import client_address, cors_headers, rate_limit, read_precondition_status, trace_context, trace_headers
 from .openapi_xml import mapped_response_xml
 from .api_consumer_policy import admit as admit_api_request
+from .text_safety import decode_received, element_tree, header_bytes, header_text, percent_decoded, query_pairs, received_text, text_bytes
 from .rest_contract import authorize_contract, decode_multipart_form, multipart_contract, validate_parameters,typed_form_body
 
 class HashedBody:
     def __init__(self,digest):self.sha256=digest
 
 
-def _response_json(value):
+def _response_json(value, media=''):
     # Decimal values are written as exact JSON numbers (never rounded through
     # a float), the same encoding the Studio HTTP receiver uses.
-    return dumps_exact(value, ensure_ascii=False, allow_nan=False).encode()
+    return text_bytes(dumps_exact(value, ensure_ascii=False, allow_nan=False), media)
 
 
 def decompressed(cfg, headers, raw):
@@ -202,7 +203,7 @@ async def _handle_request(app,scope,receive,send,state):
     acquired=False;upload=None;stream_path=None;cors={};extra={};response_headers={};method=scope['method'];status=500;body=b''
     stream_offset=0
     api_grant=None
-    pairs=[(k.decode('latin1').lower(),v.decode('latin1')) for k,v in scope.get('headers',[])]
+    pairs=[(k.decode('latin1').lower(),header_text(v)) for k,v in scope.get('headers',[])]
     headers=multi_values(pairs)
     try:
         if any(isinstance(headers.get(key),list) for key in ('authorization','host','content-type','content-length','origin')):
@@ -213,19 +214,23 @@ async def _handle_request(app,scope,receive,send,state):
         # ASGI decodes %2F in scope['path']. Match on the raw segments so an
         # encoded slash stays inside one URI parameter instead of adding a segment.
         match_path=scope['path']
-        raw_path=scope.get('raw_path')
+        raw_path=scope.get('raw_path');encoded_slash=False
+        if '\ufffd' in match_path and isinstance(raw_path,bytes):
+            # %E9 from an old client is é. The server decoded it as broken UTF-8.
+            match_path=percent_decoded(raw_path.split(b'?',1)[0].decode('latin1'))
+            scope={**scope,'path':match_path}
         if isinstance(raw_path,bytes) and b'%2f' in raw_path.lower():
-            try:segments=[urllib.parse.unquote(segment) for segment in raw_path.split(b'?',1)[0].decode('ascii').split('/')]
+            try:segments=[percent_decoded(segment) for segment in raw_path.split(b'?',1)[0].decode('ascii').split('/')]
             except UnicodeDecodeError:segments=None
             if segments is not None and '/'.join(segments)==scope['path'] and not any('\x00' in segment for segment in segments):
-                match_path='/'.join(segment.replace('/','\x00') for segment in segments)
+                match_path='/'.join(segment.replace('/','\x00') for segment in segments);encoded_slash=True
         for pattern,names,shape,metadata,cfg,methods in app.compiled:
             if matched_shape is not None and shape != matched_shape:
                 continue
             match=pattern.fullmatch(match_path)
             if match:
                 matched_shape = shape
-                matches.append((metadata,cfg,{name:value.replace('\x00','/') for name,value in zip(names,match.groups())},methods))
+                matches.append((metadata,cfg,{name:value.replace('\x00','/') if encoded_slash else value for name,value in zip(names,match.groups())},methods))
         if not matches:raise HTTPFault('No matching listener','HTTP_NOT_FOUND',404)
         allowed_methods=set().union(*(match[3] for match in matches));allowed_methods.add('OPTIONS')
         if 'GET' in allowed_methods:allowed_methods.add('HEAD')
@@ -279,11 +284,11 @@ async def _handle_request(app,scope,receive,send,state):
             if not event.get('more_body'):break
         raw=b''.join(chunks)
         if upload:upload.close()
-        target=(scope.get('raw_path') or scope['path'].encode()).decode('ascii')+('?' + scope['query_string'].decode('ascii') if scope.get('query_string') else '')
+        target=(scope.get('raw_path') or scope['path'].encode()).decode('ascii','backslashreplace')+('?' + scope['query_string'].decode('ascii','backslashreplace') if scope.get('query_string') else '')
         claims = {}
         if str(cfg.get('authentication') or 'none').lower() != 'none':
             claims=await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(app.executor,lambda:authorize(cfg,method,target,headers,HashedBody(digest.hexdigest()) if upload else raw,app.verified_mtls)),number(cfg,'activityTimeoutSeconds',180,1))
-        query=multi_values(urllib.parse.parse_qsl(scope.get('query_string',b'').decode('utf-8'),keep_blank_values=True))
+        query=multi_values(query_pairs(decode_received(scope.get('query_string',b''),'utf-8')))
         authorize_contract(cfg, headers, query, claims, app.verified_mtls)
         if wsdl:
             document,media=await asyncio.to_thread(wsdl_document,cfg)
@@ -306,13 +311,13 @@ async def _handle_request(app,scope,receive,send,state):
         if textual and not upload:
             from email.message import Message
             mime=Message();mime['content-type']=str(headers.get('content-type',''))
-            try:text=raw.decode(mime.get_content_charset() or xml_encoding(raw,content_type) or str(cfg.get('encoding') or 'utf-8'))
-            except (UnicodeError,LookupError):raise HTTPFault('Invalid body encoding','HTTP_BAD_REQUEST',400)
+            try:text=received_text(raw,mime.get_content_charset() or xml_encoding(raw,content_type),cfg.get('encoding'))
+            except ValueError as error:raise HTTPFault(f'Invalid body encoding: {error}','HTTP_BAD_REQUEST',400) from None
         if upload:body_value={'fileName':upload.name,'size':size}
         elif content_type.endswith(('/json','+json')) and raw:
             try:body_value=parse_json(text.removeprefix('\ufeff'))
             except ValueError:raise HTTPFault('Invalid JSON body','HTTP_BAD_REQUEST',400)
-        elif content_type=='application/x-www-form-urlencoded':body_value=multi_values(urllib.parse.parse_qsl(text,keep_blank_values=True))
+        elif content_type=='application/x-www-form-urlencoded':body_value=multi_values(query_pairs(text))
         else:body_value=text if textual else raw
         mime = None
         if size and content_type.startswith('multipart/') and not upload:
@@ -357,7 +362,7 @@ async def _handle_request(app,scope,receive,send,state):
                                     or cfg.get('requestContentTypes') and media_family(content_type) == 'xml'):
             from .data_formats import DataFormats
             try:
-                root = ElementTree.fromstring(DataFormats.safe_xml(raw))
+                root = element_tree(DataFormats.safe_xml(raw))
                 payload['xmlBody'] = {root.tag.rsplit('}', 1)[-1]: DataFormats.xml_element_value(root, local_names=True)}
             except (ElementTree.ParseError, ValueError, RecursionError) as error:
                 if validate_request or cfg.get('requestContentTypes'):
@@ -477,12 +482,12 @@ async def _handle_request(app,scope,receive,send,state):
                 validation_value=body
             elif isinstance(value,(bytes,bytearray,memoryview)):body=bytes(value)
             elif media_family(response_media) == 'json' and boolean(response.get('jsonValue'), isinstance(schema, dict)):
-                body = _response_json(value)
-            elif isinstance(value,(dict,list,bool,int,float)):body=_response_json(value)
+                body = _response_json(value, response_media)
+            elif isinstance(value,(dict,list,bool,int,float)):body=_response_json(value, response_media)
             else:
-                try:body=('' if value is None else str(value)).encode(text_response_encoding(response_media))
-                except (LookupError, UnicodeError):
-                    raise HTTPFault('HTTP response text cannot be represented in the selected charset','HTTP_RESPONSE',500) from None
+                try:body=text_bytes('' if value is None else str(value),response_media)
+                except ValueError as error:
+                    raise HTTPFault(f'HTTP response text cannot be represented in the selected charset: {error}','HTTP_RESPONSE',500) from None
             if cfg.get('operation')=='service' and boolean(cfg.get('validateSoap')) and body:
                 from .soap_contract import check_reply
                 problems=await asyncio.to_thread(check_reply,cfg,body)
@@ -584,11 +589,12 @@ async def _handle_request(app,scope,receive,send,state):
 
 def encoded_headers(headers):
     import re
+    from .http_messages import wire_text
     result=[]
     for key,value in headers.items():
         if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+",key):raise ValueError('Invalid HTTP header name')
         for item in value if isinstance(value,list) else [value]:
-            text=str(item)
+            text=wire_text(item)
             if any(ord(char)<32 and char!='\t' or ord(char)==127 for char in text):raise ValueError('Invalid HTTP header value')
-            result.append((key.lower().encode('ascii'),text.encode('latin1')))
+            result.append((key.lower().encode('ascii'),header_bytes(text)))
     return result

@@ -1,12 +1,13 @@
 """Starter classification, event handoff and scheduling shared by execution modes."""
 
 from bisect import bisect_right
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
+import logging
 import re
 
 
-CRON_SEARCH_DAYS = 366
+CRON_SEARCH_DAYS = 8 * 366  # 29 February can be eight years away (1896 to 1904, 2096 to 2104)
 CRON_FIELDS = (
     ('Minute', 0, 59), ('Hour', 0, 23), ('Day of month', 1, 31),
     ('Month', 1, 12), ('Day of week', 0, 6),
@@ -66,12 +67,12 @@ def next_cron_fire(schedule, after):
 def next_cron_time(expression, after):
     fire = next_cron_fire(compile_cron(tuple(expression.split())), after)
     if fire is None:
-        raise CronScheduleError('Cron expression did not produce an execution time within one year')
+        raise CronScheduleError('Cron expression did not produce an execution time within eight years')
     return fire
 
 
 CONTINUOUS_EVENT_OPERATIONS = {
-    'basic': ('sqs_receive', 's3_event', 'cdc_receive'),
+    'basic': ('sqs_receive', 's3_event', 'cdc_receive', 'mllp_receive'),
     'timer': ('schedule',),
     'file': ('poll',),
     'ems': ('queue_receiver', 'topic_subscriber'),
@@ -117,9 +118,22 @@ def timer_enabled(value):
     return value is True or str(value).strip().lower() in ('true', '1', 'yes', 'on')
 
 
-def timer_repeat(config):
-    """Return whether to continue and the delay after a successful timer job."""
+def timer_repeat(config, output=None):
+    """Return whether to continue and the delay after a timer job.
+
+    ``output`` is the timer event of that job. A cron timer waits for its next
+    time itself, except after the extra local run at the start, which does not
+    wait: the delay then lasts until the next cron time.
+    """
     if str(config.get('scheduleMode') or '').strip().lower() == 'cron':
+        if isinstance(output, dict) and output.get('triggerMode') == 'local-run-once':
+            now = datetime.now(timezone.utc)
+            try:
+                fire = next_cron_time(str(config.get('cronExpression') or ''), now + timedelta(seconds=2))
+            except CronScheduleError as error:
+                logging.getLogger('mina.python').warning('The timer ran once and stops: %s', error)
+                return False, 0.0
+            return True, max(1.0, (fire - now).total_seconds() + 0.05)
         return True, 0.0
     if not timer_enabled(config.get('repeatEnabled')):
         return False, 0.0

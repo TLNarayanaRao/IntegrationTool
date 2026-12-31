@@ -2,8 +2,10 @@ from .json_exact import dumps_exact
 import json, os, re, shutil, sqlite3, threading
 from unicodedata import normalize
 from contextlib import closing
+from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 from .models import Project
 from .password_properties import PasswordCipher, transform_passwords
@@ -131,7 +133,8 @@ def _project_id_conflict(folder: Path, project_id: str) -> str | None:
 
 
 def write_json(path: Path, value, *, undo=None):
-    encoded = dumps_exact(value, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    # Half of an emoji in a design is a mistake of the editor or the clipboard: refuse it here, before anything is saved.
+    encoded = dumps_exact(value, ensure_ascii=False, separators=(',', ':'), half_characters=False).encode('utf-8')
     try:
         previous = path.read_bytes()
     except FileNotFoundError:
@@ -365,8 +368,37 @@ def list_projects(*, reveal_passwords=True, unavailable: list[str] | None = None
             projects.append(transform_passwords(saved, password_cipher(), reveal=True) if reveal_passwords else saved)
     return sorted(projects, key=lambda item: item.name.lower())
 
+def _last_change(folder: Path) -> str:
+    """When a file of the saved project was last written, as UTC text; empty when it cannot be read."""
+    latest = 0.0
+    for directory in (folder, folder / 'tasks', folder / 'resources'):
+        try:
+            with os.scandir(directory) as entries:
+                latest = max([latest, *(entry.stat().st_mtime for entry in entries if entry.name.endswith('.json'))])
+        except OSError:
+            continue
+    return datetime.fromtimestamp(latest, timezone.utc).isoformat(timespec='seconds') if latest else ''
+
+
 @synchronized
-def list_project_summaries() -> list[dict[str, str]]:
+def copy_project(project_id: str, name: str) -> Project | None:
+    """Save the stored project again under a new name and identifier. Encrypted passwords are kept."""
+    source = get_project(project_id, reveal_passwords=True)
+    if source is None:
+        return None
+    name = name.strip()
+    if not name or len(name) > 120 or not name.isprintable():
+        raise ValueError('Enter a name of 1 to 120 characters for the copy.')
+    slug = re.sub(r'[^A-Za-z0-9_-]+', '-', name).strip('-')[:60].strip('-').lower() or 'project'
+    data = source.model_dump()
+    data.update(id=f'{slug}-{uuid4()}', name=name)
+    # The copy is an application of its own, so it must not build a package with the original's name.
+    data['packaging'] = {**(data.get('packaging') or {}), 'artifact_name': ''}
+    return save_project(Project.model_validate(data))
+
+
+@synchronized
+def list_project_summaries() -> list[dict[str, Any]]:
     summaries = {}
     for descriptor in PROJECTS_DIR.glob('*/project.json'):
         try:
@@ -374,13 +406,15 @@ def list_project_summaries() -> list[dict[str, str]]:
             if item.get('id') != descriptor.parent.name or not isinstance(item.get('name'), str):
                 continue
             summaries[item['id']] = {'id': item['id'], 'name': item['name'],
-                                     'environment': item.get('active_environment') or 'local'}
+                                     'environment': item.get('active_environment') or 'local',
+                                     'tasks': len(item.get('tasks_order') or []), 'changedAt': _last_change(descriptor.parent)}
         except (OSError, ValueError, AttributeError):
             continue
     for item in legacy_projects():
         folder = PROJECTS_DIR / item.id
         if item.id not in summaries and not (folder / 'project.json').exists() and not _has_workspace_files(folder):
-            summaries[item.id] = {'id': item.id, 'name': item.name, 'environment': item.active_environment}
+            summaries[item.id] = {'id': item.id, 'name': item.name, 'environment': item.active_environment,
+                                  'tasks': len(item.tasks), 'changedAt': ''}
     return sorted(summaries.values(), key=lambda item: item['name'].casefold())
 
 

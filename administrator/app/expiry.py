@@ -23,7 +23,7 @@ WARNING_DAYS = 30
 
 
 class ExpiryRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=160)
+    name: pc.Name = Field(min_length=1, max_length=160)
     kind: Literal["certificate", "secret", "api-key", "password", "license", "other"] = "certificate"
     expiresAt: str | None = None
     certificatePem: str | None = Field(default=None, max_length=65536)
@@ -82,7 +82,8 @@ def expiry_facts(payload: ExpiryRequest, current: dict[str, Any] | None = None) 
     if payload.certificatePem:
         return {**certificate_facts(payload.certificatePem), "source": "certificate"}
     if payload.expiresAt:
-        return {"expiresAt": pc.require_time(payload.expiresAt, "expiresAt").isoformat(), "source": "manual"}
+        expires = pc.require_date(payload.expiresAt, "expiresAt")  # reminders and calendars add and subtract days
+        return {"expiresAt": expires.isoformat(), "source": "manual"}
     if current is not None and current.get("expiresAt"):
         return {}
     raise HTTPException(422, "Provide expiresAt or a PEM certificate")

@@ -13,6 +13,8 @@ from decimal import Decimal
 from itertools import islice
 from pathlib import Path
 
+from .json_exact import dumps_exact, scalar_text
+
 
 def _enabled(cfg, key):
     value = cfg.get(key, True)
@@ -205,8 +207,8 @@ def _excel_value(value, typed_dates):
     if isinstance(value, time_type):
         return value, 'hh:mm:ss', False
     if isinstance(value, (list, dict)):
-        value = json.dumps(value, ensure_ascii=False, separators=(',', ':'), default=str)
-    text = value if isinstance(value, str) else str(value)
+        value = dumps_exact(value, ensure_ascii=False, separators=(',', ':'), default=str)
+    text = value if isinstance(value, str) else scalar_text(value) or str(value)
     if typed_dates and len(text) <= 35:
         try:
             if _ISO_DATE.match(text):

@@ -28,19 +28,38 @@ MAX_JOB_ROWS = 200_000
 TREND_POINTS = 60
 
 
-def job_rows(deployment_ids: list[str], since, until=None) -> list[tuple]:
-    """(deployment, first time, summed duration ms, failed) per job in the window."""
-    if not deployment_ids:
-        return []
+def _job_source(deployment_ids: list[str], since, until=None) -> tuple[str, list]:
     marks = ",".join("?" for _ in deployment_ids)
     clause, values = f"deployment IN ({marks}) AND time>=?", [*deployment_ids, pc.metric_time(since)]
     if until is not None:
         clause += " AND time<?"
         values.append(pc.metric_time(until))
     # Activities without a correlation id count as one job each (as in the SLO module).
-    return pc.activity_query(
-        f"SELECT deployment, min(time), sum(duration), max(failed) FROM timings WHERE {clause} "
-        f"GROUP BY deployment, CASE WHEN correlation='' THEN 'id:' || id ELSE correlation END LIMIT {MAX_JOB_ROWS}", values)
+    return (f"SELECT deployment, min(time) AS first, sum(duration) AS value, max(failed) AS failed FROM timings WHERE {clause} "
+            f"GROUP BY deployment, CASE WHEN correlation='' THEN 'id:' || id ELSE correlation END"), values
+
+
+def job_rows(deployment_ids: list[str], since, until=None) -> list[tuple]:
+    """(deployment, first time, summed duration ms, failed) per job in the window, at most MAX_JOB_ROWS."""
+    if not deployment_ids:
+        return []
+    sql, values = _job_source(deployment_ids, since, until)
+    return pc.activity_query(f"{sql} LIMIT {MAX_JOB_ROWS}", values)
+
+
+def totals(rows: list[tuple], complete: bool, deployment_ids: list[str], since, until=None) -> dict[str, Any]:
+    """Exact ``summarize`` of the window for ``deployment_ids``, whose loaded rows are ``rows``.
+
+    When the window holds more than MAX_JOB_ROWS jobs (not ``complete``), an arbitrary part of
+    them is loaded; the store then counts the jobs itself."""
+    if complete or not deployment_ids:
+        return summarize(rows)
+    sql, values = _job_source(deployment_ids, since, until)
+    found = pc.activity_query(f"SELECT count(*), coalesce(sum(failed), 0) FROM ({sql})", values)
+    count, failed = (int(found[0][0]), int(found[0][1])) if found else (0, 0)
+    p50, p95, p99 = pc.ranked_values(f"SELECT coalesce(value, 0) AS value FROM ({sql})", values, count, (.50, .95, .99))
+    return {"jobs": count, "failed": failed, "errorRatePercent": round(failed * 100 / count, 3) if count else None,
+            "p50Ms": p50, "p95Ms": p95, "p99Ms": p99, "truncated": False}
 
 
 def summarize(rows: list[tuple]) -> dict[str, Any]:
@@ -88,11 +107,10 @@ def pending_commands() -> dict[str, int]:
 
 def open_failed_jobs(deployments: list[dict[str, Any]]) -> dict[str, int]:
     """Open failed jobs per deployment; only deployments that have a failed-job store are read."""
-    directory = pc.data_path(oc.name("failed-jobs"))
-    stored = {path.name for path in directory.glob("*.json")} if directory.is_dir() else set()
+    stored = failed_jobs.recorded([item["id"] for item in deployments])
     output: dict[str, int] = {}
     for item in deployments:
-        if f"{pc.core().safe(item['id'])}.json" in stored:
+        if item["id"] in stored:
             output[item["id"]] = sum(1 for job in failed_jobs.jobs(item["id"]) if job.get("status") in failed_jobs.OPEN)
     return output
 
@@ -123,6 +141,7 @@ def report(request: Request, window: str) -> dict[str, Any]:
     since = pc.window_since(seconds)
     deployments = pc.visible_deployments(request)
     rows = job_rows([item["id"] for item in deployments], since)
+    complete = len(rows) < MAX_JOB_ROWS
     by_deployment: dict[str, list[tuple]] = {}
     for row in rows:
         by_deployment.setdefault(row[0], []).append(row)
@@ -138,7 +157,8 @@ def report(request: Request, window: str) -> dict[str, Any]:
         plane_rows = [row for item in hosted for row in by_deployment.get(item["id"], [])]
         entry = {"id": plane_id, "name": plane.get("name") or plane_id, "status": plane.get("status"),
                  "deployments": len(hosted), "running": sum(1 for item in hosted if item.get("state") == "RUNNING"),
-                 "jobs": summarize(plane_rows), "trend": trend(plane_rows, since, seconds), "queue": queue_picture(hosted, pending, open_failed),
+                 "jobs": totals(plane_rows, complete, [item["id"] for item in hosted], since), "trend": trend(plane_rows, since, seconds),
+                 "queue": queue_picture(hosted, pending, open_failed),
                  "agentLastSeenSeconds": oc.agent_age(plane_id), "agentMode": oc.agent_mode(plane_id)}
         if technology:
             system = (plane.get("telemetry") or {}).get("system") or {}
@@ -155,13 +175,13 @@ def report(request: Request, window: str) -> dict[str, Any]:
                                    "dataPlaneId": pc.plane_of(item), "state": item.get("state"),
                                    "instances": int(item.get("desiredInstances") or 1),
                                    "metricsEnabled": item["id"] in enabled,
-                                   "jobs": summarize(by_deployment.get(item["id"], [])),
+                                   "jobs": totals(by_deployment.get(item["id"], []), complete, [item["id"]], since),
                                    "queue": queue_picture([item], pending, open_failed)})
     return {"window": window, "since": since.isoformat(), "time": pc.stamp(), "planes": output_planes,
-            "deployments": output_deployments, "hostMetrics": technology}
+            "deployments": output_deployments, "hostMetrics": technology, "trendTruncated": not complete}
 
 
 def register(router: APIRouter) -> None:
     @router.get("/capacity")
     def capacity(request: Request, window: str = "1h"):
-        return report(request, window)
+        return pc.core().plain_json(report(request, window))

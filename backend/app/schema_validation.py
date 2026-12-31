@@ -144,6 +144,8 @@ def schema_errors(value, schema, registry=None):
         value=bytes(value).decode('latin1') if schema.get('format')=='binary' else base64.b64encode(value).decode()
     import jsonschema
     from referencing import Registry
+    from .json_exact import jsonable
+    value=jsonable(value)  # a database date is checked as the text it is sent as
     with _VALIDATOR_LOCK:
         validator_type=_cached_validator_type(jsonschema.validators.validator_for(schema))
     token=_VALIDATION_BUDGET.set([time.monotonic(),0,0])

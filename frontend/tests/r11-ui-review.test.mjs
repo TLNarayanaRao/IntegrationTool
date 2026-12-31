@@ -14,14 +14,14 @@ test('menus are positioned with !important so the File menu stays below its own 
 });
 
 test('saved project rows are themed and repeated names can be told apart', async () => {
-  const [css, main] = [await read('../src/workspace-tabs.css'), await read('../src/main.tsx')];
+  const [css, list] = [await read('../src/workspace-tabs.css'), await read('../src/SavedProjectList.tsx')];
   const rule = css.match(/\.saved-workspace-projects button \{([^}]*color:var\(--text\)[^}]*)\}/);
   assert.ok(rule, 'rows use theme colours instead of native light-grey buttons');
   assert.match(rule[1], /background:/);
   assert.match(rule[1], /border:1px solid var\(--line\)/);
   assert.match(css, /\.saved-workspace-projects button:focus-visible \{ outline:2px solid var\(--accent\)/);
-  assert.match(main, /repeatedNames\.has\(item\.name\) && <em className="saved-project-id">/);
-  assert.match(main, /title=\{`\$\{item\.name\} \(\$\{item\.id\}\)`\}/);
+  assert.match(list, /repeated\.has\(item\.name\) && <em className="saved-project-id">/);
+  assert.match(list, /title=\{`\$\{item\.name\} \(\$\{item\.id\}\)`\}/);
 });
 
 test('disabled primary dialog actions look disabled in every theme', async () => {

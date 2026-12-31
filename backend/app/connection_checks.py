@@ -1,5 +1,4 @@
 """Test Connection checks that use a shared connection the way the runtime does."""
-import json
 import os
 from pathlib import Path
 
@@ -32,18 +31,5 @@ def check_file_server(kind: str, config: dict) -> dict:
 
 def kafka_client_settings(config: dict, client_id: str) -> dict:
     """The connection-level settings the Kafka activities send to the client."""
-    extra = config.get('clientProperties')
-    if isinstance(extra, str):
-        extra = json.loads(extra) if extra.strip() else {}
-    if extra is not None and not isinstance(extra, dict):
-        raise ValueError('Advanced client properties must be a JSON object')
-    settings = {'bootstrap.servers': config['bootstrapServers'], 'client.id': config.get('clientId') or client_id, **(extra or {})}
-    mechanism = config.get('saslMechanism') or (
-        'PLAIN' if str(config.get('authenticationType') or '').strip().lower() == 'api key / secret' else '')
-    if mechanism: settings['sasl.mechanism'] = mechanism
-    for field, name in (('securityProtocol', 'security.protocol'), ('username', 'sasl.username'), ('password', 'sasl.password'),
-                        ('sslCaLocation', 'ssl.ca.location'), ('sslCertificateLocation', 'ssl.certificate.location'),
-                        ('sslKeyLocation', 'ssl.key.location'), ('sslKeyPassword', 'ssl.key.password'),
-                        ('principalName', 'sasl.kerberos.principal')):
-        if config.get(field): settings[name] = config[field]
-    return settings
+    from .kafka_client import client_properties, kafka_connection_settings
+    return {**kafka_connection_settings(config, client_id), **client_properties(config.get('clientProperties'))}

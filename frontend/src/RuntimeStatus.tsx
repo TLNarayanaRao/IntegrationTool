@@ -2,6 +2,7 @@ import {useEffect, useState} from "react";
 import {createPortal} from "react-dom";
 import {Activity, AlertCircle, CheckCircle2, LoaderCircle} from "lucide-react";
 import ModalLayer from "./ModalLayer";
+import { useFrontStyle } from "./workspaceFront";
 
 export type StartupStatus = {step:number; total:number; label:string; elapsedMs:number; failed:boolean; timings?:{label:string;durationMs:number}[]};
 /** Reported by the desktop shell's health guard (electron/health-guard.cjs). */
@@ -141,6 +142,7 @@ export default function RuntimeStatus({work = "", projectId, watching = false, d
   const busy = !failed && (recovering || starting || running || !!work);
   const Icon = failed ? AlertCircle : busy ? LoaderCircle : current?.status === "listening" ? Activity : CheckCircle2;
   const close = () => setOpen(false);
+  const noticeStyle = useFrontStyle();
   return <>
     <button className={`runtime-status-button ${busy ? "busy" : ""} ${failed ? "failed" : ""}`} type="button"
       aria-label={`Runtime status: ${label}${work ? `; Studio: ${work}` : ""}`} title={`${label}${work ? ` · ${work}` : ""}`}
@@ -148,7 +150,7 @@ export default function RuntimeStatus({work = "", projectId, watching = false, d
       <Icon/><span className="runtime-status-text">{failed || recovering || starting || activities.length || activeDebug || debugStatus === "paused" ? label : work || label}</span>
       {busy && <progress aria-label="Runtime or designer progress" max={starting && startup ? startup.total : undefined} value={starting ? startup?.step : undefined}/>}
     </button>
-    {notice && createPortal(<div className={`runtime-recovery-notice ${notice.state}`} role={notice.state === "failed" ? "alert" : "status"}>
+    {notice && createPortal(<div className={`runtime-recovery-notice ${notice.state}`} style={noticeStyle} role={notice.state === "failed" ? "alert" : "status"}>
       <p>{recoveryMessage(notice)}</p>
       {notice.state === "failed" && <button type="button" onClick={() => void window.minaDesktop?.restartRuntime?.()}>Restart runtime</button>}
       {notice.state !== "recovering" && <button type="button" aria-label="Dismiss runtime notice" onClick={() => setNotice(undefined)}>×</button>}

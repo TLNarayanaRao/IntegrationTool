@@ -5,13 +5,15 @@
 // anywhere, and the value of a secret is never part of a finding.
 import { scanAttention, type AttentionProject, type AttentionRules } from "./attention";
 import { declaredProperties, propertyReferences } from "./propertyNames";
-import { callMap, callMapPath, type CallMapTask } from "./callMap";
+import { callMap, callMapPath, callOf, type CallMapTask } from "./callMap";
+import { callPropertyRows, readProperties, receivedProperties } from "./callProperties";
 import { compareEnvironments, type EnvironmentProperty } from "./environmentCompare";
 import { externalSystems, type SystemProject } from "./externalSystems";
 import { failureHandling, type FailureProject } from "./failureHandling";
 import { propertyReview } from "./propertyReview";
 import { retrySettings } from "./resilienceScenarios";
 import { starterMode, taskEntryActivities } from "./taskEntry";
+import { studioEnvironmentEnabled } from "./studioObjectName";
 import { unusedItems } from "./unusedItems";
 import type { SearchLocation, SearchProject } from "./projectSearch";
 import type { ValidationIssue } from "./ValidationReview";
@@ -48,12 +50,13 @@ export type Review = { findings: ReviewFinding[]; tasks: number; activities: num
 const LARGE_TASK = 40;
 const flag = (value: unknown) => ["true", "1", "yes", "on"].includes(String(value ?? "").trim().toLowerCase());
 const off = (value: unknown) => ["false", "0", "no", "off"].includes(String(value ?? "").trim().toLowerCase());
-const isProduction = (name: string) => /^(prod|production)$/i.test(name.trim());
+const isProduction = (name: string) => !studioEnvironmentEnabled(name);
 const listed = (names: string[], limit = 5) => names.length > limit ? `${names.slice(0, limit).join(", ")} and ${names.length - limit} more` : names.join(", ");
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 const bound = (value: unknown) => typeof value === "string" ? /^\$\{(?:properties\.([^}]+)|(connections\.[^}]+))\}$/.exec(value.trim())?.slice(1).find(Boolean) : undefined;
 const CONSTANT = "__mina_constant__:";
 
+const loopedCalls = "Subtasks that call themselves again";
 const areaOf = (issue: ValidationIssue): ReviewArea => {
   if (["Input mapping", "DataCompose", "Transform"].includes(issue.category)) return "Mappings";
   if (["Properties", "Property mapping", "Property"].includes(issue.category)) return "Properties";
@@ -68,7 +71,7 @@ const issueTitles: Record<string, string> = { "Input mapping": "Input mapping pr
   "Project Explorer": "Names used twice", Packaging: "Packaging details", Installation: "Protocols not installed on this computer" };
 
 /** SQL without comments and text values, so a word inside them is not read as a clause. */
-const plainSql = (sql: string) => sql.replace(/\/\*[\s\S]*?\*\/|--[^\n]*/g, " ").replace(/'(?:[^']|'')*'/g, "''");
+const plainSql = (sql: string) => sql.replace(/'(?:[^']|'')*'|\/\*[\s\S]*?\*\/|--[^\n]*/g, part => part[0] === "'" ? "''" : " ");
 
 export function reviewProject(project: ReviewProject, rules: ReviewRules): Review {
   const findings: ReviewFinding[] = [];
@@ -86,10 +89,11 @@ export function reviewProject(project: ReviewProject, rules: ReviewRules): Revie
 
   reuseChecks();
   otherEnvironments();
-  for (const task of tasks) { branches(task); mappingsFromSkippedSteps(task); swallowedErrors(task); activityRules(task); }
+  for (const task of tasks) { branches(task); mappingsFromSkippedSteps(task); swallowedErrors(task); activityRules(task); starterRules(task); }
   failures();
   connectionRules();
   addresses();
+  callerProperties();
   maintenance();
   tests();
   const order = Object.keys(reviewLevels);
@@ -111,7 +115,7 @@ export function reviewProject(project: ReviewProject, rules: ReviewRules): Revie
     };
     for (const item of scanAttention(project as unknown as AttentionProject, project.active_environment, { ...rules, validate: () => issues })) {
       if (item.category === "Property mapping" || item.category === "Property") continue; // propertyReview looks at every environment
-      add({ level: item.blocking ? "fix" : "check", area: areaOf(item), title: issueTitles[item.category] || item.category,
+      add({ level: item.blocking ? "fix" : "check", area: areaOf(item), title: item.id.startsWith("recursive-call-") ? loopedCalls : issueTitles[item.category] || item.category,
         message: item.message, remedy: item.remedy, where: where(item), issue: item });
     }
     for (const issue of issues.filter(item => item.category === "Packaging"))
@@ -152,6 +156,27 @@ export function reviewProject(project: ReviewProject, rules: ReviewRules): Revie
     for (const row of compareEnvironments(project.properties, environments)) if (row.status === "type")
       add({ level: "tip", area: "Environments", title: "Properties with a different type per environment", where: row.key, message: `${row.key} is ${row.types.join(" in one environment and ")} in another.`,
         remedy: "Use one type, so expressions behave the same everywhere.", location: { kind: "property", key: row.key, environment: environments.find(name => values.get(name)!.has(row.key))! } });
+  }
+
+  /** Name/value properties of a Call Sub Task: what is read must be sent, what is sent should be read. */
+  function callerProperties() {
+    const sameName = (read: string, sent: string) => read === sent || read.startsWith(`${sent}.`) || read.startsWith(`${sent}[`);
+    for (const task of tasks) {
+      const read = readProperties(task), sent = receivedProperties(task, project.tasks);
+      const missing = sent.complete ? read.names.filter(name => !sent.names.some(item => sameName(name, item))) : [];
+      if (missing.length && (sent.calls || task.kind !== "subtask")) add({ level: "check", area: "Mappings", title: "Properties that no caller sends", where: place(task), location: at(task),
+        message: `${task.name} reads ${listed(missing)} from \${context.properties}, but ${sent.calls ? "no Call Sub Task sends it" : "nothing calls this task"}, so the value is empty.`,
+        remedy: "Add the property on the Call Sub Task's Input tab, correct its name, or map a fallback with coalesce." });
+      if (task.kind !== "subtask" || read.whole) continue;
+      const known = [...read.names, ...read.optional];
+      const unread = sent.names.filter(name => !known.some(item => sameName(item, name)));
+      const caller = unread.length ? tasks.flatMap(item => item.activities.map(activity => ({ item, activity }))).find(({ activity }) => activity.type === "call_task" &&
+        callOf(project.tasks, activity).target?.id === task.id && callPropertyRows(activity.config.inputMappings).length) : undefined;
+      if (caller) add({ level: "tip", area: "Mappings", title: "Properties that the Sub Task does not read", where: place(caller.item, caller.activity),
+        location: { kind: "inputMapping", taskId: caller.item.id, activityId: caller.activity.id },
+        message: `${listed(unread)} ${unread.length === 1 ? "is" : "are"} sent to ${task.name}, which never reads ${unread.length === 1 ? "it" : "them"}.`,
+        remedy: `Read it in ${task.name} as \${context.properties.${unread[0]}}, or remove it from the call.` });
+    }
   }
 
   function branches(task: Task) {
@@ -241,17 +266,34 @@ export function reviewProject(project: ReviewProject, rules: ReviewRules): Revie
         if (/\bselect\s+(?:\w+\.)?\*/i.test(text)) add({ ...own, level: "tip", area: "Performance", title: "Queries that read every column",
           message: `${activity.name} uses SELECT *.`, remedy: "Name the columns you need. A new column in the table then cannot change the output." });
       }
-      const loop = ["jdbc", "snowflake"].includes(type) || type === "http" && operation !== "write_precondition" ? loopOf(activity.id) : undefined;
+      const web = type === "http" && operation !== "write_precondition" || type === "rest" && operation === "invoke" || type === "soap" && operation === "request_reply"
+        || type === "basic" && ["graphql_invoke", "odata_query", "grpc_invoke"].includes(operation);
+      const loop = ["jdbc", "snowflake"].includes(type) || web ? loopOf(activity.id) : undefined;
       if (loop) add({ ...own, level: "tip", area: "Performance", title: "Calls made once per loop item",
         message: `${activity.name} calls another system for every item of ${loop.name}.`,
-        remedy: type === "http" ? "If the order does not matter, use Parallel For Each, or send several items in one request." : "Send the rows in one batch, or read them all in one query before the loop." });
-      if (type === "http" && /^(post|patch)$/i.test(String(config.method || "")) && !/idempotency-?key/i.test(JSON.stringify(config))) {
+        remedy: web ? "If the order does not matter, use Parallel For Each, or send several items in one request." : "Send the rows in one batch, or read them all in one query before the loop." });
+      if ((type === "http" || type === "rest" && operation === "invoke") && /^(post|patch)$/i.test(String(config.method || "")) && !/idempotency-?key/i.test(JSON.stringify(config))) {
         const connection = project.resources.find(item => item.id === (bound(config.resourceId) ? activeValues[bound(config.resourceId)!] : config.resourceId));
         const repeat = config.retryNonIdempotent ?? connection?.config.retryNonIdempotent, name = bound(repeat);
         if (flag(name ? activeValues[name] : repeat)) add({ ...own, level: "check", area: "Failure handling", title: "Requests that can arrive twice",
           message: `${activity.name} repeats a ${String(config.method).toUpperCase()} without an Idempotency-Key.`, remedy: "Map a unique Idempotency-Key header, so the receiver can ignore a repeat." });
         else if (retrySettings(activity as any, activeValues).count) add({ ...own, level: "tip", area: "Failure handling", title: "Retries that do not apply",
           message: `${activity.name} has retries, but MINA only repeats a ${String(config.method).toUpperCase()} that was not sent yet.`, remedy: "Map a unique Idempotency-Key header if the receiver supports it. Every retry then applies." });
+      }
+      if (type === "basic" && operation === "mqtt_receive") {
+        const value = (key: string) => { const name = bound(config[key]); return name ? activeValues[name] : config[key]; };
+        const mode = String(value("acknowledgeMode") || "Auto").trim().toLowerCase(), clean = value("cleanSession");
+        // The same rules as acknowledge_mode and receive in mqtt_connector.py; a mapped setting is only known at run time.
+        const mapped = new Set(Object.keys((config.inputMappings || {}) as Record<string, unknown>));
+        const missing = mode === "auto" || mode === "automatic" ? [] : [
+          !mapped.has("qos") && String(value("qos") ?? 1).trim() === "0" && "Quality of service 1",
+          !mapped.has("clientId") && !String(value("clientId") ?? "").trim() && "a Client ID",
+          !mapped.has("cleanSession") && (clean == null || clean === "" || flag(clean)) && "Clean session off",
+        ].filter((item): item is string => !!item);
+        if (missing.length) add({ ...own, level: "fix", area: "Activities", title: "Messages that cannot be received again",
+          message: `${activity.name} acknowledges later than on receipt, which needs ${listed(missing, 3)}.`, remedy: "Correct these settings, or choose Auto." });
+        if (/^(client|manual)$/.test(mode) && !task.activities.some(item => item.type === "confirm" || item.type === "call_task")) add({ ...own, level: "check", area: "Activities", title: "Messages that are never confirmed",
+          message: `${activity.name} waits for a Confirm Message, but none is used. The broker delivers the same messages again.`, remedy: "Add Confirm Message after the message is processed, or choose After job succeeds." });
       }
       if (type === "log") {
         const secrets = [...new Set(propertyReferences(config, declared).filter(key => environments.some(name => values.get(name)!.get(key)?.data_type === "password")))];
@@ -267,6 +309,38 @@ export function reviewProject(project: ReviewProject, rules: ReviewRules): Revie
       const mode = String((bound(setting) ? activeValues[bound(setting)!] : setting) || "None");
       if (mode.toLowerCase() === "none") add({ level: "tip", area: "Security", title: "Services anyone can call", where: place(task, activity), location: at(task, activity),
         message: `${activity.name} accepts requests without authentication.`, remedy: "Choose an authentication on its HTTP connection, unless an API gateway already checks the caller." });
+    }
+  }
+
+  /** A message that is never confirmed comes back again and again, and a sender without an answer sends it again. */
+  function starterRules(task: Task) {
+    const steps: Activity[] = [], open = [task], seen = new Set([task.id]);
+    while (open.length) for (const activity of open.pop()!.activities) {
+      steps.push(activity);
+      const called = activity.type === "call_task" ? callOf(project.tasks, activity).target as Task | undefined : undefined;
+      if (called && !seen.has(called.id)) { seen.add(called.id); open.push(called); }
+    }
+    // A Subtask chosen while the task runs can hold the Confirm Message.
+    const unknown = steps.some(item => item.type === "call_task" && String(item.config.dynamicTaskId || "").trim());
+    for (const activity of taskEntryActivities(task.activities, task.transitions)) {
+      const { config } = activity, own = { where: place(task, activity), location: at(task, activity) };
+      const text = (key: string) => { const name = bound(config[key]); return String((name ? activeValues[name] : config[key]) ?? "").trim().toLowerCase(); };
+      if (starterMode(activity) !== "listener") continue;
+      const mode = text("acknowledgeMode");
+      if (activity.type === "basic" && config.operation === "mllp_receive") {
+        if (mode === "by the flow" && !unknown && !steps.some(item => item.config.operation === "mllp_reply")) add({ ...own, level: "fix", area: "Activities", title: "Messages that are never answered",
+          message: `${activity.name} leaves the answer to the flow, but no MLLP Reply is used. The sender waits and then sends the message again.`, remedy: "Add an MLLP Reply on every path, or choose After job succeeds." });
+        if (mode === "on receive") add({ ...own, level: "check", area: "Failure handling", title: "Messages a failed job loses",
+          message: `${activity.name} answers before the message is processed, so the sender does not send it again when the job fails.`, remedy: "Choose After job succeeds, or store the message first." });
+        // Only programs on the same computer reach a loopback address.
+        const open = !/^(localhost|127(?:\.\d+){3}|::1)$/i.test(text("host").trim());
+        if (open && !flag(text("tls"))) add({ ...own, level: "tip", area: "Security", title: "Data sent without encryption",
+          message: `${activity.name} receives HL7 messages without TLS.`, remedy: "Turn on TLS, unless the network between both servers is protected." });
+        if (open && !text("allowedClients") && !text("certificateAuthorityFile")) add({ ...own, level: "tip", area: "Security", title: "Services anyone can call",
+          message: `${activity.name} accepts messages from every address.`, remedy: "Enter the addresses of the senders in Allowed senders, or require a client certificate." });
+      } else if (["amqp", "ems", "jms", "kafka", "pubsub"].includes(activity.type) && /^(client|manual|explicit client)/.test(mode) && !flag(config.confirmOnSuccess) && !unknown
+        && !steps.some(item => item.type === "confirm" || item.type === "amqp" && item.config.operation === "dead_letter")) add({ ...own, level: "check", area: "Activities", title: "Messages that are never confirmed",
+          message: `${activity.name} waits for a Confirm Message, but none is used. The broker delivers the same messages again.`, remedy: "Add Confirm Message after the message is processed, or let MINA confirm it when the job succeeds." });
     }
   }
 
@@ -334,12 +408,29 @@ export function reviewProject(project: ReviewProject, rules: ReviewRules): Revie
     const circles = new Map(callMap(project.tasks).rows.filter(row => row.note === "recursion" && row.caller).map(row => [`${row.caller!.taskId}/${row.caller!.activityId}`, row]));
     for (const { caller, task: called } of circles.values()) {
       const task = tasks.find(item => item.id === caller!.taskId);
-      if (task) add({ level: "check", area: "Task flow", title: "Subtasks that call themselves again", where: `${place(task)} / ${caller!.name}`, location: { kind: "task", id: task.id, activityId: caller!.activityId },
+      // Validate Project reports the same call in its own words.
+      const known = findings.some(item => item.title === loopedCalls && item.issue?.activityId === caller!.activityId && item.issue?.taskId === caller!.taskId);
+      if (task && !known) add({ level: "check", area: "Task flow", title: loopedCalls, where: `${place(task)} / ${caller!.name}`, location: { kind: "task", id: task.id, activityId: caller!.activityId },
         message: `${caller!.name} calls ${called?.name || task.name} again.`, remedy: "Make sure a condition ends the circle, or use a loop." });
     }
   }
 
+  /** A saved suite with a step that no longer exists stops at its first problem, so nothing is tested. */
+  function brokenTests() {
+    const steps = new Map(project.tasks.map(task => [task.id, new Set(task.activities.map(item => item.id))]));
+    for (const [suite, content] of Object.entries(project.test_suites || {})) for (const [index, item] of (Array.isArray(content?.cases) ? content.cases as Config[] : []).entries()) {
+      const task = tasks.find(entry => entry.id === item?.task);
+      const rows = ["mocks", "assertions", "verify", "verifyOrder"].flatMap(key => Array.isArray(item?.[key]) ? item[key] as Config[] : []);
+      const lost = rows.filter(row => row?.task !== undefined && row?.activity !== undefined && !steps.get(String(row.task))?.has(String(row.activity)));
+      if (task && !lost.length) continue;
+      add({ level: "check", area: "Tests", title: "Tests that no longer match the application", where: `${suite} / ${item?.name || `Case ${index + 1}`}`, location: task ? at(task) : undefined,
+        message: task ? `${plural(lost.length, "mock or check", "mocks or checks")} of this test ${lost.length === 1 ? "uses" : "use"} an activity that was removed.` : "The task of this test does not exist.",
+        remedy: "Correct or remove the case under Run → MYPYUnit. The whole suite does not start before that." });
+    }
+  }
+
   function tests() {
+    brokenTests();
     const cases = Object.values(project.test_suites || {}).flatMap(suite => Array.isArray(suite?.cases) ? suite.cases : []).map(item => String(item?.task ?? ""));
     const untested = tasks.filter(task => !cases.includes(task.id) && !cases.includes(task.name));
     if (!tasks.length || !untested.length) return;

@@ -7,6 +7,7 @@ from pathlib import Path
 from email.message import Message
 from email import policy
 from .http_messages import header_values, repeating
+from .text_safety import utf8_bytes
 import httpx
 
 class ReplayStream(httpx.SyncByteStream):
@@ -58,7 +59,7 @@ def multipart_stream(envelope,limit,body=None,body_type='application/json'):
                         value=item[choice]
                         if choice=='binaryContent':raw=bytes(value) if isinstance(value,(bytes,bytearray,list)) else base64.b64decode(str(value),validate=True)
                         elif isinstance(value,(dict,list,bool,int,float,Decimal)):raw=dumps_exact(value,ensure_ascii=False).encode()
-                        else:raw=str(value).encode()
+                        else:raw=utf8_bytes(str(value),'The MIME text part')
                         chunks=(raw[i:i+65536] for i in range(0,len(raw),65536))
                     if transfer=='base64':
                         def encode(source):
@@ -71,10 +72,16 @@ def multipart_stream(envelope,limit,body=None,body_type='application/json'):
                         chunks=encode(chunks)
                     elif transfer not in ('binary','8bit','7bit'):raise ValueError('Streaming MIME supports base64, binary, 7bit or 8bit transfer encoding')
                     message['Content-Transfer-Encoding']=transfer
+                plain=b''
                 for key,value in headers.items():
-                    for text in value if isinstance(value,list) else [value]:message[key]=str(text)
+                    for text in value if isinstance(value,list) else [value]:
+                        text=str(text)
+                        if text.isascii():message[key]=text
+                        else:
+                            if any(char in key+text for char in '\r\n\0'):raise ValueError('Invalid MIME header')
+                            plain+=key.encode('ascii')+b': '+utf8_bytes(text,f'MIME header {key}')+b'\r\n'  # as browsers send it
                 yield ('--'+boundary+'\r\n').encode()
-                yield message.as_bytes().split(b'\r\n\r\n',1)[0]+b'\r\n\r\n'
+                yield plain+message.as_bytes().split(b'\r\n\r\n',1)[0]+b'\r\n\r\n'
                 yield from chunks
                 yield b'\r\n'
             yield ('--'+boundary+'--\r\n').encode()
@@ -104,7 +111,7 @@ def read_sse(response, maximum_events, maximum_bytes, deadline):
         end = len(pending) - 1 if chunk is not None and pending.endswith(b'\r') else len(pending)
         start = 0
         for boundary in re.finditer(rb'\r\n|[\r\n]', pending[:end]):
-            line = pending[start:boundary.start()].decode('utf-8-sig' if first else 'utf-8', errors='replace')
+            line = pending[start:boundary.start()].decode('utf-8-sig' if first else 'utf-8', errors='mina-windows-1252')
             first = False
             start = boundary.end()
             if not line:

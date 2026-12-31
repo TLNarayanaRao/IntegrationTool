@@ -112,7 +112,7 @@
 .desk-inspector-content label.desk-check input { width:auto; }
 .desk-secret-list { display:flex;flex-wrap:wrap;gap:6px;margin:14px 0; }
 .desk-secret-list > small { display:block;flex-basis:100%;color:#86a5b4; }
-.desk-secret-list > span { display:flex;align-items:center;gap:5px;border:1px solid #315264;border-radius:5px;padding:5px;color:#cde4ed;font-size:10px; }
+.desk-secret-list > span { max-width:100%;overflow-wrap:anywhere;display:flex;align-items:center;gap:5px;border:1px solid #315264;border-radius:5px;padding:5px;color:#cde4ed;font-size:10px; }
 .desk-form-actions,.desk-inline-tools { display:flex;align-items:center;justify-content:space-between;gap:8px;margin:12px 0; }
 .desk-log { margin:11px 0;border:1px solid #234b5f;border-radius:7px;overflow:hidden; }
 .desk-log b { display:block;padding:9px 11px;background:#153346;color:#9fe7f1;font:11px Consolas,monospace; }

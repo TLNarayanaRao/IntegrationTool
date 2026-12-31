@@ -5,7 +5,7 @@ from copy import deepcopy
 
 
 CARDINALITIES = {'?': (0, 1), '1': (1, 1), '*': (0, None), '+': (1, None)}
-PATH = re.compile(r'[\w@#-]+(?:(?:\[\d+\])|(?:\.[\w@#-]+))*')
+PATH = re.compile(r'[\w@#\x80-\U0010ffff-]+(?:(?:\[\d+\])|(?:\.[\w@#\x80-\U0010ffff-]+))*')
 ALIAS = re.compile(r'[A-Za-z_][A-Za-z0-9_-]*')
 
 

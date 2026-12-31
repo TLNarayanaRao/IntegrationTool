@@ -2,6 +2,7 @@ import shutil
 import asyncio
 import subprocess
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -134,12 +135,42 @@ class JmsSenderWorkerTests(unittest.TestCase):
         self.assertIsNotNone(stopped.process.poll())
         self.assertTrue(bridge.execute_jms(other, 'send', 'queue', 'three')['senderReused'])
 
-    def test_concurrent_sends_keep_session_serialized_and_results_correlated(self):
+    def test_concurrent_sends_share_one_connection_and_keep_results_correlated(self):
         bridge.execute_jms(self.config, 'send', 'queue', 'warmup')
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(lambda index: bridge.execute_jms(self.config, 'send', 'queue', f'body-{index}'), range(40)))
         for index, result in enumerate(results):
             self.assertTrue(result['senderReused'])
-            self.assertTrue(result['messageId'].startswith('1:1:'))
+            self.assertTrue(result['messageId'].startswith('1:'))  # one connection, a producer per session
             self.assertTrue(result['messageId'].endswith(f':body-{index}'))
         self.assertEqual(len({result['messageId'] for result in results}), 40)
+        self.assertEqual(len(bridge._jms_senders), 1)
+
+    def test_slow_confirmation_of_one_job_does_not_hold_up_the_others(self):
+        bridge.execute_jms(self.config, 'send', 'queue', 'warmup')
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            started = time.perf_counter()
+            results = list(pool.map(lambda index: bridge.execute_jms(self.config, 'send', 'queue', f'SLOW-{index}'), range(8)))
+        self.assertLess(time.perf_counter() - started, 1.6)  # 8 x 300 ms one after another is 2.4 s
+        self.assertEqual({result['messageId'].split(':')[0] for result in results}, {'1'})
+        self.assertGreater(int(results[-1]['messageId'].split(':')[1]), 1)  # a producer per session
+
+    def test_non_persistent_messages_stay_on_one_session(self):
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda index: bridge.execute_jms(self.config, 'send', 'queue', f'SLOW-{index}',
+                                    {'deliveryMode': 'Non-Persistent'}), range(4)))
+        self.assertEqual({result['messageId'].split(':')[1] for result in results}, {'1'})
+
+    def test_failed_send_does_not_interrupt_messages_of_other_jobs(self):
+        bridge.execute_jms(self.config, 'send', 'queue', 'warmup')
+        old = next(iter(bridge._jms_senders.values()))['worker']
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            slow = [pool.submit(bridge.execute_jms, self.config, 'send', 'queue', f'SLOW-{index}') for index in range(3)]
+            time.sleep(.1)
+            with self.assertRaises(bridge.JavaBridgeError):
+                bridge.execute_jms(self.config, 'send', 'queue', 'FAIL')
+            for index, item in enumerate(slow):
+                self.assertTrue(item.result(5)['messageId'].endswith(f'SLOW-{index}'))
+        self.assertIsNotNone(old.process.poll(), 'the last caller closes the failed sender')
+        self.assertFalse(bridge._active_processes.get('debug-one'))
+        self.assertFalse(bridge.execute_jms(self.config, 'send', 'queue', 'next')['senderReused'])

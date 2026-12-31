@@ -46,11 +46,14 @@ CANONICAL = {"WARN": "WARNING", "SEVERE": "ERROR", "FATAL": "CRITICAL", "NOTICE"
 
 SECRET_KEY = re.compile(r"pass(word|wd)?|pwd|secret|token|api[_-]?key|authori[sz]ation|access[_-]?key|private[_-]?key|"
                         r"credential|client[_-]?secret|session[_-]?id|cookie|signature", re.I)
-_ASSIGNMENT = re.compile(r"(?i)((?:\"|')?(?:[A-Za-z0-9_.-]*?)(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|authori[sz]ation|"
-                         r"access[_-]?key|private[_-]?key|credential|client[_-]?secret|cookie|signature)(?:\"|')?\s*[:=]\s*(?:\"|')?)"
-                         r"([^\"'\s,;&}]+)")
+_ASSIGNMENT = re.compile(r"(?i)((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|authori[sz]ation|"
+                         r"access[_-]?key|private[_-]?key|credential|client[_-]?secret|cookie|signature)(?:\\?[\"'])?\s*[:=]\s*)"
+                         # A quoted value ends at its own closing quote (or the end of a cut line), not at a "," or ";" inside it.
+                         r"(?:(?P<escaped>\\[\"'])(?:(?!(?P=escaped)).)+(?P<escaped_end>(?P=escaped))?"
+                         r"|(?P<quote>[\"'])(?:\\.|(?!(?P=quote))[^\\])+(?P<quote_end>(?P=quote))?"
+                         r"|[^\"'\s,;&}]+)", re.S)
 _BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}")
-_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@")
+_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,60}://)[^/\s:@]*:[^/\s]+@")
 _LEVEL_WORD = re.compile(r"\b(TRACE|DEBUG|INFO|NOTICE|WARN|WARNING|ERROR|SEVERE|CRITICAL|FATAL)\b")
 _LEADING_TIME = re.compile(r"^\s*\[?(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)")
 
@@ -63,7 +66,8 @@ _CACHE_LOCK = threading.Lock()
 def redact_text(value: str) -> str:
     value = _USERINFO.sub(r"\1***@", value)
     value = _BEARER.sub(lambda match: f"{match.group(1)} ***", value)
-    return _ASSIGNMENT.sub(lambda match: f"{match.group(1)}***", value)
+    return _ASSIGNMENT.sub(lambda match: (f"{match.group(1)}{match['escaped'] or match['quote'] or ''}***"
+                                          f"{match['escaped_end'] or match['quote_end'] or ''}"), value)
 
 
 def redact_value(value: Any, depth: int = 0) -> Any:
@@ -97,11 +101,11 @@ def _time(value: Any) -> str | None:
         text = text[:10] + "T" + text[11:]
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)  # worker loggers without an offset write UTC
+        return parsed.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+    except (ValueError, OverflowError):  # OverflowError: year 1 or 9999 with an offset that leaves the calendar
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)  # worker loggers without an offset write UTC
-    return parsed.astimezone(timezone.utc).isoformat(timespec="milliseconds")
 
 
 def parse_line(line: str) -> dict[str, Any]:

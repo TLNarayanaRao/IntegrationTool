@@ -30,6 +30,7 @@ from pathlib import Path
 
 from .faults import RuntimeFault
 from .json_exact import dumps_exact, loads_exact
+from .text_safety import decode_received
 
 
 CACHE_OPERATIONS = frozenset({'cache_get', 'cache_put', 'cache_delete'})
@@ -126,14 +127,8 @@ _REDIS_LOCK = threading.Lock()
 def _redis_client(url, timeout):
     """Shared, bounded Redis connection pools keyed by URL and timeout."""
     with _REDIS_LOCK:
-        key = (url, timeout)
-        if key not in _REDIS:
-            if len(_REDIS) >= 32:
-                raise ConnectionError('Redis connection limit reached')
-            import redis
-            _REDIS[key] = redis.Redis.from_url(url, socket_connect_timeout=timeout, socket_timeout=timeout,
-                                               max_connections=32)
-        return _REDIS[key]
+        from .retry_policy import reconnecting_redis
+        return reconnecting_redis(url, timeout, _REDIS, (url, timeout))
 
 
 def _redis(cfg, fault_prefix):
@@ -454,7 +449,9 @@ _TICKET_ID = re.compile(r'[0-9a-f]{32}')
 def _claim_content(cfg, payload):
     limit = _number(cfg, 'maxBytes', 16 * 1024 * 1024, 1, 256 * 1024 * 1024, 'CLAIM_CHECK_CONFIGURATION', whole=True)
     encoded = cfg.get('contentBase64')
-    if encoded not in (None, ''):
+    if encoded == '' and 'contentBase64' in (cfg.get('inputMappings') or {}):
+        content, kind = b'', 'binary'  # an empty file, not a reason to take the payload
+    elif encoded not in (None, ''):
         if not isinstance(encoded, str) or len(encoded) > 4 * ((limit + 2) // 3) + 4:
             raise PatternFault('Claim payload exceeds the configured byte limit', 'CLAIM_CHECK_CONFIGURATION')
         try:
@@ -481,7 +478,7 @@ def _claim_content(cfg, payload):
 def _claim_ticket(value):
     ticket = value
     if isinstance(ticket, (bytes, bytearray)):
-        ticket = ticket.decode('utf-8', 'replace')
+        ticket = decode_received(ticket)
     if isinstance(ticket, str):
         try:
             ticket = loads_exact(ticket)

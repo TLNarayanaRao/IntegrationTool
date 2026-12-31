@@ -4,6 +4,8 @@ from decimal import Decimal
 import math
 import re
 
+from .text_safety import utf8_bytes
+
 MAX_BYTES = 8 * 1024 * 1024
 MAX_SEGMENTS = 50000
 MAX_INTERCHANGES = 10000
@@ -35,8 +37,12 @@ def _delimiters(*values, terminator=None):
 
 _TOKENS = {}
 _TAG = re.compile(r'[A-Z][A-Z0-9]{1,2}')
-# Single-byte text: printable Latin-1 plus CR/LF; IS1-IS4 only where they are the interchange's delimiters.
-_INVALID_CHARACTER = re.compile(r'[^\r\n\x1c-\x1f\x20-\xff]')
+# Control characters are not data in EDI, except CR/LF; IS1-IS4 only where they are the interchange's delimiters.
+_INVALID_CHARACTER = re.compile('[\x00-\x09\x0b\x0c\x0e-\x1b\ud800-\udfff\ufffe\uffff]')
+# UNB01 names the character set of an EDIFACT interchange (ISO 9735); X12 agrees on it with the partner.
+_EDIFACT_CHARSETS = {**{f'UNO{letter}': f'iso8859-{part}' for letter, part in zip('CDEFGHIJK', (1, 2, 5, 7, 3, 4, 6, 8, 9))},
+                     'UNOW': 'utf-8', 'UNOY': 'utf-8'}
+_SYNTAX_IDENTIFIER = re.compile(r'UNB.(UNO[A-Z])', re.S)
 
 
 def _tokens(separator, release):
@@ -105,21 +111,57 @@ def _validate_segment_fields(segments, kind, rules):
                           for index in values), f'{kind} {tag} is missing a required element')
 
 
+def _charset(text):
+    """The character set that the UNB segment declares, or None."""
+    found = _SYNTAX_IDENTIFIER.search(text[:64])
+    return _EDIFACT_CHARSETS.get(found[1]) if found else None
+
+
+def decode(data):
+    """Text of interchange bytes: the declared EDIFACT character set, else UTF-8 when the bytes are UTF-8, else Latin-1."""
+    declared = _charset(data[:64].decode('latin-1'))
+    if data.startswith(b'\xef\xbb\xbf'):
+        data, declared = data[3:], 'utf-8'
+    for name in (declared, 'utf-8'):
+        try:
+            if name:
+                return data.decode(name)
+        except UnicodeDecodeError:
+            pass
+    return data.decode('latin-1')
+
+
+def encode(text):
+    """Interchange bytes that :func:`decode` reads back: the declared character set, else Latin-1, else UTF-8."""
+    declared = _charset(text)
+    try:
+        data = text.encode(declared or 'latin-1')
+        if declared or decode(data) == text:
+            return data
+    except UnicodeEncodeError as error:
+        if declared and declared != 'utf-8':
+            raise ValueError(f'The EDIFACT interchange declares {_SYNTAX_IDENTIFIER.search(text)[1]} ({declared}), which has no character '
+                             f'U+{ord(text[error.start]):04X} (position {error.start}). Use the syntax identifier UNOW for UTF-8') from None
+        if declared:
+            raise ValueError(f'EDI text has half of an emoji (U+{ord(text[error.start]):04X}) at position {error.start}') from None
+    return utf8_bytes(text, 'EDI text')
+
+
 def _text(payload):
-    """Interchange text from str or bytes (bytes are single-byte Latin-1; a UTF-8 BOM is not data)."""
+    """Interchange text from str or bytes (a UTF-8 BOM is not data)."""
     if isinstance(payload, (bytes, bytearray, memoryview)):
-        payload = bytes(payload).removeprefix(b'\xef\xbb\xbf').decode('latin-1')
+        payload = decode(bytes(payload))
     elif isinstance(payload, str):
         payload = payload.removeprefix('\ufeff')
     else:
         raise ValueError('EDI input must be interchange text or bytes, not '
                          + ('an empty value' if payload is None else type(payload).__name__))
     _need(0 < len(payload) <= MAX_BYTES,
-          'EDI requires a nonempty interchange of up to 8 MiB using single-byte text')
+          'EDI requires a nonempty interchange of up to 8 MiB of text')
     invalid = _INVALID_CHARACTER.search(payload)
     if invalid:
         line = payload.count('\n', 0, invalid.start()) + 1
-        raise ValueError(f'EDI requires single-byte text; character U+{ord(invalid.group()):04X} at offset '
+        raise ValueError(f'EDI text cannot contain control characters; character U+{ord(invalid.group()):04X} at offset '
                          f'{invalid.start()} (line {line}) is not allowed')
     return payload
 
@@ -167,7 +209,7 @@ def _check_controls(text, found):
     for match in re.finditer(r'[\x1c-\x1f]', text):
         if match.group() not in allowed:
             line = text.count('\n', 0, match.start()) + 1
-            raise ValueError(f'EDI requires single-byte text; character U+{ord(match.group()):04X} at offset '
+            raise ValueError(f'EDI text cannot contain control characters; character U+{ord(match.group()):04X} at offset '
                              f'{match.start()} (line {line}) is not allowed')
 
 

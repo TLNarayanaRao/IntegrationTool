@@ -35,6 +35,7 @@ FORMAT = "mina-control-plane-backup"
 MANIFEST = "backup-manifest.json"
 EXCLUDED_ROOT = {".secret.key"}
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,200}$")
+TEMPORARY = re.compile(r"\.[0-9a-f]{32}\.tmp")
 LOG = logging.getLogger(__name__)
 MAX_RESTORE_BYTES = 2 * 1024 * 1024 * 1024
 LOOP = {"lastRun": None}
@@ -56,17 +57,22 @@ def members(include_packages: bool) -> list[tuple[str, Path]]:
         if not base.is_dir():
             continue
         for path in sorted(base.rglob("*")):
-            if path.is_file() and not path.is_symlink() and not path.name.startswith("."):
+            # Packages keep their dot files: a restored package must be complete.
+            if path.is_file() and not path.is_symlink() and not (path.name.startswith(".") if tree != "packages" else TEMPORARY.fullmatch(path.name)):
                 output.append((path.relative_to(root).as_posix(), path))
     return output
 
 
 def safe_member(name: str) -> bool:
     parts = PurePosixPath(name).parts
-    if not parts or name.startswith("/") or "\\" in name or any(part in {"", ".", ".."} or not NAME.fullmatch(part) for part in parts):
+    if not parts or name.startswith("/") or "\\" in name or any(part in {"", ".", ".."} for part in name.split("/")):
+        return False
+    try:
+        pc.core().checked_name(name)  # what a package upload accepts can be restored
+    except ValueError:
         return False
     if len(parts) == 1:
-        return name.endswith(".json") and name not in EXCLUDED_ROOT and name != MANIFEST
+        return bool(NAME.fullmatch(name)) and name.endswith(".json") and name not in EXCLUDED_ROOT and name != MANIFEST
     return parts[0] in {"lookup-overrides", "production", "packages", "integration-libraries"}
 
 

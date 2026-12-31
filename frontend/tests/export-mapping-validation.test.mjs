@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { createServer } from 'vite';
 const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
-const helpers = Object.assign({}, ...await Promise.all(['canvasWires.ts', 'taskCalls.ts', 'httpRoutes.ts'].map(name => vite.ssrLoadModule(`/src/${name}`))));
+const helpers = Object.assign({}, ...await Promise.all(['canvasWires.ts', 'taskCalls.ts', 'httpRoutes.ts', 'idocParser.ts'].map(name => vite.ssrLoadModule(`/src/${name}`))));
 test.after(() => vite.close());
 
 const source=await readFile(new URL('../src/ActivityEditor.tsx',import.meta.url),'utf8');

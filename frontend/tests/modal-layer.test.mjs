@@ -8,7 +8,7 @@ const ast=ts.createSourceFile('modal.tsx',source,ts.ScriptTarget.Latest,true,ts.
 const declaration=ast.statements.find(statement=>statement.name?.text==='ModalLayer');
 const script=ts.transpileModule(declaration.getText(ast).replace('export default ','').replace('export ',''),{compilerOptions:{jsx:ts.JsxEmit.React}}).outputText;
 test('full-screen dialogs render outside panel clipping and preserve interaction props',()=>{
- const body={},handler=()=>{},context=vm.createContext({document:{body},HTMLElement:class {},
+ const body={},handler=()=>{},context=vm.createContext({document:{body},HTMLElement:class {},useFrontStyle:style=>style,
   useRef:current=>({current}),useLayoutEffect:()=>{},React:{createElement:(type,props)=>({type,props})},
   createPortal:(content,target)=>({content,target})});
  vm.runInContext(script,context);

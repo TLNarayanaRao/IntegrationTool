@@ -1,0 +1,17 @@
+/* The anchor takes no room and stays in the corner while the canvas scrolls. */
+.canvas-overview-anchor { position: sticky; left: 0; top: 0; width: 0; height: 0; z-index: 6; }
+.canvas-overview { position: absolute; line-height: 0; padding: 20px 4px 4px; min-width: 64px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden;
+  background: color-mix(in srgb, var(--panel) 92%, transparent); box-shadow: 0 4px 14px #0006; }
+.canvas-overview > svg { display: block; margin: 0 auto; cursor: grab; touch-action: none; }
+.canvas-overview > svg:active { cursor: grabbing; }
+.canvas-overview .activity { fill: var(--accent); }
+.canvas-overview .activity.selected { fill: #ffe27a; }
+.canvas-overview .loop { fill: none; stroke: var(--muted); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.canvas-overview line { stroke: var(--muted); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.canvas-overview .view { fill: color-mix(in srgb, var(--text) 10%, transparent); stroke: var(--text); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+.canvas-overview > button { position: absolute; right: 2px; top: 2px; display: grid; place-items: center; width: 18px; height: 18px; padding: 2px;
+  color: var(--muted); background: var(--panel); border: 0; border-radius: 4px; cursor: pointer; }
+.canvas-overview > button:hover { color: var(--text); }
+.canvas-overview > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.canvas-overview > button svg { width: 12px; height: 12px; }
+.canvas-overview-toggle[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }

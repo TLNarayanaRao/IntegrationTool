@@ -61,7 +61,7 @@ def _brief(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def _visible(identity: dict[str, Any], item: dict[str, Any]) -> bool:
-    return pc.is_technology(identity) or item.get("teamId", pc.core().TECHNOLOGY_TEAM_ID) == identity.get("teamId")
+    return pc.reads_team(identity, item.get("teamId", pc.core().TECHNOLOGY_TEAM_ID))
 
 
 def dependencies(identity: dict[str, Any], environment: str | None = None, shared_only: bool = False) -> dict[str, Any]:
@@ -84,7 +84,7 @@ def dependencies(identity: dict[str, Any], environment: str | None = None, share
                        "port": endpoint.get("port"), "status": last.get("status") or "UNCHECKED", "checkedAt": last.get("checkedAt"),
                        "tlsDaysRemaining": (last.get("tls") or {}).get("daysRemaining"),
                        "usedBy": [_brief(item) for item in mine][:MAX_LISTED], "otherTeamDeployments": len(users) - len(mine),
-                       "sharedBy": len(users), "environments": sorted({str(item.get("environment")) for item in users}),
+                       "sharedBy": len(users), "environments": sorted({str(item.get("environment")) for item in mine}),
                        "running": sum(1 for item in users if item.get("state") == "RUNNING")})
     output.sort(key=lambda value: (-value["sharedBy"], value["key"]))
     return {"time": pc.stamp(), "endpoints": output, "count": len(output),
@@ -172,6 +172,9 @@ def analyse(payload: ImpactRequest, request: Request) -> dict[str, Any]:
     checks = insight_topology.load_checks()
     kind, subject, targets = _targets(payload, request, identity, everything, owners)
     target_ids = {item["id"] for item in targets}
+    # An endpoint can also serve other teams. The risk counts all of them; names and ids come from the caller's own only.
+    listed = [item for item in targets if _visible(identity, item)]
+    listed_ids = {item["id"] for item in listed}
     action = payload.action
     if kind in {"endpoint", "dataPlane"}:
         action = "outage"
@@ -185,11 +188,11 @@ def analyse(payload: ImpactRequest, request: Request) -> dict[str, Any]:
         last = (checks.get(identifier) or {}).get("last") or {}
         named = [item for item in others if _visible(identity, item)]
         shared.append({"id": identifier, "key": endpoint["key"], "status": last.get("status") or "UNCHECKED",
-                       "usedByTargets": sorted(endpoint["deployments"] & target_ids),
+                       "usedByTargets": sorted(endpoint["deployments"] & listed_ids),
                        "alsoUsedBy": [_brief(item) for item in named][:MAX_LISTED], "otherTeamDeployments": len(others) - len(named)})
     shared.sort(key=lambda value: -(len(value["alsoUsedBy"]) + value["otherTeamDeployments"]))
     # Neighbours on the same machines.
-    planes = {pc.plane_of(item) for item in targets}
+    planes = {pc.plane_of(item) for item in listed}
     neighbours = [item for item in everything if pc.plane_of(item) in planes and item["id"] not in target_ids and item.get("state") == "RUNNING"]
     inventory = {plane["id"]: plane for plane in core.data_plane_inventory()}
     machines = [{"id": plane_id, "status": (inventory.get(plane_id) or {}).get("status"),
@@ -207,17 +210,20 @@ def analyse(payload: ImpactRequest, request: Request) -> dict[str, Any]:
                "targetName": value.get("targetName"), "deploymentId": (value.get("scope") or {}).get("deploymentId")}
               for value in alert_rules.firing_for_deployments(sorted(target_ids))]
     freezes = []
-    for item in targets:
+    for item in listed:
         frozen = change_control.any_freeze(item)
         if frozen:
             freezes.append({"deploymentId": item["id"], **frozen})
     windows = [{"id": window.get("id"), "name": window.get("name"), "endsAt": window.get("endsAt")} for window in maintenance.active_windows()
-               if any(maintenance.in_scope(window, deployment_id=item["id"], plane_id=pc.plane_of(item)) for item in targets)]
-    components = _status_components(target_ids)
+               if any(maintenance.in_scope(window, deployment_id=item["id"], plane_id=pc.plane_of(item)) for item in listed)]
+    components = _status_components(listed_ids)
     consumers = _api_consumers(targets)
-    sample = targets[0] if targets else {}
+    sample = listed[0] if listed else {}
     route = _oncall_route({"severity": "critical", "teamId": sample.get("teamId", core.TECHNOLOGY_TEAM_ID),
-                           "scope": {"deploymentId": sample.get("id")}, "environment": sample.get("environment")}) if targets else None
+                           "scope": {"deploymentId": sample.get("id")}, "environment": sample.get("environment")}) if listed else None
+    shown_objectives = [value for value in objectives if value["deploymentId"] in listed_ids]
+    shown_firing = [value for value in firing if value["deploymentId"] in listed_ids]
+    shown_consumers = consumers if len(listed) == len(targets) else _api_consumers(listed)
     production = any(is_production(item.get("environment")) for item in targets) or is_production(payload.environment)
     running_targets = [item for item in targets if item.get("state") == "RUNNING"]
     reasons: list[str] = []
@@ -248,13 +254,12 @@ def analyse(payload: ImpactRequest, request: Request) -> dict[str, Any]:
         reasons.append("Nothing is deployed for this target yet")
     level = "HIGH" if risk >= 3 else "MEDIUM" if risk >= 1 else "LOW"
     return {"time": pc.stamp(), "kind": kind, "action": action, "subject": subject, "risk": level, "reasons": reasons,
-            "targets": [_brief(item) for item in targets if _visible(identity, item)][:MAX_LISTED],
-            "hiddenTargets": sum(1 for item in targets if not _visible(identity, item)),
+            "targets": [_brief(item) for item in listed][:MAX_LISTED], "hiddenTargets": len(targets) - len(listed),
             "sharedEndpoints": shared[:MAX_LISTED], "machines": machines,
             "neighbours": [_brief(item) for item in neighbours if _visible(identity, item)][:MAX_LISTED],
             "hiddenNeighbours": sum(1 for item in neighbours if not _visible(identity, item)),
-            "slos": objectives, "firingAlerts": firing, "freezes": freezes, "maintenanceWindows": windows,
-            "statusComponents": components, "apiConsumers": consumers, "onCall": route}
+            "slos": shown_objectives, "firingAlerts": shown_firing, "freezes": freezes, "maintenanceWindows": windows,
+            "statusComponents": components, "apiConsumers": shown_consumers, "onCall": route}
 
 
 def register(router: APIRouter) -> None:

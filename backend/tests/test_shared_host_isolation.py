@@ -62,6 +62,34 @@ class MachineWideListenerLock(unittest.TestCase):
             again.release()
             other.release()
 
+    def test_instances_may_share_a_program_id_only_when_asked(self):
+        class Started(Exception): pass
+        seen = []
+        def popen(command, **_):
+            seen.append(Path(command[-1]).read_text(encoding='utf-8'))
+            raise Started
+        values = {'jco.server.progid': 'PROG', 'jco.server.gwhost': 'gw', 'jco.server.gwserv': '3300'}
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(java_bridge.MachineListenerLock, 'folder', return_value=Path(folder)), \
+                patch.object(java_bridge, '_classpath', return_value=('x', [])), \
+                patch.object(java_bridge, '_java_environment', return_value={}), \
+                patch.object(java_bridge, '_java_command', side_effect=lambda config, classpath, descriptor, **_: ['java', descriptor]), \
+                patch.object(java_bridge.subprocess, 'Popen', side_effect=popen):
+            owner = java_bridge.MachineListenerLock.acquire('sap-gw:3300-PROG', 'first instance')
+            try:
+                for setting in ('', '0'):
+                    with patch.dict(os.environ, {'MINA_SAP_SHARED_PROGRAM_ID': setting}), self.assertRaises(java_bridge.JavaBridgeError):
+                        java_bridge.start_sap_listener({}, values)
+                with patch.dict(os.environ, {'MINA_SAP_SHARED_PROGRAM_ID': '1'}), self.assertRaises(Started):
+                    java_bridge.start_sap_listener({}, values)
+            finally:
+                owner.release()
+            self.assertEqual(len(seen), 1)
+            self.assertIn('sharedProgramId=true', seen[0])  # the Java bridge skips its own lock too
+            with patch.dict(os.environ, {'MINA_SAP_SHARED_PROGRAM_ID': ''}), self.assertRaises(Started):
+                java_bridge.start_sap_listener({}, values)
+            self.assertNotIn('sharedProgramId', seen[1])
+
     def test_missing_lock_folder_falls_back_to_the_bridge_lock(self):
         with patch.object(java_bridge.MachineListenerLock, 'folder', return_value=Path(tempfile.gettempdir(), 'missing-mina-locks', 'x')):
             if os.name == 'nt':

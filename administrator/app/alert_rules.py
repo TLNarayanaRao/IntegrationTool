@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import threading
 from datetime import timedelta
 from typing import Any, Literal
@@ -19,7 +20,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from . import expiry, maintenance, notifications, slo
+from . import expiry, maintenance, notifications, ops_common, slo
 from . import prod_common as pc
 
 RULES_FILE = "alert-rules.json"
@@ -38,6 +39,7 @@ METRICS: dict[str, tuple[str, str, float, str, str]] = {
     "disk-percent": ("plane", ">=", 90, "%", "Machine disk use"),
     "deployment-unhealthy": ("deployment", ">=", 1, "", "1 when a deployment is UNHEALTHY, UNRESPONSIVE, DEGRADED or STALE"),
     "deployment-failed": ("deployment", ">=", 1, "", "1 when a deployment is FAILED"),
+    "starter-disconnected": ("deployment", ">=", 300, "s", "Seconds a starter has had no connection to its server"),
     "runtime-residue": ("residue", ">=", 1, "", "Workers still running for a stopped/undeployed deployment (runtime residue findings)"),
     "error-rate": ("deployment", ">=", 5, "%", "Failed activity events over the window"),
     "latency-p95": ("deployment", ">=", 5000, "ms", "95th percentile activity duration over the window"),
@@ -49,7 +51,7 @@ SEVERITIES = ("info", "warning", "critical")
 
 
 class RuleRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=160)
+    name: pc.Name = Field(min_length=1, max_length=160)
     metric: str
     operator: Literal[">=", ">", "<=", "<"] | None = None
     threshold: float | None = None
@@ -158,6 +160,10 @@ def targets(rule: dict[str, Any], cache: dict[str, Any]) -> list[tuple[str, str,
                 value = 1.0 if item.get("state") == "RUNNING" and core.deployment_health(item)["status"] in core.HEALTH_ATTENTION_STATUSES else 0.0
             elif metric == "deployment-failed":
                 value = 1.0 if item.get("state") == "FAILED" else 0.0
+            elif metric == "starter-disconnected":
+                lost = ops_common.reconnecting(item)
+                running = item.get("state") == "RUNNING"
+                value = float(lost[0]["seconds"]) if lost else None if running and not ops_common.status_known(item) else 0.0
             else:
                 if item.get("state") != "RUNNING" or item["id"] not in cached(cache, "metricsEnabled", pc.metrics_enabled_deployments):
                     value = None
@@ -217,10 +223,12 @@ def severity_event(rule: dict[str, Any], incident: dict[str, Any], phase: str) -
     verb = {"firing": "FIRING", "repeat": "STILL FIRING", "escalation": "ESCALATED", "resolved": "RESOLVED"}[phase]
     return {"kind": "alert", "severity": "info" if phase == "resolved" else rule.get("severity", "warning"),
             "title": f"{verb}: {rule['name']} — {incident['targetName']}",
-            "text": f"{rule['metric']} is {incident.get('lastValue')}{unit} ({rule['operator']} {rule['threshold']}{unit}).",
+            "text": f"{incident['resolution']}." if phase == "resolved" and incident.get("resolution") and not incident.get("resolvedBy")
+                    else f"{rule['metric']} is {incident.get('lastValue')}{unit} ({rule['operator']} {rule['threshold']}{unit}).",
             "fields": {"Rule": rule["name"], "Target": incident["targetName"], "Incident": incident["id"], "Started": incident["startedAt"],
                        **({"Resolved": incident.get("resolvedAt")} if phase == "resolved" else {})},
             "alert": {"ruleId": rule["id"], "metric": rule["metric"], "phase": phase, "targetId": incident["targetId"],
+                      "severity": rule.get("severity", "warning"),
                       "value": incident.get("lastValue"), "threshold": rule["threshold"]}}
 
 
@@ -230,10 +238,31 @@ def send(rule: dict[str, Any], incident: dict[str, Any], phase: str, channel_ids
     if window is not None:
         record.update(suppressed=True, maintenanceWindowId=window.get("id"))
         incident["silenced"] = True
-    elif channel_ids:
-        record["deliveryIds"] = notifications.enqueue(channel_ids, severity_event(rule, incident, phase))
+        if phase in {"firing", "escalation"}:
+            incident["unsent"] = phase  # sent when the window ends and the problem is still there
+    else:
+        incident.pop("unsent", None)
+        if channel_ids:
+            record["deliveryIds"] = notifications.enqueue(channel_ids, severity_event(rule, incident, phase))
     incident.setdefault("notifications", []).append(record)
     incident["notifications"] = pc.bounded(incident["notifications"], 50)
+
+
+def told_channels(incident: dict[str, Any]) -> list[str]:
+    """Every channel that was told about this incident."""
+    return list(dict.fromkeys(channel for record in incident.get("notifications") or [] if not record.get("suppressed")
+                              for channel in record.get("channels") or []))
+
+
+def close_without_target(incident: dict[str, Any], rule: dict[str, Any] | None, resolution: str) -> None:
+    """The rule or its target is gone: whoever was told about the problem is told that it ended,
+    so that an incident service does not keep it open for ever."""
+    incident.update(status="RESOLVED", resolvedAt=pc.stamp(), resolution=resolution)
+    rule = rule or {"id": incident["ruleId"], "name": incident.get("ruleName"), "metric": incident.get("metric"), "threshold": incident.get("threshold"),
+                    "operator": incident.get("operator"), "severity": incident.get("severity", "warning")}
+    channels = told_channels(incident)
+    if channels and rule.get("notifyResolved", True) and rule.get("metric") in METRICS:
+        send(rule, incident, "resolved", channels, incident.get("scope") or {})
 
 
 def evaluate() -> dict[str, Any]:
@@ -267,6 +296,8 @@ def evaluate() -> dict[str, Any]:
                 breach = value is not None and compare(float(value), rule["operator"], float(rule["threshold"]))
                 if value is None and series["state"] != "FIRING":
                     series["state"] = "NO_DATA"
+                elif value is None and rule["metric"] == "starter-disconnected":
+                    pass  # no report for a while (such as a restart of the Control Plane) is not a connection that came back
                 elif breach:
                     if series["state"] in {"OK", "NO_DATA"}:
                         series.update(state="PENDING", since=current.isoformat())
@@ -292,7 +323,16 @@ def evaluate() -> dict[str, Any]:
                         firing_for = (current - (pc.parse_time(incident.get("firingSince")) or current)).total_seconds()
                         quiet = (current - (pc.parse_time(series.get("lastNotifiedAt")) or current)).total_seconds()
                         if not incident.get("acknowledgedAt"):
-                            if int(rule.get("escalateAfterSeconds") or 0) and not incident.get("escalated") and firing_for >= int(rule["escalateAfterSeconds"]):
+                            if incident.get("unsent") and maintenance.suppressing(
+                                    deployment_id=scope.get("deploymentId"), plane_id=scope.get("dataPlaneId")) is None:
+                                channels = (rule.get("escalationChannelIds") or []) if incident["unsent"] == "escalation" else []
+                                send(rule, incident, incident["unsent"], channels + (rule.get("channelIds") or []), scope)
+                                series["lastNotifiedAt"] = current.isoformat()
+                            elif rule.get("channelIds") and incident.get("notifications") and not any(
+                                    record.get("channels") for record in incident["notifications"]):
+                                send(rule, incident, "firing", rule["channelIds"], scope)  # the rule got its first channel meanwhile
+                                series["lastNotifiedAt"] = current.isoformat()
+                            elif int(rule.get("escalateAfterSeconds") or 0) and not incident.get("escalated") and firing_for >= int(rule["escalateAfterSeconds"]):
                                 incident["escalated"] = True
                                 send(rule, incident, "escalation", (rule.get("escalationChannelIds") or []) + (rule.get("channelIds") or []), scope)
                                 series["lastNotifiedAt"] = current.isoformat()
@@ -307,14 +347,14 @@ def evaluate() -> dict[str, Any]:
                 states[key] = series
                 summary["firing"] += series["state"] == "FIRING"
                 summary["pending"] += series["state"] == "PENDING"
-        rule_ids = {rule["id"] for rule in rules()}
+        stored_rules = {rule["id"]: rule for rule in rules()}
+        active_rules = {rule["id"] for rule in definitions}
         for key in [key for key in states if key not in seen]:
             series = states.pop(key)
             incident = by_id.get(series.get("incidentId") or "")
             if incident is not None and incident.get("status") == "FIRING":
-                rule = next((value for value in definitions if value["id"] == series["ruleId"]), None)
-                incident.update(status="RESOLVED", resolvedAt=pc.stamp(),
-                                resolution="Rule disabled or deleted" if series["ruleId"] not in rule_ids or rule is None else "Target removed")
+                close_without_target(incident, stored_rules.get(series["ruleId"]),
+                                     "Target removed" if series["ruleId"] in active_rules and series["ruleId"] in stored_rules else "Rule disabled or deleted")
         with pc.core().STATE_LOCK:
             pc.save(STATE_FILE, states)
             stored = {incident["id"]: incident for incident in pc.load(INCIDENTS_FILE, [])}
@@ -407,6 +447,8 @@ def validated(payload: RuleRequest) -> dict[str, Any]:
     if payload.metric not in METRICS:
         raise HTTPException(422, f"Unsupported metric. Choose one of: {', '.join(METRICS)}")
     kind, operator, threshold, _, _ = METRICS[payload.metric]
+    if payload.threshold is not None and not math.isfinite(payload.threshold):
+        raise HTTPException(422, "threshold must be a finite number")
     known = {value["id"] for value in notifications.channels()}
     unknown = [value for value in payload.channelIds + payload.escalationChannelIds if value not in known]
     if unknown:
@@ -451,6 +493,20 @@ def register(router: APIRouter) -> None:
             pc.save(RULES_FILE, values)
         pc.audit("alert-rule.create", item["id"], f"{item['name']}: {item['metric']} {item['operator']} {item['threshold']}", identity=identity)
         return item
+
+    @router.post("/alert-rules/preview")
+    def preview_rule(payload: RuleRequest, request: Request):
+        """What a rule would find now, before it is saved: nothing is stored and nobody is notified."""
+        pc.require_technology(request)
+        rule = {"id": "preview", **validated(payload)}
+        with pc.batch():
+            observed = targets(rule, {})
+        rows = [{"targetId": target_id, "name": name, "value": value,
+                 "breach": value is not None and compare(float(value), rule["operator"], float(rule["threshold"]))}
+                for target_id, name, value, _ in observed]
+        rows.sort(key=lambda row: (not row["breach"], row["value"] is None, str(row["name"]).casefold()))
+        return {"operator": rule["operator"], "threshold": rule["threshold"], "unit": METRICS[rule["metric"]][3], "targets": len(rows),
+                "breaches": sum(row["breach"] for row in rows), "noData": sum(row["value"] is None for row in rows), "items": rows[:100]}
 
     @router.put("/alert-rules/{rule_id}")
     def update_rule(rule_id: str, payload: RuleRequest, request: Request):

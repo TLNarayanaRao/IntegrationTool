@@ -15,6 +15,7 @@ The archive is the same standalone application (`run.py`, `application/`, `manif
 | [docs/GITHUB_SETUP.md](docs/GITHUB_SETUP.md) | GitHub Environments, approvals, secrets and variables per environment |
 | [docs/ONPREM_LINUX.md](docs/ONPREM_LINUX.md) | Host bootstrap, automatic and manual deployment, rollback on Linux |
 | [docs/KUBERNETES.md](docs/KUBERNETES.md) | Image, Kustomize overlays, probes, rollout/undo, manual steps |
+| [docs/OPERATIONS.md](docs/OPERATIONS.md) | Start, stop, restart, scale, roll back, undeploy and every other operation after the deployment |
 
 ## Folder layout
 
@@ -22,6 +23,8 @@ The archive is the same standalone application (`run.py`, `application/`, `manif
 CICD/
   README.md                       this guide
   scripts/mina_export.py          headless export CLI (export | verify | secrets | checksum)
+  scripts/mina_ops.py             operations through the Control Plane (status, restart, scale, rollback, ...)
+  scripts/operate.sh              the same operations on the target an environment deploys to
   environments/{dev,qa,pre,prod}.yaml   per-environment properties, runtime and deploy settings (no secrets)
   linux/
     bootstrap-host.sh             one-time host preparation (service user, sudoers, systemd template)
@@ -30,6 +33,7 @@ CICD/
     deploy-linux.sh               runner side: copy over SSH and call the installer on every host
     rollback-linux.sh             runner side: roll an application back on every host
     undeploy-linux.sh             runner side: stop an application and remove it from every host
+    app-linux.sh                  runner side: status, logs, start, stop, restart, rollback, undeploy on every host
   kubernetes/
     Dockerfile                    image for one exported archive
     healthcheck.py                startup/readiness/liveness probe
@@ -37,6 +41,7 @@ CICD/
     overlays/{dev,qa,pre,prod}/   namespace and resource sizing
     deploy-k8s.sh                 build/push image, per-app kustomization, apply, rollout status, undo
     rollback-k8s.sh               kubectl rollout undo helper
+    app-k8s.sh                    status, logs, history, start, stop, restart, scale, rollback, undeploy
   control-plane/deploy-control-plane.sh   optional: deploy through the MINA Control Plane API
   github-workflows/               copies of the workflow files (the live ones are in .github/workflows/)
 ```
@@ -48,6 +53,17 @@ GitHub runs workflows only from `.github/workflows/`:
 | `mina-apps-ci.yml` | pull request, manual | checks scripts and overlays, exports every project for all four profiles, preflights with each archive's `requirements.txt`, uploads the archives |
 | `mina-apps-deploy.yml` | push to `main`, release published, manual | builds once, then DEV → QA (main) or PRE → PROD (release) |
 | `mina-apps-deploy-environment.yml` | called by the deploy workflow | deploys the run's archive to one GitHub Environment |
+| `mina-apps-operate.yml` | manual, or called by another workflow | one operation on deployed applications ([docs/OPERATIONS.md](docs/OPERATIONS.md)) |
+| `mina-apps-undeploy.yml` | manual | removes applications from the Linux hosts |
+
+A manual run of **MINA apps deploy** also takes `version` (version of this build), `apps`,
+`delivery_team` and `dry_run`, and for the Control Plane `strategy` (canary, staged, all-at-once),
+`bake_seconds`, `wait_minutes` and `comment`. `apps` accepts spaces or commas, and a name that is
+not in the build is an error. Only the selected applications need their secrets.
+
+**Versions.** The Control Plane never changes a stored version. When you deploy every push, set the
+repository variable `MINA_BUILD_VERSIONS` to `true`: each build then gets a version of its own, such
+as `1.4.0-build.57`. Without it, raise the version in Studio before the next push.
 
 The files in `CICD/github-workflows/` must stay identical to `.github/workflows/`
 (a test checks this). To adopt the pipeline in another repository, copy them to
@@ -74,7 +90,8 @@ Rules for committed projects:
 
 - Keep secrets out of Git. Use typed **password** properties or the secret fields of shared
   connections; Studio strips their values from the archive and the pipeline supplies them at
-  deploy time.
+  deploy time. The pipeline asks for a password property only when it has some value in the
+  project: use a placeholder, not the real one. The export names passwords that are used but empty.
 - Create `dev`, `qa`, `pre` and `prod` profiles in Studio (**Environments**) where values differ.
   A missing profile is created from the project's active profile and then updated from the
   environment file; set `require_profile: true` to forbid that for an environment.
@@ -125,7 +142,10 @@ Manual ─► build from the chosen ref, or reuse the archive of run N ─► ch
      `PENDING_APPROVAL`), *rollout* (staged upgrade, health gates, automatic rollback),
      *create* (first deployment, in the delivery team's space) or *noop*. Sign-in is HTTP Basic
      with `MINA_DEPLOY_USERNAME` and `MINA_DEPLOY_PASSWORD` (a service account and its token).
-     A change freeze fails the job (HTTP 423). `dry_run` calls `POST /api/releases/plan`.
+     A change freeze fails the job (HTTP 423). Before the release the log and the run summary show
+     what changes: the version, new, removed and changed tasks, and secrets that the deployment does
+     not have yet. `dry_run` shows the same and stores nothing in the Control Plane, not even the
+     package. A call that gets no answer is tried up to five times (`MINA_API_ATTEMPTS`).
      `mode: deploy` keeps the older upload → new deployment → start path
      (`scripts/linux/deploy-application.sh`) and waits for `HEALTHY`.
 
@@ -144,6 +164,7 @@ Manual ─► build from the chosen ref, or reuse the archive of run N ─► ch
 | `apps.<artifact>.properties` | per-application values (the key must exist in the project) |
 | `apps.<artifact>.required_properties` | per-application required keys |
 | `apps.<artifact>.health_url` | HTTP route of the application used as health check (Linux and Kubernetes) |
+| `apps.<artifact>.verify_url` / `verify_seconds` | Control Plane: address that must answer with 2xx or 3xx after a release, seen from the runner, and how long to wait for it (default 60). See [Check after a release](#check-after-a-release) |
 | `apps.<artifact>.replicas` / `enabled` | Kubernetes replicas; `enabled: false` skips the app in this environment |
 | `runtime` | process environment, e.g. `MINA_LOG_LEVEL`, `MINA_HTTP_HOST`, `MINA_HTTP_PORT`, `MINA_ENABLED_STARTERS` |
 | `apps.<artifact>.delivery_team` / `data_plane` / `namespace` | Control Plane space for this application |
@@ -154,6 +175,30 @@ Manual ─► build from the chosen ref, or reuse the archive of run N ─► ch
 
 The `sample-secure-partner-api` entries in the shipped files are an example; replace them
 with your applications.
+
+### Check after a release
+
+A healthy process can still give wrong answers. Name an address of the application, and the job calls
+it when the Control Plane has finished the release:
+
+```yaml
+apps:
+  orders:
+    verify_url: https://orders.dev.example.internal/health
+    verify_seconds: 90
+```
+
+When it does not answer with 2xx or 3xx in that time, the job returns the application to the version
+before and ends red. A first deployment has no version before, so it is left running. Set the variable
+`MINA_VERIFY_ROLLBACK` to `false` to be told only. The runner must be able to reach the address, and
+the service account needs the scopes of `rollback` ([docs/OPERATIONS.md](docs/OPERATIONS.md#sign-in)).
+
+### Names and symbols
+
+Application names, tasks, property values, comments and secrets may contain any symbol, emoji included.
+The **artifact name** and the **version** become file, service and image names, so there a symbol or a
+space is replaced by `-` (`Orders 🌹 API` becomes `Orders-API`) and the export says so. A name without any
+letter or digit is an error.
 
 The Sandbox is not part of this pipeline. Studio deploys to it directly, without sign-in, when an
 Admin has turned it on (`docs/CONTROL_PLANE_ACCESS.md`, section 7).
@@ -192,13 +237,16 @@ tasks without external side effects.
 
 | Situation | Do |
 |---|---|
+| See what a release would change | **MINA apps deploy** with `dry_run`; or **MINA apps operate**, operation `preview`, options `version=1.4.0`. |
+| Promote what runs in QA (Control Plane) | **MINA apps operate** in `pre`, operation `promote`, options `from=qa`. The stored package is released, nothing is built again. |
+| Compare two environments (Control Plane) | **MINA apps operate** in `pre`, operation `compare`, options `with=qa`. Red when an application differs. |
 | Promote a tested DEV/QA build | **Actions → MINA apps deploy → Run workflow**, environment `pre`/`prod`, `from_run_id` = the run that built it. The SHA-256 in the summary must match. |
 | Release | Publish a GitHub Release `vX.Y.Z` on the commit QA approved. PRE waits for reviewers, PROD waits for reviewers after PRE succeeds. |
 | Roll back (Linux) | automatic on failed health check; manually `CICD/linux/rollback-linux.sh <app> [release-id]`, or re-run an earlier successful run's deploy job. |
 | Undeploy (Linux) | **Actions → MINA apps undeploy → Run workflow** with the environment, the app names and the environment name as confirmation; or `CICD/linux/undeploy-linux.sh <app> [--purge-data]`. Data and history stay unless purged. See [docs/ONPREM_LINUX.md](docs/ONPREM_LINUX.md#undeploy). |
-| Undeploy (Control Plane) | **Applications → Undeploy** in the Control Plane, or `POST /api/deployments/{id}/stop` then `/undeploy`. |
+| Undeploy (Control Plane, Kubernetes) | **Actions → MINA apps operate**, operation `undeploy`, with the environment name as confirmation. |
 | Roll back (Kubernetes) | automatic `kubectl rollout undo` on failed rollout; manually `CICD/kubernetes/rollback-k8s.sh <namespace> <app> [revision]`. |
-| Roll back (Control Plane) | release mode: staged rollouts roll back automatically; to go back, re-run the deploy with `from_run_id` of the previous good run (a new release of the older package) or cancel with `POST /api/releases/{id}/cancel`. Deploy mode: redeploy the previous archive and stop the failed deployment. |
+| Roll back (Control Plane) | **Actions → MINA apps operate**, operation `rollback` (option `revision=N` for an older one). Staged rollouts roll back automatically when a health gate fails. You can also re-run the deploy with `from_run_id` of the previous good run (a new release of the older package) or cancel with `POST /api/releases/{id}/cancel`. Deploy mode: redeploy the previous archive and stop the failed deployment. |
 
 ## Troubleshooting
 
@@ -213,6 +261,16 @@ tasks without external side effects.
 | Linux exit 2 `preflight failed` | nothing changed on the host; the listed items are missing there |
 | Linux exit 3 `health check failed` | the host rolled back to the previous release; read the journal lines in the job log |
 | `rollout of <app>-mina failed` | the job ran `kubectl rollout undo`; check the `preflight` init container log |
+| `is already stored with different content` | raise the version in Studio, or set the variable `MINA_BUILD_VERSIONS` to `true` |
+| `'x' in MINA_APPS is not an application of this build` | the name in `apps` is misspelled or the project is not exported; nothing was deployed |
+| `release ... did not finish within 50 minutes` | it goes on in the Control Plane, often waiting for an approval; run the job again to follow it, with a higher `wait_minutes` |
+| `the cluster refused the manifests` / `nothing was applied` | read the `kubectl` or `docker` message above it; the running version was not changed |
+| `cannot reach the Control Plane` | check `MINA_CONTROL_PLANE_URL` and that the runner is inside the network (`MINA_RUNS_ON`); run the job again, it continues where it was |
+| `needs new secrets in dev: x` | the new version uses a secret that the running deployment does not have; add it to `MINA_SECRETS_JSON` |
+| `secrets that its deployment ... does not have ... could not be stored` | the Control Plane accepts only secrets of the running version: undeploy the application, then deploy again |
+| `verify_url did not answer as expected` | the application runs, but its own address fails; it returned to the version before unless the message says otherwise |
+| `the Packaging artifact name ... cannot be used` | set **Packaging → Artifact name** in Studio to letters and digits, for example `orders-api` |
+| `could not read what runs on <host>` | SSH or the installer on that host fails; it was not changed. Check the key, `MINA_SSH_KNOWN_HOSTS` and `bootstrap-host.sh` |
 | `Checksum mismatch` | the artifact was modified or truncated; rebuild |
 
 ## Limits

@@ -69,6 +69,8 @@ export function assertionProblem(row: Row): string {
 function regexProblem(pattern: unknown) {
   if (typeof pattern !== 'string' || !pattern) return 'Enter a regular expression.';
   if (pattern.length > 512) return 'Regular expressions are limited to 512 characters.';
-  try { new RegExp(pattern); } catch { return 'This regular expression is not valid.'; }
+  // Suites run with Python's re: flags at the start and (?P<name>…) are written differently there.
+  const script = pattern.replace(/^\(\?[aiLmsux]+\)/, '').replace(/\(\?P</g, '(?<').replace(/\(\?P=(\w+)\)/g, '\\k<$1>').replace(/\(\?[aiLmsux]*(?:-[imsx]+)?:/g, '(?:');
+  try { new RegExp(script); } catch { return 'This regular expression is not valid.'; }
   return '';
 }

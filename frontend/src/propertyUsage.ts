@@ -2,7 +2,7 @@
 // properties are never part of the result.
 import { secretProperty } from "./environmentCompare";
 import { eachText, propertyDisplay, propertyReferences } from "./propertyNames";
-import { projectReferences, type ProjectSearchRow, type SearchProject } from "./projectSearch";
+import { projectReferences, type ProjectSearchRow, type SearchProject, type SettingTexts } from "./projectSearch";
 import { RUNTIME_SETTINGS } from "./unusedItems";
 
 export type PropertyUsageRow = {
@@ -22,7 +22,7 @@ export function propertyUsage(project: SearchProject): PropertyUsageRow[] {
   const environments = Object.keys(project.properties);
   const profiles = environments.map(name => new Map((project.properties[name] as { key: string; value: unknown; data_type?: string }[]).map(item => [item.key, item])));
   const declared = new Set(profiles.flatMap(items => [...items.keys()]));
-  const unknown = new Set<string>();
+  const unknown = new Set<string>(), texts: SettingTexts = new WeakMap();
   const read = (config: unknown) => eachText(config, text => {
     // A mapped constant is sent as it is written.
     if (text.includes("$") && !text.startsWith(CONSTANT) || text.includes("getMinaProperty")) for (const key of propertyReferences(text, declared)) if (!declared.has(key)) unknown.add(key);
@@ -35,7 +35,7 @@ export function propertyUsage(project: SearchProject): PropertyUsageRow[] {
 
   return [...declared, ...unknown].sort((a, b) => a.localeCompare(b)).map(key => {
     const found = profiles.map(items => items.get(key)), present = found.flatMap(item => item ? [item] : []);
-    const secret = present.some(secretProperty), uses = projectReferences(project, { kind: "property", id: key });
+    const secret = present.some(secretProperty), uses = projectReferences(project, { kind: "property", id: key }, texts);
     return {
       key, type: [...new Set(present.map(item => item.data_type || "string"))].join(", "), uses,
       state: !present.length ? "undefined" as const : uses.length ? "used" as const : RUNTIME_SETTINGS.test(key) ? "runtime" as const : "unused" as const,

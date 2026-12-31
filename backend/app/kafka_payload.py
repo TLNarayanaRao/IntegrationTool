@@ -8,6 +8,7 @@ from threading import Lock
 import json
 
 from .faults import MinaFault
+from .text_safety import decode_received, utf8_bytes
 
 
 def kafka_number(value, field, maximum=2147483647):
@@ -132,7 +133,7 @@ def encode_kafka_value(value, serializer='String'):
         return dumps_exact(value, separators=(',', ':')).encode()
     if isinstance(value, (bytes, bytearray, memoryview)):
         return bytes(value)  # str() would publish the Python repr "bytearray(b'...')"
-    return str(value).encode()
+    return utf8_bytes(str(value), 'The Kafka record')
 
 
 def decode_kafka_value(raw, deserializer='String'):
@@ -145,10 +146,11 @@ def decode_kafka_value(raw, deserializer='String'):
         try:
             # Keep every decimal digit (amounts), like the JSON serializer above.
             # Some producers (.NET, PowerShell) prefix UTF-8 JSON with a byte-order mark.
-            return loads_exact(raw.decode('utf-8-sig'))
+            return loads_exact(decode_received(raw).removeprefix('\ufeff'))
         except ValueError as exc:  # includes UnicodeDecodeError
             raise MinaFault(f'Kafka record is not valid UTF-8 JSON: {exc}', fault_type='KafkaSerializationException') from exc
     if kind == 'avro schema':
         raise MinaFault('Avro Schema deserialization requires the configured Schema Registry runtime',
                         fault_type='KafkaSchemaRegistryException')
-    return raw.decode(errors='replace')
+    # Bytes that are not UTF-8 are read as Windows-1252; choose Byte Array for binary records.
+    return decode_received(raw, 'utf-8')

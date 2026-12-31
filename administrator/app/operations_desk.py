@@ -5,6 +5,7 @@ registers ``/api/operations/*``:
 
 * ``/search`` - one search over everything the caller may see,
 * ``/recovery`` - automatic restart of failed applications (auto_recovery.py),
+* ``/hours`` - stop and start applications on a timetable (operating_hours.py),
 * ``/unusual`` - applications that behave differently from their normal (traffic_watch.py),
 * ``/logbook``, ``/handover``, ``/owners`` - shift logbook and application ownership (logbook.py),
 * ```/audit-forwarding``` - audit trail to a SIEM (audit_forwarding.py),
@@ -13,8 +14,9 @@ registers ``/api/operations/*``:
 * ```/access-reviews``` - who still needs access (access_reviews.py),
 * ``/versions``, ``/settings`` - versions per environment, and who uses a setting (fleet_lookup.py),
 * ``/upcoming`` - freezes, changes, expiry dates and handovers in one list (coming_up.py),
+* ``/activity``, ``/unused``, ``/labels`` - who did what, unused applications, labels (fleet_activity.py),
 
-and three hooks on the production runner's tick. It starts no thread of its own.
+and four hooks on the production runner's tick. It starts no thread of its own.
 """
 from __future__ import annotations
 
@@ -22,11 +24,11 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request
 
-from . import (access_reviews, alert_rules, announcements, audit_forwarding, auto_recovery, change_requests, coming_up, fleet_lookup, known_errors, logbook,
-               production, runbooks, section_access, traffic_watch)
+from . import (access_reviews, alert_rules, announcements, audit_forwarding, auto_recovery, change_requests, coming_up, fleet_activity, fleet_lookup, known_errors, logbook,
+               operating_hours, production, runbooks, section_access, traffic_watch)
 from . import prod_common as pc
 
-TICK_HOOKS = (auto_recovery.maybe_evaluate, traffic_watch.maybe_evaluate, audit_forwarding.maybe_forward)
+TICK_HOOKS = (operating_hours.maybe_evaluate, auto_recovery.maybe_evaluate, traffic_watch.maybe_evaluate, audit_forwarding.maybe_forward)
 PER_KIND = 8
 SEARCH_AREAS = {"change": "changeControl", "runbook": "runtimeOps", "known-error": "operationsDesk", "logbook": "operationsDesk"}
 
@@ -38,6 +40,7 @@ def configure(core: Any) -> None:
         except ValueError:
             return default
     auto_recovery.SETTINGS["intervalSeconds"] = number("MINA_ADMIN_RECOVERY_INTERVAL_SECONDS", 15, 5)
+    operating_hours.SETTINGS["intervalSeconds"] = number("MINA_ADMIN_OPERATING_HOURS_INTERVAL_SECONDS", 30, 5)
     traffic_watch.SETTINGS["intervalSeconds"] = number("MINA_ADMIN_UNUSUAL_INTERVAL_SECONDS", 300, 60)
     traffic_watch.SETTINGS["windowMinutes"] = int(number("MINA_ADMIN_UNUSUAL_WINDOW_MINUTES", 30, 5))
 
@@ -122,10 +125,10 @@ def install(app: FastAPI, core: Any) -> None:
 
     @router.post("/tick")
     def tick(request: Request):
-        """Run recovery and the unusual-behaviour check now (Technology Team)."""
+        """Run operating hours, recovery and the unusual-behaviour check now (Technology Team)."""
         pc.require_technology(request)
-        return {"recovery": len(auto_recovery.evaluate()), "unusual": traffic_watch.evaluate()}
+        return {"hours": len(operating_hours.evaluate()), "recovery": len(auto_recovery.evaluate()), "unusual": traffic_watch.evaluate()}
 
-    for module in (auto_recovery, traffic_watch, logbook, audit_forwarding, known_errors, announcements, access_reviews, fleet_lookup, coming_up):
+    for module in (auto_recovery, operating_hours, traffic_watch, logbook, audit_forwarding, known_errors, announcements, access_reviews, fleet_lookup, coming_up, fleet_activity):
         module.register(router)
     app.include_router(router)

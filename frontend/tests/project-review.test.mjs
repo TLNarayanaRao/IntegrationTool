@@ -119,6 +119,41 @@ test("task flow and failure rules", () => {
   assert.equal(flagged("Errors that disappear", caught("${Catch.message}")), 0);
 });
 
+test("listeners: ports, answers and confirmations", async () => {
+  const { listenerPortConflicts } = await vite.ssrLoadModule("/src/httpRoutes.ts");
+  const mllp = (config = {}, id = "Hear") => step(id, "basic", { operation: "mllp_receive", port: 2575, allowedClients: "10.0.0.0/8", tls: true, ...config });
+  const starts = (first, ...rest) => { const all = [first, ...rest, end]; return { ...chain(), activities: all, transitions: all.slice(1).map((item, index) => line(all[index].id, item.id)) }; };
+  const conflicts = (...items) => listenerPortConflicts(items.map((item, index) => ({ id: `t${index}`, name: `T${index}`, activities: [item] })), [{ id: "c", config: { port: "2575" } }], value => value === "${properties.port}" ? 2575 : value).length;
+  assert.equal(conflicts(mllp(), mllp()), 1);
+  assert.equal(conflicts(mllp(), mllp({ port: "${properties.port}" })), 1);
+  assert.equal(conflicts(mllp(), mllp({ port: 2576 })), 0);
+  assert.equal(conflicts(mllp({ host: "10.1.1.1" }), mllp({ host: "10.1.1.2" })), 0);
+  const http = step("Http", "http_listener", { resourceId: "c", path: "/a" });
+  assert.equal(conflicts(http, mllp()), 1);
+  assert.equal(conflicts(http, http), 0); // one HTTP server serves several paths
+  const unanswered = "Messages that are never answered", unconfirmed = "Messages that are never confirmed";
+  assert.equal(flagged(unanswered, starts(mllp({ acknowledgeMode: "By the flow" }))), 1);
+  assert.equal(flagged(unanswered, starts(mllp({ acknowledgeMode: "By the flow" }), step("Reply", "basic", { operation: "mllp_reply" }))), 0);
+  assert.equal(flagged(unanswered, starts(mllp())), 0);
+  assert.equal(flagged("Messages a failed job loses", starts(mllp({ acknowledgeMode: "On receive" }))), 1);
+  assert.equal(flagged("Services anyone can call", starts(mllp({ allowedClients: "" }))), 1);
+  assert.equal(flagged("Services anyone can call", starts(mllp({ allowedClients: "", host: "127.0.0.1" }))), 0);
+  const queue = acknowledgeMode => step("Read", "ems", { operation: "queue_receiver", acknowledgeMode });
+  assert.equal(flagged(unconfirmed, starts(queue("Client"))), 1);
+  assert.equal(flagged(unconfirmed, starts(queue("Client"), step("Done", "confirm"))), 0);
+  assert.equal(flagged(unconfirmed, starts(queue("Auto"))), 0);
+  const shared = { id: "s", name: "Finish", kind: "subtask", groups: [], activities: [start, step("Done", "confirm"), end], transitions: [line("Start", "Done"), line("Done", "End")] };
+  assert.equal(flagged(unconfirmed, [starts(queue("Client"), step("Call", "call_task", { taskId: "s" })), shared]), 0);
+});
+
+test("a saved test of a removed activity is reported", () => {
+  const title = "Tests that no longer match the application";
+  const suites = item => ({ test_suites: { Orders: { cases: [{ task: "t", ...item }] } } });
+  assert.equal(flagged(title, chain(step("Log")), suites({ mocks: [{ task: "t", activity: "Log", output: {} }], assertions: [{ on: "result", path: "" }] })), 0);
+  assert.equal(flagged(title, chain(step("Log")), suites({ verify: [{ task: "t", activity: "Gone", times: 1 }] })), 1);
+  assert.equal(flagged(title, chain(step("Log")), suites({ task: "removed" })), 1);
+});
+
 test("activity rules", () => {
   const sql = text => review(chain(step("Query", "jdbc", { sql: text }))).map(item => item.title);
   assert.ok(sql("select id from orders where id = ${Start.id}").includes("SQL built from message values"));

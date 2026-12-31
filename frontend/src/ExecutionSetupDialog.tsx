@@ -1,20 +1,29 @@
 import { studioEnvironmentEnabled } from "./studioObjectName";
+import { readTextFile } from "./textFile";
 import { useEffect, useId, useMemo, useRef, useState, type SetStateAction } from "react";
 import { X } from "lucide-react";
 import ModalLayer from "./ModalLayer";
 import { PropertiesIcon } from "./VariableIcons";
 import SubtaskInputEditor from "./SubtaskInputEditor";
-import { decodeSubtaskXmlFile, guidedInputFields, newSubtaskInputDraft, readSubtaskInput, selectedSubtaskFile, subtaskInputFormat, type FileInputMethod, type SubtaskInputDraft } from "./subtaskInput";
+import { decodeSubtaskXmlFile, guidedInputFields, newSubtaskInputDraft, parseInputJson, readSubtaskInput, selectedSubtaskFile, subtaskInputFormat, type FileInputMethod, type SubtaskInputDraft } from "./subtaskInput";
 import { executionReadiness, launchEntry, launchTaskChoices, maxLaunchTasks, mockSuiteChoices, parseLaunchInput, selectedLaunchMode, type LaunchProject, type LaunchTask, type SetupMode, type SubtaskInputFormat, type SubtaskInputReport, type TaskLaunch } from "./executionSetup";
 import type { ValidationIssue } from "./ValidationReview";
 import { rememberLaunchInputs, type SavedLaunchInputs } from "./launchInputs";
 import "./execution-setup.css";
 
-type TaskInput = {payload?: string; report?: SubtaskInputReport; draft?: SubtaskInputDraft};
+type TaskInput = {payload?: string; properties?: string; report?: SubtaskInputReport; draft?: SubtaskInputDraft};
 const emptyDraft = newSubtaskInputDraft();
 // A remembered form is no use once the task has no fields to fill in.
 const reusableDraft = (draft: SubtaskInputDraft | undefined, report: SubtaskInputReport) =>
   draft && (draft.method !== "form" || guidedInputFields(report).length) ? draft : newSubtaskInputDraft(report);
+
+function readProperties(text: string | undefined) {
+  if (!text?.trim()) return undefined;
+  let value: Record<string, unknown>;
+  try { value = parseLaunchInput(text, parseInputJson); }
+  catch { throw new Error('Properties must be a JSON object, for example {"orderId": "42"}.'); }
+  return Object.keys(value).length ? value : undefined;
+}
 
 export default function ExecutionSetupDialog({ project, initialTask, initialMode, activeEnvironment, busy, validate, checkSubtaskInput, onFinding, onConnection, onProperties, savedInputs = {}, onRemember, onStart, onClose }: {
   project: LaunchProject;
@@ -117,7 +126,7 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
     inputFileRevision.current.set(key, revision);
     updateSubtaskDraft(current => ({...current, [method]:{name:file.name}}));
     try {
-      const text = (method === "xml-file" ? decodeSubtaskXmlFile(await file.arrayBuffer()) : await file.text()).replace(/^\uFEFF/, "");
+      const text = (method === "xml-file" ? decodeSubtaskXmlFile(await file.arrayBuffer()) : await readTextFile(file)).replace(/^\uFEFF/, "");
       if (revision === inputFileRevision.current.get(key)) updateDraftFor(selectedId, current => ({...current, [method]:{name:file.name, text}}));
     } catch {
       if (revision === inputFileRevision.current.get(key)) updateDraftFor(selectedId, current => ({
@@ -130,9 +139,9 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
     setError(""); setInputCheck(undefined);
   };
   const parseInput = (text: string) => {
-    try { return mode === "subtask" ? JSON.parse(text) as unknown : parseLaunchInput(text); }
+    try { return mode === "subtask" ? parseInputJson(text) : parseLaunchInput(text, parseInputJson); }
     catch (problem) {
-      setError(problem instanceof SyntaxError ? "Enter valid JSON before launching." : "Enter a JSON object for the initial task input.");
+      setError(problem instanceof SyntaxError ? "Enter valid JSON before launching." : (problem as Error).message);
       return undefined;
     }
   };
@@ -154,9 +163,15 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
         const draft = saved?.draft || emptyDraft;
         const text = saved?.payload || "{}";
         const supplied = canSupplyInput(candidate);
+        let report = saved?.report;
+        // Only the task shown in the dialog has read its Start fields. Without them, remembered values would be left out.
+        if (candidateMode === "subtask" && !report && draft.method === "form" && Object.keys(draft.values).length) {
+          report = await checkSubtaskInput(candidate.id, undefined, undefined, controller.signal);
+          if (controller.signal.aborted) return;
+        }
         const input = candidateMode === "subtask"
-          ? readSubtaskInput(draft, saved?.report ? guidedInputFields(saved.report) : [])
-          : supplied ? parseLaunchInput(text.trim() || "{}") : {};
+          ? readSubtaskInput(draft, report ? guidedInputFields(report) : [])
+          : supplied ? parseLaunchInput(text.trim() || "{}", parseInputJson) : {};
         const inputFormat = candidateMode === "subtask" ? subtaskInputFormat(draft.method) : undefined;
         if (candidateMode === "subtask") {
           const result = await checkSubtaskInput(candidate.id, input, inputFormat, controller.signal);
@@ -164,8 +179,9 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
           if (validateOnly) setInputCheck(result.errors);
           if (result.errors.length && !validateOnly) throw new Error(result.errors.join(" · "));
         }
+        const sent = candidate.kind === "subtask" ? readProperties(saved?.properties) : undefined;
         launches.push({mode:candidateMode, taskId:candidate.id, options:{input, environment:profile, capture,
-          testSubtask:candidateMode === "subtask", inputFormat, retainHistoryInput:supplied && retainHistoryInput,
+          testSubtask:candidateMode === "subtask", inputFormat, retainHistoryInput:supplied && retainHistoryInput, ...(sent ? {taskProperties:sent} : {}),
           ...(candidateMode === "debug" ? {debugTestMode:debugWithInput, pauseAtEntry:debugWithInput,
             ...(chosenSuite ? {mockSuite: chosenSuite.name, mockCase: mockCase ? Number(mockCase) : undefined, mockOnly} : {})} : {}),
         }});
@@ -266,7 +282,7 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
                 const file = event.currentTarget.files?.[0];
                 event.currentTarget.value = "";
                 if (!file) return;
-                try { changePayload((await file.text()).replace(/^\uFEFF/, "")); }
+                try { changePayload((await readTextFile(file)).replace(/^\uFEFF/, "")); }
                 catch { setError("The selected file could not be read."); }
               }}/></label>
               <button type="button" disabled={checking} onClick={() => {
@@ -276,6 +292,10 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
               <button type="button" disabled={checking} onClick={() => changePayload("{}")}>Reset input</button>
             </div>
           </>}
+          {task?.kind === "subtask" && <label>Properties from the caller (JSON, optional)<textarea disabled={checking} rows={2} spellCheck={false}
+            value={input?.properties || ""} placeholder={'{"orderId": "42"}'}
+            onChange={event => { const text = event.target.value; setInputs(current => ({...current, [task.id]: {...current[task.id], properties:text}})); setError(""); }}/>
+            <small>The Sub Task reads them as {"${context.properties.orderId}"}.</small></label>}
           {mode === "debug" && <label className="execution-setup-capture"><input type="checkbox" checked={capture} onChange={event => setCapture(event.target.checked)}/> Record thread paths</label>}
           {mode === "debug" && <fieldset className="execution-setup-mocks" disabled={checking}>
             <legend>Debug with mocks</legend>

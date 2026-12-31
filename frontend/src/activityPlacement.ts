@@ -5,6 +5,9 @@ type Placed = { position: Point };
 const WIDTH = 120, HEIGHT = 90;
 const covers = (left: Point, right: Point) => Math.abs(left.x - right.x) < WIDTH && Math.abs(left.y - right.y) < HEIGHT;
 
+/** The canvas cannot scroll above or left of its start, so an activity placed there would be out of reach. */
+export const insideCanvas = ({ x, y }: Point): Point => ({ x: Math.max(8, x), y: Math.max(8, y) });
+
 /** The next free place in rows of four, starting after the activities already on the canvas. */
 export function freeActivityPosition(existing: readonly Placed[]): Point {
   for (let slot = existing.length; ; slot++) {

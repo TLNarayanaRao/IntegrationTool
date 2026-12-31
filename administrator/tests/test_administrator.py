@@ -486,6 +486,7 @@ class AdministratorTests(unittest.TestCase):
         self.assertGreaterEqual(len(self.client.get("/api/audit").json()), 5)
 
     def test_rolling_failure_restores_configuration_and_keeps_untouched_worker(self):
+        self.enterContext(patch('administrator.app.deployment_health.LAUNCH_SECONDS', 0))  # this worker command sends no heartbeat
         self.assertEqual(self.upload().status_code, 200)
         created = self.client.post('/api/deployments', json={
             'packageId': 'orders:1.2.3', 'environment': 'dev', 'machine': 'localhost', 'instances': 2,
@@ -538,6 +539,7 @@ class AdministratorTests(unittest.TestCase):
         self.assertEqual(self.client.get(url).json()['state'], 'STOPPED')
 
     def test_health_reads_and_instance_lifecycle_keep_the_other_worker_running(self):
+        self.enterContext(patch('administrator.app.deployment_health.LAUNCH_SECONDS', 0))  # this worker command sends no heartbeat
         package = self.upload().json()
         created = self.client.post("/api/deployments", json={
             "packageId": package["packageId"], "environment": "dev", "machine": "localhost",

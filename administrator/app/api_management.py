@@ -303,7 +303,7 @@ def deployment_routes(item: dict[str, Any], packages: list[dict[str, Any]] | Non
         if host in ("0.0.0.0", "::", "[::]"):
             host = str((machines.get(plane) or {}).get("host") or "localhost")
         port_text = _text(merged.get("port"), properties) or "8080"
-        port = int(port_text) if port_text.isdigit() and 0 < int(port_text) < 65536 else None
+        port = int(port_text) if port_text.isdecimal() and 0 < int(port_text) < 65536 else None
         public = str(_text(merged.get("apiPublicBaseUrl"), properties) or "").rstrip("/")
         if public:
             base_url = public
@@ -587,10 +587,14 @@ def _milliseconds(value: Any) -> float:
     return float(min(value, 10**12))
 
 
-def ingest(document: Any, deployment_id: str) -> int:
-    """Add one worker usage file to the hourly store; returns the rows taken."""
+def check_usage(document: Any) -> None:
     if not isinstance(document, dict) or document.get("format") != "mina-api-usage" or not isinstance(document.get("rows"), list):
         raise HTTPException(422, "Expected a mina-api-usage document")
+
+
+def ingest(document: Any, deployment_id: str) -> int:
+    """Add one worker usage file to the hourly store; returns the rows taken."""
+    check_usage(document)
     moment = pc.parse_time(document.get("to")) or pc.utcnow()
     if moment > pc.utcnow() + timedelta(hours=1) or moment < pc.utcnow() - timedelta(days=USAGE_RETENTION_DAYS):
         moment = pc.utcnow()
@@ -796,11 +800,21 @@ def find(values: list[dict[str, Any]], identifier: str, label: str) -> dict[str,
     return item
 
 
-def public_key(key: dict[str, Any], used: dict[str, int] | None = None, plans: dict[str, dict] | None = None) -> dict[str, Any]:
-    output = {name: value for name, value in key.items() if name != "hash"}
+def key_status(key: dict[str, Any]) -> str | None:
+    """The stored status, or EXPIRED for an active key past its expiry (nothing rewrites the store then)."""
     expires = pc.parse_time(key.get("expiresAt"))
-    if key.get("status") == "ACTIVE" and expires is not None and expires <= pc.utcnow():
-        output["status"] = "EXPIRED"
+    return "EXPIRED" if key.get("status") == "ACTIVE" and expires is not None and expires <= pc.utcnow() else key.get("status")
+
+
+def checked_name(value: str) -> str:
+    name = pc.text(value, 120)
+    if not name:
+        raise HTTPException(422, "A name is required")
+    return name
+
+
+def public_key(key: dict[str, Any], used: dict[str, int] | None = None, plans: dict[str, dict] | None = None) -> dict[str, Any]:
+    output = {name: value for name, value in key.items() if name != "hash"} | {"status": key_status(key)}
     plan = (plans or {}).get(key.get("planId")) or {}
     output["planName"] = plan.get("name")
     if used is not None:
@@ -838,7 +852,7 @@ def register(router: APIRouter, agent_router: APIRouter) -> None:
         plans = {plan.get("id"): plan for plan in values["plans"]}
         consumers = {consumer.get("id"): consumer for consumer in values["consumers"]}
         keys = [public_key(key, None, plans) | {"consumer": (consumers.get(key.get("consumerId")) or {}).get("name")}
-                for key in values["keys"] if key.get("teamId") == entry["teamId"] and key.get("status") == "ACTIVE"
+                for key in values["keys"] if key.get("teamId") == entry["teamId"] and key_status(key) == "ACTIVE"
                 and (not key.get("environments") or entry["environment"] in key["environments"])
                 and (not key.get("apiIds") or api_id in key["apiIds"])]
         return {**entry, "keys": keys}
@@ -903,7 +917,7 @@ def register(router: APIRouter, agent_router: APIRouter) -> None:
             raise HTTPException(422, "State must be active, deprecated or retired")
         sunset = None
         if payload.sunsetAt:
-            sunset = iso(pc.require_time(payload.sunsetAt, "sunsetAt"))
+            sunset = iso(pc.require_date(payload.sunsetAt, "sunsetAt"))
         for name in ("link", "successor"):
             value = getattr(payload, name).strip()
             if value and not LINK.fullmatch(value):
@@ -930,15 +944,14 @@ def register(router: APIRouter, agent_router: APIRouter) -> None:
     # ------------------------------------------------------------------ plans
     @router.get("/plans")
     def list_plans(request: Request):
-        identity = pc.caller(request)
-        values = store()
-        return [plan for plan in values["plans"] if pc.is_technology(identity) or plan.get("teamId") == identity.get("teamId")]
+        teams = pc.caller_teams(request)
+        return [plan for plan in store()["plans"] if teams is None or plan.get("teamId") in teams]
 
     @router.post("/plans")
     def create_plan(payload: PlanRequest, request: Request):
         team_id = checked_team(request, payload.teamId)
         identity = require_team_manager(request, team_id)
-        plan = {"id": pc.new_id(), "teamId": team_id, "name": pc.text(payload.name, 120), "description": pc.text(payload.description, 1000),
+        plan = {"id": pc.new_id(), "teamId": team_id, "name": checked_name(payload.name), "description": pc.text(payload.description, 1000),
                 "ratePerMinute": payload.ratePerMinute, "dailyQuota": payload.dailyQuota, "createdAt": pc.stamp(), "createdBy": caller_name(identity)}
         with core().STATE_LOCK:
             values = store()
@@ -956,7 +969,7 @@ def register(router: APIRouter, agent_router: APIRouter) -> None:
             values = store()
             plan = find(values["plans"], plan_id, "Plan")
             identity = require_team_manager(request, plan.get("teamId") or tech_id())
-            plan.update(name=pc.text(payload.name, 120), description=pc.text(payload.description, 1000), ratePerMinute=payload.ratePerMinute,
+            plan.update(name=checked_name(payload.name), description=pc.text(payload.description, 1000), ratePerMinute=payload.ratePerMinute,
                         dailyQuota=payload.dailyQuota, updatedAt=pc.stamp(), updatedBy=caller_name(identity))
             save_store(values)
         pc.audit("api.plan.update", plan_id, f"{plan['name']} perMinute={plan['ratePerMinute']} perDay={plan['dailyQuota']}",
@@ -970,7 +983,7 @@ def register(router: APIRouter, agent_router: APIRouter) -> None:
             values = store()
             plan = find(values["plans"], plan_id, "Plan")
             identity = require_team_manager(request, plan.get("teamId") or tech_id())
-            if any(key.get("planId") == plan_id and key.get("status") == "ACTIVE" for key in values["keys"]):
+            if any(key.get("planId") == plan_id and key_status(key) == "ACTIVE" for key in values["keys"]):
                 raise HTTPException(409, "Active keys use this plan; revoke them or move them to another plan first")
             values["plans"] = [value for value in values["plans"] if value.get("id") != plan_id]
             save_store(values)
@@ -978,12 +991,17 @@ def register(router: APIRouter, agent_router: APIRouter) -> None:
         return {"deleted": True, "id": plan_id}
 
     # -------------------------------------------------------------- consumers
+    def require_unused_name(consumers: list[dict[str, Any]], consumer: dict[str, Any]) -> None:
+        if any(value.get("id") != consumer["id"] and value.get("teamId") == consumer.get("teamId")
+               and str(value.get("name")).lower() == consumer["name"].lower() for value in consumers):
+            raise HTTPException(409, "The team already has a consumer with this name")
+
     @router.get("/consumers")
     def list_consumers(request: Request):
-        identity = pc.caller(request)
+        teams = pc.caller_teams(request)
         values = store()
         plans = {plan.get("id"): plan for plan in values["plans"]}
-        visible = [consumer for consumer in values["consumers"] if pc.is_technology(identity) or consumer.get("teamId") == identity.get("teamId")]
+        visible = [consumer for consumer in values["consumers"] if teams is None or consumer.get("teamId") in teams]
         ids = [str(item.get("id")) for item in core().visible_assets(request, core().read_json(core().DEPLOYMENTS_FILE, []))]
         used = calls_today(ids)
         output = []
@@ -996,14 +1014,13 @@ def register(router: APIRouter, agent_router: APIRouter) -> None:
     def create_consumer(payload: ConsumerRequest, request: Request):
         team_id = checked_team(request, payload.teamId)
         identity = require_team_manager(request, team_id)
-        consumer = {"id": pc.new_id(), "teamId": team_id, "name": pc.text(payload.name, 120), "description": pc.text(payload.description, 1000),
+        consumer = {"id": pc.new_id(), "teamId": team_id, "name": checked_name(payload.name), "description": pc.text(payload.description, 1000),
                     "contact": pc.text(payload.contact, 200), "status": "ACTIVE", "createdAt": pc.stamp(), "createdBy": caller_name(identity)}
         with core().STATE_LOCK:
             values = store()
             if len(values["consumers"]) >= MAX_CONSUMERS:
                 raise HTTPException(409, f"At most {MAX_CONSUMERS} consumers can exist")
-            if any(value.get("teamId") == team_id and str(value.get("name")).lower() == consumer["name"].lower() for value in values["consumers"]):
-                raise HTTPException(409, "The team already has a consumer with this name")
+            require_unused_name(values["consumers"], consumer)
             values["consumers"].append(consumer)
             save_store(values)
         pc.audit("api.consumer.create", consumer["id"], consumer["name"], identity=identity, team_id=team_id)
@@ -1015,8 +1032,11 @@ def register(router: APIRouter, agent_router: APIRouter) -> None:
             values = store()
             consumer = find(values["consumers"], consumer_id, "Consumer")
             identity = require_team_manager(request, consumer.get("teamId") or tech_id())
-            consumer.update(name=pc.text(payload.name, 120), description=pc.text(payload.description, 1000), contact=pc.text(payload.contact, 200),
+            previous = str(consumer.get("name")).lower()
+            consumer.update(name=checked_name(payload.name), description=pc.text(payload.description, 1000), contact=pc.text(payload.contact, 200),
                             updatedAt=pc.stamp(), updatedBy=caller_name(identity))
+            if consumer["name"].lower() != previous:  # duplicates stored earlier stay editable
+                require_unused_name(values["consumers"], consumer)
             save_store(values)
         pc.audit("api.consumer.update", consumer_id, consumer["name"], identity=identity, team_id=consumer.get("teamId"))
         return consumer
@@ -1047,7 +1067,7 @@ def register(router: APIRouter, agent_router: APIRouter) -> None:
             values = store()
             consumer = find(values["consumers"], consumer_id, "Consumer")
             identity = require_team_manager(request, consumer.get("teamId") or tech_id())
-            if any(key.get("consumerId") == consumer_id and key.get("status") == "ACTIVE" for key in values["keys"]):
+            if any(key.get("consumerId") == consumer_id and key_status(key) == "ACTIVE" for key in values["keys"]):
                 raise HTTPException(409, "Revoke the consumer's active keys before deleting it")
             values["consumers"] = [value for value in values["consumers"] if value.get("id") != consumer_id]
             values["keys"] = [value for value in values["keys"] if value.get("consumerId") != consumer_id]
@@ -1101,7 +1121,7 @@ def register(router: APIRouter, agent_router: APIRouter) -> None:
                     raise HTTPException(409, "The key is not active")
                 key.update(status="REVOKED", revokedAt=pc.stamp(), revokedBy=caller_name(identity))
             else:
-                if key.get("status") == "ACTIVE":
+                if key_status(key) == "ACTIVE":
                     raise HTTPException(409, "Revoke the key before deleting it")
                 values["keys"] = [value for value in values["keys"] if value.get("id") != key_id]
             save_store(values)
@@ -1145,6 +1165,8 @@ def register(router: APIRouter, agent_router: APIRouter) -> None:
         item = pc.deployment(deployment_id)
         if item is None or pc.plane_of(item) != plane_id:
             raise HTTPException(404, "Deployment not found on this data plane")
+        for document in payload.files:  # all or nothing: the agent sends a refused upload again
+            check_usage(document)
         taken = 0
         for document in payload.files:
             taken += ingest(document, deployment_id)

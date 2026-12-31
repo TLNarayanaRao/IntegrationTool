@@ -1,4 +1,6 @@
+import "./studioFetch";
 import { savedArchiveFormat, archiveName } from "./archiveFormats";
+import { readTextFile } from "./textFile";
 import { deleteGroup, groupsWithinSelection, pasteGroups, pruneGroupMembers } from "./groupEditing";
 import { connectionInstalled, groupInstalled, installedPacks, installedPaletteGroups, missingActivityGroup, paletteGroupsUserManaged, sampleInstalled, TRANSPORT_PALETTE_GROUPS } from "./installedGroups";
 import { aiDraftChanges, historyLabel, loadAiHistory, rememberAiRequirement } from "./aiBuildHistory";
@@ -44,22 +46,26 @@ import ActivityPalette from "./ActivityPalette";
 import { defaultActivityConfig } from "./activityDefaults";
 import { planActivityRename } from "./activityRename";
 import { defaultCallTarget, recursiveCalls, taskCallers } from "./taskCalls";
-import { duplicateHttpRoutes } from "./httpRoutes";
-import { explorerMatcher, moveExplorerItem, pasteSource, relinkPasted, type PasteSource } from "./explorerItems";
+import { duplicateHttpRoutes, listenerPortConflicts } from "./httpRoutes";
+import { explorerMatcher, moveExplorerItem, pasteInto, pasteSource, relinkPasted, type PasteSource } from "./explorerItems";
 import { ExplorerFilter, carriesExplorerItem, droppedExplorerItem, explorerKeyDown, startExplorerDrag } from "./ExplorerTools";
 import { activityIconUrl } from "./activityIconUrl";
-import { freeActivityPosition, pasteOffset, separateStackedActivities } from "./activityPlacement";
+import { freeActivityPosition, insideCanvas, pasteOffset, separateStackedActivities } from "./activityPlacement";
 import "./debug-input-cases.css";
 import ExecutionSetupDialog from "./ExecutionSetupDialog";
 import type { SavedLaunchInputs } from "./launchInputs";
 import { insertNextStep } from "./stepInsertion";
-import { failedActivities } from "./runFailures";
+import { executedActivities, executedTransitions, failedActivities } from "./runFailures";
 import { declaredProperties, fillProperties, propertyReferences } from "./propertyNames";
 import { type LaunchOptions, type SetupMode, type SubtaskInputFormat, type TaskLaunch } from "./executionSetup";
 import "./api-blueprint.css";
 import JiraStoryDialog, { jiraInsertionTransitions, type JiraProjectSeed, type JiraStoryChange } from "./JiraStoryDialog";
 import { validateAiDraftIds, appendAiDraftTasks, mergeAiSuites, reuseAiDraftSchemas, rebindAiAssets } from "./aiDraftTasks";
-import { closeTaskEditors, discardedActivityNames, discardTaskChanges, projectContent, rememberClosedTaskEditors, trackTaskChanges, unsavedTaskIds, type ActivityRename, type CloseEditorsMode } from "./taskEditors";
+import { closeTaskEditors, discardedActivityNames, discardTaskChanges, projectContent, rememberClosedTaskEditors, taskTabsAfterRestore, trackTaskChanges, unsavedTaskIds, type ActivityRename, type CloseEditorsMode } from "./taskEditors";
+import { arrowStep, connectedActivities, joinLoop, loopAt, movedTogether, toggledSelection } from "./activitySelection";
+import { errorText } from "./apiError";
+import { ProjectHistory } from "./projectHistory";
+import { DelayedWrite, ProjectWriter } from "./projectWriter";
 import StudioCommands, { type StudioCommand } from "./StudioCommands";
 import { isEventActivity, mcpToolTasks, starterMode, taskEntryActivities, taskEntryMode } from "./taskEntry";
 import { configureRouterSample, isRouterSample, routerTemplateFile } from "./routerSample";
@@ -68,7 +74,7 @@ import ActivityIcon from "./ActivityIcon";
 import { activityIconAsset, builtInActivityLabel, connectionIconUrl } from "./studioIcons";
 import { mapMcpTools, pinTaskCalls, studioEnvironmentEnabled, newStudioId, resolveWorkspaceSubtask, schemaObjectName, studioNameKey, studioObjectName, workspaceNameConflict } from "./studioObjectName";
 import { isTaskSelectionChange, locationKey, navigationIndex, recentNavigationEntries, rememberLocation, type StudioLocation, type StudioNavigation } from "./studioNavigation";
-import { ClipboardCheck, GitCompare, History as HistoryIcon, Pencil, Replace, TextSearch, Unlink } from "lucide-react";
+import { ClipboardCheck, GitCompare, History as HistoryIcon, Pencil, Replace, SquareFunction, TextSearch, Unlink } from "lucide-react";
 import { ArrowLeft, ArrowRight, Binary, CalendarClock, Clock, Fingerprint, Focus, Hash, Link2, Maximize, Ruler, Server, Wrench } from "lucide-react";
 import { RecentLocations } from "./EditorNavigation";
 import "./project-search.css";
@@ -76,6 +82,7 @@ import { describeGroupWiring, groupCatalog, groupCategories, groupTypes, type Gr
 import type { InputTargetRequest } from "./InputTargetSearch";
 import type { InputTarget } from "./inputTargetNavigation";
 import ValidationReview, { type ValidationIssue } from "./ValidationReview";
+import { WorkspaceFront } from "./workspaceFront";
 import AttentionCenter, { type AttentionLaunch } from "./AttentionCenter";
 import type { AssetReferenceTarget, SearchLocation } from "./projectSearch";
 import type { DeleteReference } from "./deleteReferences";
@@ -83,7 +90,7 @@ import "./execution-analytics.css";
 import { transitionLanes } from "./transitionIndex";
 import { PropertyContext } from "./PropertyField";
 import LookupResources, {LookupContext, resolvedTables, type Resources as LookupTables} from "./LookupResources";
-import {Blocks, ImageDown, ListTree, Palette, Table2, Tags} from "lucide-react";
+import {Blocks, ImageDown, ListTree, Map as MapIcon, Palette, StickyNote, Table2, Tags} from "lucide-react";
 import React, { Component, ErrorInfo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import AboutMina from "./AboutMina";
 import { FontControl, useFontPreferences } from "./FontControls";
@@ -146,6 +153,7 @@ import {
 import SchemaStudio, { SchemaDoc } from "./SchemaStudio";
 import { prepareSampleContractRefresh, relinkRenamedSchema } from "./sampleContractRefresh";
 import { sampleMappingImpact } from "./sampleMappingImpact";
+import { inheritedIdocDefinition, isIdocParser, usesJidocLibrary } from "./idocParser";
 import ActivityEditor, { activityContract, activityReferenceName, activityMappingIssues, activityInputMappingTypes, activityGroupVariables, boundaryFields, possibleTaskExceptions, DataSourcePane, upstreamActivitySources } from "./ActivityEditor";
 import TransitionConditionEditor from "./TransitionConditionEditor";
 import { GENERAL_FAULT, handledExceptionTypes, planExceptionHandlers } from "./catchAIHandlers";
@@ -157,15 +165,18 @@ import type { ConnectionKind, CreateConnection, SharedConnection } from "./Share
 import { DEFAULT_PACKAGE, PackageDialog as ObjectPackageDialog, PackageTree, packagePath, packagePaths, renamedPackagePath, type PackageCatalog, type PackageCategory } from "./ProjectPackages";
 import HomeRoutes from "./HomeRoutes";
 import { themeOptions } from "./themeOptions";
-import ThemeBackdrop, { isDynamicTheme, isStillTheme, themeScene } from "./ThemeBackdrop";
+import ThemeBackdrop, { hasThemeMotion, isDynamicTheme, isStillTheme, themeScene } from "./ThemeBackdrop";
 import ActivityPicker from "./ActivityPicker";
 import CanvasMagnifier from "./CanvasMagnifier";
-import { centeredCanvasScroll, fitCanvasView, focusCanvasView, MAX_CANVAS_ZOOM, MIN_MANUAL_CANVAS_ZOOM, type CanvasPoint } from "./canvasViewport";
+import { centeredCanvasScroll, fitCanvasView, focusCanvasView, MAX_CANVAS_ZOOM, MIN_MANUAL_CANVAS_ZOOM, wheelZoomView, type CanvasPoint } from "./canvasViewport";
+import type { CurlRequest } from "./curlCommand";
+import type { SavedProject } from "./savedProjects";
 import { StudioNotice } from "./StudioNotice";
 import { activityWireGeometry, idleTransitions, transitionEndProblem } from "./canvasWires";
 import DataNodeIcon from "./DataNodeIcon";
 import DebugJobData from "./DebugJobData";
 import { copyTask } from "./copyTask";
+import { addNote, changeNote, freeNotePlace, normalizeNotes, notesFull, removeNote, type TaskNote } from "./taskNotes";
 import { repairCopiedTask } from "./repairCopiedTask";
 import "./developer-tools.css";
 import "./file-utilities.css";
@@ -220,12 +231,17 @@ const EnvironmentCompareDialog = deferredDialog(() => import("./EnvironmentCompa
 const ProjectReportDialog = deferredDialog(() => import("./ProjectReportDialog"));
 const ProjectReviewDialog = deferredDialog(() => import("./ProjectReviewDialog"));
 const CallMapDialog = deferredDialog(() => import("./CallMapDialog"));
+const FunctionReferenceDialog = deferredDialog(() => import("./FunctionReferenceDialog"));
 const ConnectionTestDialog = deferredDialog(() => import("./ConnectionTestDialog"));
 const DeploymentExplorer = deferredDialog(() => import("./DeploymentExplorer"));
 const DebugTraceDialog = deferredDialog(() => import("./DebugTraceDialog"));
 const EventContracts = deferredDialog(() => import("./EventContracts"));
 const ApiBlueprint = deferredDialog(() => import("./ApiBlueprint"));
 const AIRequirementGallery = deferredDialog(() => import("./AIRequirementGallery"));
+const CanvasNotes = React.lazy(() => import("./CanvasNotes"));
+const CanvasOverview = React.lazy(() => import("./CanvasOverview"));
+const SavedProjectList = React.lazy(() => import("./SavedProjectList"));
+const CurlRequestDialog = deferredDialog(() => import("./CurlRequestDialog"));
 const AIUnderstandingPanel = React.lazy(() => import("./AIUnderstandingPanel"));
 const AIInsightsDialog = deferredDialog(() => import("./AIInsightsDialog"));
 
@@ -357,6 +373,7 @@ export type Task = {
   output_schema?: Record<string, any>;
   task_variables?: TaskVariable[];
   tracked_fields?: TrackedField[];
+  notes?: TaskNote[];
   library_contract?: {input: string | Record<string, any>; output: string | Record<string, any>};
   groups?: GroupDefinition[];
   library_origin?: LibraryOrigin | null;
@@ -834,6 +851,8 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       { type: "basic", operation: "hl7_parse", label: "Parse HL7 Message", asset: "data-parse.svg" },
       { type: "basic", operation: "hl7_render", label: "Render HL7 Message", asset: "data-render.svg" },
       { type: "basic", operation: "hl7_ack", label: "Create HL7 Acknowledgement", asset: "general-confirm.svg" },
+      { type: "basic", operation: "mllp_receive", label: "MLLP Receive", asset: "amqp-receive.svg" },
+      { type: "basic", operation: "mllp_reply", label: "MLLP Reply", asset: "amqp-send.svg" },
       { type: "basic", operation: "mllp_send", label: "MLLP Send", asset: "http-request.svg" },
       { type: "basic", operation: "mqtt_publish", label: "MQTT Publish", asset: "amqp-send.svg" },
       { type: "basic", operation: "mqtt_receive", label: "MQTT Receive", asset: "amqp-receive.svg" },
@@ -921,6 +940,8 @@ const routerStarterChoices = visiblePacks.flatMap(pack => pack.items)
   .filter(item => ["http", "schedule", "listener"].includes(starterMode(item) || ""));
 // One clipboard for every open project.
 const explorerClipboard: { current: { type: string; value: any; source: PasteSource } | null } = { current: null };
+type ActivityClipboard = { activities: Node[]; transitions: Edge[]; groups?: GroupDefinition[]; cut?: boolean; source?: PasteSource };
+const activityClipboard: { current: ActivityClipboard | null } = { current: null };
 const routerStarterKey = (starter: Def) => `${starter.type}:${starter.operation ?? ""}${starter.variant ? `:${starter.variant}` : ""}`;
 const canvasDefinitions = new Map<string, Def[]>();
 for (const item of packs.flatMap(pack => pack.items)) {
@@ -1057,7 +1078,6 @@ const defaultProperties: Property[] = [
   { key: "connections.ems.connectionTimeoutSeconds", value: 30, data_type: "integer" },
   { key: "connections.ems.destination", value: "orders", data_type: "string" },
   { key: "connections.ems.sessionCount", value: 1, data_type: "integer" },
-  { key: "connections.ems.flowLimit", value: 0, data_type: "integer" },
   { key: "connections.ems.receiveTimeoutMs", value: 30000, data_type: "integer" },
   { key: "connections.ems.username", value: "", data_type: "string" },
   { key: "connections.ems.password", value: "", data_type: "password" },
@@ -1072,13 +1092,9 @@ const defaultProperties: Property[] = [
   { key: "connections.ems.jndiProviderUrl", value: "tcp://localhost:7222", data_type: "string" },
   { key: "connections.ems.jndiUsername", value: "", data_type: "string" },
   { key: "connections.ems.jndiPassword", value: "", data_type: "password" },
-  { key: "connections.ems.useXa", value: false, data_type: "boolean" },
-  { key: "connections.ems.useUfo", value: false, data_type: "boolean" },
   { key: "connections.ems.sslEnabled", value: false, data_type: "boolean" },
   { key: "connections.ems.sslTrustedCertificates", value: "", data_type: "string" },
   { key: "connections.ems.reconnectDelayMs", value: 5000, data_type: "integer" },
-  { key: "connections.ems.heartbeatOutgoingMs", value: 0, data_type: "integer" },
-  { key: "connections.ems.heartbeatIncomingMs", value: 0, data_type: "integer" },
   { key: "connections.jms.provider", value: "Generic JMS 2.0", data_type: "string" },
   { key: "connections.jms.serverUrl", value: "tcp://localhost:61613", data_type: "string" },
   { key: "connections.jms.driverDirectory", value: "", data_type: "string" },
@@ -1122,8 +1138,9 @@ const defaultProperties: Property[] = [
   { key: "connections.kafka.useTicketCache", value: false, data_type: "boolean" },
   { key: "connections.kafka.keytabFile", value: "", data_type: "string" },
   { key: "connections.kafka.principalName", value: "", data_type: "string" },
-  { key: "connections.kafka.jaasConfigFile", value: "", data_type: "string" },
-  { key: "connections.kafka.loginCallbackHandler", value: "", data_type: "string" },
+  { key: "connections.kafka.oauthTokenUrl", value: "", data_type: "string" },
+  { key: "connections.kafka.oauthScope", value: "", data_type: "string" },
+  { key: "connections.kafka.schemaRegistryCaLocation", value: "", data_type: "string" },
   { key: "connections.kafka.schemaRegistryVendor", value: "Confluent", data_type: "string" },
   { key: "connections.kafka.clientProperties", value: "{}", data_type: "json" },
   { key: "connections.pubsub.projectId", value: "my-gcp-project", data_type: "string" },
@@ -1134,8 +1151,6 @@ const defaultProperties: Property[] = [
   { key: "connections.pubsub.emulatorHost", value: "", data_type: "string" },
   { key: "connections.pubsub.ackDeadlineSeconds", value: 60, data_type: "integer" },
   { key: "connections.pubsub.connectionTimeoutSeconds", value: 30, data_type: "integer" },
-  { key: "connections.pubsub.maxInboundMessageBytes", value: 20971520, data_type: "integer" },
-  { key: "connections.pubsub.keepAliveSeconds", value: 60, data_type: "integer" },
   { key: "connections.pubsub.batchMaxMessages", value: 100, data_type: "integer" },
   { key: "connections.pubsub.batchMaxBytes", value: 1048576, data_type: "integer" },
   { key: "connections.pubsub.batchDelayThresholdMilliseconds", value: 10, data_type: "integer" },
@@ -1362,18 +1377,21 @@ function freeTransitionId(task: Pick<Task, "transitions">, id: string) {
   return free;
 }
 
+// A library's own tasks come without their steps; adding one would mark the project as changed on opening it.
+const lacksTaskEnd = (task: Task) => !task.library_origin && !task.activities.some(isTaskTerminal);
 const ensureTaskEnd = (task: Task): Task => {
-  if (task.activities.some(isTaskTerminal)) return task;
+  if (!lacksTaskEnd(task)) return task;
   const rightmost = task.activities.reduce<Node | undefined>(
     (current, activity) => !current || activity.position.x > current.position.x ? activity : current,
     undefined,
   );
   const usedActivityNames = new Set(task.activities.map((activity) => String(activity.name || "").toLowerCase()));
+  // An activity's id is its name: a second name "End" would give two activities one id on the next load.
   const endId = uniqueActivityName("End", usedActivityNames);
   const end: Node = {
     id: endId,
     type: "end",
-    name: "End",
+    name: endId,
     position: { x: Math.max(350, (rightmost?.position.x || 70) + 220), y: rightmost?.position.y || 150 },
     config: { operation: "end", advanced: advancedDefaults() },
   };
@@ -1573,6 +1591,7 @@ const normalizeProject = (value: any): Project => {
       }),
       transitions: Array.isArray(task.transitions) ? task.transitions : [],
       groups: Array.isArray(task.groups) ? task.groups.map((group: any) => ({ ...group, member_activity_ids: Array.isArray(group.member_activity_ids) ? group.member_activity_ids : [], config: group.config && typeof group.config === "object" ? group.config : {}, position: group.position || { x: 100, y: 100 }, size: group.size || { width: 420, height: 220 }, parent_group_id: group.parent_group_id || null })) : [],
+      notes: normalizeNotes(task.notes),
     });
   });
   const suiteActivityAliases = new Map<string, Map<string, string>>();
@@ -1764,8 +1783,9 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
       if (mode === "dateTime" && !item.config.scheduledDateTime && item.config.runOnceOnLocalStart === false) add("error", "Scheduler", `${item.name} has no execution date and time.`, "Choose a date/time or enable local Run once for testing.", item.id);
       if (mode === "cron" && !String(item.config.cronExpression || "").trim()) add("error", "Scheduler", `${item.name} has no cron expression.`, "Enter a five-field cron expression.", item.id);
     }
-    if (connectionTypes.has(item.type) && !item.config.resourceId && !["http_listener", "start", "end"].includes(item.type)) add("error", "Connection", `${item.name} has no shared connection.`, "Select a compatible shared connection in Configuration.", item.id);
-    if (connectionId && !project.resources.some((resource) => resource.id === connectionId)) add("error", "Connection", `${item.name} references a missing shared connection.`, "Select an existing connection or create one under Resources.", item.id);
+    const ownConnection = !isIdocParser(item) || usesJidocLibrary(item.config);
+    if (connectionTypes.has(item.type) && ownConnection && !item.config.resourceId && !["http_listener", "start", "end"].includes(item.type)) add("error", "Connection", `${item.name} has no shared connection.`, "Select a compatible shared connection in Configuration.", item.id);
+    if (connectionId && ownConnection && !project.resources.some((resource) => resource.id === connectionId)) add("error", "Connection", `${item.name} references a missing shared connection.`, "Select an existing connection or create one under Resources.", item.id);
     if (item.type === "call_task") {
       const dynamic = String(item.config.dynamicTaskId || "").trim();
       const fallbackValid = !!resolveWorkspaceSubtask(project.tasks, String(item.config.taskId || "").trim());
@@ -1777,7 +1797,8 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
     }
     for (const name of mcpToolTasks(item)) if (!resolveWorkspaceSubtask(project.tasks, name)) add("error", "Task", `${item.name} offers the unknown Sub Task ${name} as a tool.`, "Correct the name in Tools. Use Package/Name when two Sub Tasks have the same name.", item.id);
     if (["mapper", "transform", "ai_transform"].includes(item.type)) {
-      if (!Object.keys(item.config.targetSchema || {}).length && !String(item.config.targetSchemaText || "").trim() && !item.config.targetSchemaId) add("mapping", "DataCompose", `${item.name} has no target schema.`, "Select an XSD from Project Schemas or define an inline target schema.", item.id);
+      // The target schema is optional once fields are mapped: the runtime builds the result from the mappings.
+        if (!item.config.mappings?.length && !Object.keys(item.config.targetSchema || {}).length && !String(item.config.targetSchemaText || "").trim() && !item.config.targetSchemaId) add("mapping", "DataCompose", `${item.name} has no target schema.`, "Select an XSD from Project Schemas or define an inline target schema.", item.id);
       if (!(item.config.mappings || []).length) add("mapping", "DataCompose", `${item.name} has no field mappings.`, "Map execution-path fields to the target schema.", item.id, {kind:"input"});
     }
     if (item.type === "script_transform") {
@@ -1815,7 +1836,10 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
     if (item.type === "basic" && operation === "external_command" && !String(item.config.command || item.config.inputMappings?.command || "").trim()) add("error", "External Command", `${item.name} has no executable command.`, "Enter a command or map it in Input.", item.id);
     if (item.type === "basic") securityActivityIssues(operation, item.config).forEach(issue => add("error", "Security", `${item.name}: ${issue.message}`, issue.remedy, item.id));
     if (item.type === "file" && operation === "poll" && !String(item.config.path || item.config.filePath || "").trim()) add("warning", "Configuration", `${item.name} has no file path.`, "Configure the directory to watch.", item.id);
-    if (item.type === "sap" && operation.includes("idoc")) {
+    if (isIdocParser(item)) {
+      if (item.config.schemaId && !project.schemas.some((schema) => schema.id === item.config.schemaId || schema.name === item.config.schemaId)) add("error", "SAP IDoc configuration", `${item.name} references a missing IDoc schema.`, "Select the XSD of the IDoc type in Configuration.", item.id);
+      else if (!item.config.schemaId && !item.config.schemaText && !inheritedIdocDefinition(item, task.activities, project.resources)) add("error", "SAP IDoc configuration", `${item.name} has no IDoc schema.`, "Select the XSD of the IDoc type in Configuration (Resources → Schemas), or use the parser in the task of an IDoc Listener that has an IDoc type.", item.id);
+    } else if (item.type === "sap" && operation.includes("idoc")) {
       // Match the runtime's shared-connection inheritance. A fetched IDoc is
       // often selected on the connection, not copied into every activity.
       const connection = project.resources.find((resource) => resource.id === connectionId && resource.type === "sap");
@@ -1875,6 +1899,9 @@ const validateProjectDefinition = (project: Project, scope?: PackageValidationSc
   for (const duplicate of duplicateHttpRoutes(tasks, project.resources, value => fillProperties(value, routeProperties))) issues.push({ id: `http-route-${duplicate.taskId}-${duplicate.activityId}`,
     severity: "warning", category: "HTTP", message: `${duplicate.name} listens on ${duplicate.method} ${duplicate.path}, the same as ${duplicate.previous}.`,
     remedy: "Use a different path, method or port. Two listeners with the same route cannot run in one application.", taskId: duplicate.taskId, activityId: duplicate.activityId });
+  for (const conflict of listenerPortConflicts(tasks, project.resources, value => fillProperties(value, routeProperties))) issues.push({ id: `listener-port-${conflict.taskId}-${conflict.activityId}`,
+    severity: "warning", category: "Listener", message: `${conflict.name} listens on port ${conflict.port}, the same as ${conflict.previous}.`,
+    remedy: "Give each MLLP Receive a port of its own. Two listeners on one port cannot run on the same computer.", taskId: conflict.taskId, activityId: conflict.activityId });
   const sapRegistrations = new Map<string, { taskId: string; activityId: string; name: string }>();
   tasks.forEach((task) => task.activities.filter((activity) => activity.type === "sap" && activity.config.operation === "rfc_bapi_listener").forEach((activity) => {
     const key = `${activity.config.resourceId || ""}|${String(activity.config.functionName || "").trim().toUpperCase()}`;
@@ -2081,14 +2108,18 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const [mypyUnitOpen, setMypyUnitOpen] = useState(!!entry?.mypyUnitSuite);
   const [mypyUnitDraft, setMypyUnitDraft] = useState<MypyUnitDraft>();
   // Last Studio Run/Debug launch input, offered by MYPYUnit "Record & generate" (JSON objects only).
-  const lastStudioRun = useRef<{taskId: string; input: unknown}>(undefined);
-  const rememberStudioRun = (taskId: string, input: unknown) => {
-    lastStudioRun.current = {taskId, input: input && typeof input === "object" && !Array.isArray(input) ? input : {}};
+  const lastStudioRun = useRef<{taskId: string; input: unknown; taskProperties?: Record<string, unknown>}>(undefined);
+  const rememberStudioRun = (taskId: string, launch?: LaunchOptions) => {
+    const input = launch?.input;
+    lastStudioRun.current = {taskId, input: input && typeof input === "object" && !Array.isArray(input) ? input : {}, taskProperties: launch?.taskProperties};
   };
   const [historyProject, setHistoryProject] = useState<string>();
   const [projectSearch, setProjectSearch] = useState<{ target?: ResourceTarget; mode?: "names" | "content" | "replace" | "unused" } | null>(null);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [snippetsOpen, setSnippetsOpen] = useState(false);
+  const [curlOpen, setCurlOpen] = useState(false);
+  const [overviewOpen, setOverviewOpen] = useState(() => localStorage.getItem("mina-task-overview") === "on");
+  const showOverview = (shown: boolean) => { setOverviewOpen(shown); localStorage.setItem("mina-task-overview", shown ? "on" : "off"); };
   const [commandsOpen, setCommandsOpen] = useState(false);
   const [createName, setCreateName] = useState<"project" | "environment" | null>(null);
   const quickAddDragged = useRef(false);
@@ -2101,30 +2132,16 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const [monitorMode, setMonitorMode] = useState<"normal" | "expanded" | "fullscreen">("normal");
   // Bumped to re-render after undo/redo history changes (the value itself is unused).
   const [, setHistoryVersion] = useState(0);
-  const history = useRef<{
-    past: Project[];
-    future: Project[];
-    current: Project;
-    pendingBase: Project | null;
-    timer: number | null;
-    restoring: boolean;
-  }>({ past: [], future: [], current: initialProject, pendingBase: null, timer: null, restoring: false });
+  const [history] = useState(() => new ProjectHistory<Project>(initialProject));
+  const historyTimer = useRef<number | null>(null);
   const observedProject = useRef(project);
   const latestProject = useRef(project);
   latestProject.current = project;
-  const autosaveTimer = useRef<number | null>(null);
+  const [autosave] = useState(() => new DelayedWrite());
   // Autosave failures stay visible in the status bar until a write succeeds.
   const [autosaveError, setAutosaveError] = useState("");
-  const projectWrites = useRef<Promise<unknown>>(Promise.resolve());
-  const lastRuntimeWrite = useRef<{id:string;body:string}|null>(entry?.saved
-    ? {id:initialProject.id,body:JSON.stringify(initialProject)} : null);
-  // Writes are serialized so each one sends the revision returned by the previous write.
-  const writeProject = (id: string, body: string, autosave = false, revision?: string) => {
-    const write = projectWrites.current.then(() => putProjectRequest(id, body, { autosave, revision }))
-      .then(response=>{if(response.ok)lastRuntimeWrite.current={id,body};return response;});
-    projectWrites.current = write.catch(() => {});
-    return write;
-  };
+  const [writer] = useState(() => new ProjectWriter<Response>(putProjectRequest, entry?.saved
+    ? { id: initialProject.id, body: JSON.stringify(initialProject) } : null));
   const savedProjectSnapshot = useRef(entry && !entry.saved ? "" : JSON.stringify(initialProject));
   const savedContent = useRef({ snapshot: "", content: "" });
   const differsFromSaved = (current: Project) => {
@@ -2150,7 +2167,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     rememberProjectRevision(id, response);
     const normalized = normalizeProject(stored), snapshot = JSON.stringify(normalized);
     savedProjectSnapshot.current = snapshot;
-    lastRuntimeWrite.current = { id: normalized.id, body: snapshot };
+    writer.stored = { id: normalized.id, body: snapshot };
     setAutosaveError("");
     setProject(normalized);
     setLogs([{ level: "INFO", message: `Reloaded ${normalized.name} from the stored revision. Local unsaved changes were discarded.` }]);
@@ -2161,7 +2178,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
    */
   const putProjectExplicit = async (id: string, body: string, options: { serialized?: boolean; allowReload?: boolean } = {}) => {
     const { serialized = true, allowReload = true } = options;
-    const send = (revision?: string) => serialized ? writeProject(id, body, false, revision) : putProjectRequest(id, body, { revision });
+    const send = (revision?: string) => serialized ? writer.write(id, body, { revision }) : putProjectRequest(id, body, { revision });
     const response = await send();
     const currentRevision = await projectRevisionConflict(response);
     if (currentRevision === null) return response;
@@ -2179,7 +2196,6 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     bwDataFormatPackage = useRef(DEFAULT_PACKAGE),
     schemaImportMode = useRef<"auto" | "sample" | "schema">("auto"),
     drag = useRef<any>(null),
-    activityClipboard = useRef<{ activities: Node[]; transitions: Edge[]; groups?: GroupDefinition[]; cut?: boolean } | null>(null),
     projectSaveLocation = useRef<ProjectSaveLocation | null>(entry?.location ?? null);
   const [dragPreview, setDragPreview] = useState<{ projectId: string; taskId: string; positions: Record<string, Node['position']> } | null>(null);
   const [libraryDialogMode, setLibraryDialogMode] = useState<LibraryDialogMode | null>(null);
@@ -2249,6 +2265,23 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       y: (surface.scrollTop + surface.clientHeight / 2) / zoom,
     });
   };
+  // Ctrl and the mouse wheel zoom around the pointer. React listens passively, so the page would zoom as well.
+  const wheelZoom = useLatestCallback((event: WheelEvent) => {
+    const surface = canvas.current;
+    if (!surface || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    const box = surface.getBoundingClientRect();
+    const view = wheelZoomView(event, { x: event.clientX - box.left, y: event.clientY - box.top }, { left: surface.scrollLeft, top: surface.scrollTop, width: surface.clientWidth, height: surface.clientHeight }, zoom);
+    if (view.zoom === zoom) return;
+    canvasAutoFocus.current = false;
+    preferredCanvasZoom.current = view.zoom;
+    setCanvasView(surface, view.zoom, view.center);
+  });
+  useEffect(() => {
+    const surface = canvas.current;
+    surface?.addEventListener("wheel", wheelZoom, { passive: false });
+    return () => surface?.removeEventListener("wheel", wheelZoom);
+  }, [editorOpen, wheelZoom]);
   const canvasBounds = (surface: HTMLDivElement, selector: string) => {
     const content = surface.querySelector(".canvas-content");
     if (!content) return [];
@@ -2261,7 +2294,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       };
     });
   };
-  const wholeTaskSelector = ".node, .node strong, .execution-group, .edge-line, .edge-label";
+  const wholeTaskSelector = ".node, .node strong, .execution-group, .edge-line, .edge-label, .canvas-note";
   const fitCanvas = (selectionOnly: boolean) => {
     const surface = canvas.current;
     if (!surface) return;
@@ -2336,7 +2369,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       const filename = `${task.name.replace(/[^A-Za-z0-9._-]+/g, "-") || "task"}.png`;
       browserDownload(await taskPicture({ name: task.name, activities: nodes.map(item => ({ ...item, icon: activityIconUrl(activityIconAsset(item, canvasDefinitions)) })),
         transitions: edges.map((item, index) => ({ ...item, lane: wireLanes[index] })),
-        loops: (task.groups || []).map(item => ({ name: item.name, kind: groupCatalog[item.type].label, ...groupBounds[item.id] })) }), filename);
+        loops: (task.groups || []).map(item => ({ name: item.name, kind: groupCatalog[item.type].label, ...groupBounds[item.id] })), notes: task.notes }), filename);
       setLogs([{ level: "INFO", message: `Created ${filename}, a picture of this task for a document or ticket.` }]);
     } catch (failure) {
       setLogs([{ level: "ERROR", message: failure instanceof Error && failure.message ? failure.message : "Could not create the task picture." }]);
@@ -2345,9 +2378,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const [environmentCompareOpen, setEnvironmentCompareOpen] = useState(false);
   const [report, setReport] = useState("");
   const [callMapOpen, setCallMapOpen] = useState(false);
+  const [functionReference, setFunctionReference] = useState(false);
   const [connectionTestOpen, setConnectionTestOpen] = useState<string | null>(null);
   const [attentionOpen, setAttentionOpen] = useState(false), [attentionLaunch, setAttentionLaunch] = useState<AttentionLaunch | null>(null);
-  const canFitTask = !!(nodes.length || task.groups?.length);
+  const canFitTask = !!(nodes.length || task.groups?.length || task.notes?.length);
   const canFitSelection = !!(selectedIds.length || edge);
   const entryMode = taskEntryMode(task);
   const groupLayout = useMemo(() => {
@@ -2371,7 +2405,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const groupBounds = useMemo(() => Object.fromEntries((task.groups || []).map((group) => {
     const members = [...groupLayout.get(group.id)!.members].flatMap(id => byId[id] ? [byId[id]] : []);
     if (!members.length) return [group.id, { x: group.position.x, y: group.position.y, width: group.size?.width || 420, height: group.size?.height || 220 }];
-    const left = Math.min(...members.map((item) => item.position.x)) - 42, top = Math.min(...members.map((item) => item.position.y)) - 54;
+    // The title bar moves and edits the loop, so it stays in reach when its activities are at the edge.
+    const left = Math.max(0, Math.min(...members.map((item) => item.position.x)) - 42), top = Math.max(0, Math.min(...members.map((item) => item.position.y)) - 54);
     return [group.id, { x: left, y: top, width: Math.max(230, Math.max(...members.map((item) => item.position.x + 104)) - left + 42), height: Math.max(165, Math.max(...members.map((item) => item.position.y + 94)) - top + 35) }];
   })), [task.groups, groupLayout, byId]);
   const setProject = React.useCallback((update: React.SetStateAction<Project>) => {
@@ -2392,6 +2427,18 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       tasks: p.tasks.map((t) => (t.id === p.active_task_id ? fn(t) : t)),
       process: undefined,
     }));
+  };
+  const canvasSize = { width: Math.max(1400, ...nodes.map(item => item.position.x + 260), ...(task.notes || []).map(note => note.x + note.width + 60)),
+    height: Math.max(750, ...nodes.map(item => item.position.y + 150), ...(task.notes || []).map(note => note.y + note.height + 60)) };
+  const [newNote, setNewNote] = useState("");
+  const noteFocused = React.useCallback(() => setNewNote(""), []);
+  /** Puts an empty note at a point of the canvas, or at a free place near the middle of what is visible. */
+  const addCanvasNote = (place?: { x: number; y: number }) => {
+    if (notesFull(task)) { setLogs([{ level: "WARN", message: `${task.name} already has as many notes as a task can hold.` }]); return; }
+    const surface = canvas.current, id = `note-${newStudioId()}`;
+    const point = place ?? { x: surface ? (surface.scrollLeft + surface.clientWidth / 2) / zoom - 100 : 80, y: surface ? (surface.scrollTop + surface.clientHeight / 2) / zoom - 55 : 80 };
+    mutateTask(current => addNote(current, id, place ?? freeNotePlace(current, point)));
+    setNewNote(id);
   };
   /** Renames an activity and everything that names it. False when the user cancelled. */
   const renameActivity = async (id: string, name: string): Promise<boolean> => {
@@ -2473,15 +2520,16 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     [configHeight, setConfigHeight] = useState(285),
     [explorerWidth, setExplorerWidth] = useState(Number(localStorage.getItem("mina-explorer-width")) || 245),
     [paletteOpen, setPaletteOpen] = useState(true);
+  // Leaving the project tab writes a waiting change at once. Must come before the effect that cancels it.
+  useEffect(() => () => autosave.flush(), [autosave]);
   useEffect(() => {
     if (closed) return;
-    if (autosaveTimer.current !== null) window.clearTimeout(autosaveTimer.current);
-    if(lastRuntimeWrite.current?.id===project.id&&lastRuntimeWrite.current.body===projectSnapshot)return;
+    autosave.cancel();
+    if (writer.upToDate(project.id, projectSnapshot)) return;
     // Project updates replace state; retain this immutable version until the debounce fires.
     const snapshot = project;
-    autosaveTimer.current = window.setTimeout(() => {
-      autosaveTimer.current = null;
-      void writeProject(snapshot.id, projectSnapshot, true).then(async response => {
+    autosave.schedule(() => {
+      void writer.write(snapshot.id, projectSnapshot, { autosave: true }).then(async response => {
         if (response.ok) { setAutosaveError(""); return; }
         // Never overwrite a revision saved elsewhere in the background.
         if (await projectRevisionConflict(response) !== null) {
@@ -2494,10 +2542,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         console.warn("MINA autosave failed", error);
         setAutosaveError(error?.message || String(error));
       });
-    }, 700);
-    return () => { if (autosaveTimer.current !== null) { window.clearTimeout(autosaveTimer.current); autosaveTimer.current = null; } };
+    });
+    return () => autosave.cancel();
   }, [project, projectSnapshot, closed]);
-  const hideActivityInput = node?.type === "basic" && node.config?.operation === "get_shared_variable";
+  // The calling task supplies a Sub Task's input, so Start has nothing to map.
+  const hideActivityInput = node?.type === "start" || node?.type === "basic" && node.config?.operation === "get_shared_variable";
   const visibleActivityTab = hideActivityInput && activeTab === "input" ? "configuration" : activeTab;
   const split = useRef<{ y: number; height: number } | null>(null),
     configSplit = useRef<{ y: number; height: number } | null>(null),
@@ -2555,17 +2604,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     };
   }, []);
   const commitPendingHistory = () => {
-    const state = history.current;
-    if (state.timer !== null) window.clearTimeout(state.timer);
-    state.timer = null;
-    if (!state.pendingBase) return;
-    if (JSON.stringify({ ...state.pendingBase, active_task_id: "" }) !== JSON.stringify({ ...latestProject.current, active_task_id: "" })) {
-      state.past.push(structuredClone(state.pendingBase));
-      if (state.past.length > 100) state.past.splice(0, state.past.length - 100);
-      state.current = structuredClone(latestProject.current);
-      state.future = [];
-    }
-    state.pendingBase = null;
+    if (historyTimer.current !== null) window.clearTimeout(historyTimer.current);
+    historyTimer.current = null;
+    if (!history.pendingBase) return;
+    history.commit(latestProject.current);
     setHistoryVersion((value) => value + 1);
   };
   const restoreHistorySelection = (snapshot: Project) => {
@@ -2574,29 +2616,26 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     setSelectedEdge((id) => id && restoredTask?.transitions.some((item) => item.id === id) ? id : null);
     setSelectedResource((id) => id && snapshot.resources.some((item) => item.id === id) ? id : null);
   };
+  const showRestored = (restored: Project) => {
+    setProjectState(restored); restoreHistorySelection(restored);
+    setOpenTaskIds(current => taskTabsAfterRestore(current, latestProject.current.tasks, restored));
+    setHistoryVersion((value) => value + 1);
+  };
   const undoStudio = () => {
     commitPendingHistory();
-    const state = history.current, previous = state.past.pop();
+    const previous = history.undo(), left = history.past.length;
     if (!previous) { setLogs([{ level: "INFO", message: "Nothing left to undo." }]); return; }
-    state.future.push(structuredClone(state.current));
-    state.current = structuredClone(previous); state.restoring = true;
-    setProjectState(structuredClone(previous)); restoreHistorySelection(previous);
-    setLogs([{ level: "INFO", message: `Undo complete · ${state.past.length} earlier change${state.past.length === 1 ? "" : "s"} available.` }]);
-    setHistoryVersion((value) => value + 1);
+    showRestored(previous);
+    setLogs([{ level: "INFO", message: `Undo complete · ${left} earlier change${left === 1 ? "" : "s"} available.` }]);
   };
   const redoStudio = () => {
     commitPendingHistory();
-    const state = history.current, next = state.future.pop();
+    const next = history.redo(), left = history.future.length;
     if (!next) { setLogs([{ level: "INFO", message: "Nothing left to redo." }]); return; }
-    state.past.push(structuredClone(state.current));
-    if (state.past.length > 100) state.past.splice(0, state.past.length - 100);
-    state.current = structuredClone(next); state.restoring = true;
-    setProjectState(structuredClone(next)); restoreHistorySelection(next);
-    setLogs([{ level: "INFO", message: `Redo complete · ${state.future.length} later change${state.future.length === 1 ? "" : "s"} available.` }]);
-    setHistoryVersion((value) => value + 1);
+    showRestored(next);
+    setLogs([{ level: "INFO", message: `Redo complete · ${left} later change${left === 1 ? "" : "s"} available.` }]);
   };
   useEffect(() => {
-    const state = history.current;
     const previous = observedProject.current;
     observedProject.current = project;
     if (previous.id === project.id) setBreakpointProfile(profile => {
@@ -2604,17 +2643,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       const rules = followRenamedActivities(profile.rules, previous.tasks, project.tasks);
       return rules === profile.rules ? profile : { ...profile, rules };
     });
-    if (state.restoring) { state.restoring = false; state.current = structuredClone(project); return; }
     if (isTaskSelectionChange(previous, project)) {
-      state.current = { ...state.current, active_task_id: project.active_task_id };
+      history.current = { ...history.current, active_task_id: project.active_task_id };
       return;
     }
-    if (JSON.stringify(state.current) === JSON.stringify(project)) return;
-    if (!state.pendingBase) state.pendingBase = structuredClone(state.current);
-    if (state.timer !== null) window.clearTimeout(state.timer);
-    state.timer = window.setTimeout(commitPendingHistory, 220);
+    if (!history.observe(project)) return;
+    if (historyTimer.current !== null) window.clearTimeout(historyTimer.current);
+    historyTimer.current = window.setTimeout(commitPendingHistory, 220);
   }, [project]);
-  useEffect(() => () => { if (history.current.timer !== null) window.clearTimeout(history.current.timer); }, []);
+  useEffect(() => () => { if (historyTimer.current !== null) window.clearTimeout(historyTimer.current); }, []);
   // Listeners stay registered once and always call the latest undo/redo.
   const keyboardHistory = useLatestCallback((event: KeyboardEvent) => {
     if (!(event.ctrlKey || event.metaKey)) return;
@@ -2631,7 +2668,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   // Re-run only when a task gains or loses its terminal activity, not on every edit.
   const terminalTaskKey = project.tasks.map((item) => `${item.id}:${item.activities.some(isTaskTerminal)}`).join("|");
   useEffect(() => {
-    const missingEnd = latestProject.current.tasks.some((item) => !item.activities.some(isTaskTerminal));
+    const missingEnd = latestProject.current.tasks.some(lacksTaskEnd);
     if (missingEnd) setProject((current) => ({ ...current, tasks: current.tasks.map(ensureTaskEnd), process: undefined }));
   }, [project.id, terminalTaskKey, setProject]);
   const taskIdsKey = project.tasks.map((item) => item.id).join("|");
@@ -2737,10 +2774,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       if (!event.buttons && event.pointerType === "mouse") { finish(event); return; }
       const x = (event.clientX - active.startX) / zoom;
       const y = (event.clientY - active.startY) / zoom;
-      if (!preview && !x && !y) return;
-      const positions = Object.fromEntries(Object.entries(active.positions as Record<string, Node['position']>)
-        .map(([id, position]) => [id, {x:Math.max(0, position.x + x), y:Math.max(0, position.y + y)}]));
-      preview = {projectId:project.id, taskId:task.id, positions};
+      // A hand that trembles during a click does not move the activity.
+      if (!preview && Math.hypot(event.clientX - active.startX, event.clientY - active.startY) < 3) return;
+      preview = {projectId:project.id, taskId:task.id, positions: movedTogether(active.positions as Record<string, Node['position']>, x, y)};
       if (!frame) frame = requestAnimationFrame(() => { frame = 0; setDragPreview(preview); });
     };
     const finish = (event?: PointerEvent) => {
@@ -2761,6 +2797,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         });
         return {...current, tasks, process:undefined};
       });
+      else if (event?.type === "pointerup") active.clicked?.();
     };
     const blur = () => finish();
     window.addEventListener("pointermove", move);
@@ -3147,7 +3184,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     if (activityRenames.current.snapshot !== snapshot) activityRenames.current = { snapshot, log: [] };
     activityRenames.current.log.push({ task: task.id, from, to });
   };
-  const addActivity = (d: Def, pos?: ActivityPlacement, endpoint?: EndpointConfig, callTaskId?: string) => {
+  const addActivity = (d: Def, place?: ActivityPlacement, endpoint?: EndpointConfig, callTaskId?: string, settings?: Record<string, unknown>) => {
+    const pos = place && { ...place, ...insideCanvas(place) };
     if (isHttpEndpoint(d.type, d.operation) && !endpoint) {
       setPendingEndpoint({ definition: d, position: pos });
       setMenu(null);
@@ -3162,6 +3200,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       config = newActivityConfig(d);
     if (endpoint) Object.assign(config, endpoint);
     if (callTaskId) config.taskId = callTaskId;
+    if (settings) Object.assign(config, settings);
     const n: Node = {
       id,
       type: d.type,
@@ -3220,6 +3259,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setSelected(replacement.id); setSelectedIds([replacement.id]); setSelectedEdge(null); setSelectedResource(null); setMenu(null);
       return;
     }
+    // Drawn inside a loop, it also runs in that loop.
+    const loop = pos && !pos.insertNext && !startsTask && !isTaskTerminal(n) && n.type !== "catch"
+      ? loopAt(task.groups || [], groupBounds, id => groupLayout.get(id)?.depth ?? 0, { x: pos.x + 52, y: pos.y + 38 }) : undefined;
     mutateTask((t) => {
       // Clicking + continues the flow; dragging it out draws a separate branch.
       const continued = pos?.insertNext && pos.connectFrom && !isTaskTerminal(n) && n.type !== "catch" && !endpoint
@@ -3233,13 +3275,29 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           ? [...t.transitions, { id: `transition-${Date.now()}`, source: pos.connectFrom, target: id, type: "success" }]
           : t.transitions,
       };
+      if (loop) updated.groups = joinLoop(t.groups || [], loop.id, id);
       return endpoint ? withHttpResponse(updated) : updated;
     });
+    if (loop) setLogs([{ level: "INFO", message: `Added ${activityName} to the loop ${loop.name}.` }]);
     setSelected(id);
     setSelectedIds([id]);
     setSelectedEdge(null);
     setSelectedResource(null);
     setMenu(null);
+  };
+  const restInvoke = visiblePacks.flatMap(pack => pack.items).find(item => item.type === "rest" && item.operation === "invoke");
+  const addCurlRequest = async (request: CurlRequest) => {
+    const { connectionConfig, connectionFor, hostLabel, requestMappings } = await import("./curlCommand");
+    let connection: Resource | undefined = connectionFor(request, project.resources);
+    if (!connection) {
+      const name = uniqueActivityName(hostLabel(request), new Set(project.resources.map(item => item.name.toLowerCase())));
+      const added = { id: `http-${crypto.randomUUID()}`, type: "http", name, package_path: "Default", config: connectionConfig(request) } as Resource;
+      connection = added;
+      setProject(current => ({ ...current, resources: [...current.resources, added] }));
+    }
+    addActivity(restInvoke!, undefined, undefined, undefined, { resourceId: connection.id, inputMappings: requestMappings(request) });
+    setCurlOpen(false);
+    setLogs([{ level: request.notes.length ? "WARN" : "INFO", message: `Added the request ${request.method} ${request.path} with the connection ${connection.name}. Connect it to the flow.${request.notes.length ? ` Still to do: ${request.notes.join(" ")}` : ""}` }]);
   };
   const addGroup = (groupType: GroupType, pos?: { x: number; y: number }, wrapSelected = false) => {
     const existing = task.groups || [];
@@ -3355,22 +3413,31 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     mutateTask((current) => ({ ...current, activities: current.activities.map((item) => arranged[item.id] ? { ...item, position: arranged[item.id] } : item) }));
     setLogs([{ level: "INFO", message: `Arranged ${chosen.length} activities in a ${axis === "vertical" ? "vertical column" : "horizontal row"}.` }]);
   };
-  const moveSelection = (dy: number) => {
-    if (!selectedIds.length) return;
-    mutateTask((current) => ({ ...current, activities: current.activities.map((item) => selectedIds.includes(item.id) ? { ...item, position: { ...item.position, y: Math.max(0, item.position.y + dy) } } : item) }));
+  const moveSelection = (dx: number, dy: number) => mutateTask(current => {
+    const moving = current.activities.filter(item => selectedIds.includes(item.id));
+    if (!moving.length) return current;
+    const positions = movedTogether(Object.fromEntries(moving.map(item => [item.id, item.position])), dx, dy);
+    return { ...current, activities: current.activities.map(item => positions[item.id] ? { ...item, position: positions[item.id] } : item) };
+  });
+  const selectConnected = (direction: "following" | "previous") => {
+    const ids = connectedActivities(edges, selectedIds, direction).filter(id => byId[id]), added = ids.length - selectedIds.length;
+    if (!selectedIds.length) { setLogs([{ level: "WARN", message: "Select an activity first." }]); return; }
+    setSelectedIds(ids); setSelectedEdge(null); setSelectedResource(null);
+    setLogs([{ level: "INFO", message: added ? `Selected ${ids.length} activities.` : `There is no ${direction} activity.` }]);
   };
   const copySelection = () => {
     const activities = nodes.filter((item) => selectedIds.includes(item.id));
     if (!activities.length) { setLogs([{ level: "WARN", message: "Select one or more activities to copy." }]); return; }
     const ids = new Set(activities.map((item) => item.id));
     const groups = groupsWithinSelection(task.groups || [], ids);
-    activityClipboard.current = { activities: structuredClone(activities), transitions: structuredClone(edges.filter((item) => ids.has(item.source) && ids.has(item.target))), groups: structuredClone(groups) };
+    activityClipboard.current = { activities: structuredClone(activities), transitions: structuredClone(edges.filter((item) => ids.has(item.source) && ids.has(item.target))), groups: structuredClone(groups), source: pasteSource(project.id, project) };
     setLogs([{ level: "INFO", message: `Copied ${activities.length} activit${activities.length === 1 ? "y" : "ies"}${groups.length ? ` and ${groups.length} loop${groups.length === 1 ? "" : "s"}` : ""}.` }]);
   };
   const pasteSelection = () => insertActivities(activityClipboard.current);
-  const insertActivities = (clipboard: typeof activityClipboard.current, snippet = "") => {
+  const insertActivities = (copied: ActivityClipboard | null, snippet = "") => {
     if (taskReadOnly()) return;
-    if (!clipboard?.activities.length) { setLogs([{ level: "WARN", message: "The Studio activity clipboard is empty." }]); return; }
+    if (!copied?.activities.length) { setLogs([{ level: "WARN", message: "The Studio activity clipboard is empty." }]); return; }
+    const { value: clipboard, missing } = pasteInto(copied, project);
     if (clipboard.activities.some(isEventActivity) && nodes.some(isEventActivity)) { setLogs([{ level: "WARN", message: `${snippet ? "Insert" : "Paste"} blocked: a Task can contain only one event activity. Copy downstream activities without the starter/event.` }]); return; }
     if (snippet) {
       // A snippet keeps its internal wiring: references between its own activities follow the new ids.
@@ -3405,7 +3472,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     mutateTask((current) => ({ ...current, activities: [...current.activities, ...pasted], transitions: [...current.transitions, ...pastedEdges],
       ...(pastedGroups.length ? { groups: [...(current.groups || []), ...pastedGroups] } : {}) }));
     setSelected(pasted[0].id); setSelectedIds(pasted.map((item) => item.id)); setSelectedEdge(null); setSelectedResource(null);
-    setLogs([{ level: "INFO", message: `Pasted ${pasted.length} activit${pasted.length === 1 ? "y" : "ies"} with internal transitions${pastedGroups.length ? ` and ${pastedGroups.length} loop${pastedGroups.length === 1 ? "" : "s"}` : ""}.` }]);
+    const done = `Pasted ${pasted.length} activit${pasted.length === 1 ? "y" : "ies"} with internal transitions${pastedGroups.length ? ` and ${pastedGroups.length} loop${pastedGroups.length === 1 ? "" : "s"}` : ""}.`;
+    if (missing.length) explorerWarning(`${done} This project does not have: ${missing.join(", ")}. Add them, or select replacements in the pasted activities.`);
+    else setLogs([{ level: "INFO", message: done }]);
   };
   const cutSelection = () => {
     if (taskReadOnly()) return;
@@ -3519,12 +3588,16 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       // Text selected outside the canvas, such as a log message, is copied as text.
       const text = window.getSelection();
       if (key === "c" && text?.toString().trim() && !text.anchorNode?.parentElement?.closest(".canvas")) return;
-      if (key === "a") { event.preventDefault(); setSelectedIds(nodes.map((item) => item.id)); if (nodes[0]) setSelected(nodes[0].id); }
+      if (key === "a") { event.preventDefault(); setSelectedIds(nodes.map((item) => item.id)); if (nodes[0]) setSelected(nodes[0].id); setSelectedEdge(null); setSelectedResource(null); }
       else if (key === "c") { event.preventDefault(); copySelection(); }
       else if (key === "x") { event.preventDefault(); cutSelection(); }
       else if (key === "v") { event.preventDefault(); pasteSelection(); }
-    } else if (event.key === "ArrowUp" && selectedIds.length > 1) { event.preventDefault(); moveSelection(-12); }
-    else if (event.key === "ArrowDown" && selectedIds.length > 1) { event.preventDefault(); moveSelection(12); }
+      return;
+    }
+    const step = !event.altKey && !event.defaultPrevented && selectedIds.length && editorOpen && !task.library_origin && arrowStep(event.key, event.shiftKey);
+    const focus = document.activeElement;
+    // The arrow keys belong to a menu, tab or list that has the focus.
+    if (step && (!focus || focus === document.body || focus.closest(".canvas"))) { event.preventDefault(); moveSelection(...step); }
   });
   useEffect(() => {
     window.addEventListener("keydown", shortcuts);
@@ -3540,7 +3613,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const response=await putProjectExplicit(project.id,JSON.stringify(next));
     const output=await response.json();
     if(!response.ok)throw new Error(typeof output.detail==="string"?output.detail:JSON.stringify(output.detail||"Unable to save API tasks"));
-    const saved=normalizeProject(output);savedProjectSnapshot.current=JSON.stringify(saved);lastRuntimeWrite.current={id:saved.id,body:JSON.stringify(saved)};setProject(saved);
+    const saved=normalizeProject(output);savedProjectSnapshot.current=JSON.stringify(saved);writer.stored={id:saved.id,body:JSON.stringify(saved)};setProject(saved);
     const first=saved.tasks.find(item=>item.id===plan.tasks[0].id)?.activities[0]?.id||"";
     setOpenTaskIds(current=>[...new Set([...current,plan.tasks[0].id])]);setSelected(first);setSelectedIds(first?[first]:[]);setSelectedEdge(null);setSelectedResource(null);
   };
@@ -3568,10 +3641,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     } finally {if (attempt === executionAttempt.current) setBusy(false);}
   };
   const persistProject = async (markSaved = !projectSaveLocation.current) => {
-    if (autosaveTimer.current !== null) {
-      window.clearTimeout(autosaveTimer.current);
-      autosaveTimer.current = null;
-    }
+    autosave.cancel();
     const saving = latestProject.current;
     const response = await putProjectExplicit(saving.id, JSON.stringify(normalizeProject(saving)));
     const contentType = response.headers.get("content-type") || "";
@@ -3582,7 +3652,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const normalized = normalizeProject(output);
     const snapshot = JSON.stringify(normalized);
     if (markSaved) savedProjectSnapshot.current = snapshot;
-    lastRuntimeWrite.current={id:normalized.id,body:snapshot};
+    writer.stored = { id: normalized.id, body: snapshot };
     setProject(current => current === saving ? normalized : current);
     return output;
   };
@@ -3811,12 +3881,12 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       const selectedFormat = savedArchiveFormat(requestedFormat).id;
       const next = deploymentProject(settings, selectedFormat);
       const saved = await putProjectExplicit(project.id, JSON.stringify(next));
-      if (!saved.ok) { const detail = await saved.json().catch(() => ({})); throw new Error(detail.detail || `Unable to save packaging configuration (HTTP ${saved.status}).`); }
+      if (!saved.ok) { const detail = await saved.json().catch(() => ({})); throw new Error(errorText(detail, `Unable to save packaging configuration (HTTP ${saved.status}).`)); }
       setProject(normalizeProject(await saved.json()));
       const selectedEnvironments = settings.environments?.length ? settings.environments : [settings.environment || project.active_environment];
       const query = new URLSearchParams({ target: settings.target, environments: selectedEnvironments.join(","), starters: (settings.starterTaskIds || []).join(","), archive: settings.format, artifacts: settings.format.startsWith("python") ? "" : settings.artifacts.join(",") });
       const response = await fetch(`/api/projects/${project.id}/package?${query}`);
-      if (!response.ok) { const detail = await response.json().catch(() => ({})); throw new Error(detail.detail || `Package generation failed (HTTP ${response.status}). Check the project log for details.`); }
+      if (!response.ok) { const detail = await response.json().catch(() => ({})); throw new Error(errorText(detail, `Package generation failed (HTTP ${response.status}). Check the project log for details.`)); }
       const blob = await response.blob(), disposition = response.headers.get("content-disposition") || "";
       const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] || archiveName(settings.artifact_name, settings.version, settings.target, settings.format);
       if (window.minaDesktop) {
@@ -3875,6 +3945,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const runRequest = (taskId: string, environment: string, launch?: LaunchOptions) => ({
     input: launch ? launch.input : {}, environment, task_id: taskId, retain_history_input: launch?.retainHistoryInput ?? false,
     ...(launch?.testSubtask ? {test_subtask: true, input_format: launch.inputFormat === "xml" ? "xml" : undefined} : {}),
+    ...(launch?.taskProperties ? {task_properties: launch.taskProperties} : {}),
   });
   const debugRequest = (taskId: string, environment: string, testMode: boolean, launch?: LaunchOptions) => ({
     input: launch?.input ?? {}, environment, task_id: taskId,
@@ -3882,6 +3953,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     test_mode: launch?.debugTestMode ?? (testMode || !!launch), pause_at_entry: launch?.pauseAtEntry ?? !!launch,
     retain_history_input: launch?.retainHistoryInput ?? false, capture_trace: launch?.capture ?? true,
     watches: debugWatches, pause_on_error: pauseOnDebugError, pause_on_unhandled: pauseOnDebugError, pause_error_types: debugErrorTypes,
+    ...(launch?.taskProperties ? {task_properties: launch.taskProperties} : {}),
     ...(launch?.mockSuite ? { mock_suite: launch.mockSuite, mock_case: launch.mockCase ?? null, mock_only: !!launch.mockOnly } : {}),
   });
   const focusBatchTask = (id: string) => {
@@ -3940,7 +4012,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setExecutionEnvironment(environment);
       if (!editorOpen || project.active_task_id !== taskId) selectTask(taskId);
       setLaunchingExecutionMode("run");
-      rememberStudioRun(taskId, launch?.input);
+      rememberStudioRun(taskId, launch);
       setAutoExecutionPanel(!launch?.testSubtask); setExecutionPanelOpen(true); setMonitorMode("normal");
       setDebugState(null); setEndpoints([]); setExecutionOutputs({});
       const startingLogs = [{level:"INFO",kind:"runtime",message:`Starting ${target?.name || taskId}…`}];
@@ -3980,7 +4052,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setDebugState(null); setExecutionOutputs({});
       setDebugCommandError("");
       setLaunchingExecutionMode("debug");
-      rememberStudioRun(taskId, launch?.input);
+      rememberStudioRun(taskId, launch);
       const startingLogs = [{level:"INFO",kind:"debug",message:"Starting debugger…"}];
       setLogs(startingLogs); setRuntimeState({status:"starting",logs:startingLogs});
       setBusy(true);
@@ -3997,7 +4069,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           out = await r.json();
         if (attempt !== executionAttempt.current) return;
         if (!r.ok) {
-          const message = out?.detail || out?.message || `Debug startup failed (HTTP ${r.status})`;
+          const message = errorText(out, `Debug startup failed (HTTP ${r.status})`);
           setDebugState(null);
           setLogs([{ level: "ERROR", kind: "debug", message }]);
           setRuntimeState({ status: "failed", error: message });
@@ -4072,7 +4144,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     try {
       const response = await fetch(`/api/projects/${project.id}/logs?limit=2000&environment=${encodeURIComponent(logEnvironment)}`);
       const output = await response.json();
-      if (!response.ok) throw new Error(output.detail || "Unable to load saved logs");
+      if (!response.ok) throw new Error(errorText(output, "Unable to load saved logs"));
       setSystemLogInfo({ ...output, projectId: project.id, requestedEnvironment: logEnvironment });
     } catch (error: any) {
       setLogs((current) => [...current, { level: "ERROR", message: error?.message || "Unable to load saved logs" }]);
@@ -4082,7 +4154,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     try {
       const response = await fetch(`/api/projects/${project.id}/logs?limit=10000&environment=${encodeURIComponent(logEnvironment)}`);
       const output = await response.json();
-      if (!response.ok) throw new Error(output.detail || "Unable to download saved logs");
+      if (!response.ok) throw new Error(errorText(output, "Unable to download saved logs"));
       const blob = new Blob([(output.entries || []).map((entry: any) => JSON.stringify(entry)).join("\n") + "\n"], { type: "application/x-ndjson" });
       const logName = project.name.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^-|-$/g, "") || project.id;
       browserDownload(blob, `${logName}-${logEnvironment}.log`);
@@ -4136,9 +4208,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     return activityId && taskId && logActivityIndex.get(taskId)?.has(activityId) ? { taskId, activityId } : undefined;
   };
   const failedSteps = useMemo(() => failedActivities(executionLogEntries, task.id), [executionLogEntries, task.id]);
-  const executedTransitionIds = new Set<string>(debugState
-    ? (debugState.recentTransitions || []).filter(([taskId]: string[]) => taskId === task.id).map(([, id]: string[]) => id)
-    : executionLogEntries.filter((entry: any) => entry?.transitionId).map((entry: any) => String(entry.transitionId)));
+  const loggedSteps = useMemo(() => debugState ? new Set<string>() : executedActivities(executionLogEntries, task.id), [executionLogEntries, task.id, !!debugState]);
+  const taskRecords = (debugState?.taskOutputs || runtimeState?.taskOutputs || runtimeState?.task_outputs)?.[task.id]?.activities;
+  const activityRan = (id: string) => loggedSteps.has(id) || !!taskRecords?.[id]
+    // Without records per task, an id that another task uses too says nothing about this one.
+    || !!executionOutputs[id] && !taskRecords && !project.tasks.some(item => item.id !== task.id && item.activities.some(activity => activity.id === id));
+  const executedTransitionIds = debugState
+    ? new Set<string>((debugState.recentTransitions || []).filter(([taskId]: string[]) => taskId === task.id).map(([, id]: string[]) => id))
+    : executedTransitions(executionLogEntries, task, loggedSteps);
   const currentActivityIds = new Set<string>(debugState?.currentTaskId === task.id && ["paused", "running"].includes(debugState.status) && debugState.currentActivityId
     ? [debugState.currentActivityId] : []);
   const currentTransitionIds = new Set(edges.filter((transition) => currentActivityIds.has(transition.target) && executedTransitionIds.has(String(transition.id))).map((transition) => String(transition.id)));
@@ -4152,6 +4229,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const sessionId = executionBatch ? undefined : debugState?.sessionId;
     const pendingBatch = batchStartRequest.current;
     if (!executionBatch) selectedBatchTask.current = "";
+    const before = { busy, debugState, runtimeState, endpoints, executionOutputs };
     // Stop is optimistic in the UI so a busy connector cannot leave the
     // Windows renderer looking active while backend cleanup is in progress.
     setWorkStatus("Stopping application and releasing resources…");
@@ -4168,8 +4246,12 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       requests.push(fetch(`/api/projects/${project.id}/stop`, { method: "POST" }));
       const results = await Promise.allSettled(requests);
       const projectResult = results[projectStopIndex];
-      const response = projectResult.status === "fulfilled" ? projectResult.value : null;
-      const stopped = response?.ok ? await response.json() : { status: "stopped", logs: [...logs, { level: "INFO", message: `Application ${project.name} stopped by user` }] };
+      if (projectResult.status === "rejected") throw projectResult.reason;
+      const response = projectResult.value;
+      // A project the server does not know has nothing that runs.
+      if (!response.ok && response.status !== 404)
+        throw new Error(errorText(await response.json().catch(() => null), `The server answered HTTP ${response.status}.`));
+      const stopped = response.ok ? await response.json() : { status: "stopped", logs: [...logs, { level: "INFO", message: `Application ${project.name} stopped by user` }] };
       const debugResult = sessionId ? results[0] : undefined;
       const debugStop = debugResult?.status === "fulfilled" && debugResult.value.ok
         ? await debugResult.value.json().catch(() => null) : null;
@@ -4180,9 +4262,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setRuntimeState({ ...stopped, status: "stopped", logs: finalLogs }); setLogs(finalLogs);
     } catch (error: any) {
       if (attempt !== executionAttempt.current) return;
-      const entries = [...executionLogEntries, { level: "ERROR", kind: "runtime", message: error?.message || "Unable to stop execution" }];
-      setBusy(false); setDebugState(null); setEndpoints([]); setExecutionOutputs({});
-      setRuntimeState({status:"failed",logs:entries}); setLogs(entries);
+      // The application may still run: say so, and keep Stop available for another try.
+      const entries = [...executionLogEntries, { level: "ERROR", kind: "runtime", message: `${project.name} was not stopped and may still be running. ${error?.message || "Unable to stop execution"}` }];
+      setDebugState(before.debugState); setEndpoints(before.endpoints); setExecutionOutputs(before.executionOutputs);
+      setRuntimeState({ ...before.runtimeState, status: before.busy ? "running" : before.runtimeState?.status, logs: entries }); setLogs(entries);
+      setExecutionPanelOpen(true);
     } finally { if (attempt === executionAttempt.current) setWorkStatus(""); }
   };
   const importProject = async (file: File, destination?: string | FileSystemFileHandle, mypyUnitSuite?: string) => {
@@ -4248,7 +4332,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           if (workspace.focusOpen(projectValue.id)) return;
           const response = await putProjectExplicit(projectValue.id, JSON.stringify(projectValue), { serialized: false, allowReload: false });
           const imported = await response.json();
-          if (!response.ok) { setLogs([{ level: "ERROR", message: imported.detail || "Unable to open project folder" }]); return; }
+          if (!response.ok) { setLogs([{ level: "ERROR", message: errorText(imported, "Unable to open project folder") }]); return; }
           const location = { format: "folder", destination: selectedFile.path } as const;
           rememberProjectLocation(imported.id, location);
           workspace.open({ project: seedAddedProtocols(undefined, normalizeProject(imported)), saved: true, location,
@@ -4304,7 +4388,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       if (workspace.focusOpen(projectValue.id)) return;
       const response = await putProjectExplicit(projectValue.id, JSON.stringify(projectValue), { serialized: false, allowReload: false });
       const imported = await response.json();
-      if (!response.ok) throw new Error(imported.detail || "Unable to open project folder");
+      if (!response.ok) throw new Error(errorText(imported, "Unable to open project folder"));
       const location = { format: "folder", destination: selected.path } as const;
       rememberProjectLocation(imported.id, location);
       workspace.open({ project: seedAddedProtocols(undefined, normalizeProject(imported)), saved: true, location,
@@ -4350,12 +4434,17 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         )
       )
         return;
-      const r = await fetch(`/api/projects/${project.id}`, {
-        method: "DELETE",
-      });
-      if (r.ok) {
+      // An automatic save that is waiting or under way would store the project again after the delete.
+      autosave.cancel();
+      await writer.finished();
+      try {
+        const r = await fetch(`/api/projects/${project.id}`, { method: "DELETE" });
+        if (!r.ok && r.status !== 404) throw new Error(errorText(await r.json().catch(() => null), `The server answered HTTP ${r.status}.`));
+        autosave.cancel();
         projectRevisions.delete(project.id.toLowerCase());
         workspace.close(project.id);
+      } catch (error: any) {
+        setLogs([{ level: "ERROR", message: `Could not delete ${project.name}: ${error?.message || error}` }]);
       }
     };
   const closeProject = () => {
@@ -4365,25 +4454,22 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     };
   const exitStudio = workspace.exit;
   const discardProject = async (exiting: boolean) => {
-    if (autosaveTimer.current !== null) {
-      window.clearTimeout(autosaveTimer.current);
-      autosaveTimer.current = null;
-    }
-    await projectWrites.current;
+    autosave.cancel();
+    await writer.finished();
     const baseline = savedProjectSnapshot.current;
-    if (lastRuntimeWrite.current?.id !== project.id || lastRuntimeWrite.current.body === baseline) return;
+    if (writer.stored?.id !== project.id || writer.stored.body === baseline) return;
     const path = `/api/projects/${encodeURIComponent(project.id)}`;
-    let response = baseline ? await writeProject(project.id, baseline) : await fetch(path, {method:"DELETE"});
+    let response = baseline ? await writer.write(project.id, baseline) : await fetch(path, {method:"DELETE"});
+    // Another window stored its own version since. That one stays; only the changes of this window go.
+    if (baseline && await projectRevisionConflict(response) !== null) return;
     if (!baseline && exiting && response.status === 409) {
       const stopped = await fetch(`${path}/stop`, {method:"POST"});
       if (!stopped.ok) throw new Error(`Could not stop ${project.name} before discarding its changes.`);
       response = await fetch(path, {method:"DELETE"});
     }
-    if (!response.ok && (baseline || response.status !== 404)) {
-      const result = await response.json().catch(() => null);
-      throw new Error(typeof result?.detail === "string" ? result.detail : `Could not discard changes to ${project.name}.`);
-    }
-    lastRuntimeWrite.current = baseline ? {id:project.id,body:baseline} : null;
+    if (!response.ok && (baseline || response.status !== 404))
+      throw new Error(errorText(await response.json().catch(() => null), `Could not discard changes to ${project.name}.`));
+    writer.stored = baseline ? {id:project.id,body:baseline} : null;
   };
   // The workspace keeps these callbacks; they must act on the latest project state.
   const saveLatest = useLatestCallback(save);
@@ -4459,7 +4545,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     try {
       const response = await fetch(`/api/schemas/import-format-assets?mode=${encodeURIComponent(mode)}&retain_document=true`, { method: "POST", body: form });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.detail || "Import failed.");
+      if (!response.ok) throw new Error(errorText(result, "Import failed."));
       const assets = (result.schemas as SchemaDoc[]).map(asset => ({...asset, package_path:path}));
       const conflict = (current: Project) => {
         const names = new Set<string>();
@@ -4529,7 +4615,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     if (type === "property" && id) setProject((current) => { const properties = { ...current.properties }; delete properties[id]; return { ...current, properties, active_environment: current.active_environment === id ? Object.keys(properties).find(studioEnvironmentEnabled) || "local" : current.active_environment }; });
   };
   const explorerRefresh = async () => {
-    if ((lastRuntimeWrite.current?.id !== project.id || lastRuntimeWrite.current.body !== projectSnapshot) &&
+    if ((writer.stored?.id !== project.id || writer.stored.body !== projectSnapshot) &&
       !confirm(`Your latest changes to ${project.name} are not stored yet. Refresh and lose them?`)) return;
     setWorkStatus("Refreshing project workspace…");
     try {
@@ -4540,7 +4626,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       rememberProjectRevision(project.id, response);
       const refreshed = normalizeProject(stored);
       // The stored copy needs no autosave back to storage.
-      lastRuntimeWrite.current = { id: refreshed.id, body: JSON.stringify(refreshed) };
+      writer.stored = { id: refreshed.id, body: JSON.stringify(refreshed) };
       setProject(refreshed);
       setLogs([{ level: "INFO", message: "Project Explorer refreshed from saved project storage." }]);
     } catch (error: any) {
@@ -4745,8 +4831,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "Search in Contents", detail: "Find text in mappings, conditions, settings and property values", icon: TextSearch, action: () => setProjectSearch({ mode: "content" }) },
       { label: "Find and Replace", detail: "Preview and replace text across settings, mappings, conditions and property values · one Undo", icon: Replace,
         action: () => setProjectSearch({ mode: "replace" }), disabled: executionActive },
-      { label: "Undo", detail: "Restore an earlier Studio change · up to 100 levels", icon: Undo2, shortcut: "Ctrl+Z", action: undoStudio, disabled: history.current.past.length === 0 && !history.current.pendingBase },
-      { label: "Redo", detail: "Restore the most recently undone change", icon: Redo2, shortcut: "Ctrl+Y", action: redoStudio, disabled: history.current.future.length === 0 },
+      { label: "Undo", detail: "Restore an earlier Studio change · up to 100 levels", icon: Undo2, shortcut: "Ctrl+Z", action: undoStudio, disabled: history.past.length === 0 && !history.pendingBase },
+      { label: "Redo", detail: "Restore the most recently undone change", icon: Redo2, shortcut: "Ctrl+Y", action: redoStudio, disabled: history.future.length === 0 },
+      { label: "Add Note", detail: "Put a note on the canvas of the open task", icon: StickyNote, action: () => addCanvasNote(), disabled: !editorOpen || !!task.library_origin },
+      { label: "HTTP Request from cURL", detail: "Paste a cURL command to add the request and its connection", icon: Globe, action: () => setCurlOpen(true), disabled: !editorOpen || !!task.library_origin || !restInvoke },
       { label: "Rename Application", detail: project.name, icon: Pencil, action: () => setRenameOpen(true) },
       { label: "Edit Environment Properties", detail: `${project.active_environment}.properties`, icon: PropertiesIcon, action: () => setPropertyEditor(project.active_environment) },
   ];
@@ -4756,6 +4844,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "Collapse Project Explorer", detail: "Close every project folder", icon: Folder, action: () => setOpen((value) => Object.fromEntries(Object.keys(value).map((key) => [key, false]))) },
       { label: "Fit Task", detail: "Show the entire task in the designer", icon: Maximize, action: () => fitCanvas(false), disabled: !editorOpen || !canFitTask },
       { label: "Fit Selection", detail: "Frame the selected activities or transition", icon: Focus, action: () => fitCanvas(true), disabled: !editorOpen || !canFitSelection },
+      { label: overviewOpen ? "Hide Task Overview" : "Show Task Overview", detail: "A small map of the whole task; click in it to move the canvas", icon: MapIcon, action: () => showOverview(!overviewOpen), disabled: !editorOpen },
       { label: "Reset Canvas Zoom", detail: "Return designer to 100%", icon: Workflow, action: () => zoomCanvas(1), disabled: !editorOpen },
   ];
   // The Insights menu: understand the open project and tidy it up.
@@ -4839,6 +4928,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   ].sort((left, right) => left.label.localeCompare(right.label, "en"));
   const helpCommands: StudioCommand[] = [
       { label: "MINA Documentation", detail: "Searchable product reference, activity tabs and downloadable PDF", icon: BookOpen, action: () => window.open("/help/index.html", "_blank", "noopener") },
+      { label: "Function Reference", detail: "Find any mapping or XPath function and try it with your own values", icon: SquareFunction, action: () => setFunctionReference(true) },
       { label: "Keyboard Shortcuts", detail: "Designer and runtime commands", icon: Settings2, action: () => setHelpDialog("shortcuts") },
       ...(paletteGroupsUserManaged() ? [{ label: "Transports and Connectors", detail: "Choose the transports shown in the activity palette", icon: Cable, action: () => setHelpDialog("transports") }] : []),
       { label: "Diagnostic Reporting", detail: "Anonymous email reporting status", icon: Activity, action: () => setHelpDialog("diagnostics") },
@@ -5054,8 +5144,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         paste={pasteSelection}
         alignVertical={() => alignSelection("vertical")}
         alignHorizontal={() => alignSelection("horizontal")}
-        moveUp={() => moveSelection(-24)}
-        moveDown={() => moveSelection(24)}
+        moveUp={() => moveSelection(0, -24)}
+        moveDown={() => moveSelection(0, 24)}
       />
       {debugState && !["completed", "failed", "stopped"].includes(debugState.status) && <DebugRibbon state={debugState} act={debugAction} stop={stopExecution} openLogs={() => { setExecutionPanelOpen(true); setMonitorMode("normal"); }} openJobData={() => setJobDataOpen(true)} openTools={(section: number) => { setDebugToolsSection(section); setDebugToolsOpen(true); }} runToSelected={() => selected && debugAction("run_to", { activity_id: selected, task_id: task.id })} canRunTo={!!selected} setNextToSelected={() => selected && debugAction("set_next", { activity_id: selected, task_id: task.id })} canSetNext={!!selected && task.id === debugState.currentTaskId && selected !== debugState.currentActivityId} openTrace={setDebugTraceTab} inspectCurrent={() => inspectDebugActivity(debugState.currentTaskId, debugState.currentActivityId)} />}
       {debugState && debugCommandError && <div className="debug-command-error" role="alert">{debugCommandError}<button type="button" onClick={() => setDebugCommandError("")} aria-label="Dismiss debugger message">×</button></div>}
@@ -5350,6 +5440,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           <button className="group-selected-button" disabled={!selectedIds.length} onClick={createGroup} title="Create an executable loop from the selected activities"><Workflow/> Loops</button>
           <span className="zoom canvas-view-tools" role="group" aria-label="Canvas view">
             <CanvasMagnifier canvas={canvas} zoom={zoom} taskId={task.id} />
+            <button type="button" className="canvas-overview-toggle" title="Task overview" aria-label="Task overview" aria-pressed={overviewOpen} onClick={() => showOverview(!overviewOpen)}><MapIcon/></button>
             <button type="button" title="Fit task" aria-label="Fit task" disabled={!canFitTask} onClick={() => fitCanvas(false)}><Maximize/></button>
             <button type="button" title="Fit selection" aria-label="Fit selection" disabled={!canFitSelection} onClick={() => fitCanvas(true)}><Focus/></button>
             <button type="button" title="Zoom out" aria-label="Zoom out" disabled={zoom <= MIN_MANUAL_CANVAS_ZOOM} onClick={() => zoomCanvas(Math.max(MIN_MANUAL_CANVAS_ZOOM, zoom - 0.1))}>
@@ -5453,10 +5544,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             setSelectionBox(null);
           }}
         >
+          {overviewOpen && nodes.length > 0 && <React.Suspense fallback={null}><CanvasOverview canvas={canvas} zoom={zoom} size={canvasSize} activities={nodes} arrows={edges}
+            loops={(task.groups || []).map(group => ({ id: group.id, ...groupBounds[group.id] }))} selected={selectedIds} onClose={() => showOverview(false)}/></React.Suspense>}
           <div
             className="canvas-content"
-            style={{ transform: `scale(${zoom})`, width: Math.max(1400, ...nodes.map((n) => n.position.x + 260)), height: Math.max(750, ...nodes.map((n) => n.position.y + 150)) }}
+            style={{ transform: `scale(${zoom})`, ...canvasSize }}
           >
+            {!!task.notes?.length && <React.Suspense fallback={null}><CanvasNotes key={task.id} notes={task.notes} zoom={zoom} readOnly={!!task.library_origin} focusId={newNote} onFocused={noteFocused}
+              onChange={(id, change) => mutateTask(current => changeNote(current, id, change))} onRemove={id => mutateTask(current => removeNote(current, id))}/></React.Suspense>}
             {(task.groups || []).map((group) => {
               const bounds = groupBounds[group.id];
               const {depth, members:memberIds} = groupLayout.get(group.id)!;
@@ -5479,7 +5574,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                 const visualLabel = e.label?.trim();
                 const traversed = executedTransitionIds.has(String(e.id)), current = currentTransitionIds.has(String(e.id));
                 const customColor = /^#[0-9a-f]{6}$/i.test(e.color || "") ? e.color : undefined;
-                const wireColor = current ? "#ffe27a" : traversed ? "#35e6b0" : customColor || (e.type === "error" ? "#ef6070" : e.type === "success_condition" ? "#e5ac45" : e.type === "success_no_match" ? "#9a77d7" : selectedEdge === e.id ? "var(--accent)" : "#5b7590");
+                const wireColor = current ? "#ffe27a" : traversed ? "#35e6b0" : customColor || (e.type === "error" ? "#ef6070" : e.type === "success_condition" ? "#e5ac45" : e.type === "success_no_match" ? "#9a77d7" : selectedEdge === e.id ? "var(--accent)" : "var(--wire, #5b7590)");
                 const markerId = `transition-color-arrow-${canvasId}-${edgeIndex}`;
                 return (
                   <g
@@ -5526,7 +5621,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                 <button
                   key={n.id}
                   data-node-id={n.id}
-                  className={`node ${selectedIds.includes(n.id) ? "selected" : ""} ${selectedIds.length > 1 && selectedIds.includes(n.id) ? "multi-selected" : ""} ${currentActivityIds.has(n.id) ? "debug-current" : ""} ${failedSteps.has(n.id) ? "runtime-failed" : executionOutputs[n.id] ? "runtime-executed" : ""}`}
+                  className={`node ${selectedIds.includes(n.id) ? "selected" : ""} ${selectedIds.length > 1 && selectedIds.includes(n.id) ? "multi-selected" : ""} ${currentActivityIds.has(n.id) ? "debug-current" : ""} ${failedSteps.has(n.id) ? "runtime-failed" : activityRan(n.id) ? "runtime-executed" : ""}`}
                   style={{ left: n.position.x, top: n.position.y }}
                   onPointerDown={(e) => {
                     if (e.button !== 0 || drag.current) return;
@@ -5543,6 +5638,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                       startY: e.clientY,
                       pointerId: e.pointerId,
                       captureTarget: e.currentTarget,
+                      // Pressing keeps a multiple selection, so that it can be dragged. Only a click changes it.
+                      clicked: !selectedIds.includes(n.id) || selectedIds.length < 2 ? undefined : () => {
+                        const ids = additive ? toggledSelection(selectedIds, n.id) : [n.id];
+                        inspectActivity(additive ? ids[0] : n.id, ids);
+                      },
                     };
                     e.currentTarget.setPointerCapture(e.pointerId);
                     inspectActivity(n.id, nextIds);
@@ -5557,7 +5657,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    inspectActivity(n.id);
+                    // The commands work on every selected activity.
+                    inspectActivity(n.id, selectedIds.includes(n.id) ? selectedIds : [n.id]);
                     setMenu({ type: "activity", id: n.id, x: e.clientX, y: e.clientY });
                   }}
                   onDoubleClick={() => {
@@ -5576,7 +5677,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                     return <i key={phase} className="node-breakpoint" data-phase={phase} data-mode={mode} role="img" aria-label={label} title={label}/>;
                   })}
                   {failedSteps.has(n.id) ? <i className="runtime-failed-dot" role="img" aria-label={`Activity failed: ${failedSteps.get(n.id)}`} title={failedSteps.get(n.id)}>!</i>
-                      : executionOutputs[n.id] && <i className="runtime-complete-dot" aria-label="Activity executed" />}
+                      : activityRan(n.id) && <i className="runtime-complete-dot" aria-label="Activity executed" />}
                   <strong>{n.name}</strong>
                   <span
                     className="connect-handle"
@@ -5667,6 +5768,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           </div>
           {node ? (
             <PropertyContext.Provider value={{ properties: project.properties[project.active_environment] || [], owner: node.name,
+              environment: project.active_environment, functions: project.custom_functions || [],
+              lastInput: lastStudioRun.current?.taskId === task.id ? lastStudioRun.current.input : undefined,
               create: task.library_origin ? undefined : createSettingProperty }}><LookupContext.Provider value={lookups}><ActivityEditor
               projectId={project.id}
               node={node}
@@ -5730,7 +5833,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         onOpen={openSearchLocation} onClose={() => setProjectSearch(null)}
         onOpenTaskVariables={(taskId, name) => { setProjectSearch(null); openTaskVariables(taskId, name); }}
         onRefactor={executionActive ? undefined : (apply, summary) => { setProject(current => apply(current)); setLogs([{ level: "INFO", message: summary }]); }}/>}
-      {callMapOpen && <CallMapDialog tasks={project.tasks} onClose={() => setCallMapOpen(false)}
+      {functionReference && <FunctionReferenceDialog onClose={() => setFunctionReference(false)}/>}
+        {callMapOpen && <CallMapDialog tasks={project.tasks} onClose={() => setCallMapOpen(false)}
         onOpen={(id, activityId) => { setCallMapOpen(false); selectTask(id, activityId); }}/>}
       {connectionTestOpen !== null && <ConnectionTestDialog key={connectionTestOpen} autoTest={connectionTestOpen} connections={project.resources} properties={project.properties} active={project.active_environment}
         environments={Object.keys(project.properties).filter(studioEnvironmentEnabled)} typeLabel={item => item.type.toUpperCase().replace(/_/g, " ")}
@@ -5756,10 +5860,13 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         onClose={() => setVersionsOpen(false)}
         onRestore={(restored: any, version: any, only?: string) => {
           const next = normalizeProject({ ...restored, id: project.id });
-          setProject({ ...next, active_task_id: next.tasks.some(item => item.id === project.active_task_id) ? project.active_task_id : next.tasks[0]?.id || next.active_task_id });
+          setProject({ ...next, active_task_id: next.tasks.some(item => item.id === project.active_task_id) ? project.active_task_id : next.active_task_id });
+          setOpenTaskIds(current => taskTabsAfterRestore(current, project.tasks, next.tasks.some(item => item.id === project.active_task_id) ? project : next));
           setVersionsOpen(false);
           setLogs([{ level: "INFO", message: `Restored ${only ? `the task ${only} from ` : ""}the version saved ${new Date(version.savedAt).toLocaleString()}${version.label ? ` (${version.label})` : ""}. Undo (Ctrl+Z) returns to the previous project.` }]);
         }}/>}
+      {curlOpen && <CurlRequestDialog taskName={task.name} resources={project.resources} blocked={!editorOpen ? "Open a task in the designer first." : task.library_origin ? "Library tasks are read-only." : ""}
+        onAdd={request => void addCurlRequest(request)} onClose={() => setCurlOpen(false)}/>}
       {snippetsOpen && <SnippetsDialog taskName={task.name}
         selection={editorOpen && selectedIds.length ? (() => {
           const ids = new Set(selectedIds);
@@ -5794,7 +5901,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         example={!entry?.mypyUnitSuite && project.active_task_id === 'Route-Order' && project.tasks.some(task => task.id === 'Route-Order' && task.activities.some(item => item.id === 'Lookup'))}
         close={draft => {setMypyUnitDraft(draft); setMypyUnitOpen(false);}} run={async (suite, options) => {
         const current = latestProject.current;
-        const saved = await writeProject(current.id, JSON.stringify(current), true);
+        const saved = await writer.write(current.id, JSON.stringify(current), { autosave: true });
         if (await projectRevisionConflict(saved) !== null) throw new Error('The project was changed elsewhere. Save it to reload or overwrite the stored version, then run the suite again.');
         if (!saved.ok) throw new Error('Unable to synchronize the project with the runtime');
         const response = await fetch(`/api/projects/${encodeURIComponent(current.id)}/mypyunit`, {
@@ -5806,7 +5913,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         return result;
       }} lastRun={lastStudioRun.current} caseTools={async (action, body) => {
         const current = latestProject.current;
-        const saved = await writeProject(current.id, JSON.stringify(current), true);
+        const saved = await writer.write(current.id, JSON.stringify(current), { autosave: true });
         if (await projectRevisionConflict(saved) !== null) throw new Error('The project was changed elsewhere. Save it to reload or overwrite the stored version, then try again.');
         if (!saved.ok) throw new Error('Unable to synchronize the project with the runtime');
         const response = await fetch(`/api/projects/${encodeURIComponent(current.id)}/mypyunit/${action}`, {
@@ -5897,10 +6004,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             moveToPackage: (category: PackageCategory) => setObjectPackageDialog({category, itemId:menu.id, moving:packagePath(menu.path)}),
             run: (id?: string) => openExecutionSetup("run", id), debug: (id?: string) => openExecutionSetup("debug", id), validate: (id?: string) => { if (id) selectTask(id); runValidation(id ? "task" : "project", id); },
             properties: (type: string, id?: string) => { if (type === "application") setRenameOpen(true); else if (type === "task" && id) selectTask(id); else if (type === "activity" && id) { inspectActivity(id); } else if (type === "resource" && id) navigateTo({ kind: "resource", id }); else if (type === "schema" && id) navigateTo({ kind: "schema", id }); else if (type === "property" && id) setPropertyEditor(id); else if (type === "packaging" || type === "artifact") setPackageOpen(true); },
-            copyActivity: copySelection, cutActivity: cutSelection, pasteActivity: pasteSelection,
+            selectConnected, copyActivity: copySelection, cutActivity: cutSelection, pasteActivity: pasteSelection,
             deleteActivity: () => void deleteSelectedActivity(),
             toggleBreakpoint: toggleActivityBreakpoint,
-            groupActivity: createGroup,
+            groupActivity: createGroup, addNote: task.library_origin ? undefined : addCanvasNote,
             newSchema: () => { setSchemaPackage(packagePath(menu.path)); setSchemaEditor("new"); },
             importBwDataFormat: (mode: "auto" | "sample" | "schema" = "auto") => { schemaImportMode.current = mode; bwDataFormatPackage.current = packagePath(menu.path); bwDataFormatInput.current?.click(); },
             newEnvironment: () => setCreateName("environment"), package: () => setPackageOpen(true),
@@ -6152,7 +6259,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         onImport={importProject}
         onTryTool={openToolExample}
       />}
-      {apiBlueprintOpen && <ApiBlueprint resources={project.resources} tasks={project.tasks} packages={explorerPackagePaths("tasks")} projectId={project.id} onPrepareUpdate={persistProject} onUpdated={(updated,warnings,revision)=>{const saved=normalizeProject(updated);if(revision)projectRevisions.set(String(saved.id).toLowerCase(),revision);savedProjectSnapshot.current=JSON.stringify(saved);lastRuntimeWrite.current={id:saved.id,body:JSON.stringify(saved)};setProject(saved);setLogs([{level:"INFO",message:"API contract updated. Start an API task to host the updated routes."},...(warnings||[]).map(message=>({level:"WARN",message}))]);}} onClose={() => setApiBlueprintOpen(false)} onApply={applyApiBlueprint} onHost={hostApiBlueprint}/>}
+      {apiBlueprintOpen && <ApiBlueprint resources={project.resources} tasks={project.tasks} packages={explorerPackagePaths("tasks")} projectId={project.id} onPrepareUpdate={persistProject} onUpdated={(updated,warnings,revision)=>{const saved=normalizeProject(updated);if(revision)projectRevisions.set(String(saved.id).toLowerCase(),revision);savedProjectSnapshot.current=JSON.stringify(saved);writer.stored={id:saved.id,body:JSON.stringify(saved)};setProject(saved);setLogs([{level:"INFO",message:"API contract updated. Start an API task to host the updated routes."},...(warnings||[]).map(message=>({level:"WARN",message}))]);}} onClose={() => setApiBlueprintOpen(false)} onApply={applyApiBlueprint} onHost={hostApiBlueprint}/>}
       {jiraStoryOpen && <JiraStoryDialog project={project} preferredTransition={selectedEdge || undefined} onClose={() => setJiraStoryOpen(false)} onApply={applyJiraStory} onDownload={browserDownload}
         renderProjectBuilder={(seed, back) => <ModalLayer>
           <div className="runtime-modal home-project-build" role="dialog" aria-modal="true" aria-label="Build Jira project"
@@ -7061,9 +7168,9 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
       const samples = await Promise.all(sampleFiles.map(async file => {
         const expected = expectedFiles.get(file.name);
         const outcome = expectedOutcomes.get(file.name);
-        return { name: file.name, content: await file.text(),
+        return { name: file.name, content: await readTextFile(file),
           expected_outcome: outcome, expected: !outcome && expected ?
-            { format: /\.xml$/i.test(expected.name) ? "xml" : "json", content: await expected.text() } : undefined };
+            { format: /\.xml$/i.test(expected.name) ? "xml" : "json", content: await readTextFile(expected) } : undefined };
       }));
       let database_tables: Record<string, string[]> | undefined;
       if (database && scope === "append") {
@@ -7825,7 +7932,7 @@ function focusStudioPanel(selector: string) {
   window.setTimeout(() => element.classList.remove("menu-focus-flash"), 700);
 }
 function HelpDialog({ mode, onClose }: any) {
-  return <ModalLayer className="modal-backdrop" onEscape={onClose}><div className="runtime-modal help-dialog" role="dialog" aria-modal="true" aria-label={mode === "shortcuts" ? "Keyboard Shortcuts" : "About MINA"}><header><b>{mode === "shortcuts" ? "Keyboard Shortcuts" : "About MINA"}</b><button type="button" aria-label="Close" onClick={onClose}>×</button></header><main>{mode === "shortcuts" ? <div className="shortcut-grid"><kbd>Ctrl+Shift+P</kbd><span>Search Studio commands</span><kbd>Ctrl+Shift+F</kbd><span>Search project objects</span><kbd>Ctrl+Z</kbd><span>Undo Studio change (100 levels)</span><kbd>Ctrl+Y</kbd><span>Redo Studio change</span><kbd>Ctrl+Shift+Z</kbd><span>Redo Studio change</span><kbd>Delete</kbd><span>Delete selected activity or transition</span><kbd>Ctrl+S</kbd><span>Save project</span><kbd>F5</kbd><span>Run active starter task</span><kbd>F6</kbd><span>Start debugging</span>{Object.entries(debugShortcuts).map(([key, command]) => <React.Fragment key={key}><kbd>{key}</kbd><span>{command.label} while paused</span></React.Fragment>)}<kbd>Right-click</kbd><span>Open context commands or activity search</span><kbd>Drag</kbd><span>Move activities on the canvas</span></div> : <AboutMina/>}</main><footer><button className="primary" onClick={onClose}>Close</button></footer></div></ModalLayer>;
+  return <ModalLayer className="modal-backdrop" onEscape={onClose}><div className="runtime-modal help-dialog" role="dialog" aria-modal="true" aria-label={mode === "shortcuts" ? "Keyboard Shortcuts" : "About MINA"}><header><b>{mode === "shortcuts" ? "Keyboard Shortcuts" : "About MINA"}</b><button type="button" aria-label="Close" onClick={onClose}>×</button></header><main>{mode === "shortcuts" ? <div className="shortcut-grid"><kbd>Ctrl+Shift+P</kbd><span>Search Studio commands</span><kbd>Ctrl+Shift+F</kbd><span>Search project objects</span><kbd>Ctrl+Z</kbd><span>Undo Studio change (100 levels)</span><kbd>Ctrl+Y</kbd><span>Redo Studio change</span><kbd>Ctrl+Shift+Z</kbd><span>Redo Studio change</span><kbd>Delete</kbd><span>Delete selected activity or transition</span><kbd>Ctrl+S</kbd><span>Save project</span><kbd>F5</kbd><span>Run active starter task</span><kbd>F6</kbd><span>Start debugging</span>{Object.entries(debugShortcuts).map(([key, command]) => <React.Fragment key={key}><kbd>{key}</kbd><span>{command.label} while paused</span></React.Fragment>)}<kbd>Right-click</kbd><span>Open context commands or activity search</span><kbd>Drag</kbd><span>Move activities on the canvas</span><kbd>Arrow keys</kbd><span>Move the selected activities; with Shift in larger steps</span><kbd>Ctrl+A</kbd><span>Select all activities</span><kbd>Ctrl+Click</kbd><span>Add an activity to the selection, or take it out</span><kbd>Ctrl+C / X / V</kbd><span>Copy, cut and paste activities, also into another open project</span></div> : <AboutMina/>}</main><footer><button className="primary" onClick={onClose}>Close</button></footer></div></ModalLayer>;
 }
 function ThemePicker({ appearance }: { appearance: WorkspaceAppearance }) {
   const { theme, setTheme, plainMode, setPlainMode, themeMotion, setThemeMotion, animatedThemes, setAnimatedThemes } = appearance;
@@ -7841,19 +7948,20 @@ function ThemePicker({ appearance }: { appearance: WorkspaceAppearance }) {
         value={theme}
         onChange={(e) => setTheme(e.target.value)}
       >
+        <optgroup label="MINA theme">{themeOptions.filter(option => option.value === "mina-phoenix").map(renderOption)}</optgroup>
         {animatedThemes && <optgroup label="Dynamic themes">{themeOptions.filter(option => isDynamicTheme(option.value)).map(renderOption)}</optgroup>}
-        <optgroup label="Other themes">{themeOptions.filter(option => !isDynamicTheme(option.value)).map(renderOption)}</optgroup>
+        <optgroup label="Other themes">{themeOptions.filter(option => option.value !== "mina-phoenix" && !isDynamicTheme(option.value)).map(renderOption)}</optgroup>
       </select>
       <button className="theme-motion-toggle" type="button" aria-label="Animated themes" aria-pressed={animatedThemes}
         title={animatedThemes ? "Disable animated themes" : "Enable animated themes"} onClick={() => setAnimatedThemes(value => !value)}>
         <Sparkles aria-hidden="true"/>
       </button>
-      {isDynamicTheme(theme) && <button className="theme-motion-toggle" type="button" data-motion-playback aria-label="Theme motion"
+      {animatedThemes && hasThemeMotion(theme) && <button className="theme-motion-toggle" type="button" data-motion-playback aria-label="Theme motion"
         aria-pressed={themeMotion} title={themeMotion ? "Pause theme motion" : "Resume theme motion"}
         onClick={() => setThemeMotion(current => !current)}>
         {themeMotion ? <Pause aria-hidden="true"/> : <CirclePlay aria-hidden="true"/>}
       </button>}
-      {(theme === "plain-classic" || theme === "plain-studio") &&
+      {(theme === "plain-classic" || theme === "plain-studio" || theme === "mina-phoenix") &&
         <div className="plain-mode-toggle" role="group" aria-label="Theme appearance">
           {(["light", "dark"] as const).map(mode => <button key={mode} type="button"
             aria-pressed={plainMode === mode} onClick={() => setPlainMode(mode)}>
@@ -8095,6 +8203,7 @@ function Context({
             packs={visiblePacks}
             addActivity={addActivity}
             addGroup={actions.groupActivity}
+            addNote={actions.addNote}
             close={close}
       />
     );
@@ -8111,6 +8220,8 @@ function Context({
       {item("Copy", "Copy activity and its transitions", ClipboardCopy, actions.copyActivity)}
       {item("Cut", "Copy then remove activity", Scissors, actions.cutActivity)}
       {item("Paste", "Paste copied activity", ClipboardPaste, actions.pasteActivity)}
+      {item("Select Following Activities", "Add every activity the arrows lead to from here", ArrowRight, () => actions.selectConnected("following"))}
+      {item("Select Previous Activities", "Add every activity that leads here", ArrowLeft, () => actions.selectConnected("previous"))}
       <div className="context-submenu-heading">Toggle breakpoint</div>
       {item("Before", "Toggle breakpoint before activity", Bug, () => actions.toggleBreakpoint(menu.id, 'before'), false, phases.has("before"))}
       {item("After", "Toggle breakpoint after activity", Bug, () => actions.toggleBreakpoint(menu.id, 'after'), false, phases.has("after"))}
@@ -8646,15 +8757,13 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "connectionFactoryType", label: "Connection factory type", options: ["Direct", "JNDI"] },
     { key: "messagingStyle", label: "Messaging style", options: ["Generic", "Queue/Topic"] },
     { key: "username", label: "Username", help: "Optional: blank credentials use provider/factory defaults. The provider may still require authentication." }, { key: "password", label: "Password", password: true, help: "Optional provider credential; explicit credentials are passed unchanged." },
-    { key: "clientId", label: "Client ID", placeholder: "Generated automatically when blank" },
+    { key: "clientId", label: "Client ID", placeholder: "Generated automatically when blank", help: "Topic subscribers use it unchanged, and a durable subscriber needs it. Other activities add a suffix so that they can connect at the same time." },
     { key: "connectionFactory", label: "JNDI connection factory", required: true, when: (config: any) => config.connectionFactoryType === "JNDI", options: ["ConnectionFactory", "QueueConnectionFactory", "TopicConnectionFactory"] },
     { key: "queueConnectionFactory", label: "Queue connection factory", when: (config: any) => config.connectionFactoryType === "JNDI" && config.messagingStyle === "Queue/Topic" }, { key: "topicConnectionFactory", label: "Topic connection factory", when: (config: any) => config.connectionFactoryType === "JNDI" && config.messagingStyle === "Queue/Topic" },
     { key: "jndiContextFactory", label: "JNDI context factory", placeholder: "Fully qualified class name from your driver documentation", required: (config: any) => config.mode !== "memory", when: (config: any) => config.connectionFactoryType === "JNDI" }, { key: "jndiProviderUrl", label: "JNDI provider URL", required: true, when: (config: any) => config.connectionFactoryType === "JNDI" },
     { key: "jndiUsername", label: "JNDI username", when: (config: any) => config.connectionFactoryType === "JNDI", help: "Optional authentication identity for the naming provider." }, { key: "jndiPassword", label: "JNDI password", password: true, when: (config: any) => config.connectionFactoryType === "JNDI", help: "Optional naming-provider credential; required only if that provider requires it." },
-    { key: "useXa", label: "Use XA connection factory", options: ["false", "true"] }, { key: "useUfo", label: "Use EMS unshared failover", options: ["false", "true"] },
-    { key: "sslEnabled", label: "Enable SSL", options: ["false", "true"] }, { key: "sslTrustedCertificates", label: "SSL trusted certificates" },
+    { key: "sslEnabled", label: "Enable SSL", options: ["false", "true"] }, { key: "sslTrustedCertificates", label: "SSL trusted certificates", when: (config: any) => String(config.sslEnabled) === "true", help: "PEM file, or several separated by semicolons; a .p12 or .jks trust store also works." },
     { key: "reconnectAttempts", label: "Reconnect attempts" }, { key: "reconnectDelayMs", label: "Reconnect delay (ms)" },
-    { key: "heartbeatOutgoingMs", label: "Outgoing heartbeat (ms)" }, { key: "heartbeatIncomingMs", label: "Incoming heartbeat (ms)" },
     { key: "connectionTimeoutSeconds", label: "Connection timeout (seconds)" },
   ],
   jms: [
@@ -8663,29 +8772,29 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "connectionFactoryClass", label: "Connection factory class", required: (config: any) => config.connectionFactoryType !== "JNDI", when: (config: any) => !String(config.provider || "").startsWith("JBoss") },
     { key: "connectionFactoryType", label: "Connection factory type", options: ["Direct", "JNDI"], when: (config: any) => !String(config.provider || "").startsWith("JBoss") },
     { key: "jndiDestination", label: "Look up destinations in JNDI", options: ["false", "true"], when: (config: any) => config.connectionFactoryType === "JNDI", help: "true: destination names are JNDI names such as jms/queue/Orders. false: names are the broker's queue and topic names." },
-    { key: "username", label: "Username", help: "Optional: blank credentials use provider/factory defaults. The provider may still require authentication." }, { key: "password", label: "Password", password: true, help: "Optional provider credential; explicit credentials are passed unchanged." }, { key: "clientId", label: "Client ID", placeholder: "Generated automatically when blank" },
+    { key: "username", label: "Username", help: "Optional: blank credentials use provider/factory defaults. The provider may still require authentication." }, { key: "password", label: "Password", password: true, help: "Optional provider credential; explicit credentials are passed unchanged." }, { key: "clientId", label: "Client ID", placeholder: "Generated automatically when blank", help: "Topic subscribers use it unchanged, and a durable subscriber needs it. Other activities add a suffix so that they can connect at the same time." },
     { key: "connectionFactory", label: "JNDI connection factory", required: true, when: (config: any) => config.connectionFactoryType === "JNDI" },
     { key: "jndiContextFactory", label: "JNDI initial context factory", required: true, when: (config: any) => config.connectionFactoryType === "JNDI" }, { key: "jndiProviderUrl", label: "JNDI provider URL", required: true, when: (config: any) => config.connectionFactoryType === "JNDI" },
     { key: "jndiUsername", label: "JNDI username", when: (config: any) => config.connectionFactoryType === "JNDI", help: "Optional authentication identity for the naming provider." }, { key: "jndiPassword", label: "JNDI password", password: true, when: (config: any) => config.connectionFactoryType === "JNDI", help: "Optional naming-provider credential; required only if that provider requires it." },
-    { key: "sslEnabled", label: "Enable SSL", options: ["false", "true"] }, { key: "sslTrustedCertificates", label: "Trusted certificates" },
+    { key: "sslEnabled", label: "Enable SSL", options: ["false", "true"] }, { key: "sslTrustedCertificates", label: "Trusted certificates", when: (config: any) => String(config.sslEnabled) === "true", help: "PEM file, or several separated by semicolons; a .p12 or .jks trust store also works." },
     { key: "reconnectAttempts", label: "Reconnect attempts" }, { key: "reconnectDelayMs", label: "Reconnect delay (ms)" },
     { key: "connectionTimeoutSeconds", label: "Connection timeout (seconds)" },
   ],
   kafka: [
     { key: "bootstrapServers", label: "Bootstrap servers", required: true },
     { key: "clientId", label: "Client ID" }, { key: "groupId", label: "Default consumer group" },
-    { key: "securityProtocol", label: "Security protocol", options: ["PLAINTEXT", "SASL_PLAINTEXT", "SASL_SSL", "SSL"] },
+    { key: "securityProtocol", label: "Security protocol", help: "Signing in needs SASL_SSL or SASL_PLAINTEXT. With PLAINTEXT or SSL the authentication type is not used.", options: ["PLAINTEXT", "SASL_PLAINTEXT", "SASL_SSL", "SSL"] },
     { key: "authenticationType", label: "Authentication type", options: ["None", "API Key / Secret", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512", "GSSAPI", "OAUTHBEARER"] },
     { key: "saslMechanism", label: "SASL mechanism", options: ["PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512", "GSSAPI", "OAUTHBEARER"], when: (config: any) => String(config.securityProtocol || "").includes("SASL") && config.authenticationType !== "None" },
-    { key: "username", label: "Username / API key", required: (config: any) => ["API Key / Secret", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"].includes(config.authenticationType) && String(config.securityProtocol || "").includes("SASL"), when: (config: any) => ["API Key / Secret", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"].includes(config.authenticationType) && String(config.securityProtocol || "").includes("SASL") },
-    { key: "password", label: "Password / API secret", password: true, required: (config: any) => ["API Key / Secret", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"].includes(config.authenticationType) && String(config.securityProtocol || "").includes("SASL"), when: (config: any) => ["API Key / Secret", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"].includes(config.authenticationType) && String(config.securityProtocol || "").includes("SASL") },
+    { key: "username", label: "Username / API key", help: "With OAUTHBEARER this is the OAuth client ID.", required: (config: any) => ["API Key / Secret", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512", "OAUTHBEARER"].includes(config.authenticationType) && String(config.securityProtocol || "").includes("SASL"), when: (config: any) => ["API Key / Secret", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512", "OAUTHBEARER"].includes(config.authenticationType) },
+    { key: "password", label: "Password / API secret", help: "With OAUTHBEARER this is the OAuth client secret.", password: true, required: (config: any) => ["API Key / Secret", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512", "OAUTHBEARER"].includes(config.authenticationType) && String(config.securityProtocol || "").includes("SASL"), when: (config: any) => ["API Key / Secret", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512", "OAUTHBEARER"].includes(config.authenticationType) },
     { key: "sslCaLocation", label: "SSL CA location", when: (config: any) => ["SSL", "SASL_SSL"].includes(config.securityProtocol) }, { key: "sslCertificateLocation", label: "SSL certificate location", when: (config: any) => ["SSL", "SASL_SSL"].includes(config.securityProtocol) },
     { key: "sslKeyLocation", label: "SSL key location", when: (config: any) => ["SSL", "SASL_SSL"].includes(config.securityProtocol) }, { key: "sslKeyPassword", label: "SSL key password", password: true, when: (config: any) => ["SSL", "SASL_SSL"].includes(config.securityProtocol) },
     { key: "schemaRegistryUrl", label: "Schema Registry URL" }, { key: "schemaRegistryUsername", label: "Schema Registry username" },
     { key: "schemaRegistryPassword", label: "Schema Registry password", password: true },
-    { key: "schemaRegistryVendor", label: "Schema Registry vendor", options: ["Confluent", "Other", "Apicurio"] },
+    { key: "schemaRegistryVendor", label: "Schema Registry vendor", options: ["Confluent", "Other", "Apicurio"] }, { key: "schemaRegistryCaLocation", label: "Schema Registry CA file", placeholder: "Only for a registry with an internal CA" },
     { key: "useTicketCache", label: "Use Kerberos ticket cache", options: ["false", "true"], when: (config: any) => config.authenticationType === "GSSAPI" }, { key: "keytabFile", label: "Kerberos keytab file", when: (config: any) => config.authenticationType === "GSSAPI" }, { key: "principalName", label: "Kerberos principal", when: (config: any) => config.authenticationType === "GSSAPI" },
-    { key: "jaasConfigFile", label: "OAuth JAAS config file", when: (config: any) => config.authenticationType === "OAUTHBEARER" }, { key: "loginCallbackHandler", label: "OAuth login callback handler", when: (config: any) => config.authenticationType === "OAUTHBEARER" },
+    { key: "oauthTokenUrl", label: "OAuth token URL", placeholder: "https://login.example.com/oauth2/token", required: (config: any) => config.authenticationType === "OAUTHBEARER" && String(config.securityProtocol || "").includes("SASL"), when: (config: any) => config.authenticationType === "OAUTHBEARER" }, { key: "oauthScope", label: "OAuth scope", when: (config: any) => config.authenticationType === "OAUTHBEARER" },
     { key: "requestTimeoutMilliseconds", label: "Request timeout (ms)" }, { key: "connectionTimeoutMilliseconds", label: "Connection timeout (ms)" },
     { key: "reconnectBackoffMilliseconds", label: "Reconnect backoff (ms)" }, { key: "retryBackoffMilliseconds", label: "Retry backoff (ms)" },
     { key: "clientProperties", label: "Advanced client properties (JSON)" },
@@ -8698,8 +8807,7 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "endpoint", label: "Service endpoint", when: (config: any) => config.authenticationType === "Application Default Credentials" },
     { key: "caCertificateFile", label: "Corporate CA certificate file (optional)", when: (config: any) => config.authenticationType !== "Emulator", placeholder: "Only required when TLS inspection uses an internal CA" },
     { key: "emulatorHost", label: "Emulator host", required: (config: any) => config.authenticationType === "Emulator", when: (config: any) => config.authenticationType === "Emulator", placeholder: "localhost:8085" }, { key: "ackDeadlineSeconds", label: "Ack deadline (seconds)" },
-    { key: "connectionTimeoutSeconds", label: "Connection timeout (seconds)" }, { key: "maxInboundMessageBytes", label: "Maximum inbound message bytes" },
-    { key: "keepAliveSeconds", label: "Keep-alive time (seconds)" },
+    { key: "connectionTimeoutSeconds", label: "Connection timeout (seconds)" },
     { key: "batchMaxMessages", label: "Publisher batch maximum messages" }, { key: "batchMaxBytes", label: "Publisher batch maximum bytes" },
     { key: "batchDelayThresholdMilliseconds", label: "Publisher batch delay threshold (ms)" },
     { key: "flowControlMaxMessages", label: "Publisher flow-control message limit" }, { key: "flowControlMaxBytes", label: "Publisher flow-control byte limit" },
@@ -8709,7 +8817,7 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "driverDirectory", label: "SAP JCo driver directory", placeholder: "Blank uses C:\\ProgramData\\MINA Studio\\drivers\\sap" },
     { key: "destinationName", label: "JCo destination name", placeholder: "mina-sap" },
     { key: "release", label: "SAP release", options: ["current", "720", "730"] },
-    { key: "connectionType", label: "Connection type", options: ["dedicated", "logongroup", "snc", "sncwithlogongroup", "websocket"] },
+    { key: "connectionType", label: "Connection type", options: ["dedicated", "logongroup", "snc", "sncwithlogongroup"] },
     { key: "applicationServerHost", label: "Application server host" }, { key: "systemNumber", label: "System number" },
     { key: "client", label: "Client number" }, { key: "language", label: "Language" }, { key: "username", label: "Username" },
     { key: "password", label: "Password", password: true }, { key: "messageServerHost", label: "Message server host" },
@@ -8878,7 +8986,7 @@ function StudioWorkspace() {
     document.body.dataset.theme = theme;
     const scene = themeScene(theme);
     document.body.toggleAttribute("data-ambient", !!scene);
-    document.body.toggleAttribute("data-seasonal-glass", scene === "autumn-leaves" || scene === "winter-snowfall" || scene === "gentle-rain" || scene === "morning-sun" || theme === "arctic" || theme === "classic");
+    document.body.toggleAttribute("data-seasonal-glass", scene === "autumn-leaves" || scene === "winter-snowfall" || scene === "gentle-rain" || scene === "morning-sun" || scene === "mina-phoenix" || theme === "arctic" || theme === "classic");
     localStorage.setItem("mina-theme", selectedTheme);
     localStorage.setItem("mina-animated-themes", animatedThemes ? "on" : "off");
     localStorage.setItem("mina-plain-theme-mode", plainMode);
@@ -9029,7 +9137,7 @@ function StudioWorkspace() {
     }
   };
   return <div className={`studio-workspace${entries.length ? " has-workspace-tabs" : ""}`}>
-    <ThemeBackdrop theme={theme} enabled={themeMotion}/>
+    <ThemeBackdrop theme={theme} enabled={themeMotion && animatedThemes} home={!activeId}/>
     {entries.length > 0 && <header className="workspace-brandbar"><IntegrationBrandArtwork className="workspace-brand-art"/>
     <nav className="workspace-tabs" aria-label="Open projects">
       <button type="button" className="workspace-tab-home" aria-pressed={!activeId} onClick={workspace.home}>Home</button>
@@ -9061,9 +9169,9 @@ function StudioWorkspace() {
         <button disabled={index === ids.length - 1} onClick={() => run("right")}>Close Tabs to the Right</button>
       </ViewportMenu>;
     })()}
-    <React.Activity mode={activeId ? "hidden" : "visible"}><ProjectEditor workspace={workspace} appearance={appearance}/></React.Activity>
+    <React.Activity mode={activeId ? "hidden" : "visible"}><WorkspaceFront.Provider value={!activeId}><ProjectEditor workspace={workspace} appearance={appearance}/></WorkspaceFront.Provider></React.Activity>
     {entries.map(entry => <React.Activity key={entry.project.id} mode={activeId === entry.project.id ? "visible" : "hidden"}>
-      <ProjectEditor workspace={workspace} entry={entry} appearance={appearance}/>
+      <WorkspaceFront.Provider value={activeId === entry.project.id}><ProjectEditor workspace={workspace} entry={entry} appearance={appearance}/></WorkspaceFront.Provider>
     </React.Activity>)}
     {dialog === "saved" && <SavedProjects open={workspace.open} focusOpen={workspace.focusOpen} onClose={() => setDialog(null)}/>}
     {dialog === "deployments" && <DeploymentExplorer onClose={() => setDialog(null)}/>}
@@ -9096,19 +9204,18 @@ function StudioWorkspace() {
 function SavedProjects({ open, focusOpen, onClose }: {
   open: WorkspaceActions["open"]; focusOpen: WorkspaceActions["focusOpen"]; onClose: () => void;
 }) {
-  const [projects, setProjects] = useState<{ id: string; name: string; environment: string }[]>();
-  const [filter, setFilter] = useState("");
+  const [projects, setProjects] = useState<SavedProject[]>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const requests = useMemo(() => new AbortController(), []);
+  const load = async () => {
+    try {
+      const response = await fetch("/api/workspace/projects", { signal: requests.signal });
+      if (!response.ok) throw new Error("Could not load saved projects.");
+      setProjects(await response.json());
+    } catch (failure) { if (!requests.signal.aborted) setError(String(failure)); }
+  };
   useEffect(() => {
-    const load = async () => {
-      try {
-        const response = await fetch("/api/workspace/projects", { signal: requests.signal });
-        if (!response.ok) throw new Error("Could not load saved projects.");
-        setProjects(await response.json());
-      } catch (failure) { if (!requests.signal.aborted) setError(String(failure)); }
-    };
     void load();
     return () => requests.abort();
   }, [requests]);
@@ -9128,18 +9235,13 @@ function SavedProjects({ open, focusOpen, onClose }: {
     } catch (failure) { if (!requests.signal.aborted) setError(desktopErrorMessage(failure, "Could not open the saved project.")); }
     finally { if (!requests.signal.aborted) setBusy(false); }
   };
-  const filtered = projects?.filter(item => item.name.toLowerCase().includes(filter.trim().toLowerCase()));
-  // Several saved projects can share a name (samples opened twice); show a short id so they can be told apart.
-  const repeatedNames = new Set((projects ?? []).map(item => item.name).filter((name, index, names) => names.indexOf(name) !== index));
   return <ModalLayer onEscape={onClose}><div className="runtime-modal workspace-modal" role="dialog" aria-modal="true" aria-label="Saved projects">
     <header><b>Saved projects</b><button type="button" aria-label="Close saved projects" onClick={onClose}>×</button></header>
-    <main><label>Find a project<input value={filter} onChange={event => setFilter(event.target.value)} autoFocus/></label>
+    <main>
       {error && <p role="alert">{error}</p>}
       {!projects && !error && <p role="status">Loading projects…</p>}
-      {filtered && !filtered.length && <p>No matching saved projects.</p>}
-      <div className="saved-workspace-projects">{filtered?.map(item => <button type="button" key={item.id} disabled={busy} onClick={() => void loadProject(item.id)} title={`${item.name} (${item.id})`}>
-        <IntegrationApplicationIcon/><span>{item.name}{repeatedNames.has(item.name) && <em className="saved-project-id"> · {item.id.slice(-8)}</em>}</span><small>{item.environment}</small>
-      </button>)}</div>
+      {projects && <React.Suspense fallback={<p role="status">Loading projects…</p>}><SavedProjectList projects={projects} busy={busy} icon={<IntegrationApplicationIcon/>}
+        onOpen={id => void loadProject(id)} onCopied={load} onError={setError}/></React.Suspense>}
     </main><footer><button type="button" onClick={onClose}>Close</button></footer>
   </div></ModalLayer>;
 }

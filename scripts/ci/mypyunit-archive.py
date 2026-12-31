@@ -20,10 +20,19 @@ async def run(mode, environment, request):
     from application import main
 
     probes = Probes(case, mock_only=request['mockOnly'])
+    logs = []
     if hasattr(main, 'RUNTIME'):  # also handles a legacy mode name with a new archive
         from application.engine.faults import MinaFault as ArchiveFault
 
         probes.bind_runtime(main.RUNTIME, ArchiveFault)
+        run_job = main.RUNTIME.run
+
+        async def observed(*args, **options):
+            result = await run_job(*args, **options)
+            logs.extend(getattr(result, 'logs', None) or ())  # log assertions read the job log
+            return result
+
+        main.RUNTIME.run = observed
         call = main._run_cli_task(case['task'], case.get('input', {}), environment)
     else:
         from application import core
@@ -43,13 +52,14 @@ async def run(mode, environment, request):
     try:
         output = await call
     except Exception:
-        return probes.observation('failed')
-    return probes.observation('completed', output)
+        return probes.observation('failed', logs=logs)
+    return probes.observation('completed', output, logs)
 
 
 if __name__ == '__main__':
     # Keep archive output and logging from contaminating the result protocol.
     result_stream, sys.stdout = sys.stdout, sys.stderr
     request = json.load(sys.stdin)
-    result = check_case(request['case'], asyncio.run(run(*sys.argv[1:], request)))
+    names = {(task, activity): name for task, activity, name in request.get('names', [])}
+    result = check_case(request['case'], asyncio.run(run(*sys.argv[1:], request)), names)
     print(json.dumps({key: result[key] for key in ('status', 'passed', 'errors', 'coverage', 'order', 'trace')}), file=result_stream)

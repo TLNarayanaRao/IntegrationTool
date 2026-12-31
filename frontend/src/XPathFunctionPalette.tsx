@@ -1,24 +1,13 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
-import FunctionHelpDialog from './FunctionHelpDialog';
+import FunctionHelpDialog,{XPathTrial} from './FunctionHelpDialog';
 import {bundledXPathFunctions,xpathFunctionExpression} from './xpathPalette';
 
 type FunctionEntry = ReturnType<typeof bundledXPathFunctions>[number];
 
 export function XPathFunctionHelp({entry, version, onClose}: {entry:FunctionEntry; version:string; onClose:()=>void}) {
-  const {example}=entry;
   return <FunctionHelpDialog name={entry.name} category={`XPath ${version} · ${entry.category}`}
     description={entry.description} signature={`${entry.name}(${entry.args.join(', ')})` + (entry.signature ? '\n'+entry.signature : '')} onClose={onClose}>
-        <h3>Sample inputs</h3>
-        {entry.args.length ? <dl>{entry.args.map((arg,index)=><div key={index}>
-          <dt>{arg}</dt><dd><code>{example.args[index]}</code></dd>
-        </div>)}</dl> : <p>This overload takes no arguments.</p>}
-        {example.xml && <><h3>Sample XML</h3><pre>{example.xml}</pre></>}
-        {example.properties && <><h3>Sample project properties</h3><pre>{JSON.stringify(example.properties,null,2)}</pre></>}
-        <h3>Example expression</h3>
-        <pre>{example.expression}</pre>
-        <h3>{example.error ? 'Expected error' : example.variable ? 'Example result' : 'Expected result'}</h3>
-        <pre>{example.result}</pre>
-        {example.note && <p>{example.note}</p>}
+    <XPathTrial entry={entry} version={version}/>
   </FunctionHelpDialog>;
 }
 

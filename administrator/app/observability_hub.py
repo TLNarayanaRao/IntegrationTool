@@ -29,6 +29,7 @@ checks endpoints of running deployments.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from datetime import timedelta
@@ -83,8 +84,9 @@ def window_seconds(window: str) -> int:
 
 def _failed_index(deployments: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
     output: dict[tuple[str, str], dict[str, Any]] = {}
+    recorded = failed_jobs.recorded([item["id"] for item in deployments])
     for item in deployments:
-        for job in failed_jobs.jobs(item["id"]):
+        for job in failed_jobs.jobs(item["id"]) if item["id"] in recorded else ():
             if job.get("correlationId"):
                 output[(item["id"], job["correlationId"])] = job  # the newest record of a correlation wins
     return output
@@ -109,8 +111,16 @@ def execution_search(request: Request, *, correlation: str | None, deployment_id
     timing_rows: list[dict[str, Any]] = []
     timing_total = 0
     # Business-key search (tracked fields): only jobs of visible deployments with a matching field.
-    pairs = (insight_business_keys.matching_pairs(pc.activity_query, list(deployments), business)
-             if business is not None else [])
+    # The search returns the newest matches only, so it runs for the requested time range too; the
+    # search without a range keeps jobs whose field was recorded just outside it.
+    pairs: list[tuple[str, str]] = []
+    if business is not None:
+        pairs = insight_business_keys.matching_pairs(pc.activity_query, list(deployments), business)
+        if since or until:
+            pairs = list(dict.fromkeys([*insight_business_keys.matching_pairs(
+                pc.activity_query, list(deployments), business, pc.metric_time(since) if since else None,
+                pc.metric_time(until) if until else None), *pairs]))
+    index = _failed_index(list(deployments.values()))
     if deployments:
         marks = ",".join("?" for _ in deployments)
         clause, values = f"deployment IN ({marks}) AND correlation<>''", list(deployments)
@@ -132,7 +142,12 @@ def execution_search(request: Request, *, correlation: str | None, deployment_id
         if until:
             clause += " AND time<?"
             values.append(pc.metric_time(until))
-        having = {"failed": "HAVING max(failed)=1", "succeeded": "HAVING max(failed)=0"}.get(status or "", "")
+        # A job can fail without a failed activity (e.g. a timeout): its failed-job record decides, as in the detail view.
+        having = ""
+        if status in ("failed", "succeeded"):
+            having = ("HAVING " + ("" if status == "failed" else "NOT ") + "(max(failed)=1 OR (deployment, correlation) IN "
+                      "(SELECT json_extract(value,'$[0]'), json_extract(value,'$[1]') FROM json_each(?)))")
+            values.append(json.dumps(list(index)))
         grouped = f"FROM timings WHERE {clause} GROUP BY deployment, task, correlation {having}"
         total = pc.activity_query(f"SELECT count(*) FROM (SELECT 1 {grouped})", values)
         timing_total = int(total[0][0]) if total else 0
@@ -141,8 +156,8 @@ def execution_search(request: Request, *, correlation: str | None, deployment_id
         for deployment, task, correlation_id, first, last, count, failed, duration in rows:
             timing_rows.append({"source": "timing", "deploymentId": deployment, "taskId": task, "correlationId": correlation_id,
                                 "firstActivityAt": first, "lastActivityAt": last, "activityCount": count,
-                                "status": "FAILED" if failed else "SUCCEEDED", "activityTimeMs": round(float(duration or 0), 3)})
-    index = _failed_index(list(deployments.values()))
+                                "status": "FAILED" if failed or (deployment, correlation_id) in index else "SUCCEEDED",
+                                "activityTimeMs": round(float(duration or 0), 3)})
     failed_only: list[dict[str, Any]] = []
     matched = set(pairs)
     if status in (None, "", "failed") and index:
@@ -162,12 +177,13 @@ def execution_search(request: Request, *, correlation: str | None, deployment_id
         for job in candidates:
             if (job["deploymentId"], job["correlationId"]) in tracked:
                 continue
-            moment = job.get("failedAt") or job.get("receivedAt")
+            # The format of the timing rows, so both sort together whatever offset a worker reported.
+            failed_at = pc.parse_time(job.get("failedAt")) or pc.parse_time(job.get("receivedAt"))
+            moment = pc.metric_time(failed_at) if failed_at else None
             failed_only.append({"source": "failed-job", "deploymentId": job["deploymentId"], "taskId": job.get("taskId"),
                                 "correlationId": job["correlationId"], "firstActivityAt": moment, "lastActivityAt": moment,
                                 "activityCount": 0, "status": "FAILED", "activityTimeMs": job.get("durationMs")})
-    merged = timing_rows + failed_only[:MAX_EXECUTION_ROWS]
-    merged.sort(key=lambda row: str(row.get("lastActivityAt") or ""), reverse=True)
+    merged = sorted(timing_rows + failed_only, key=lambda row: str(row.get("lastActivityAt") or ""), reverse=True)[:MAX_EXECUTION_ROWS]
     page = merged[offset:offset + limit]
     can_manage = oc.can_manage(pc.caller(request))
     for row in page:
@@ -183,7 +199,7 @@ def execution_search(request: Request, *, correlation: str | None, deployment_id
             row["trackedFields"] = fields
     enabled = pc.metrics_enabled_deployments()
     return {"items": page, "total": timing_total + len(failed_only), "offset": offset, "limit": limit,
-            "truncated": timing_total > MAX_EXECUTION_ROWS, "visibleDeployments": len(deployments),
+            "truncated": timing_total + len(failed_only) > MAX_EXECUTION_ROWS, "visibleDeployments": len(deployments),
             "trackedDeployments": len(set(deployments) & enabled)}
 
 
@@ -268,6 +284,7 @@ def dashboard(request: Request, window: str, deployment_id: str | None, applicat
     since = pc.window_since(seconds)
     deployments = visible(request, deployment_id, application=application)
     rows = capacity.job_rows([item["id"] for item in deployments], since)
+    complete = len(rows) < capacity.MAX_JOB_ROWS
     by_deployment: dict[str, list[tuple]] = {}
     for row in rows:
         by_deployment.setdefault(row[0], []).append(row)
@@ -277,15 +294,15 @@ def dashboard(request: Request, window: str, deployment_id: str | None, applicat
     starts = series_starts(since, seconds)
     for item in deployments:
         values = by_deployment.get(item["id"], [])
-        summary = capacity.summarize(values)
+        summary = capacity.totals(values, complete, [item["id"]], since)
         output.append({"id": item["id"], "application": item.get("application"), "environment": item.get("environment"),
                        "dataPlaneId": pc.plane_of(item), "state": item.get("state"), "health": (item.get("healthReport") or {}).get("status"),
                        "metricsEnabled": item["id"] in enabled, "openFailedJobs": open_failed.get(item["id"], 0),
                        "jobs": summary, "perMinute": round(summary["jobs"] * 60 / seconds, 3),
                        "series": series(values, since, seconds, starts)})
-    total = capacity.summarize(rows)
+    total = capacity.totals(rows, complete, [item["id"] for item in deployments], since)
     return {"window": window, "since": since.isoformat(), "time": pc.stamp(), "totals": {**total, "perMinute": round(total["jobs"] * 60 / seconds, 3)},
-            "series": series(rows, since, seconds), "deployments": output,
+            "series": series(rows, since, seconds), "seriesTruncated": not complete, "deployments": output,
             "tasks": task_breakdown(deployment_id, since) if deployment_id else None,
             "metricsEnabled": len(set(item["id"] for item in deployments) & enabled), "visibleDeployments": len(deployments)}
 
@@ -342,13 +359,16 @@ def check_endpoints(request: Request, payload: CheckRequest) -> dict[str, Any]:
 
 # ------------------------------------------------------------------- reports
 
-def _schedule_visible(identity: dict[str, Any], value: dict[str, Any]) -> bool:
-    return pc.is_technology(identity) or (not value.get("technology") and value.get("teamId") == identity.get("teamId"))
+def _schedule_visible(request: Request, value: dict[str, Any]) -> bool:
+    teams = pc.caller_teams(request)
+    return teams is None or (not value.get("technology") and value.get("teamId") in teams)
 
 
 def _validate_schedule(payload: insight_reports.ScheduleRequest, request: Request, identity: dict[str, Any]) -> dict[str, Any]:
     if not oc.can_manage(identity):
         raise HTTPException(403, "Application Viewer access is read-only")
+    if not pc.text(payload.name, 120):
+        raise HTTPException(422, "A name is required")
     allowed = {item["id"] for item in pc.visible_deployments(request)}
     unknown = [value for value in payload.deploymentIds if value not in allowed]
     if unknown:
@@ -370,10 +390,13 @@ def register(router: APIRouter) -> None:
         ids = {item["id"] for item in deployments}
         since = pc.window_since(24 * 3600)
         rows = capacity.job_rows(sorted(ids), since)
-        summary = capacity.summarize(rows)
+        summary = capacity.totals(rows, len(rows) < capacity.MAX_JOB_ROWS, sorted(ids), since)
         checks = insight_topology.load_checks()
         identity = pc.caller(request)
-        reports = [value for value in insight_reports.stored_reports() if _schedule_visible(identity, value)]
+        if not pc.is_technology(identity):  # the stored checks cover every team's endpoints
+            own = insight_topology.endpoint_owners(deployments)
+            checks = {key: value for key, value in checks.items() if key in own}
+        reports = [value for value in insight_reports.stored_reports() if _schedule_visible(request, value)]
         return {"time": pc.stamp(), "deployments": len(deployments), "metricsEnabled": len(ids & pc.metrics_enabled_deployments()),
                 "jobs24h": summary["jobs"], "failed24h": summary["failed"], "errorRatePercent24h": summary["errorRatePercent"],
                 "p95Ms24h": summary["p95Ms"], "openFailedJobs": sum(capacity.open_failed_jobs(deployments).values()),
@@ -465,7 +488,10 @@ def register(router: APIRouter) -> None:
         if format not in ("json", "csv"):
             raise HTTPException(422, "format must be json or csv")
         end = optional_time(until, "until") or pc.utcnow()
-        start = optional_time(since, "since") or end - timedelta(days=1)
+        try:
+            start = optional_time(since, "since") or end - timedelta(days=1)
+        except OverflowError:
+            raise HTTPException(422, "until is too early") from None
         report = insight_reports.build(visible(request, deploymentId, application=application), start, end)
         if format == "json":
             return report
@@ -476,14 +502,12 @@ def register(router: APIRouter) -> None:
 
     @router.get("/reports")
     def list_reports(request: Request, limit: int = 100):
-        identity = pc.caller(request)
-        values = [value for value in insight_reports.stored_reports() if _schedule_visible(identity, value)]
+        values = [value for value in insight_reports.stored_reports() if _schedule_visible(request, value)]
         return list(reversed(values))[:max(1, min(limit, insight_reports.MAX_STORED))]
 
     @router.get("/reports/{report_id}/download")
     def download_report(report_id: str, request: Request):
-        identity = pc.caller(request)
-        entry = next((value for value in insight_reports.stored_reports() if value.get("id") == report_id and _schedule_visible(identity, value)), None)
+        entry = next((value for value in insight_reports.stored_reports() if value.get("id") == report_id and _schedule_visible(request, value)), None)
         if entry is None:
             raise HTTPException(404, "Report not found")
         path = pc.data_path(f"{insight_reports.REPORT_DIR}/{pc.checked_id(report_id, 'report id')}.csv")
@@ -495,8 +519,7 @@ def register(router: APIRouter) -> None:
 
     @router.get("/report-schedules")
     def list_schedules(request: Request):
-        identity = pc.caller(request)
-        return [value for value in insight_reports.schedules() if _schedule_visible(identity, value)]
+        return [value for value in insight_reports.schedules() if _schedule_visible(request, value)]
 
     @router.post("/report-schedules")
     def create_schedule(payload: insight_reports.ScheduleRequest, request: Request):
@@ -521,7 +544,7 @@ def register(router: APIRouter) -> None:
         values = _validate_schedule(payload, request, identity)
         with pc.core().STATE_LOCK:
             stored = insight_reports.schedules()
-            value = next((entry for entry in stored if entry.get("id") == schedule_id and _schedule_visible(identity, entry)), None)
+            value = next((entry for entry in stored if entry.get("id") == schedule_id and _schedule_visible(request, entry)), None)
             if value is None:
                 raise HTTPException(404, "Report schedule not found")
             value.update(values, updatedBy=pc.actor(identity)["name"], updatedAt=pc.utcnow().isoformat())
@@ -537,7 +560,7 @@ def register(router: APIRouter) -> None:
             raise HTTPException(403, "Application Viewer access is read-only")
         with pc.core().STATE_LOCK:
             stored = insight_reports.schedules()
-            value = next((entry for entry in stored if entry.get("id") == schedule_id and _schedule_visible(identity, entry)), None)
+            value = next((entry for entry in stored if entry.get("id") == schedule_id and _schedule_visible(request, entry)), None)
             if value is None:
                 raise HTTPException(404, "Report schedule not found")
             pc.save(insight_reports.SCHEDULES_FILE, [entry for entry in stored if entry.get("id") != schedule_id])
@@ -549,7 +572,7 @@ def register(router: APIRouter) -> None:
         identity = pc.caller(request)
         if not oc.can_manage(identity):
             raise HTTPException(403, "Application Viewer access is read-only")
-        value = next((entry for entry in insight_reports.schedules() if entry.get("id") == schedule_id and _schedule_visible(identity, entry)), None)
+        value = next((entry for entry in insight_reports.schedules() if entry.get("id") == schedule_id and _schedule_visible(request, entry)), None)
         if value is None:
             raise HTTPException(404, "Report schedule not found")
         return insight_reports.generate(value, trigger="manual", by=pc.actor(identity)["name"])

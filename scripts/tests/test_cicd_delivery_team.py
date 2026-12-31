@@ -73,8 +73,9 @@ class EnvironmentFiles(unittest.TestCase):
             self.assertEqual(env['MINA_DELIVERY_TEAM'], '${{ inputs.delivery_team }}')
 
 
-@unittest.skipUnless(LINUX, 'bash, curl and sha256sum on Linux are required')
-class DeployToTeamSpace(unittest.TestCase):
+class ControlPlaneFixture(unittest.TestCase):
+    """A real, temporary Control Plane with two delivery teams (no tests of its own)."""
+
     @classmethod
     def setUpClass(cls):
         cls.work = Path(tempfile.mkdtemp(prefix='mina-team-deploy-'))
@@ -134,10 +135,10 @@ class DeployToTeamSpace(unittest.TestCase):
             raise AssertionError(f'{path}: {error.code} {error.read().decode()[:500]}') from error
 
     @classmethod
-    def account(cls, username, team, scopes=('read', 'deploy', 'operate', 'secrets')):
+    def account(cls, username, team, scopes=('read', 'deploy', 'operate', 'secrets'), dev=('deploy', 'operate', 'secrets')):
         return cls.call('/api/governance/service-accounts', {
             'name': username, 'username': username, 'teamId': team, 'scopes': list(scopes),
-            'environmentScopes': {'dev': ['deploy', 'operate', 'secrets']}})['token']
+            'environmentScopes': {'dev': list(dev)}})['token']
 
     @classmethod
     def export(cls, version):
@@ -161,6 +162,9 @@ class DeployToTeamSpace(unittest.TestCase):
     def rows(self, team):
         return [item for item in self.call('/api/deployments') if item.get('teamId') == team]
 
+
+@unittest.skipUnless(LINUX, 'bash, curl and sha256sum on Linux are required')
+class DeployToTeamSpace(ControlPlaneFixture):
     def test_1_first_deployment_then_upgrade_in_the_team_space(self):
         code, output = self.deploy()
         self.assertEqual(code, 0, output)

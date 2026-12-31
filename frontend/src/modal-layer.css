@@ -8,7 +8,16 @@
   padding: 12px;
   overflow: auto;
   overscroll-behavior: contain;
+  /* The Studio stays clear behind a window; the title bar moves the window (dialogDrag.ts). */
+  background: transparent !important;
+  backdrop-filter: none !important;
 }
+.viewport-modal-layer[data-moved] { overflow: hidden; }
+/* A finger on the title bar moves the window; without this the browser takes the gesture as scrolling. */
+.viewport-modal-layer > * > header:first-child { touch-action: none; }
+.viewport-modal-layer[data-over-title], .viewport-modal-layer[data-over-title] header { cursor: move; user-select: none; }
+.viewport-modal-layer[data-moving], .viewport-modal-layer[data-moving] * { cursor: grabbing !important; user-select: none !important; }
+.viewport-modal-layer > :is([role="dialog"], [role="alertdialog"]) { box-shadow: 0 0 0 1px var(--line), 0 18px 60px #000a; }
 .viewport-modal-layer > * {
   box-sizing: border-box;
   min-width: 0 !important;

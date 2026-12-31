@@ -7,7 +7,7 @@ import { propertyNamesSource } from "./property-names-source.mjs";
 import { entrySource } from './starter-source.mjs';
 
 const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
-const helpers = Object.assign({}, ...await Promise.all(['canvasWires.ts', 'taskCalls.ts', 'httpRoutes.ts'].map(name => vite.ssrLoadModule(`/src/${name}`))));
+const helpers = Object.assign({}, ...await Promise.all(['canvasWires.ts', 'taskCalls.ts', 'httpRoutes.ts', 'idocParser.ts'].map(name => vite.ssrLoadModule(`/src/${name}`))));
 test.after(() => vite.close());
 Object.assign(globalThis, helpers); // the validators below import these
 
@@ -83,6 +83,24 @@ for (const [scope, validate] of [
     project.tasks[0].activities[1].config.idocType = 'ARTMAS05';
     assert.deepEqual(validate(project), []);
   });
+  test(`${scope}: a parser needs an XSD or the listener's IDoc type, never a connection`, () => {
+    const selectedIdoc = { idocType: 'ARTMAS05', schema: '<x/>' };
+    const project = fixture({ selectedIdoc, idocCatalog: [selectedIdoc] });
+    const parser = project.tasks[0].activities[1];
+    delete parser.config.resourceId;
+    assert.deepEqual(validate(project), []); // the listener's definition
+    parser.config.resourceId = 'deleted-connection';
+    assert.deepEqual(validate(project), []);
+    delete parser.config.resourceId;
+    project.tasks[0].activities[0] = { id: 'listener', name: 'listener', type: 'timer', config: { scheduleMode: 'cron', cronExpression: '* * * * *' } };
+    assert.deepEqual(validate(project).map(issue => issue.message), ['parser has no IDoc schema.']);
+    parser.config.schemaId = 'orders';
+    assert.deepEqual(validate(project).map(issue => issue.message), ['parser references a missing IDoc schema.']);
+    project.schemas = [{ id: 'orders', name: 'ORDERS05.xsd', type: 'xsd', content: '<x/>' }];
+    assert.deepEqual(validate(project), []);
+    parser.config.parserEngine = 'SAP JIDocLib (when installed)';
+    assert.deepEqual(validate(project).map(issue => issue.category), ['Connection']);
+  });
   test(`${scope}: missing metadata is a configuration issue, not a mapping issue`, () => {
     const issues = validate(fixture());
     assert.equal(issues.length, 2);
@@ -96,7 +114,7 @@ for (const [scope, validate] of [
   test(`${scope}: real connection and messaging configuration errors remain`, () => {
     const project = fixture({ selectedIdoc: { idocType: 'ARTMAS05' } });
     project.tasks[0].activities[0].config.messagingSource = 'Kafka';
-    project.tasks[0].activities[1].config.resourceId = 'missing';
+    project.tasks[0].activities[0].config.resourceId = 'missing';
     const issues = validate(project);
     assert.ok(issues.some(issue => issue.category === 'Connection'));
     assert.equal(issues.filter(issue => issue.category === 'SAP IDoc messaging').length, 2);

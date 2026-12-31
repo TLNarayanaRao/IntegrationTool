@@ -1,4 +1,7 @@
-"""Publish an event-loop heartbeat for the supervisor of a managed worker."""
+"""Publish an event-loop heartbeat for the supervisor of a managed worker.
+
+The file's time is the heartbeat. Its text is ``starting`` until the application
+calls ``mark_ready`` (starters running, HTTP listeners open) and then ``ready``."""
 
 import asyncio
 import logging
@@ -28,6 +31,29 @@ def thread_inventory(limit: int = 200) -> dict:
             'threads': sorted(names, key=lambda row: row['name'])}
 
 
+def _write_phase(phase: str) -> None:
+    filename = os.environ.get('MINA_WORKER_HEARTBEAT_FILE')
+    if not filename:
+        return
+    path = Path(filename)
+    part = path.with_name(f'{path.name}.{os.getpid()}.tmp')
+    try:  # replaced in one step: a supervisor never reads a half-written file
+        part.write_text(phase, encoding='ascii')
+        os.replace(part, path)
+    except OSError:
+        # Without the text the file still works as a plain heartbeat.
+        try:
+            part.unlink(missing_ok=True)
+            path.write_text('', encoding='ascii')
+        except OSError:
+            logging.getLogger(__name__).warning('Could not write managed runtime heartbeat', exc_info=True)
+
+
+def mark_ready() -> None:
+    """Tell the supervisor that the application has finished starting."""
+    _write_phase('ready')
+
+
 async def with_runtime_heartbeat(work):
     filename = os.environ.get('MINA_WORKER_HEARTBEAT_FILE')
     if not filename:
@@ -49,6 +75,7 @@ async def with_runtime_heartbeat(work):
                 reported_error = True
         timer = loop.call_later(5, tick)
 
+    _write_phase('starting')
     tick()
     try:
         return await work

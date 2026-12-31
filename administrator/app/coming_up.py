@@ -97,7 +97,7 @@ def items(request: Request, days: int = 14) -> list[dict[str, Any]]:
                 detail=" and ".join(effects).capitalize(), page="production/maintenance")
     for item in expiry.inventory():
         # Tracked certificates are Technology-only; a team sees the end of its own access keys.
-        if not technology and (item.get("source") not in expiry.MANAGED_SOURCES or item.get("owner") != identity.get("teamId")):
+        if not technology and (item.get("source") not in expiry.MANAGED_SOURCES or not pc.reads_team(identity, item.get("owner"))):
             continue
         moment = pc.parse_time(item.get("expiresAt"))
         overdue = moment is not None and moment <= now

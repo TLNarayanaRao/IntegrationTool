@@ -142,7 +142,9 @@ class _ZipNames:
         if len(path) > 1024 or len(parts) > 32 or any(
             not part or part in ('.', '..') or part.endswith((' ', '.'))
             or part.split('.', 1)[0].rstrip().casefold() in WINDOWS_DEVICE_NAMES
-            or any(char in '\\:<>"|?*' or unicodedata.category(char) in ('Cc', 'Cf', 'Cs') for char in part)
+            or any(char in '\\:<>"|?*' or unicodedata.category(char) in ('Cc', 'Cs')
+                   # Joined emoji and Persian names need format characters; only those that disguise a name are refused.
+                   or char in '\u200b\u2060\ufeff' or '\u202a' <= char <= '\u202e' or '\u2066' <= char <= '\u2069' for char in part)
             for part in parts
         ):
             raise PayloadCodecError('ZIP entry paths must be safe relative file or directory names using forward slashes')

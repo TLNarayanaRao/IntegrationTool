@@ -63,7 +63,7 @@ def register(router: APIRouter) -> None:
         known = {team.get("id") for team in pc.core().read_json(pc.core().TEAMS_FILE, [])}
         if unknown := sorted(set(payload.teamIds) - known):
             raise HTTPException(422, f"Unknown team: {', '.join(unknown)}")
-        start = pc.require_time(payload.startsAt, "startsAt") if payload.startsAt else pc.utcnow()
+        start = pc.require_date(payload.startsAt, "startsAt") if payload.startsAt else pc.utcnow()
         end = start + timedelta(hours=payload.hours)
         if end <= pc.utcnow():
             raise HTTPException(422, "The announcement would already be over. Choose a later start or a longer time")

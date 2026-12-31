@@ -90,6 +90,12 @@ def _field_path(path, name):
     return path.strip()
 
 
+def _sortable(value):
+    """Dates of Excel and database rows order like their ISO text; everything else is compared as it is."""
+    if isinstance(value, (datetime, date)): return _date_value(value).astimezone(timezone.utc).isoformat()
+    return value
+
+
 def _comparable(value, name, path, position):
     if isinstance(value, bool) or not isinstance(value, (int, float, Decimal, str)):
         raise ValueError(f'{name} record {position}: {path} must be a number or text')
@@ -556,6 +562,7 @@ def _parse_number(value, args):
         return value if not isinstance(value, Decimal) else _number_result(value)
     text = str(value).strip().replace('\u00a0', ' ').replace('\u202f', ' ')
     group = group_separator.replace('\u00a0', ' ').replace('\u202f', ' ')
+    if group == '\u2019': text = text.replace("'", group)  # Swiss amounts are typed with either apostrophe
     if not text or len(text) > 512: return fallback
     sign = ''
     if text[0] in '+-': sign, text = text[0], text[1:].strip()
@@ -563,6 +570,8 @@ def _parse_number(value, args):
     elif text.startswith('(') and text.endswith(')'): sign, text = '-', text[1:-1].strip()
     escaped_group, escaped_decimal = re.escape(group), re.escape(decimal_separator)
     grouped = rf'\d{{1,3}}(?:{escaped_group}\d{{3}})+' if group else None
+    if len(args) > 1 and str(args[1] or '').strip().lower().replace('_', '-') == 'en-in':
+        grouped = rf'(?:{grouped}|\d{{1,2}}(?:,\d{{2}})*,\d{{3}})'  # lakh and crore
     whole = rf'(?:{grouped}|\d+)' if grouped else r'\d+'
     if not re.fullmatch(rf'(?:{whole}(?:{escaped_decimal}\d*)?|{escaped_decimal}\d+)(?:[eE][+-]?\d{{1,4}})?', text):
         return fallback
@@ -620,7 +629,7 @@ def _order_by(value, args):
         kind, column = None, []
         for position, row in enumerate(rows, 1):
             if not isinstance(row, dict): raise ValueError(f'orderBy record {position}: expected an object')
-            field = get_path(row, path, single=True)
+            field = _sortable(get_path(row, path, single=True))
             if field is not None:
                 actual = _comparable(field, 'orderBy', path, position)
                 if kind is not None and actual != kind:
@@ -667,7 +676,7 @@ def _by_field(name, value, args):
         context.prec = 4096
         for position, row in enumerate(rows, 1):
             if not isinstance(row, dict): raise ValueError(f'{name} record {position}: expected an object')
-            field = get_path(row, path, single=True)
+            field = _sortable(get_path(row, path, single=True))
             if field is None: continue
             if name == 'averageBy':
                 if isinstance(field, bool) or not isinstance(field, (int, float, Decimal)):

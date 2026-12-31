@@ -4,6 +4,12 @@ Channel secrets (webhook URLs, signing secrets, SMTP passwords) are encrypted
 with the Control Plane key and never returned. Deliveries run on a background
 worker thread with per-attempt timeouts and exponential backoff, so request
 handlers and the alert evaluator never wait on a remote endpoint.
+
+A notification whose channel stays unreachable is not lost: it waits
+(``WAITING``) in the delivery log, also over a restart, and is sent when the
+channel answers again. While a channel is unreachable only its oldest message
+is tried, with a growing pause; repeats of the same alert are kept once, and a
+long backlog of a chat or mail channel arrives as one summary.
 """
 from __future__ import annotations
 
@@ -19,8 +25,10 @@ import socket
 import ssl
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
+from datetime import timedelta
 from email.message import EmailMessage
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -48,7 +56,15 @@ DELIVERIES_FILE = "notification-deliveries.json"
 DELIVERY_LIMIT = 500
 QUEUE_LIMIT = 1000
 LOG = logging.getLogger(__name__)
-SETTINGS = {"timeoutSeconds": 10.0, "attempts": 4, "backoffSeconds": 2.0}
+SETTINGS = {"timeoutSeconds": 10.0, "attempts": 4, "backoffSeconds": 2.0,
+            "keepHours": 72.0, "retrySeconds": 30.0, "maxRetrySeconds": 300.0}
+OPEN_STATES = {"QUEUED", "RETRYING", "WAITING"}  # not finished: never pushed out of the log by newer entries
+RESENDABLE = {"FAILED", "DROPPED", "EXPIRED"}
+MAX_WAITING = 200  # per channel; the least severe, then the oldest, make room
+SUMMARY_ABOVE = 5  # a chat or mail channel gets a longer backlog as summaries
+SUMMARY_LINES = 40
+RETRY_BATCH = 50  # messages per channel and pass, so that one backlog does not hold up the other channels
+LATE_SECONDS = 60  # a message sent this long after the event says when it happened
 _QUEUE: "queue.Queue[dict[str, Any] | None]" = queue.Queue(maxsize=QUEUE_LIMIT)
 _WORKER: dict[str, Any] = {"threads": [], "busy": 0}
 _WORKER_LOCK = threading.Lock()
@@ -219,11 +235,18 @@ EVENT_DESCRIPTIONS = {
 SEVERITY_ORDER = {"info": 0, "warning": 1, "critical": 2}
 
 
+def has_line_break(value: str | None) -> bool:
+    """Characters a mail header cannot hold: control characters and every line separator."""
+    return any(unicodedata.category(character) in {"Cc", "Zl", "Zp"} for character in value or "")
+
+
 def build_channel(payload: ChannelRequest, existing: dict[str, Any] | None) -> dict[str, Any]:
     secrets = channel_secrets(existing) if existing and existing.get("type") == payload.type else {}
     unknown = set(payload.events) - EVENT_KINDS
     if unknown:
         raise HTTPException(422, f"Unknown event kinds: {', '.join(sorted(unknown))}")
+    if not payload.name.strip():
+        raise HTTPException(422, "A name is required")
     config: dict[str, Any] = {}
     if payload.type in {"webhook", "slack", "teams"}:
         if payload.url:
@@ -251,8 +274,10 @@ def build_channel(payload: ChannelRequest, existing: dict[str, Any] | None) -> d
         if not payload.smtpHost or not payload.fromAddress or not payload.toAddresses:
             raise HTTPException(422, "Email channels need an SMTP host, a from address and at least one recipient")
         for address in [payload.fromAddress, *payload.toAddresses]:
-            if "@" not in address or any(character in address for character in "\r\n,;<>"):
+            if "@" not in address or has_line_break(address) or any(character in address for character in ",;<>"):
                 raise HTTPException(422, f"Invalid email address: {address[:80]}")
+        if has_line_break(payload.subjectPrefix):
+            raise HTTPException(422, "The subject prefix must be a single line without control characters")
         if payload.smtpPassword is not None:
             if payload.smtpPassword:
                 secrets["password"] = payload.smtpPassword
@@ -301,6 +326,8 @@ def _post(url: str, body: bytes, headers: dict[str, str]) -> int:
         raise DeliveryError("Timed out") from None
     except OSError as error:
         raise DeliveryError(f"Network error: {type(error).__name__}") from None
+    except http.client.HTTPException as error:  # e.g. BadStatusLine from a port that does not speak HTTP
+        raise DeliveryError(f"Invalid HTTP answer: {type(error).__name__}") from None
 
 
 def send_webhook(channel: dict[str, Any], secrets: dict[str, str], event: dict[str, Any], delivery_id: str) -> int:
@@ -361,10 +388,16 @@ def send_incident(channel: dict[str, Any], secrets: dict[str, str], event: dict[
     return _post(OPSGENIE_URLS[region], json.dumps(body).encode(), headers)
 
 
+def temporary(code: Any) -> bool:
+    """A 4xx answer of a mail server: it wants the message again later."""
+    return isinstance(code, int) and 400 <= code < 500
+
+
 def send_email(channel: dict[str, Any], secrets: dict[str, str], event: dict[str, Any]) -> int:
     config = channel["config"]
     message = EmailMessage()
-    message["Subject"] = f"{config.get('subjectPrefix') or ''} [{str(event.get('severity') or 'info').upper()}] {event.get('title')}".strip()[:250]
+    subject = f"{config.get('subjectPrefix') or ''} [{str(event.get('severity') or 'info').upper()}] {event.get('title')}"
+    message["Subject"] = " ".join(subject.split())[:250]  # a header is one line; names may hold line breaks
     message["From"] = config["fromAddress"]
     message["To"] = ", ".join(config["toAddresses"])
     message.set_content(format_text(event) or str(event.get("title")))
@@ -382,10 +415,12 @@ def send_email(channel: dict[str, Any], secrets: dict[str, str], event: dict[str
             if config.get("smtpUsername"):
                 client.login(config["smtpUsername"], secrets.get("password", ""))
             client.send_message(message)
-    except smtplib.SMTPAuthenticationError:
-        raise DeliveryError("SMTP authentication failed", retryable=False) from None
-    except smtplib.SMTPRecipientsRefused:
-        raise DeliveryError("SMTP recipients refused", retryable=False) from None
+    except smtplib.SMTPAuthenticationError as error:
+        raise DeliveryError("SMTP authentication failed", retryable=temporary(error.smtp_code)) from None
+    except smtplib.SMTPRecipientsRefused as error:  # 4xx: "try again later", as greylisting mail servers answer
+        raise DeliveryError("SMTP recipients refused", retryable=any(temporary(code) for code, _ in error.recipients.values())) from None
+    except smtplib.SMTPResponseException as error:
+        raise DeliveryError(f"SMTP error {error.smtp_code}: {type(error).__name__}", retryable=not 500 <= error.smtp_code < 600) from None
     except (smtplib.SMTPException, OSError) as error:
         raise DeliveryError(f"SMTP error: {type(error).__name__}") from None
     return 250
@@ -402,41 +437,274 @@ def deliver_once(channel: dict[str, Any], event: dict[str, Any], delivery_id: st
     return send_email(channel, secrets, event)
 
 
-def record_delivery(entry: dict[str, Any]) -> None:
+def _keep_open(values: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The newest finished entries and every unfinished one."""
+    finished = sum(value.get("status") not in OPEN_STATES for value in values)
+    surplus, output = finished - DELIVERY_LIMIT, []
+    for value in values:
+        if surplus > 0 and value.get("status") not in OPEN_STATES:
+            surplus -= 1
+            continue
+        output.append(value)
+    return output
+
+
+def _store(changed: list[dict[str, Any]]) -> None:
+    """Save changed or new entries with one write."""
     with pc.core().STATE_LOCK:
         values = pc.load(DELIVERIES_FILE, [])
-        index = next((position for position, value in enumerate(values) if value.get("id") == entry["id"]), None)
-        if index is None:
-            values.append(entry)
-        else:
-            values[index] = entry
-        pc.save(DELIVERIES_FILE, pc.bounded(values, DELIVERY_LIMIT))
+        positions = {value.get("id"): position for position, value in enumerate(values)}
+        for entry in changed:
+            if entry["id"] in positions:
+                values[positions[entry["id"]]] = dict(entry)
+            else:
+                positions[entry["id"]] = len(values)
+                values.append(dict(entry))
+        pc.save(DELIVERIES_FILE, _keep_open(values))
+
+
+def record_delivery(entry: dict[str, Any]) -> None:
+    _store([entry])
+
+
+def public_delivery(entry: dict[str, Any]) -> dict[str, Any]:
+    return {**{key: value for key, value in entry.items() if key != "event"},
+            "canResend": entry.get("status") in RESENDABLE and isinstance(entry.get("event"), dict)}
+
+
+# ------------------------------------------------- channels that do not answer
+# channel id -> {"failures", "next" (monotonic), "nextAt" (shown), "tried" (monotonic), "error"}.
+# In memory only: after a restart every channel is tried at once.
+_OUTAGES: dict[str, dict[str, Any]] = {}
+_RETRY_LOCK = threading.Lock()  # one pass at a time, so that no message is sent twice
+_RETRY_WAKE = threading.Event()
+_RETRY: dict[str, Any] = {"thread": None, "stop": False}
+_LIVE: set[str] = set()  # entries of this process that a worker still handles
+
+
+def outage(channel_id: str) -> dict[str, Any] | None:
+    with _WORKER_LOCK:
+        value = _OUTAGES.get(channel_id)
+        return dict(value) if value else None
+
+
+def _note_failure(channel_id: str, error: str) -> None:
+    with _WORKER_LOCK:
+        value = _OUTAGES.setdefault(channel_id, {"failures": 0})
+        value["failures"] += 1
+        pause = min(float(SETTINGS["maxRetrySeconds"]), float(SETTINGS["retrySeconds"]) * 2 ** min(value["failures"] - 1, 20))
+        value.update(tried=time.monotonic(), next=time.monotonic() + pause, nextAt=pc.stamp(pc.utcnow() + timedelta(seconds=pause)), error=error)
+
+
+def _note_success(channel_id: str) -> None:
+    with _WORKER_LOCK:
+        known = _OUTAGES.pop(channel_id, None)
+    if known:
+        _RETRY_WAKE.set()  # the messages that wait can go now
+
+
+def try_again_now(channel_id: str) -> None:
+    """Forget the pause of a channel (its settings changed, or an operator asked)."""
+    with _WORKER_LOCK:
+        if channel_id in _OUTAGES:
+            _OUTAGES[channel_id].update(failures=0, next=0.0, nextAt=None)
+    _RETRY_WAKE.set()
+
+
+def park(entry: dict[str, Any], error: str | None) -> dict[str, Any]:
+    """Keep a notification until its channel answers again."""
+    entry.update(status="WAITING", error=(error or "Channel is not reachable")[:300])
+    entry.pop("finishedAt", None)
+    changed = [entry]
+    event = entry.get("event") or {}
+    with pc.core().STATE_LOCK:
+        waiting = [value for value in pc.load(DELIVERIES_FILE, [])
+                   if value.get("status") == "WAITING" and value.get("channelId") == entry["channelId"] and value["id"] != entry["id"]]
+        if (event.get("alert") or {}).get("phase") == "repeat":
+            for value in list(waiting):
+                other = value.get("event") or {}
+                if (other.get("alert") or {}).get("phase") == "repeat" and incident_key(other) == incident_key(event):
+                    changed.append(_finish(value, "SKIPPED", "A newer reminder about the same problem waits instead"))
+                    waiting.remove(value)
+        waiting.append(entry)
+        # An alert outranks a report; among equals the oldest goes first.
+        waiting.sort(key=lambda value: (SEVERITY_ORDER.get(str(value.get("severity")), 0), value is entry))
+        for value in waiting[:max(0, len(waiting) - MAX_WAITING)]:
+            changed.append(_finish(value, "DROPPED", f"More than {MAX_WAITING} notifications waited for this channel"))
+        _store(changed)
+    return entry
+
+
+def _finish(entry: dict[str, Any], status: str, error: str | None) -> dict[str, Any]:
+    entry.update(status=status, error=error, finishedAt=pc.stamp())
+    if status not in RESENDABLE:
+        entry.pop("event", None)
+    return entry
+
+
+def late_event(entry: dict[str, Any]) -> dict[str, Any]:
+    """The event to send; after a delay it says when it happened."""
+    event = entry["event"]
+    if (pc.age_seconds(entry.get("queuedAt")) or 0) < LATE_SECONDS:
+        return event
+    return {**event, "delayed": True, "queuedAt": entry["queuedAt"], "fields": {**(event.get("fields") or {}), "Happened at": entry["queuedAt"]}}
+
+
+def summary_event(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    worst = max((str(entry.get("severity") or "info") for entry in entries), key=lambda value: SEVERITY_ORDER.get(value, 0))
+    lines = [f"{entry.get('queuedAt')}  [{str(entry.get('severity') or 'info').upper()}] {entry.get('title')}" for entry in entries]
+    return {"kind": "summary", "severity": worst, "title": f"{len(entries)} notifications from the time this channel was not reachable",
+            "text": "\n".join(lines), "fields": {}, "delayed": True}
+
+
+def retry_waiting() -> dict[str, int]:
+    """Try the channels that are due: the oldest message first, the rest only when it arrived."""
+    result = {"delivered": 0, "waiting": 0}
+    with _RETRY_LOCK:
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for value in pc.load(DELIVERIES_FILE, []):
+            if value.get("status") == "WAITING" and value.get("id") not in _LIVE:
+                groups.setdefault(str(value.get("channelId")), []).append(value)
+        if not groups:
+            return result
+        known = {value.get("id"): value for value in channels()}
+        for channel_id, entries in groups.items():
+            channel = known.get(channel_id)
+            closed = []
+            for entry in entries:
+                if channel is None:
+                    closed.append(_finish(entry, "FAILED", "Channel was deleted"))
+                elif not channel.get("enabled", True):
+                    closed.append(_finish(entry, "FAILED", "Channel was switched off"))
+                elif not isinstance(entry.get("event"), dict):
+                    closed.append(_finish(entry, "FAILED", "The message is no longer stored"))
+                elif (pc.age_seconds(entry.get("keepFrom") or entry.get("queuedAt")) or 0) > float(SETTINGS["keepHours"]) * 3600:
+                    closed.append(_finish(entry, "EXPIRED", f"The channel was not reachable for {SETTINGS['keepHours']:g} hours"))
+            if closed:
+                _store(closed)
+                entries = [entry for entry in entries if entry["status"] == "WAITING"]
+            down = outage(channel_id)
+            if entries and (down is None or time.monotonic() >= down.get("next", 0.0)):
+                result["delivered"] += _send_waiting(channel, entries)
+            result["waiting"] += sum(entry["status"] == "WAITING" for entry in entries)
+    return result
+
+
+def _send_waiting(channel: dict[str, Any], entries: list[dict[str, Any]]) -> int:
+    summarize = channel["type"] in {"slack", "teams", "email"} and len(entries) > SUMMARY_ABOVE
+    size = SUMMARY_LINES if summarize else 1
+    done = 0
+    for start in range(0, min(len(entries), RETRY_BATCH), size):
+        part = entries[start:start + size]
+        event = summary_event(part) if len(part) > 1 else late_event(part[0])
+        for entry in part:
+            entry["attempts"] = int(entry.get("attempts") or 0) + 1
+        try:
+            code = deliver_once(channel, event, part[0]["id"])
+        except DeliveryError as error:
+            if error.retryable:
+                _note_failure(channel["id"], str(error)[:300])
+                for entry in entries:
+                    entry["error"] = str(error)[:300]
+                _store(entries)
+                return done
+            _store([_finish(entry, "FAILED", str(error)[:300]) for entry in part])
+            continue
+        except Exception as error:  # an unexpected bug must not stop the other messages
+            LOG.exception("Notification delivery failed")
+            _store([_finish(entry, "FAILED", f"Internal error: {type(error).__name__}") for entry in part])
+            continue
+        for entry in part:
+            entry["responseCode"] = code
+            _finish(entry, "DELIVERED", None)
+            if len(part) > 1:
+                entry["summary"] = True
+        _store(part)
+        _note_success(channel["id"])
+        done += len(part)
+    return done
+
+
+def recover() -> int:
+    """After a restart: messages that were not finished wait for the first retry pass."""
+    with pc.core().STATE_LOCK:
+        values = [value for value in pc.load(DELIVERIES_FILE, [])
+                  if value.get("status") in {"QUEUED", "RETRYING"} and value.get("id") not in _LIVE]
+        for value in values:
+            if isinstance(value.get("event"), dict):
+                value.update(status="WAITING", error="The Control Plane restarted before this was sent")
+            else:
+                _finish(value, "FAILED", "The Control Plane restarted before this was sent")
+        if values:
+            _store(values)
+    return len(values)
+
+
+def _retry_loop() -> None:
+    while not _RETRY["stop"]:
+        try:
+            retry_waiting()
+        except Exception:
+            LOG.exception("Notification retry failed")
+        _RETRY_WAKE.wait(5.0)
+        _RETRY_WAKE.clear()
+
+
+def start() -> None:
+    """Startup of the Control Plane: pick up unfinished messages and keep retrying."""
+    recover()
+    with _WORKER_LOCK:
+        if _RETRY["thread"] is None or not _RETRY["thread"].is_alive():
+            _RETRY.update(stop=False, thread=threading.Thread(target=_retry_loop, name="mina-notifications-retry", daemon=True))
+            _RETRY["thread"].start()
+
+
+def stop() -> None:
+    thread, _RETRY["stop"] = _RETRY["thread"], True
+    _RETRY_WAKE.set()
+    if thread is not None:
+        thread.join(2.0)
 
 
 def process(job: dict[str, Any]) -> dict[str, Any]:
     entry = job["entry"]
+    entry["event"] = job["event"]
     channel = next((value for value in channels() if value.get("id") == entry["channelId"]), None)
     if channel is None:
-        entry.update(status="FAILED", error="Channel was deleted", finishedAt=pc.stamp())
-        record_delivery(entry)
+        record_delivery(_finish(entry, "FAILED", "Channel was deleted"))
+        return entry
+    test = job["event"].get("kind") == "test"  # somebody waits for the answer: tried now, and never later
+    down = None if test else outage(channel["id"])
+    if down is not None:
+        park(entry, down.get("error"))
+        if time.monotonic() - down.get("tried", 0.0) >= float(SETTINGS["retrySeconds"]):
+            try_again_now(channel["id"])  # something new to say: worth a look whether the channel is back
         return entry
     attempts = max(1, int(SETTINGS["attempts"]))
     for attempt in range(1, attempts + 1):
         entry["attempts"] = attempt
         try:
             code = deliver_once(channel, job["event"], entry["id"])
-            entry.update(status="DELIVERED", responseCode=code, error=None, finishedAt=pc.stamp())
+            entry["responseCode"] = code
+            _finish(entry, "DELIVERED", None)
+            _note_success(channel["id"])
             break
         except DeliveryError as error:
-            entry.update(status="RETRYING" if error.retryable and attempt < attempts else "FAILED", error=str(error)[:300])
-            if not error.retryable or attempt == attempts:
-                entry["finishedAt"] = pc.stamp()
+            if not error.retryable:
+                _finish(entry, "FAILED", str(error)[:300])
                 break
+            if attempt == attempts:
+                _note_failure(channel["id"], str(error)[:300])
+                if not test:
+                    return park(entry, str(error))
+                _finish(entry, "FAILED", str(error)[:300])
+                break
+            entry.update(status="RETRYING", error=str(error)[:300])
             record_delivery(entry)
             time.sleep(min(60.0, SETTINGS["backoffSeconds"] * (2 ** (attempt - 1))))
         except Exception as error:  # an unexpected bug must not kill the worker
             LOG.exception("Notification delivery failed")
-            entry.update(status="FAILED", error=f"Internal error: {type(error).__name__}", finishedAt=pc.stamp())
+            _finish(entry, "FAILED", f"Internal error: {type(error).__name__}")
             break
     record_delivery(entry)
     return entry
@@ -452,6 +720,7 @@ def _worker() -> None:
         except Exception:
             LOG.exception("Notification worker error")
         finally:
+            _LIVE.discard(job["entry"]["id"])
             with _IDLE:
                 _WORKER["busy"] -= 1
                 _IDLE.notify_all()
@@ -478,7 +747,10 @@ def subscribed_kinds(channel: dict[str, Any]) -> set[str]:
 def wants(channel: dict[str, Any], event: dict[str, Any]) -> bool:
     if not channel.get("enabled", True) or event.get("kind") not in subscribed_kinds(channel):
         return False
-    return SEVERITY_ORDER.get(str(event.get("severity") or "info"), 0) >= SEVERITY_ORDER.get(channel.get("minSeverity", "info"), 0)
+    severity, alert = event.get("severity"), event.get("alert")
+    if isinstance(alert, dict) and alert.get("phase") == "resolved":
+        severity = alert.get("severity") or severity  # whoever was told about the problem is told that it ended
+    return SEVERITY_ORDER.get(str(severity or "info"), 0) >= SEVERITY_ORDER.get(channel.get("minSeverity", "info"), 0)
 
 
 def subscribed(kind: str) -> bool:
@@ -505,6 +777,7 @@ def notify(kind: str, title: str, *, severity: str = "info", text: str = "", fie
 
 def enqueue(channel_ids: list[str] | None, event: dict[str, Any], *, force: bool = False) -> list[str]:
     """Queue ``event`` for each selected channel (all when ``channel_ids`` is None)."""
+    event = json.loads(json.dumps(event, default=str))  # it is stored until it is delivered
     known = channels()
     selected = [value for value in known if (channel_ids is None or value.get("id") in channel_ids)
                 and (force or wants(value, event))]
@@ -512,7 +785,9 @@ def enqueue(channel_ids: list[str] | None, event: dict[str, Any], *, force: bool
     for channel in selected:
         entry = {"id": pc.new_id(), "channelId": channel["id"], "channelName": channel.get("name"), "channelType": channel.get("type"),
                  "eventKind": event.get("kind"), "title": pc.text(event.get("title"), 200), "severity": event.get("severity", "info"),
-                 "status": "QUEUED", "attempts": 0, "queuedAt": pc.stamp()}
+                 "status": "QUEUED", "attempts": 0, "queuedAt": pc.stamp(), "event": event}
+        _LIVE.add(entry["id"])
+        record_delivery(entry)  # before a worker has it: a crash now does not lose it
         with _IDLE:
             _WORKER["busy"] += 1
         try:
@@ -520,8 +795,8 @@ def enqueue(channel_ids: list[str] | None, event: dict[str, Any], *, force: bool
         except queue.Full:
             with _IDLE:
                 _WORKER["busy"] -= 1
-            entry.update(status="DROPPED", error="Notification queue is full", finishedAt=pc.stamp())
-        record_delivery(entry)
+            _LIVE.discard(entry["id"])
+            park(entry, "Many notifications at once: this one waits for its turn")
         identifiers.append(entry["id"])
     if identifiers:
         ensure_worker()
@@ -540,13 +815,36 @@ def drain(timeout: float = 30.0) -> bool:
     return True
 
 
+def delivery_states() -> dict[str, dict[str, Any]]:
+    """Per channel: how many messages wait since when, the next attempt, and the last one that arrived."""
+    output: dict[str, dict[str, Any]] = {}
+    for entry in pc.load(DELIVERIES_FILE, []):
+        value = output.setdefault(str(entry.get("channelId")), {"waiting": 0})
+        if entry.get("status") == "WAITING":
+            value["waiting"] += 1
+            value.setdefault("waitingSince", entry.get("queuedAt"))
+            value["error"] = entry.get("error")
+        elif entry.get("status") == "DELIVERED":
+            value["lastDeliveredAt"] = entry.get("finishedAt")
+    for channel_id, value in output.items():
+        down = outage(channel_id)
+        if value["waiting"]:
+            value["nextAttemptAt"] = (down or {}).get("nextAt")
+    return output
+
+
+def waiting_count() -> int:
+    return sum(value["waiting"] for value in delivery_states().values())
+
+
 # --------------------------------------------------------------------------- API
 
 def register(router: APIRouter) -> None:
     @router.get("/notification-channels")
     def list_channels(request: Request):
         pc.require_technology(request)
-        return [public(value) for value in channels()]
+        states = delivery_states()
+        return [{**public(value), "delivery": states.get(value.get("id")) or {"waiting": 0}} for value in channels()]
 
     @router.post("/notification-channels")
     def create_channel(payload: ChannelRequest, request: Request):
@@ -572,6 +870,7 @@ def register(router: APIRouter) -> None:
                 raise HTTPException(404, "Notification channel not found")
             item.update(build_channel(payload, item), updatedAt=pc.stamp())
             pc.save(CHANNELS_FILE, values)
+        try_again_now(channel_id)
         pc.audit("notification.channel.update", channel_id, f"{item['type']} {item['name']}", identity=identity)
         return public(item)
 
@@ -630,4 +929,36 @@ def register(router: APIRouter) -> None:
     def list_deliveries(request: Request, channelId: str | None = None, limit: int = 100):
         pc.require_technology(request)
         values = [value for value in pc.load(DELIVERIES_FILE, []) if not channelId or value.get("channelId") == channelId]
-        return list(reversed(values))[:min(max(limit, 1), DELIVERY_LIMIT)]
+        return [public_delivery(value) for value in list(reversed(values))[:min(max(limit, 1), DELIVERY_LIMIT)]]
+
+    @router.post("/notification-channels/{channel_id}/retry")
+    def retry_channel(channel_id: str, request: Request):
+        """Try the messages that wait for this channel now."""
+        identity = pc.require_technology(request)
+        if not any(value.get("id") == channel_id for value in channels()):
+            raise HTTPException(404, "Notification channel not found")
+        try_again_now(channel_id)
+        retry_waiting()
+        value = delivery_states().get(channel_id) or {"waiting": 0}
+        pc.audit("notification.channel.retry", channel_id, f"{value['waiting']} still waiting", identity=identity)
+        return value
+
+    @router.post("/notification-deliveries/{delivery_id}/resend")
+    def resend(delivery_id: str, request: Request):
+        """Send a notification again that was given up (for example after the channel was corrected)."""
+        identity = pc.require_technology(request)
+        with _RETRY_LOCK, pc.core().STATE_LOCK:
+            entry = next((value for value in pc.load(DELIVERIES_FILE, []) if value.get("id") == delivery_id), None)
+            if entry is None:
+                raise HTTPException(404, "Notification not found")
+            if not public_delivery(entry)["canResend"]:
+                raise HTTPException(409, "Only a notification that was given up can be sent again")
+            if not any(value.get("id") == entry["channelId"] and value.get("enabled", True) for value in channels()):
+                raise HTTPException(409, "The channel of this notification is deleted or switched off")
+            entry.update(status="WAITING", error=None, keepFrom=pc.stamp())
+            entry.pop("finishedAt", None)
+            record_delivery(entry)
+        pc.audit("notification.resend", delivery_id, pc.text(entry.get("title"), 200), identity=identity)
+        try_again_now(entry["channelId"])
+        retry_waiting()
+        return public_delivery(next((value for value in pc.load(DELIVERIES_FILE, []) if value.get("id") == delivery_id), entry))

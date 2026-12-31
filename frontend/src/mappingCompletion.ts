@@ -27,7 +27,7 @@ function suggestionCandidates(paths: readonly string[]) {
 }
 
 export function mappingPathSuggestions(paths: string[], prefix: string): string[] {
-  const token = prefix.match(/[\p{L}\p{N}_.@#%~\[\]-]+$/u)?.[0] || "";
+  const token = prefix.match(/[\p{L}\p{M}\p{So}\u200d\p{N}_.@#%~\[\]-]+$/u)?.[0] || "";
   if (!token) return [];
   const lower = token.toLowerCase(), result: string[] = [];
   for (const candidate of suggestionCandidates(paths)) {
@@ -44,7 +44,7 @@ const EXPRESSION_WORDS = /(?:^|\s)(?:and|or|div|mod|eq|ne|lt|le|gt|ge|is|if|then
  * plain sentences are left as typed.
  */
 export function completionExpected(prefix: string, paths: readonly string[]): boolean {
-  const token = prefix.match(/[\p{L}\p{N}_:.@#%~\[\]-]+$/u)?.[0];
+  const token = prefix.match(/[\p{L}\p{M}\p{So}\u200d\p{N}_:.@#%~\[\]-]+$/u)?.[0];
   if (!token) return false;
   const before = prefix.slice(0, -token.length);
   if (!before.trim() && /^(?:true|false|null|(?=.*\d)[-+]?[\d.,:-]+)$/i.test(token)) return false;
@@ -54,7 +54,7 @@ export function completionExpected(prefix: string, paths: readonly string[]): bo
 
 export function completeMapping(prefix: string, suffix: string, insertion: string): string {
   // Field names may contain any letter (Straße, 注文), #text and Q~namespace~ keys.
-  const token = /\$\{?[\p{L}\p{N}_.@#%~\[\]-]+$|[\p{L}\p{N}_:.@#%~\[\]-]+$/u;
+  const token = /\$\{?[\p{L}\p{M}\p{So}\u200d\p{N}_.@#%~\[\]-]+$|[\p{L}\p{M}\p{So}\u200d\p{N}_:.@#%~\[\]-]+$/u;
   const replacement = token.test(prefix) ? prefix.replace(token, () => insertion) : prefix + insertion;
   return replacement + (suffix.startsWith("}") && insertion.endsWith("}") ? suffix.slice(1) : suffix);
 }

@@ -7,7 +7,7 @@ import { aiRequestError, readJsonBody } from "./aiRequestErrors";
 import {
   ERROR_ACTIONS, RULE_OPERATORS, TRIGGERS, confidenceLabel, cronIsValid, editUnderstanding, endpointLabel,
   mappingSummary, openAnswers, parseRuleValue, understandingProblems, valueText,
-  type RuleOp, type UnderstandResponse, type Understanding, type UnderstandingEdit, type UnderstoodEndpoint,
+  type RuleOp, type UnderstandResponse, type Understanding, type UnderstandingEdit, type UnderstoodEndpoint, type UnderstoodRule,
 } from "./aiUnderstanding";
 import "./ai-developer.css";
 
@@ -25,6 +25,13 @@ type Props = {
   /** Each new value builds again from the current interpretation. */
   rebuild?: number;
 };
+
+/** The text stays as typed until the field is left: "1." or "New " is not the final value yet. */
+function RuleValue({ rule, disabled, change }: { rule: UnderstoodRule; disabled: boolean; change: (value: unknown) => void }) {
+  const [typed, setTyped] = useState<string | null>(null);
+  return <input value={typed ?? valueText(rule.value)} disabled={disabled} maxLength={300} onBlur={() => setTyped(null)}
+    onChange={event => { const text = event.target.value; setTyped(text); change(parseRuleValue(rule.op, text)); }}/>;
+}
 
 const DETAIL_KEYS = ["topic", "queue", "table", "bucket", "path", "url"] as const;
 
@@ -208,8 +215,7 @@ export default function AIUnderstandingPanel({ requirement, projectId, disabled,
               edit({ type: "set-rule", index, rule: { ...rule, op, value: parseRuleValue(op, valueText(rule.value)) } });
             }}>{RULE_OPERATORS.map(op => <option key={op} value={op}>{op}</option>)}</select>
           </label>
-          {rule.op !== "exists" && rule.op !== "not exists" && <label>Value<input value={valueText(rule.value)} disabled={locked} maxLength={300}
-            onChange={event => edit({ type: "set-rule", index, rule: { ...rule, value: parseRuleValue(rule.op, event.target.value) } })}/></label>}
+          {rule.op !== "exists" && rule.op !== "not exists" && <label>Value<RuleValue rule={rule} disabled={locked} change={value => edit({ type: "set-rule", index, rule: { ...rule, value } })}/></label>}
           <button type="button" className="ai-understanding-icon" disabled={locked} aria-label={`Remove rule ${index + 1}`}
             onClick={() => edit({ type: "remove-rule", index })}><Trash2/></button>
         </div>)}

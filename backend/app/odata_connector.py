@@ -22,6 +22,7 @@ from decimal import Decimal
 from .faults import RuntimeFault
 from .json_exact import decimal_text, loads_exact
 from .http_transport import http_status_fault, request as http_request
+from .text_safety import decode_received
 
 ODATA_ERROR = 'ODATA_ERROR'
 _PLACEHOLDER = re.compile(r'\{([A-Za-z_][\w]*)\}')
@@ -248,7 +249,7 @@ def query(cfg, resource_type=None, connection=None):
             origin = _origin(base)
         payload = response.get('body')
         if isinstance(payload, (bytes, bytearray)):
-            payload = payload.decode('utf-8', 'replace')
+            payload = decode_received(payload)
         if isinstance(payload, str):
             try:
                 payload = loads_exact(payload) if payload.strip() else None

@@ -51,7 +51,7 @@ class DeploymentListingTests(ProductionTestCase):
         self.seed(30)
         with patch.object(main, "now", return_value="2026-12-19T00:00:00.000000+00:00"):
             body = self.client.get("/api/deployments").content
-            expected = [{**item, "health": main.deployment_health(item)} for item in main.deployment_inventory()]
+            expected = [{**item, "health": main.deployment_health(item), "labels": []} for item in main.deployment_inventory()]
         default = json.dumps(jsonable_encoder(expected), ensure_ascii=False, allow_nan=False,
                              indent=None, separators=(",", ":")).encode("utf-8")
         self.assertEqual(body, default)

@@ -125,7 +125,7 @@ def event(release: dict[str, Any], message: str, level: str = "info") -> None:
 
 
 def visible(identity: dict[str, Any], release: dict[str, Any]) -> bool:
-    return pc.is_technology(identity) or release.get("teamId") == identity.get("teamId")
+    return pc.reads_team(identity, release.get("teamId"))
 
 
 def ci_summary(release: dict[str, Any]) -> dict[str, Any]:
@@ -303,6 +303,9 @@ def _create(payload: ReleaseRequest, request: Request, identity: dict[str, Any],
                               if release["status"] == "PENDING_APPROVAL" else "Promotion approved; starting")
         event(release, f"Promotion {promotion['id']} requested for stage {proposal['stage']}")
     elif mode == "rollout":
+        if len(release["deploymentIds"]) > rollouts.MAX_DEPLOYMENTS:
+            raise HTTPException(409, f"This release changes {len(release['deploymentIds'])} deployments; one rollout can change at most "
+                                     f"{rollouts.MAX_DEPLOYMENTS}. Release them in groups with application (one application at a time).")
         strategy = payload.strategy or ("canary" if len(release["deploymentIds"]) > 1 else "all-at-once")
         rollout = rollouts.create(rollouts.RolloutRequest(
             name=f"Release {release['packageId']} to {release['environment']}", targetPackageId=release["packageId"],
@@ -500,6 +503,10 @@ def cancel(release_id: str, payload: CancelRequest, request: Request) -> dict[st
         if release.get("mode") == "promotion" else None
     with SYNC_LOCK:
         release = find(release_id) or release
+        if promotion is not None:  # it can have been executed since the last sync
+            promotion = next((value for value in promotions.promotions() if value.get("id") == promotion["id"]), promotion)
+            if promotion.get("rolloutId") and not release.get("rolloutId"):
+                release["rolloutId"] = promotion["rolloutId"]
         if promotion is not None and promotion.get("status") in {"PENDING_APPROVAL", "APPROVED"}:
             promotions.cancel_promotion(promotion["id"], identity, payload.comment or f"Release {release_id} cancelled")
             _finish(release, "CANCELLED", f"Cancelled by {identity.get('name')}: {payload.comment}".rstrip(": "), "warning")

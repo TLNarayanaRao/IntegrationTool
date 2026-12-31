@@ -26,7 +26,10 @@ def bind_exclusive(host, port, type_=None):
     """
     import errno, socket
     type_ = type_ or socket.SOCK_STREAM
-    address = socket.getaddrinfo(host, port, type=type_, flags=socket.AI_PASSIVE)[0]
+    try:
+        address = socket.getaddrinfo(host, port, type=type_, flags=socket.AI_PASSIVE)[0]
+    except OSError as error:
+        raise HTTPFault(f'The listener host {host!r} cannot be resolved: {error.strerror or error}', 'HTTP_CONFIGURATION', 400) from None
     sock = socket.socket(address[0], address[1], address[2])
     try:
         if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
@@ -40,6 +43,9 @@ def bind_exclusive(host, port, type_=None):
             raise HTTPFault(f'Port {port} on {host} is already in use by another program or another user on this machine. '
                             'Give each developer a different listener port, for example with an environment property.',
                             'HTTP_CONFIGURATION', 400) from None
+        if error.errno == errno.EADDRNOTAVAIL or getattr(error, 'winerror', None) == 10049:
+            raise HTTPFault(f'{host} is not an address of this machine, so the listener cannot use it. '
+                            'Use 0.0.0.0 for every interface.', 'HTTP_CONFIGURATION', 400) from None
         raise
     return sock
 from .rest_contract import compatible_security, listener_parameters, operation_config
@@ -205,6 +211,11 @@ class ListenerApp:
         from .http_listener import handle_request
         await handle_request(self,scope,receive,send)
 
+# Uvicorn counts open connections, idle ones included, against this limit. Requests in
+# progress have their own limit (maximumQtpThreads + maxQueueSize, see handle_request),
+# so clients that only keep a connection open must not make the listener answer 503.
+CONNECTION_LIMIT = 20000
+
 async def _serve_http1(routes,handler,ready=None):
     members = [(metadata, listener_config(connection, activity)) for metadata, connection, activity in routes]
     await _serve_prepared_http1(members, handler, ready)
@@ -227,11 +238,11 @@ async def _serve_prepared_http1(routes,handler,ready=None):
                 methods=cfg.get('methods') or cfg.get('method') or 'POST';methods=methods if isinstance(methods,list) else str(methods).split(',')
                 for method in methods:
                     identity=(route_shape(cfg['path']),str(method).strip().upper())
-                    if identity in route_methods:raise HTTPFault('Duplicate listener route and HTTP method','HTTP_CONFIGURATION',400)
+                    if identity in route_methods:raise HTTPFault(f'Duplicate listener route and HTTP method: {identity[1]} {cfg["path"]} on port {port}','HTTP_CONFIGURATION',400)
                     route_methods.add(identity)
             app=ListenerApp(members,handler,connection,verified_mtls=server_tls(connection) and connection.get('clientAuthentication')=='required')
             apps.append(app)
-            options=uvicorn.Config(app,host=host,port=port,proxy_headers=False,server_header=False,backlog=int(number(connection,'acceptQueueSize',128,1,65535)),limit_concurrency=int(number(connection,'maximumQtpThreads',75,1,10000))+int(number(connection,'maxQueueSize',100,0,100000)),timeout_keep_alive=int(number(connection,'idleConnectionTimeoutMs',40000)/1000),h11_max_incomplete_event_size=int(number(connection,'maxHeaderBytes',65536,1024)),log_config=None,lifespan='off')
+            options=uvicorn.Config(app,host=host,port=port,proxy_headers=False,server_header=False,backlog=int(number(connection,'acceptQueueSize',128,1,65535)),limit_concurrency=CONNECTION_LIMIT,timeout_keep_alive=max(1,int(number(connection,'idleConnectionTimeoutMs',40000)/1000)),h11_max_incomplete_event_size=int(number(connection,'maxHeaderBytes',65536,1024)),log_config=None,lifespan='off')
             if any(location == 'query' for _, cfg in members
                    for _, _, keys in cfg.get('_restSecurityAlternatives', []) for _, location, _ in keys):
                 options.access_log = False

@@ -166,7 +166,8 @@ def evaluate(page: dict[str, Any], all_deployments: list[dict[str, Any]] | None 
         else:
             derived = _worst(statuses)
         raised = [IMPACT_STATUS[value.get("impact", "minor")] for value in open_notices
-                  if not value.get("components") or component["name"] in value["components"]]
+                  if value.get("status") != "scheduled"  # announced only: it has not started
+                  and (not value.get("components") or component["name"] in value["components"])]
         final = _worst([derived, *raised]) if derived != "unknown" or raised else "unknown"
         output.append({"name": component["name"], "description": component.get("description") or "", "status": final,
                        "label": LABELS[final], "derivedStatus": derived, "deploymentIds": [item["id"] for item in members],
@@ -349,7 +350,11 @@ def _check_page(payload: PageRequest, identity: dict[str, Any]) -> dict[str, Any
         team = identity.get("teamId")
     elif team:
         core.team_record(team)
-    names = [value.name for value in payload.components]
+    if not pc.text(payload.name, 160):
+        raise HTTPException(422, "Enter a name for the status page")
+    names = [pc.text(value.name, 120) for value in payload.components]
+    if not all(names):
+        raise HTTPException(422, "Every component needs a name")
     if len(set(names)) != len(names):
         raise HTTPException(422, "Component names must be unique")
     return {"name": pc.text(payload.name, 160), "environment": pc.text(payload.environment, 120), "description": pc.text(payload.description, 1000),
@@ -358,7 +363,7 @@ def _check_page(payload: PageRequest, identity: dict[str, Any]) -> dict[str, Any
 
 
 def _can_see(identity: dict[str, Any], page: dict[str, Any]) -> bool:
-    return pc.is_technology(identity) or (page.get("teamId") is not None and page.get("teamId") == identity.get("teamId"))
+    return pc.reads_team(identity, page.get("teamId"))
 
 
 def _writable(request: Request, page_id: str) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:

@@ -12,6 +12,8 @@ export type TraceSource = {
   passes?: string[] | null;
   /** Start only: the fields listed under Task input; empty when the task declares no input structure. */
   inputFields?: { key: string }[];
+  /** Start only: the Data panel lists the task input under this activity and nowhere else. */
+  isTaskInput?: boolean;
 };
 
 const REFERENCE = /\$\{([^{}]+)\}/g;
@@ -31,7 +33,7 @@ const passesOn = (start: TraceSource, rest: string) => {
 };
 
 /** Paths written from the loop's current item: ./sku, current()/customer/name, current-group()/total. */
-const RELATIVE = /(?:current\(\)|current-element\(\)|current-group\(\)|(?<![\w.)\]/@*])\.)\/([\p{L}_@#][\p{L}\p{N}_:-]*(?:\/[\p{L}_@#][\p{L}\p{N}_:-]*)*)(?![\p{L}\p{N}_:-]*\()/gu;
+const RELATIVE = /(?:current\(\)|current-element\(\)|current-group\(\)|(?<![\w.)\]/@*])\.)\/([\p{L}\p{M}\p{So}\u200d_@#][\p{L}\p{M}\p{So}\u200d\p{N}_:-]*(?:\/[\p{L}\p{M}\p{So}\u200d_@#][\p{L}\p{M}\p{So}\u200d\p{N}_:-]*)*)(?![\p{L}\p{M}\p{So}\u200d\p{N}_:-]*\()/gu;
 
 /** Every `${...}` value a mapping reads, without the ones used only in conditions.
  * With the loop's own source, fields written relative to its current item are included. */
@@ -69,6 +71,10 @@ export function traceExpression(expression: string, sources: TraceSource[]): str
   if (legacy) {
     const source = sources.find(item => item.activity.id === legacy[1] || referenceOf(item) === legacy[1]);
     return source ? [`\${${referenceOf(source)}${legacy[2]}}`] : [];
+  }
+  if (root === "input") {
+    const start = sources.filter(source => source.isTaskInput);
+    if (start.length === 1) return [`\${${referenceOf(start[0])}${rest}}`];
   }
   if (root === "input" && rest.startsWith(".")) {
     // Without a declared input, the Data panel lists the same field only under Start.

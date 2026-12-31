@@ -49,6 +49,7 @@ export function configureRouterSample<T extends Sample>(sample: T, starter: Star
   if (type === "timer") Object.assign(config, {scheduleMode: "dateTime", scheduledDateTime: "", runOnceOnLocalStart: true, repeatEnabled: false});
   if (type === "file") Object.assign(config, {path: "", pattern: "*", eventType: "Created", pollInterval: 5});
   if (type === "sap" && operation === "idoc_listener") Object.assign(config, {messagingSource: "NoMessaging", idocOutputMode: "XML"});
+  if (operation === "mllp_receive") Object.assign(config, {host: "127.0.0.1", port: 2575, acknowledgeMode: "After job succeeds"});
   if (type === "sap" && operation === "rfc_bapi_listener") config.invocationProtocol = "Request/Reply";
   if (operation === "sqs_receive" || operation === "s3_event" || operation === "cdc_receive") {
     const [field, property] = operation === "cdc_receive" ? ["channel", "router.cdcChannel"] : ["queueUrl", "router.queueUrl"];
@@ -62,8 +63,9 @@ export function configureRouterSample<T extends Sample>(sample: T, starter: Star
   const entry = {...start, id: starterId, name: starterId, type, config};
   const field = type === "kafka" ? "messages.0.data" : type === "pubsub" ? "Data" : type === "sap" && operation === "idoc_listener" ? "SAPIDoc"
     : web || broker || operation === "sqs_receive" || operation === "s3_event" ? "body" : "";
-  const xml = type === "soap";
-  const parser = {...parse, type: xml ? "xml" : "json", config: {operation: "parse", ...(xml ? {} : {
+  const xml = type === "soap", hl7 = operation === "mllp_receive";
+  const parser = hl7 ? {...parse, type: "basic", config: {operation: "hl7_parse", hl7DecodeValues: true, inputMappings: {hl7Message: reference(entry.id, "message")}}}
+    : {...parse, type: xml ? "xml" : "json", config: {operation: "parse", ...(xml ? {} : {
     schemaType: "Native JSON", unwrapDocumentEnvelope: false,
   }), inputMappings: {[xml ? "xmlString" : "jsonString"]: reference(entry.id, field)}}};
   const request = reference(parser.id);

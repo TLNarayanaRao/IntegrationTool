@@ -2,11 +2,13 @@
 import asyncio
 from collections import Counter
 from copy import deepcopy
+from decimal import Decimal
 import json
 import re
 from lxml.etree import LxmlError
 
 from .faults import MinaFault
+from .json_exact import dumps_exact, same_numbers
 
 
 def valid_pointer(value):
@@ -18,15 +20,29 @@ VALUE_CHECKS = ('equals', 'exists', 'contains', 'matches', 'range', 'type')
 VALUE_TYPES = ('string', 'number', 'integer', 'boolean', 'object', 'array', 'null')
 PATTERN_LIMIT = 512
 MATCH_TEXT_LIMIT = 100_000
+# Activities that only work on the message in memory: they run for real in a test. Everything that
+# reaches a file, a network, a broker, a store or your own Python or Java code needs a mock.
+IN_MEMORY_BASIC = frozenset((
+    'empty', 'assign', 'get_process_variable', 'get_context', 'set_context', 'get_shared_variable', 'set_shared_variable',
+    'checkpoint', 'sleep', 'split_records', 'compress_payload', 'decompress_payload', 'transcode_payload_text',
+    'pack_zip_payload', 'unpack_zip_payload', 'cloudevent_encode', 'cloudevent_decode', 'email_parse', 'jwt_sign', 'jwt_verify',
+    'encrypt_payload', 'decrypt_payload', 'sign_payload', 'verify_signature', 'data_mask', 'validate_document',
+    'edi_parse', 'edi_split', 'edi_render', 'edi_ack_create', 'edi_ack_read', 'webhook_verify', 'webhook_sign', 'hash_payload',
+    'schedule_window', 'render_template', 'json_patch', 'query_records', 'hl7_parse', 'hl7_render', 'hl7_ack',
+    'yaml_parse', 'yaml_render', 'copybook_parse', 'copybook_render', 'copybook_layout'))
+# In memory, but the result depends on the clock or a random value: a recording keeps the first result.
+CHANGES_EVERY_RUN = frozenset((
+    'checkpoint', 'sleep', 'cloudevent_encode', 'jwt_sign', 'jwt_verify', 'encrypt_payload', 'sign_payload', 'pack_zip_payload',
+    'edi_render', 'edi_ack_create', 'webhook_verify', 'webhook_sign', 'schedule_window', 'render_template', 'hl7_render', 'hl7_ack'))
 LOG_LEVELS = ('TRACE', 'DEBUG', 'INFO', 'WARN', 'WARNING', 'ERROR', 'FATAL', 'CRITICAL')
 
 
 def _canonical(value):
-    return json.dumps(value, sort_keys=True, default=str)
+    return dumps_exact(same_numbers(value), sort_keys=True, default=str)
 
 
 def _is_number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
 
 
 def _type_name(value):
@@ -38,6 +54,8 @@ def _type_name(value):
         return 'integer'
     if isinstance(value, float):
         return 'integer' if value.is_integer() else 'number'
+    if isinstance(value, Decimal):
+        return 'integer' if value.is_finite() and value == value.to_integral_value() else 'number'
     if isinstance(value, str):
         return 'string'
     if isinstance(value, dict):
@@ -48,7 +66,7 @@ def _type_name(value):
 
 
 def _pattern_matches(pattern, value):
-    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+    if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)):
         return False
     try:
         return re.search(pattern, str(value)[:MATCH_TEXT_LIMIT]) is not None
@@ -333,6 +351,8 @@ def validate_suite(project, suite):
                 raise ValueError(f"Case {index}: input failed Start schema validation ({len(boundary['errors'])} issues)")
             else:
                 case = {**case, 'input': boundary.get('input', case.get('input', {}))}
+        if not isinstance(case.get('taskProperties', {}), dict):
+            raise ValueError(f'Case {index}: taskProperties must be an object of names and values')
         assertions = case.get('assertions', [])
         if not isinstance(assertions, list) or len(assertions) > 1000:
             raise ValueError(f'Case {index}: assertions must be an array of up to 1,000 entries')
@@ -400,6 +420,7 @@ class Probes:
         self.order_targets = {attempt_key(row) for row in case.get('verifyOrder', [])}
         self.observed_order = []
         self.trace = [] if case.get('traceInvocations') else None
+        self.failure = None  # the fault of the activity that ran last, None when it succeeded
         self.simulate_retry_delays = case.get('simulateRetryDelays') is True
         for index, rule in enumerate(case.get('assertions', []), 1):
             if rule.get('on', 'result') not in ('result', 'log'):
@@ -441,13 +462,15 @@ class Probes:
                     raise error
                 result = deepcopy(mock['output'])
             else:
-                if self.mock_only and not self.isolated_activity(kind, config):
+                if self.mock_only and not self.in_memory(kind, config):
                     self.blocked.add(key)
                     raise ValueError('MYPYUnit requires a mock for this activity')
                 result = await invoke()
         except Exception as error:
             if step is not None:
                 step['outcome'] = 'fault'
+            self.failure = {'task': key[0], 'activity': key[1], 'message': str(error),
+                            'type': str(getattr(error, 'fault_type', '') or type(error).__name__)}
             self.observe(key, attempt, 'fault', {
                 'type': getattr(error, 'fault_type', type(error).__name__), 'code': getattr(error, 'code', ''),
                 'message': str(error), 'details': getattr(error, 'details', {}),
@@ -455,8 +478,23 @@ class Probes:
             raise
         if step is not None:
             step['outcome'] = 'success'
+        self.failure = None
         self.observe(key, attempt, 'output', result)
         return result
+
+    @staticmethod
+    def in_memory(kind, config):
+        """Whether an activity can run for real in an isolated test."""
+        inputs = config.get('inputMappings') or {}
+        if config.get('streamEnabled') or 'streamEnabled' in inputs:
+            return False
+        if kind in {'mapper', 'transform', 'ai_transform'}:
+            return not config.get('xmlStylesheet') and set(inputs) <= {'source', 'payload'}
+        if kind == 'flat':
+            return 'inputSource' not in inputs and not str(config.get('inputSource') or '').lower().startswith('file')
+        if kind == 'basic' and config.get('operation') in IN_MEMORY_BASIC:
+            return True
+        return kind in {'json', 'xml', 'script_transform', 'http_response'} or Probes.isolated_activity(kind, config)
 
     @staticmethod
     def isolated_activity(kind, config):
@@ -511,6 +549,7 @@ class Probes:
 
     def observation(self, status, output=None, logs=None):
         return {'status': status, 'output': output, 'logs': list(logs or ()),
+                'failure': self.failure if status == 'failed' else None,
                 'coverage': [{'task': task, 'activity': activity, 'times': count,
                               'mocked': (task, activity) in self.mocks}
                              for (task, activity), count in sorted(self.counts.items())],
@@ -521,15 +560,65 @@ class Probes:
                 'assertionResults': {str(index): passed for index, passed in self.checked.items()}}
 
 
-def check_case(case, observation):
+def activity_names(project):
+    """What the Studio shows for each (task, activity) pair, for readable test reports."""
+    return {(task.id, activity.id): f'{task.name}/{activity.name}' for task in project.tasks for activity in task.activities}
+
+
+def missing_mocks(project, case, observation):
+    """Every activity in the tasks a case reached that still needs a mock, not only the one that stopped it."""
+    reached = {case['task'], *(row['task'] for row in observation['coverage'])}
+    mocked = {(row['task'], row['activity']) for row in case.get('mocks', [])}
+    return [{'task': task.id, 'activity': activity.id} for task in project.tasks if task.id in reached
+            for activity in task.activities
+            if (task.id, activity.id) not in mocked and not Probes.in_memory(activity.type, activity.config)]
+
+
+def different_paths(actual, expected, limit=5):
+    """JSON Pointers where two values differ. Values are left out, so a CI report does not show payloads."""
+    found = []
+
+    def visit(left, right, path):
+        if len(found) > limit or _canonical(left) == _canonical(right):
+            return
+        if isinstance(left, dict) and isinstance(right, dict):
+            for key in {**right, **left}:
+                child = f'{path}/' + str(key).replace('~', '~0').replace('/', '~1')
+                if key not in left:
+                    found.append(f'{child} (missing)')
+                elif key not in right:
+                    found.append(f'{child} (not expected)')
+                else:
+                    visit(left[key], right[key], child)
+        elif isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+            if len(left) != len(right):
+                found.append(f"{path or 'the list'} ({len(left)} items instead of {len(right)})")
+            for index, (one, other) in enumerate(zip(left, right)):
+                visit(one, other, f'{path}/{index}')
+        else:
+            found.append(path or 'the whole value')
+
+    visit(actual, expected, '')
+    return ', '.join(found[:limit]) + (' and more' if len(found) > limit else '')
+
+
+def check_case(case, observation, names=None):
+    def label(task, activity):
+        return (names or {}).get((task, activity)) or f'{task}/{activity}'
+
     errors = list(observation['probeFailures'])
-    errors.extend(f"Mock required for {row['task']}/{row['activity']}" for row in observation['blocked'])
+    errors.extend(f"Mock required for {label(row['task'], row['activity'])}" for row in observation['blocked'])
     expected_status = case.get('expectedStatus', 'completed')
     if observation['status'] != expected_status:
-        errors.append(f"Expected {expected_status}, received {observation['status']}")
-    elif 'expected' in case and not assert_value(without_paths(observation['output'], case.get('ignorePaths')),
-                                                 {'equals': without_paths(case['expected'], case.get('ignorePaths'))}):
-        errors.append('Output differs from expected' + (' (ignoring volatile fields)' if case.get('ignorePaths') else ''))
+        failure = observation.get('failure')
+        errors.append(f"Expected {expected_status}, received {observation['status']}"
+                      + (f" at {label(failure['task'], failure['activity'])} ({failure['type']})" if failure else ''))
+    elif 'expected' in case:
+        ignore = case.get('ignorePaths')
+        actual, expected = without_paths(observation['output'], ignore), without_paths(case['expected'], ignore)
+        if not assert_value(actual, {'equals': expected}):
+            errors.append('Output differs from expected' + (' (ignoring volatile fields)' if ignore else '')
+                          + f': {different_paths(actual, expected)}')
     if observation['status'] == 'failed' and not observation['coverage'] and not errors:
         errors.append('Execution failed before an activity could be observed')
     for index, rule in enumerate(case.get('assertions', []), 1):
@@ -551,7 +640,7 @@ def check_case(case, observation):
     for row in case.get('verify', []):
         actual = counts.get((row['task'], row['activity']), 0)
         if actual != row['times']:
-            errors.append(f"{row['task']}/{row['activity']}: expected {row['times']} invocations, received {actual}")
+            errors.append(f"{label(row['task'], row['activity'])}: expected {row['times']} invocations, received {actual}")
     expected_order = [attempt_key(row) for row in case.get('verifyOrder', [])]
     if expected_order:
         observed_order = [attempt_key(row) for row in observation.get('order', [])]
@@ -559,11 +648,11 @@ def check_case(case, observation):
         if missing:
             for task, activity, attempt in expected_order:
                 if (task, activity, attempt) in missing:
-                    errors.append(f'Expected ordered invocation of {task}/{activity} attempt {attempt} was not observed')
+                    errors.append(f'Expected ordered invocation of {label(task, activity)} attempt {attempt} was not observed')
         elif observed_order != expected_order:
             index = next(i for i, (expected, actual) in enumerate(zip(expected_order, observed_order)) if expected != actual)
             task, activity, attempt = expected_order[index]
-            errors.append(f'Invocation order differed at position {index + 1}. Expected {task}/{activity} attempt {attempt}')
+            errors.append(f'Invocation order differed at position {index + 1}. Expected {label(task, activity)} attempt {attempt}')
     return {**observation, 'passed': not errors, 'errors': errors}
 
 
@@ -602,7 +691,7 @@ async def run_case(project, case, environment, properties, mode, timeout, *, moc
                     await debugger.stop(session['sessionId'])
             else:
                 try:
-                    result = await runtime.run(task, payload, resources, properties, project=project, environment=environment)
+                    result = await runtime.run(task, payload, resources, properties, project=project, task_properties=case.get('taskProperties'), environment=environment)
                     status, output, logs = result.status, result.output, result.logs
                 except RuntimeErrorWithLogs:
                     status, output, logs = 'failed', None, []

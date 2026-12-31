@@ -31,12 +31,46 @@ function FieldName({name, siblings, change}: {name: string; siblings: string[]; 
     }} onKeyDown={event => {if (event.key === 'Enter') event.currentTarget.blur();}}/>;
 }
 
+/** JSON whose numbers survive: one with more digits than the browser keeps is refused instead of being changed silently. */
+export function parseTestJson(text: string): unknown {
+  return (JSON.parse as any)(text, (_key: string, value: unknown, context?: {source?: string}) => {
+    if (typeof value === 'number' && (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value)))
+      throw new Error(`the number ${context?.source ?? value} is too long to keep every digit. Put it in quotes to use it as text.`);
+    return value;
+  });
+}
+
+/** A whole value as text, so a message copied from a log or an API does not have to be entered field by field. */
+function JsonText({label, value, objectOnly, change}: {label: string; value: unknown; objectOnly: boolean; change: (value: unknown) => void}) {
+  const [text, setText] = useState(() => JSON.stringify(value ?? null, null, 2));
+  const [error, setError] = useState('');
+  // The value this text stands for. Another value (an item above was removed, another type was chosen) replaces the text.
+  const current = JSON.stringify(value ?? null);
+  const [applied, setApplied] = useState(current);
+  if (applied !== current) { setApplied(current); setText(JSON.stringify(value ?? null, null, 2)); setError(''); }
+  return <>
+    <textarea className="mypyunit-json" rows={Math.min(14, Math.max(4, text.split('\n').length))} spellCheck={false} aria-label={`${label} JSON`} aria-invalid={!!error}
+      value={text} onChange={event => {
+        const next = event.target.value;
+        setText(next);
+        let parsed: unknown;
+        try { parsed = parseTestJson(next); } catch (failure) { setError(`Not applied yet: ${(failure as Error).message}`); return; }
+        if (objectOnly && !isObject(parsed)) { setError('Not applied yet: enter a JSON object, for example {"id": 1}.'); return; }
+        setError('');
+        setApplied(JSON.stringify(parsed));
+        change(parsed);
+      }}/>
+    {error && <small role="alert">{error}</small>}
+  </>;
+}
+
 export default function MypyUnitValueEditor({label, value, change, objectOnly = false}: {
   label: string; value: unknown; change: (value: unknown) => void; objectOnly?: boolean;
 }) {
   const id = useId();
   const kind = valueType(value);
   const [expanded, setExpanded] = useState(false);
+  const [asText, setAsText] = useState(false);
   const object = isObject(value) ? value : {};
   const items: unknown[] = Array.isArray(value) ? value : [];
   const fields = Object.keys(object);
@@ -57,11 +91,13 @@ export default function MypyUnitValueEditor({label, value, change, objectOnly = 
       {kind === 'boolean' && <select aria-label={label + ' boolean'} value={String(value)} onChange={event => change(event.target.value === 'true')}>
         <option value="false">false</option><option value="true">true</option>
       </select>}
-      {composite && <button id={objectOnly ? id : undefined} type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-        {expanded ? 'Collapse' : 'Edit'} {kind === 'object' ? `fields (${fields.length})` : `items (${items.length})`}
+      {composite && <button id={objectOnly ? id : undefined} type="button" aria-expanded={expanded && !asText} onClick={() => {setAsText(false); setExpanded(asText || !expanded);}}>
+        {expanded && !asText ? 'Collapse' : 'Edit'} {kind === 'object' ? `fields (${fields.length})` : `items (${items.length})`}
       </button>}
+      {(composite || asText) && <button type="button" aria-pressed={asText} onClick={() => setAsText(!asText)}>{asText ? 'Close JSON' : 'Edit as JSON'}</button>}
     </div>
-    {expanded && kind === 'object' && <div className="mypyunit-value-children">
+    {asText && <JsonText label={label} value={value} objectOnly={objectOnly} change={change}/>}
+    {expanded && !asText && kind === 'object' && <div className="mypyunit-value-children">
       {fields.map(name => <div className="mypyunit-value-row" key={name}>
         <FieldName name={name} siblings={fields} change={next => change(Object.fromEntries(Object.entries(object).map(([key, item]) => [key === name ? next : key, item])))}/>
         <MypyUnitValueEditor label={name || '(empty field name)'} value={object[name]} change={next => change({...object, [name]: next})}/>
@@ -73,7 +109,7 @@ export default function MypyUnitValueEditor({label, value, change, objectOnly = 
         change({...object, [`field${number}`]: ''});
       }}>Add field</button>
     </div>}
-    {expanded && kind === 'array' && <div className="mypyunit-value-children">
+    {expanded && !asText && kind === 'array' && <div className="mypyunit-value-children">
       {items.map((item, index) => <div className="mypyunit-value-row" key={index}>
         <MypyUnitValueEditor label={`Item ${index + 1}`} value={item} change={next => change(items.map((entry, i) => i === index ? next : entry))}/>
         <button type="button" aria-label={`Remove item ${index + 1}`} onClick={() => change(items.filter((_, i) => i !== index))}>Remove</button>

@@ -57,13 +57,12 @@ def visible_package(request: Request, package_id: str, team_id: str | None) -> d
 
 
 def profile(package: dict[str, Any], environment: str) -> list[dict[str, Any]]:
-    core = pc.core()
+    from . import insight_topology  # noqa: PLC0415
+
     try:
-        path = core.stored_package_path(package) / "environments" / f"{core.safe(environment)}.json"
+        return insight_topology.environment_profile(package, environment) or []
     except HTTPException:
         return []
-    values = pc.once(("profile", str(path)), lambda: core.read_json(path, []))
-    return [value for value in values if isinstance(value, dict) and str(value.get("key") or "").strip()] if isinstance(values, list) else []
 
 
 def public_value(entry: dict[str, Any]) -> Any:
@@ -268,7 +267,7 @@ def listener_ports(item: dict[str, Any], environment: str | None = None, package
         if entry.get("data_type") == "password" or not port_key(str(entry["key"])):
             continue
         text = str(entry.get("value", "")).strip()
-        if text.isdigit() and 0 < int(text) < 65536:
+        if text.isdecimal() and 0 < int(text) < 65536:
             output.setdefault(int(text), str(entry["key"]))
     return output
 

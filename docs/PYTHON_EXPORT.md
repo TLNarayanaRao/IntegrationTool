@@ -44,11 +44,21 @@ Engine Python is the only Python export. The old generator and its separate conn
 
 ## Deployment overrides and shutdown
 
-Use a UTF-8 JSON object in `MINA_SECRET_FILE` or `MINA_SECRET_VALUES`. Inline values take precedence over the file, followed by individual environment variables and packaged defaults. Run `python orders.pympkg --check` before activation. Preflight validates the override object even when the application has no file references. The generated `application.config.deployment_overrides(file, inline)` helper uses the same rules.
+Use a UTF-8 JSON object in `MINA_SECRET_FILE` or `MINA_SECRET_VALUES`. Inline values take precedence over the file, followed by individual environment variables and packaged defaults. `MINA_SECRET_FILE` accepts a path that starts with `~`. An empty `MINA_ENVIRONMENT` selects the default environment. Run `python orders.pympkg --check` before activation. Preflight validates the override object even when the application has no file references. The generated `application.config.deployment_overrides(file, inline)` helper uses the same rules.
 
 Engine Python releases unsettled deliveries before retrying a failed listener job. Consecutive failed message jobs wait 1, 2, 4, 8, 16 and then 30 seconds between attempts. Successful processing resets that delay. Activity retry settings still govern retries within each job. Native IDoc listeners support multiple workers. Broker-backed IDoc and RFC listeners use one receive loop per starter.
 
 Successful finite command-line runs wait for spawned work to finish. Failure or cancellation of the application cancels and joins pending background jobs before the event loop exits.
+
+A stopping engine waits for running jobs, including spawned Sub Tasks, for `MINA_SHUTDOWN_GRACE_SECONDS`
+(30 by default). The generated Kubernetes, systemd and Docker files allow 15 seconds more before they end the
+process.
+
+- A cron timer started locally with **Run once immediately** runs once and then waits for the next cron time.
+- A cron run that falls due while the starter is paused is skipped, not run late.
+- An HTTP connection that sends no complete request head within the idle timeout is closed.
+- A replayed failed job gets decimals, dates, times, UUIDs and bytes back with their original type.
+- `--batch-file` with `--resume` continues a batch that was interrupted and skips the finished lines.
 
 ## JMS and EMS request and reply
 
@@ -125,8 +135,8 @@ sh service.sh stop
 ```
 
 Put settings in `app.env` beside `service.sh`, one `NAME=value` per line, for
-example `MINA_ENVIRONMENT=prod`. Values are used as written and never run as shell
-commands. Keep secrets in a file that only your account can read and name it in
+example `MINA_ENVIRONMENT=prod`. Indented lines and `export NAME=value` are accepted too.
+Values are used as written and never run as shell commands. Keep secrets in a file that only your account can read and name it in
 `MINA_SECRET_FILE`. `start` waits until the application is up and shows the log
 if it stops. `stop` lets running jobs finish. To start it after a reboot, add
 `@reboot sh /path/to/orders/service.sh start` to your own `crontab -e`.
@@ -259,13 +269,48 @@ For HTTP, REST and SOAP starters, an unhandled failure returns HTTP 500 by defau
 
 `python run.py --list-tasks` prints the ID, name and kind of every task, and what each Starter Task starts on.
 
+### Check connections and settings before going live
+
+`python run.py --check-connections --environment PROFILE` opens a connection to every server that the packaged tasks use and prints the result as JSON. It does not sign in, send a request or read data. A connection that starts with TLS (HTTPS, LDAPS, Kafka with SSL and so on) also completes the handshake, so an untrusted certificate is reported, and the days left on a valid one. Kafka bootstrap servers and EMS server pairs stand in for each other: if only some answer, the connection is `degraded`. SQLite files, in-memory connections, connections no task uses and addresses the application itself listens on are `skipped` with the reason. Exit code 2 means that a server could not be reached. `--timeout-seconds` (default 5) is the longest wait per server. A URL typed directly into an activity instead of a shared connection is not checked, and TLS of EMS and JMS brokers is not, because Java does it with its own trust store.
+
+`python run.py --show-config --environment PROFILE` prints the value that every property and connection setting ends up with, and whether it is `packaged`, from an `environment` variable or a `secret`. Passwords, tokens and everything supplied as a secret are masked. `unusedOverrides` names the `MINA_PROP_` variables and secret names that match nothing in the application, which usually means a spelling mistake.
+
+To override a property for one run, use `python run.py --set api.port=9090`; repeat `--set` for more. It wins over `MINA_SECRET_*` and `MINA_PROP_*` and refuses an unknown name or a value of the wrong type. Do not put secrets on the command line, because other users of the machine can see it.
+
+Limit each job with `--job-timeout SECONDS` or `MINA_JOB_TIMEOUT_SECONDS` (default: no limit). A job over the limit is stopped and fails with `JOB_TIMEOUT`, which names the running step; an HTTP caller gets status 504. Background Sub Tasks are not limited. Use `--correlation-id` to trace one `--task` run, and `--version` to see what is deployed.
+
+`run.py` refuses an option it does not know, in every mode including `--check`, with exit code 2. A misspelled `--environment` therefore never checks the wrong profile. In a CI/CD environment file, `replicas` must be a whole number from 0 to 999.
+
+### Run one task with input from a file or a pipe
+
+`--input-file order.json` reads the task input from a file and `--input-file -` reads it from standard input, which avoids quoting JSON on the command line:
+
+```powershell
+Get-Content order.json | python run.py --task TASK_ID --input-file -
+```
+
 ### Run one task over a file
+
+Every result is written as soon as it is ready. Add `--resume` to continue a run that was stopped: lines that already have a result in the output file are not run again. A line that was still running when the application stopped runs again, so use tasks that can safely repeat.
 
 `python run.py --task TASK_ID --batch-file orders.jsonl --output-file results.jsonl --concurrency 8` runs the task once for every line of a JSON Lines file. Each result line has the input `line` number, a `status` (`completed` or `failed`) and the `output` or the `error`, in the order of the input. Blank lines are skipped. A failed line, or a result that JSON cannot hold, does not stop the others; the exit code is 1 if any line failed. Without `--output-file` the results go to the console. The output file is replaced if it exists. The task performs its real external writes, so running a file again repeats them.
 
 ### Health checks
 
-Set `MINA_HEALTH_PORT` to let a container platform or load balancer check the application. `GET /live` returns 200 while the application responds. `GET /ready` returns 200 once every starter runs and its HTTP listeners are open, and 503 before that and during shutdown. A starter that keeps retrying its broker does not make the application unready; the answer counts it in `startersRetrying`. The port listens on `127.0.0.1`; set `MINA_HEALTH_HOST=0.0.0.0` for probes from outside the container. The answers have no authentication and contain only counts. Use a port that no listener uses.
+Set `MINA_HEALTH_PORT` to let a container platform or load balancer check the application. `GET /live` returns 200 while the application responds. `GET /ready` returns 200 once every starter runs and its HTTP listeners are open, and 503 before that and during shutdown. A starter that keeps retrying its broker does not make the application unready; the answer counts it in `startersRetrying`. The port listens on `127.0.0.1`; set `MINA_HEALTH_HOST=0.0.0.0` for probes from outside the container. The answers have no authentication and contain only counts and Starter Task IDs. Keep the port on `127.0.0.1` or a private network. Use a port that no listener uses.
+
+`GET /metrics` on the same port returns Prometheus text: jobs completed and failed per Starter Task, refused requests, open circuit breakers, jobs in flight and readiness.
+
+### Find out why a job is slow
+
+- `python run.py --task TASK_ID --timings` prints a table of the slowest steps to stderr, with the number of runs, the failures, and the average and longest time.
+- `MINA_SLOW_STEP_SECONDS=30` writes a warning while a step is still running after 30 seconds, so a call that hangs is visible before it ends. The warning is repeated each time the running time has doubled.
+- `GET /jobs` on the health port lists the jobs in work with their current step and age. It holds names, never message data, and answers only clients on the same machine.
+- Up to 32 blocking calls (database, HTTP, SAP, files, custom Python) run at the same time, or CPUs + 4 if that is more. Raise it with `MINA_WORKER_THREADS` when many jobs wait for slow servers.
+
+`print()` in a custom Python step goes to stderr when the application prints a result as JSON, so the result stays readable for other programs. `sys.exit()` in a custom Python step fails that step and does not stop the application.
+
+The log shows the address of an HTTP request without the values of its query parameters, because they can hold API keys.
 
 For qualification, run `python run.py --qualify-task TASK_ID --iterations 1000 --concurrency 10`. This invokes the actual task, including its external writes. Use dedicated QA connections. The run continues until both the iteration count and optional `--duration-seconds` minimum are reached. Optional gates are `--max-error-rate` (fraction from 0 through 1), `--max-p95-ms` and `--max-memory-growth-mb`. The JSON report includes throughput, errors, latency percentiles and traced Python memory. A failed gate exits with code 3.
 

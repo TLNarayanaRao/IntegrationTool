@@ -1,8 +1,10 @@
 """Python adapter for Java Invoke in Studio and exported workflows."""
 from .json_exact import dumps_exact
 from .faults import MinaFault, RuntimeFault
+from .text_safety import decode_received, utf8_bytes
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -26,6 +28,14 @@ async def java_invoke(cfg, payload):
 _JAVA_CLASS_NAME = re.compile(r'[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*')
 
 
+def _is_utf8(artifact):
+    """Whether a selected .java file is UTF-8; another file keeps the compiler's own default encoding."""
+    if artifact.suffix.lower() != '.java': return True
+    try: artifact.read_text(encoding='utf-8')
+    except ValueError: return False
+    return True
+
+
 class _JavaFault(RuntimeError):
     def __init__(self, message, fault_type):
         super().__init__(message)
@@ -45,8 +55,8 @@ async def _java_invoke(cfg, payload):
                 except asyncio.TimeoutError:
                     proc.kill(); await proc.wait()
             raise
-        if proc.returncode: raise RuntimeError(err.decode() or 'Java worker failed')
-        return json.loads(out.decode())
+        if proc.returncode: raise RuntimeError(decode_received(err) or 'Java worker failed')
+        return json.loads(decode_received(out))
     class_name, method = str(cfg.get('className') or '').strip(), str(cfg.get('method') or '').strip()
     if not class_name or not method: raise _JavaFault('Java Invoke requires a class name and method', 'JAVA_CLASS_NOT_FOUND')
     # The simple class name becomes a file name: a path ("C:\\x\\Evil", "../Evil")
@@ -63,7 +73,7 @@ async def _java_invoke(cfg, payload):
         raise _JavaFault('Java Invoke requires an existing JAR/class/source artifact or inline source', 'JAVA_CLASS_NOT_FOUND')
     parameters = cfg.get('parameters')
     if not isinstance(parameters, list): parameters = [cfg.get('payload', payload)]
-    helper = '''import java.lang.reflect.*; public class MinaInvoker { public static void main(String[] a) throws Exception { Class<?> c=Class.forName(a[0]); Method found=null; for(Method m:c.getMethods()) if(m.getName().equals(a[1])&&m.getParameterCount()==a.length-2){found=m;break;} if(found==null) throw new NoSuchMethodException(a[0]+"."+a[1]); Object[] v=new Object[found.getParameterCount()]; Class<?>[] t=found.getParameterTypes(); for(int i=0;i<v.length;i++){String s=a[i+2]; v[i]=t[i]==String.class?s:t[i]==int.class||t[i]==Integer.class?Integer.valueOf(s):t[i]==long.class||t[i]==Long.class?Long.valueOf(s):t[i]==double.class||t[i]==Double.class?Double.valueOf(s):t[i]==boolean.class||t[i]==Boolean.class?Boolean.valueOf(s):s;} Object target=Modifier.isStatic(found.getModifiers())?null:c.getDeclaredConstructor().newInstance(); Object out=found.invoke(target,v); if(out!=null) System.out.print(out); }}'''
+    helper = '''import java.lang.reflect.*; import java.nio.charset.StandardCharsets; public class MinaInvoker { public static void main(String[] p) throws Exception { System.setOut(new java.io.PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true, "UTF-8")); System.setErr(new java.io.PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.err), true, "UTF-8")); java.util.List<String> l=java.nio.file.Files.readAllLines(java.nio.file.Paths.get(p[0]), StandardCharsets.US_ASCII); String[] a=new String[l.size()]; for(int i=0;i<a.length;i++) a[i]=new String(java.util.Base64.getDecoder().decode(l.get(i)), StandardCharsets.UTF_8); Class<?> c=Class.forName(a[0]); Method found=null; for(Method m:c.getMethods()) if(m.getName().equals(a[1])&&m.getParameterCount()==a.length-2){found=m;break;} if(found==null) throw new NoSuchMethodException(a[0]+"."+a[1]); Object[] v=new Object[found.getParameterCount()]; Class<?>[] t=found.getParameterTypes(); for(int i=0;i<v.length;i++){String s=a[i+2]; v[i]=t[i]==String.class?s:t[i]==int.class||t[i]==Integer.class?Integer.valueOf(s):t[i]==long.class||t[i]==Long.class?Long.valueOf(s):t[i]==double.class||t[i]==Double.class?Double.valueOf(s):t[i]==boolean.class||t[i]==Boolean.class?Boolean.valueOf(s):s;} Object target=Modifier.isStatic(found.getModifiers())?null:c.getDeclaredConstructor().newInstance(); Object out=found.invoke(target,v); if(out!=null) System.out.print(out); System.out.flush(); }}'''
     with tempfile.TemporaryDirectory(prefix='mina-java-') as folder:
         root = Path(folder); (root / 'MinaInvoker.java').write_text(helper, encoding='utf-8')
         classpath = str(root)
@@ -74,15 +84,20 @@ async def _java_invoke(cfg, payload):
         elif artifact.exists() and artifact.suffix.lower() == '.jar': classpath += os.pathsep + str(artifact)
         elif artifact.exists() and artifact.suffix.lower() == '.class': classpath += os.pathsep + str(artifact.parent)
         elif not source: raise _JavaFault('Java Invoke requires a .jar, .class or .java artifact', 'JAVA_CLASS_NOT_FOUND')
-        compiler = await asyncio.create_subprocess_exec('javac', '-cp', classpath, '-d', str(root), *compile_inputs, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        # javac and java read text in the Windows code page unless told otherwise, which turns an emoji into "?".
+        encoding = ['-encoding', 'UTF-8'] if source or _is_utf8(artifact) else []
+        compiler = await asyncio.create_subprocess_exec('javac', *encoding, '-cp', classpath, '-d', str(root), *compile_inputs, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         try: _, compile_error = await compiler.communicate()
         except asyncio.CancelledError:
             if compiler.returncode is None: compiler.kill(); await compiler.wait()
             raise
-        if compiler.returncode: raise _JavaFault(f'Java compilation failed: {compile_error.decode(errors="replace").strip()}', 'JAVA_CLASS_NOT_FOUND')
+        if compiler.returncode: raise _JavaFault(f'Java compilation failed: {decode_received(compile_error).strip()}', 'JAVA_CLASS_NOT_FOUND')
         # Text is passed as-is; null, booleans and numbers use their JSON spelling.
         args = [value if isinstance(value, str) else dumps_exact(value, separators=(',', ':')) for value in parameters]
-        process = await asyncio.create_subprocess_exec('java', '-cp', classpath, 'MinaInvoker', class_name, method, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        # A file, not the command line: that cannot carry every character and has a length limit.
+        arguments = root / 'mina-arguments.txt'
+        arguments.write_text('\n'.join(base64.b64encode(utf8_bytes(value, 'A Java Invoke parameter')).decode('ascii') for value in (class_name, method, *args)), encoding='ascii')
+        process = await asyncio.create_subprocess_exec('java', '-cp', classpath, 'MinaInvoker', str(arguments), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         try: out, err = await asyncio.wait_for(process.communicate(), timeout=float(cfg.get('timeout') or 60))
         except asyncio.CancelledError:
             if process.returncode is None:
@@ -96,11 +111,11 @@ async def _java_invoke(cfg, payload):
             await process.wait()
             raise _JavaFault('Java method invocation timed out', 'JAVA_TIMEOUT')
         if process.returncode:
-            message = err.decode(errors='replace').strip() or 'Java method invocation failed'
+            message = decode_received(err).strip() or 'Java method invocation failed'
             missing = 'InvocationTargetException' not in message and any(
                 name in message for name in ('ClassNotFoundException', 'NoSuchMethodException', 'NoClassDefFoundError'))
             raise _JavaFault(message, 'JAVA_CLASS_NOT_FOUND' if missing else 'JAVA_INVOCATION')
-        value = out.decode().strip()
+        value = decode_received(out, 'utf-8').strip(' \t\r\n')
         try: value = json.loads(value)
         except ValueError: pass
         return {'methodReturnValue': value, 'className': class_name, 'method': method}

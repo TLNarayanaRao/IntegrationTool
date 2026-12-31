@@ -110,14 +110,17 @@ export function MappingConnections({ root, mappings, inherited = NO_CONNECTIONS,
           }
         };
         const next: Array<{ key: string; d: string; inherited: boolean }> = [];
+        const drawn = new Set<string>();
         const connect = (target: string, expression: string, copied: boolean) => {
           const destination = onScreen(targetNodes.get(target));
           if (!destination) return;
           for (const candidate of traceExpression(expression, sources)) {
-            const source = sourceNode(candidate, copied);
+            // ${last.id} and ${Fetch.id} can be the same field: one line is enough.
+            const key = `${target}:${candidate}`, source = drawn.has(key) ? undefined : sourceNode(candidate, copied);
             if (!source) continue;
+            drawn.add(key);
             const a = source.getBoundingClientRect(), b = destination.getBoundingClientRect(), x1 = a.right - box.left, y1 = a.top + a.height / 2 - box.top, x2 = b.left - box.left + 8, y2 = b.top + b.height / 2 - box.top, bend = Math.max(35, (x2 - x1) * .42);
-            next.push({ key: `${target}:${candidate}`, inherited: copied, d: `M${x1},${y1} C${x1 + bend},${y1} ${x2 - bend},${y2} ${x2},${y2}` });
+            next.push({ key, inherited: copied, d: `M${x1},${y1} C${x1 + bend},${y1} ${x2 - bend},${y2} ${x2},${y2}` });
           }
         };
         for (const [target, expressions] of Object.entries(mappings || {})) for (const expression of expressions) connect(target, expression, false);

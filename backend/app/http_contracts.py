@@ -11,8 +11,12 @@ def parse_json(value):
     def invalid_constant(name):raise ValueError('Non-finite JSON number: '+name)
     # HTTP request and response bodies keep every written decimal digit
     # (amounts such as 98765432109876543.21 must not be rounded to a float).
-    from .json_exact import loads_exact
-    return loads_exact(value,parse_constant=invalid_constant)
+    from .json_exact import exact_float, loads_exact
+    def finite(text):
+        number=exact_float(text)
+        if isinstance(number,float) and number in (float('inf'),float('-inf')):raise ValueError('Number is outside the supported range: '+text[:40])
+        return number
+    return loads_exact(value,parse_constant=invalid_constant,parse_float=finite)
 
 def load_document(value):
     if not isinstance(value, str): return copy.deepcopy(value)
@@ -166,12 +170,6 @@ def _media_parameters(value):
             for name, param in message.get_params()[1:] if isinstance(param, str)]
 
 
-def text_response_encoding(media):
-    if media_name(media).startswith('text/') and media_family(media) != 'xml':
-        return dict(_media_parameters(media)).get('charset', 'utf-8')
-    return 'utf-8'
-
-
 def negotiate_media(available, accept):
     """Select by client quality, then specificity and configured server order."""
     if not available:
@@ -200,9 +198,12 @@ def negotiate_media(available, accept):
         name = media_name(media)
         masks = ('*/*', name.split('/')[0]+'/*', name)
         parameters = dict(_media_parameters(media))
-        matches = [(masks.index(mask), len(required), quality) for mask, required, quality in ranges
-                   if mask in masks and required.items() <= parameters.items()]
-        specificity, parameter_count, quality = max(matches, default=(-1, -1, 0))
+        # A parameter the offered type does not have (charset=utf-8, odata=verbose) does not
+        # refuse it; only a different value does. A range without such extras fits better.
+        matches = [(masks.index(mask), len(required.items() & parameters.items()), -len(required.keys() - parameters.keys()), quality)
+                   for mask, required, quality in ranges
+                   if mask in masks and all(parameters.get(key, value) == value for key, value in required.items())]
+        specificity, parameter_count, _, quality = max(matches, default=(-1, -1, 0, 0))
         if quality:
             candidates.append((quality, specificity, parameter_count, -index, media))
     return max(candidates)[-1] if candidates else None

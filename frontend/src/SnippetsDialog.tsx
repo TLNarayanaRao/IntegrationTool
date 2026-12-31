@@ -34,7 +34,7 @@ export default function SnippetsDialog({ selection, canInsert, taskName, onInser
         <aside aria-label="Save selection">
           <form className="project-versions-checkpoint" onSubmit={event => { event.preventDefault(); save(); }}>
             <strong>Save selection as snippet</strong>
-            <small>{selection ? `${selection.activities.length} selected activit${selection.activities.length === 1 ? "y" : "ies"}, ${selection.transitions.length} internal transition${selection.transitions.length === 1 ? "" : "s"}${selection.groups.length ? `, ${selection.groups.length} group${selection.groups.length === 1 ? "" : "s"}` : ""}`
+            <small>{selection ? `${selection.activities.length} selected activit${selection.activities.length === 1 ? "y" : "ies"}, ${selection.transitions.length} internal transition${selection.transitions.length === 1 ? "" : "s"}${selection.groups.length ? `, ${selection.groups.length} loop${selection.groups.length === 1 ? "" : "s"}` : ""}`
               : "Select activities on the canvas (Ctrl/Shift-click) to save them."}</small>
             <label>Name<input value={name} maxLength={120} disabled={!selection} onChange={event => setName(event.target.value)} placeholder="e.g. Validate and log order"/></label>
             <label>Description<input value={description} maxLength={500} disabled={!selection} onChange={event => setDescription(event.target.value)}/></label>

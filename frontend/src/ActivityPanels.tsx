@@ -1,3 +1,5 @@
+import { errorText } from "./apiError";
+import { readTextFile } from "./textFile";
 // Activity-specific editor panels (Call Task routing, Build Catch, Scheduler,
 // transform script, mapping policies). Kept out of ActivityEditor.tsx so the
 // activity-editor chunk stays under the per-chunk size budget as activities grow.
@@ -76,7 +78,7 @@ export function ScriptTransformScriptEditor({ config, schemas, setConfig }: any)
     try {
       const response = await fetch("/api/transform-script/generate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sourceSchema: config.sourceSchema || {}, targetSchema: config.targetSchema || {}, threshold: config.threshold || 70 }) });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.detail || "AI transform generation failed");
+      if (!response.ok) throw new Error(errorText(result, "AI transform generation failed"));
       setConfig({ script: result.script, aiRecommendations: result.recommendations, aiReviewRequired: true });
       setStatus(`${result.recommendations?.length || 0} schema recommendations generated. Review and test the script before saving the project.`);
     } catch (error: any) { setStatus(error.message || "AI generation failed"); }
@@ -116,7 +118,7 @@ export function ScriptTransformTestEditor({ config, schemas, setConfig }: any) {
     try {
       const mime = config.streamEnabled ? "application/json" : config.inputMimeType || "application/json";
       const parsed = mime.split(";")[0].trim() === "application/json" ? JSON.parse(input) : input, parsedAttributes = JSON.parse(attributes || "{}"), parsedVariables = JSON.parse(variables || "{}"), response = await fetch("/api/transform-script/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ script: config.script, config:{...config,streamEnabled:false,inputMimeType:mime}, schemas, input: parsed, attributes: parsedAttributes, variables: parsedVariables, inputMimeType:mime }) }), result = await response.json();
-      if (!response.ok) throw new Error(result.detail || "Transform test failed");
+      if (!response.ok) throw new Error(errorText(result, "Transform test failed"));
       setOutput(result.outputs?.length > 1 ? JSON.stringify({payload:result.output,outputs:result.outputs},null,2) : typeof result.output === "string" ? result.output : JSON.stringify(result.output, null, 2));
       setState("valid"); setMessage(`Valid ${result.version} transform · ${result.mimeType}`); setConfig({ sampleInput: input, sampleAttributes: parsedAttributes, sampleVariables: parsedVariables, lastTestOutput: result.output, outputMimeType: result.mimeType });
     } catch (error: any) { setState("error"); setMessage(error.message || "Transform test failed"); setOutput(""); }
@@ -184,7 +186,7 @@ export function TransformPoliciesEditor({ config, setConfig }: any) {
         <label className="policy-switch"><input type="checkbox" checked={config.nativeXmlOutput === true} onChange={event => change("nativeXmlOutput", event.target.checked)}/><span><b>Render XML from target XSD</b></span></label>
         <label>Import XSLT binding<input type="file" accept=".xsl,.xslt" onChange={async event => {
           const file = event.target.files?.[0];
-          if (file) setConfig({xmlStylesheet: await file.text(), generatedXmlBinding:false});
+          if (file) setConfig({xmlStylesheet: await readTextFile(file), generatedXmlBinding:false});
         }}/></label>
         <label>Runtime XSLT 1.0, 2.0 or 3.0 binding<textarea value={config.xmlStylesheet || ""} onChange={event => setConfig({xmlStylesheet:event.target.value, generatedXmlBinding:false})} spellCheck={false}/></label>
       </div>

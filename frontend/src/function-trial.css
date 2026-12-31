@@ -1,0 +1,50 @@
+/* The live box and the example list in the function help. */
+.function-trial { display: grid; gap: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 8px; }
+.function-trial > button { justify-self: start; }
+.function-trial-field { display: grid; gap: 3px; min-width: 0; }
+.function-trial-field > p:empty { display: none; }
+.xpath-help-content .function-trial-field > p { margin: 0; color: var(--muted); font-size: .9em; }
+.function-trial-label { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
+.function-trial-label label { font-weight: 600; overflow-wrap: anywhere; }
+.function-trial-label small, .function-trial-result b small { color: var(--muted); font-weight: 400; }
+.function-trial-value { display: grid; grid-template-columns: minmax(7rem, 11rem) minmax(0, 1fr) auto; gap: 6px; align-items: start; }
+.function-trial :is(input, select, textarea) { width: 100%; min-width: 0; box-sizing: border-box; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 5px 7px; }
+.function-trial :is(input, textarea) { font-family: ui-monospace, Consolas, monospace; }
+.function-trial textarea { resize: vertical; }
+.function-trial :is(input, textarea):disabled { opacity: .6; }
+.function-trial .function-help-input { margin: 0; }
+.function-trial-result { min-width: 0; padding: 8px 10px; border-left: 3px solid var(--accent, #4aa3ff); background: var(--surface); border-radius: 4px; }
+.function-trial-result[aria-busy="true"] { opacity: .7; }
+.function-trial-result[data-error] { border-left-color: var(--danger, #e5534b); }
+.xpath-help-content .function-trial-result :is(p, pre) { margin: 4px 0 0; }
+.xpath-help-content .function-trial-result pre { padding: 0; background: none; font-size: 1.15em; max-height: 14rem; overflow: auto; }
+.function-trial-call { display: block; margin-bottom: 6px; color: var(--muted); }
+.function-trial-type::after { content: "."; }
+.function-trial-type::first-letter { text-transform: uppercase; }
+.function-trial-type { display: inline-block; }
+.function-trial-xml summary { cursor: pointer; }
+.function-trial-xml textarea { margin-top: 6px; }
+.function-trial-cases { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.xpath-help-dialog .function-trial-cases button { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; width: 100%; height: auto; text-align: left; justify-items: start; padding: 6px 9px; white-space: normal; overflow-wrap: anywhere; }
+.function-trial-cases span { font-family: ui-monospace, Consolas, monospace; font-weight: 600; max-width: 100%; overflow-wrap: anywhere; }
+.function-trial-cases span[data-error] { font-family: inherit; font-weight: 400; color: var(--danger, #e5534b); }
+.function-trial-cases small { color: var(--muted); }
+@media (max-width: 520px) { .function-trial-value { grid-template-columns: minmax(0, 1fr) auto; } .function-trial-value select { grid-column: 1 / -1; } }
+
+/* Help → Function Reference: the list beside the details, or above them in a narrow window. */
+.function-reference { width: min(66rem, calc(100vw - 24px)); height: calc(100dvh - 24px); }
+.function-reference-body { display: grid; grid-template-columns: minmax(13rem, 19rem) minmax(0, 1fr); min-height: 0; }
+.function-reference-elsewhere { display: flex; flex-wrap: wrap; gap: 6px; }
+:is(.xpath-help-header, .function-reference-elsewhere) > button { height: auto; padding: 5px 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--text); font: inherit; cursor: pointer; }
+:is(.xpath-help-header, .function-reference-elsewhere) > button:hover { border-color: var(--accent, #4aa3ff); }
+.function-reference-elsewhere > button { padding: 2px 8px; font-size: .85em; }
+.function-reference-list { display: grid; grid-template-rows: auto auto auto auto minmax(0, 1fr); gap: 6px; min-height: 0; padding: 12px; border-right: 1px solid var(--line); }
+.function-reference-list > :is(input, select) { width: 100%; box-sizing: border-box; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; }
+.function-reference-list small { color: var(--muted); }
+.function-reference-list ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
+.function-reference-list li button { display: grid; gap: 1px; width: 100%; height: auto; text-align: left; padding: 5px 8px; background: none; border: 1px solid transparent; color: var(--text); overflow-wrap: anywhere; white-space: normal; font: inherit; }
+.function-reference-list li button:hover { background: var(--surface); }
+.function-reference-list li button[aria-current] { background: var(--surface); border-color: var(--accent, #4aa3ff); }
+.function-reference-body h3 { margin-top: 0; font-size: 1.15em; }
+.function-reference-body h3 ~ * h3, .function-reference-body h3 ~ h3 { margin-top: 14px; font-size: 1em; }
+@media (max-width: 700px) { .function-reference-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(9rem, 38%) minmax(0, 1fr); } .function-reference-list { border-right: 0; border-bottom: 1px solid var(--line); } }

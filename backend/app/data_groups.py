@@ -20,7 +20,7 @@ def config_object(value, label):
 
 
 def number(value):
-    if isinstance(value,bool) or not isinstance(value,(int,float,str)): raise ValueError('Control totals require finite decimal values')
+    if isinstance(value,bool) or not isinstance(value,(int,float,str,Decimal)): raise ValueError('Control totals require finite decimal values')
     try: result=Decimal(str(value))
     except InvalidOperation: raise ValueError('Control totals require finite decimal values') from None
     if not result.is_finite() or len(result.as_tuple().digits)>1000 or abs(result.adjusted())>1000:
@@ -325,7 +325,8 @@ def execute_grouped(formats,cfg,ctx):
             recovery=str(cfg.get('quoteRecovery') or 'bounded').lower()
             if recovery not in ('bounded','physical-line'):raise ValueError('Unknown quote recovery')
             continuing=formats.as_bool(cfg.get('continueOnError'));current=None;size=0
-            with source.open(encoding=str(cfg.get('fileEncoding') or 'utf-8-sig'),newline='') as handle:
+            from .data_formats import reading_encoding  # imported here: data_formats imports this module
+            with source.open(encoding=reading_encoding(cfg.get('fileEncoding')),newline='') as handle:
                 for token in logical_rows(handle,delimiter,str(cfg.get('separatorRule','single')).lower()=='any-character',fixed,maximum,integer(cfg.get('maxRecordLines'),1000,10000),recovery,continuing,formats.delimited_rows):
                     check()
                     if token.error:

@@ -32,10 +32,10 @@ import urllib.parse
 import uuid
 import zlib
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 
 from .faults import MinaFault
-from .json_exact import decimal_text, dumps_exact, exact_float, loads_exact
+from .json_exact import canonical_json, decimal_text, dumps_exact, exact_float, jsonable, loads_exact, same_numbers, scalar_text
 
 OPERATIONS = frozenset({'webhook_verify', 'webhook_sign', 'hash_payload', 'schedule_window', 'render_template',
                         'json_patch', 'query_records'})
@@ -113,9 +113,11 @@ def _b64decode(text, label, fault_type='VALIDATION'):
         raise _fault(f'{label} must be Base64 text', fault_type, 'INVALID_BASE64') from None
 
 
-def canonical_bytes(payload, content_base64=None, limit=MAX_BYTES):
+def canonical_bytes(payload, content_base64=None, limit=MAX_BYTES, mapped=False):
     """Bytes of the content and how they were produced: text, binary or canonical JSON."""
-    if content_base64 not in (None, ''):
+    if mapped and content_base64 == '':
+        data, kind = b'', 'binary'  # an empty file, not a reason to take the payload
+    elif content_base64 not in (None, ''):
         data, kind = _b64decode(content_base64, 'contentBase64'), 'binary'
     elif isinstance(payload, (bytes, bytearray, memoryview)):
         data, kind = bytes(payload), 'binary'
@@ -123,8 +125,7 @@ def canonical_bytes(payload, content_base64=None, limit=MAX_BYTES):
         data, kind = payload.encode('utf-8'), 'text'
     else:
         try:
-            data = dumps_exact(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False,
-                               allow_nan=False).encode('utf-8')
+            data = canonical_json(payload).encode('utf-8')
         except (TypeError, ValueError) as error:
             raise _fault(f'Payload cannot be serialized as canonical JSON: {error}', code='NOT_JSON') from None
         kind = 'json'
@@ -539,7 +540,7 @@ def hash_payload(config, payload):
         data, kind = canonical_bytes(selected)
         kind = 'key'
     else:
-        data, kind = canonical_bytes(value, config.get('contentBase64'))
+        data, kind = canonical_bytes(value, config.get('contentBase64'), mapped='contentBase64' in (config.get('inputMappings') or {}))
     raw = _digest(algorithm, data)
     digest = raw.hex() if encoding == 'hex' else base64.b64encode(raw).decode('ascii')
     if encoding == 'base64url':
@@ -626,8 +627,11 @@ def _day_set(text):
 
 def parse_windows(text):
     windows = []
-    for number, line in enumerate(str(text or '').replace(';', '\n').splitlines(), 1):
-        line = line.split('#', 1)[0].strip()
+    # A comment runs to the end of its line, whatever it contains.
+    lines = [(number, part) for number, line in enumerate(str(text or '').splitlines(), 1)
+             for part in line.split('#', 1)[0].split(';')]
+    for number, line in lines:
+        line = line.strip()
         if not line:
             continue
         match = _WINDOW.fullmatch(line)
@@ -651,8 +655,8 @@ def parse_windows(text):
 
 def parse_holidays(text):
     holidays = {}
-    for item in re.split(r'[,\n;]', str(text or '')):
-        item = item.split('#', 1)[0].strip()
+    for item in (part for line in str(text or '').splitlines() for part in re.split('[,;]', line.split('#', 1)[0])):
+        item = item.strip()
         if not item:
             continue
         day, _, name = item.partition(' ')
@@ -684,7 +688,11 @@ def schedule_window(config, payload=None):
     else:
         text = str(at).strip()
         if re.fullmatch(r'-?\d+(?:\.\d+)?', text):
-            moment = datetime.fromtimestamp(float(text), timezone.utc)
+            try:
+                moment = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=float(text))
+            except OverflowError:
+                raise _fault('at is outside the supported dates; epoch time is in seconds, not milliseconds',
+                             code='INVALID_TIME') from None
         else:
             try:
                 moment = datetime.fromisoformat(text.replace('Z', '+00:00').replace('z', '+00:00'))
@@ -692,7 +700,11 @@ def schedule_window(config, payload=None):
                 raise _fault('at must be an ISO 8601 date-time or epoch seconds', code='INVALID_TIME') from None
             if moment.tzinfo is None:
                 moment = moment.replace(tzinfo=zone)
-    local = moment.astimezone(zone)
+    try:
+        local = moment.astimezone(zone)
+        local.date() - timedelta(days=2), local.date() + timedelta(days=402)
+    except OverflowError:
+        raise _fault('at is outside the supported dates', code='INVALID_TIME') from None
     # Open intervals from the day before (overnight windows) up to 400 days ahead.
     intervals = []
     for offset in range(-1, 401):
@@ -718,6 +730,8 @@ def schedule_window(config, payload=None):
     upcoming = next((item for item in merged if item[0] > instant), None)
     matched = next((line for start, end, line in intervals if start <= instant < end), None)
     holiday = holidays.get(local.date())
+    # Open for the whole search: there is no closing time to report.
+    endless = current is not None and current[1] > _local(local.date() + timedelta(days=400), 0, zone).astimezone(timezone.utc)
 
     def iso(value):
         return value.astimezone(zone).isoformat() if value else None
@@ -725,9 +739,9 @@ def schedule_window(config, payload=None):
     result = {'open': current is not None, 'at': local.isoformat(), 'timezone': zone_name,
               'dayOfWeek': local.strftime('%A'), 'matchedWindow': matched, 'holiday': holiday,
               'nextOpen': None if current else iso(upcoming[0] if upcoming else None),
-              'nextClose': iso(current[1]) if current else None,
+              'nextClose': iso(current[1]) if current and not endless else None,
               'secondsUntilOpen': 0 if current else (int((upcoming[0] - instant).total_seconds()) if upcoming else None),
-              'secondsUntilClose': int((current[1] - instant).total_seconds()) if current else 0,
+              'secondsUntilClose': None if endless else int((current[1] - instant).total_seconds()) if current else 0,
               'payload': payload}
     if not current and action == 'fault':
         raise _fault(f'{local.isoformat()} is outside the schedule window' +
@@ -754,14 +768,15 @@ def _template_value_text(value):
     if isinstance(value, bool):
         return 'true' if value else 'false'
     if isinstance(value, Decimal):
-        return decimal_text(value)
+        return format(value, 'f') if value.is_finite() else decimal_text(value)
     if isinstance(value, float):
         if not math.isfinite(value):
             raise _fault('Templates cannot render NaN or infinite numbers', TEMPLATE_RENDER, 'NOT_FINITE')
         return repr(value) if not value.is_integer() else str(int(value)) if abs(value) < 1e16 else repr(value)
     if isinstance(value, (dict, list)):
         return dumps_exact(value, separators=(',', ':'), ensure_ascii=False)
-    return str(value)
+    text = scalar_text(value)  # dates and binary values of a database row
+    return str(value) if text is None else text
 
 
 def _escape(text, mode):
@@ -921,11 +936,11 @@ class _Renderer:
         text = None
         for name, argument in filters:
             if name == 'default':
-                if value is _MISSING or value is None or value == '':
+                if value is _MISSING or value is None or value == '' or text == '':
                     value, text = argument, None
                 continue
             if value is _MISSING:
-                return value, text
+                continue  # A later default can still supply the value.
             current = text if text is not None else _template_value_text(value)
             if name == 'json':
                 current = dumps_exact(value if text is None else text, separators=(',', ':'), ensure_ascii=False)
@@ -947,9 +962,11 @@ class _Renderer:
                 try:
                     number = Decimal(current if text is not None or not isinstance(value, (int, float, Decimal))
                                      else str(value))
-                    if not number.is_finite():
+                    if not number.is_finite() or number.adjusted() + argument > 1000:
                         raise InvalidOperation
-                    current = format(number.quantize(Decimal(1).scaleb(-argument)), 'f')
+                    with localcontext() as context:
+                        context.prec = max(28, number.adjusted() + argument + 2)
+                        current = format(number.quantize(Decimal(1).scaleb(-argument)), 'f')
                 except (InvalidOperation, ValueError):
                     raise _fault(f'Line {line}: number filter needs a numeric value', TEMPLATE_RENDER, 'NOT_NUMBER',
                                  line=line) from None
@@ -1057,6 +1074,8 @@ def _array_index(token, length, index, allow_end):
         return length
     if not re.fullmatch(r'0|[1-9]\d*', token):
         raise _fault(f'Operation {index}: {token!r} is not an array index', PATCH_INVALID, 'INVALID_INDEX', index=index)
+    if len(token) > 18:
+        raise _fault(f'Operation {index}: the array index is out of range', PATCH_INVALID, 'INVALID_INDEX', index=index)
     position = int(token)
     if position > length or (position == length and not allow_end):
         raise _fault(f'Operation {index}: array index {position} is out of range', PATCH_INVALID, 'INVALID_INDEX',
@@ -1275,7 +1294,8 @@ def _list_literal(text, line):
     text = text.strip()
     if text.startswith('[') and text.endswith(']'):
         text = text[1:-1]
-    values = [_literal(item, line) for item in re.findall(r'"[^"]*"|\'[^\']*\'|[^,]+', text) if item.strip()]
+    items = (match[0] for match in re.finditer(r'\s*(?:"[^"]*"|\'[^\']*\')\s*(?=,|$)|[^,]+', text))
+    values = [_literal(item, line) for item in items if item.strip()]
     if not values:
         raise _fault(f'Filter line {line}: in needs a list such as [US, CA]', QUERY_CONFIGURATION, 'MISSING_VALUE',
                      line=line)
@@ -1347,6 +1367,7 @@ def _compare(actual, op, expected):
         text = _template_value_text(actual) if actual is not None else ''
         return (expected in text if op == 'contains' else text.startswith(expected) if op == 'startswith'
                 else text.endswith(expected))
+    actual = jsonable(actual)
     # Unquoted numbers compare numerically with numbers and numeric text; quoted values compare as text.
     left = _number(actual)
     right = expected if isinstance(expected, Decimal) else None
@@ -1454,8 +1475,8 @@ def query_records(config, payload):
     if distinct:
         seen, unique = set(), []
         for record in matched:
-            key = dumps_exact([None if (value := lookup(record, parts)) is _MISSING else value for parts in distinct],
-                              sort_keys=True, default=str)
+            key = dumps_exact(same_numbers([None if (value := lookup(record, parts)) is _MISSING else value
+                                            for parts in distinct]), sort_keys=True, default=str)
             if key not in seen:
                 seen.add(key)
                 unique.append(record)
@@ -1473,7 +1494,7 @@ def query_records(config, payload):
         for record in matched:
             values = [lookup(record, parts) for parts in group_paths]
             values = [None if value is _MISSING else value for value in values]
-            key = dumps_exact(values, sort_keys=True, default=str)
+            key = dumps_exact(same_numbers(values), sort_keys=True, default=str)
             bucket = buckets.setdefault(key, {'values': values, 'records': []})
             bucket['records'].append(record)
         groups = []

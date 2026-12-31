@@ -102,7 +102,7 @@ def refusal(request: Request) -> JSONResponse | None:
     if request.headers.get(HEADER) != "1":
         return JSONResponse({"detail": "Sandbox deployments need the X-MINA-Sandbox header"}, 403)
     length = request.headers.get("content-length", "")
-    if not length.isdigit():
+    if not length.isdecimal():
         return JSONResponse({"detail": "Content-Length is required"}, 411)
     limit = pc.core().MAX_PACKAGE_BYTES
     if int(length) > limit + 2 * 1024 * 1024:  # room for the form fields around the package

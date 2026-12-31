@@ -4,6 +4,8 @@ const xsdTypes: Record<string, string> = {string:'string', integer:'integer', nu
 export function editMapperXsd(text: string, path: string[], type: string, required: boolean, repeating: boolean, remove: boolean, nillable?: boolean) {
   const document = new DOMParser().parseFromString(text, 'application/xml');
   const schema = document.documentElement;
+  // Chrome puts its error inside the root element, so the root alone does not show that the text is damaged.
+  if (document.getElementsByTagName('parsererror').length) throw new Error('The XSD is not well-formed XML. Correct it before you edit its fields here');
   if (schema.namespaceURI !== XSD || schema.localName !== 'schema') throw new Error('Enter a valid XML Schema document');
   const children = (node: Element, kind: string) => Array.from(node.children).filter(child => child.namespaceURI === XSD && child.localName === kind);
   const create = (kind: string) => document.createElementNS(XSD, schema.prefix ? `${schema.prefix}:${kind}` : kind);
@@ -26,7 +28,8 @@ export function editMapperXsd(text: string, path: string[], type: string, requir
   }
   if (!remove && repeating && (container === schema || container.localName === 'all')) throw new Error('This XSD group does not permit repeating elements');
   const existing = children(container, 'element').find(child => child.getAttribute('name') === target);
-  if (remove) existing?.remove();
+  if (remove && !existing) throw new Error(`There is no field ${path.join('.')}`);
+  if (remove) existing!.remove();
   else {
     const element = existing || create('element');
     element.setAttribute('name', target);

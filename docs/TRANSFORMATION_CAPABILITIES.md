@@ -185,7 +185,8 @@ The XPath builder provides extension functions such as `ext:trim`,
 `substring-before-last`, `substring-after-last`, `timestamp`,
 `base64-to-hex`, and `hex-to-base64`.
 `project:getMinaProperty('name')` reads scalar MINA project
-properties supplied to the execution. Importing a TIBCO process renames its
+properties supplied to the execution. In a mapping you can also write
+`getMinaProperty('name')` on its own, without `xpath1` or `xpath2`. Importing a TIBCO process renames its
 property function to this one. Java system properties, proprietary
 extensions, and custom Java XPath functions require a separate migration.
 
@@ -383,6 +384,13 @@ Measured on 100,000 six-field rows (Windows laptop, one core): `nestRecords` 0.4
 0.85 s, `sumBy` over exact amounts 0.08 s. All are linear and bounded to 1,000,000
 records. Validate Document rule paths and patterns are now parsed once per rule
 text instead of once per record.
+
+### XPath results
+
+- In XPath 2.0, a decimal result such as `round-half-to-even(2.345, 2)` is a number, not text.
+- In XPath 2.0, `current-dateTime()`, `current-date()` and `current-time()` give UTC.
+- `lang()` uses the `xml:lang` of the element or of the nearest element around it.
+- Text beside child elements (mixed content) is kept as `#content`.
 
 ## Durable message activities
 

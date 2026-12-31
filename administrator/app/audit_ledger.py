@@ -279,22 +279,27 @@ def compact(force: bool = False) -> dict[str, Any]:
                 value = json.loads(lines[remove])
             except ValueError:
                 break
-            created = pc.parse_time(value.get("time"))
+            created = pc.parse_time(value.get("time")) if isinstance(value, dict) else None
             if created is None or created >= cutoff:
                 break
             remove += 1
         if not remove:
             return {"removed": 0}
         removed, kept = lines[:remove], lines[remove:]
-        last = json.loads(removed[-1])
+        try:
+            last = json.loads(removed[-1])
+            first_seq, last_seq, last_hash = int(json.loads(removed[0])["seq"]), int(last["seq"]), str(last["hash"])
+        except (ValueError, KeyError, TypeError):
+            # Keep a damaged ledger as it is: verification reports it, and removing the lines would hide it.
+            return {"removed": 0, "reason": "The oldest entries cannot be read; verify the audit ledger"}
         archive_dir().mkdir(parents=True, exist_ok=True)
-        archive = archive_dir() / f"ledger-{json.loads(removed[0])['seq']:012d}-{last['seq']:012d}.jsonl.gz"
+        archive = archive_dir() / f"ledger-{first_seq:012d}-{last_seq:012d}.jsonl.gz"
         with gzip.open(archive, "wt", encoding="utf-8") as stream:
             stream.write("\n".join(removed) + "\n")
         segments = sorted(archive_dir().glob("ledger-*.jsonl.gz"))
         for stale in segments[:-int(settings["archiveSegments"])] if int(settings["archiveSegments"]) > 0 else segments:
             stale.unlink(missing_ok=True)
-        anchor = {"seq": int(last["seq"]), "hash": str(last["hash"]), "compactedAt": pc.stamp(),
+        anchor = {"seq": last_seq, "hash": last_hash, "compactedAt": pc.stamp(),
                   "removedTotal": int(read_anchor().get("removedTotal", 0)) + len(removed)}
         temporary = anchor_file().with_name(".anchor.tmp")
         temporary.write_text(json.dumps(anchor), encoding="utf-8")

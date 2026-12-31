@@ -4,6 +4,10 @@ const onByDefault = new Set([
   "maskSensitive", "requireExpiration", "includeIssuedAt", "generateJwtId", "failOnInvalid",
   "header", "trimValues", "skipBlankLines", "validateIdocType",
   "redeliverFailedFiles", "failOnTimeout",
+  "tlsVerify", "waitForAck", "cleanSession", "hl7DecodeValues", "hl7EscapeValues", "grpcUseTls", "protobufProtoFieldNames",
+  "copybookTrimText", "copybookStrictNumbers", "copybookIncludeRedefines", "unseenOnly", "includeAttachmentContent",
+  "keepOrder", "reportDeletes", "failOnMismatch", "followNextLinks", "preserveAttributes",
+  "failIfMissing", "includeProcessState", "provideCommandOutput", "runOnceOnLocalStart", "compressData", "raiseForStatus", "representationExists",
 ]);
 
 export function booleanFieldValue(key: string, value: unknown): boolean {

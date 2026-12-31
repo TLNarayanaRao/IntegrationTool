@@ -1,9 +1,9 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { mapperFunctionCatalog } from "./mapper-functions";
+import { argumentSelection, functionSuggestions } from "./functionSuggestions";
 import { completeMapping, completionExpected, loopFocusSuggestions, mappingPathSuggestions } from "./mappingCompletion";
 import { focusNextMapping } from "./mappingFocus";
-import { xpathSuggestions } from "./xpathPalette";
+import { PropertyContext } from "./PropertyField";
 
 export default function MappingExpressionInput({ value, onChange, onCommit, error = "", paths = [], label = "Mapping expression", multiline = false, placeholder = "Type a data path or function…" }: any) {
   const id = useId();
@@ -56,14 +56,16 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
   }, [multiline]);
   const [caret, setCaret] = useState<number | null>(null);
   const prefix = text.slice(0, caret ?? text.length);
-  const token = prefix.match(/(?:\$\{?|)([\p{L}\p{N}_:.@#%~\[\]-]+)$/u)?.[1] || "";
+  const token = prefix.match(/(?:\$\{?|)([\p{L}\p{M}\p{So}\u200d\p{N}_:.@#%~\[\]-]+)$/u)?.[1] || "";
+  const project = useContext(PropertyContext);
+  const properties = useMemo(() => project.properties.map(item => item.key), [project.properties]);
   const focusOptions = open ? loopFocusSuggestions(paths, prefix, completionSelected) : [];
+  const functionOptions = open ? functionSuggestions(prefix, { functions: project.functions, properties })
+    .filter(option => !focusOptions.some(focus => focus.label === option.insert)) : [];
   const pathOptions = open && token ? mappingPathSuggestions(paths, prefix)
     .filter(path => !focusOptions.some(option => option.label === path) && path !== "." && path !== "..")
-    .map(path => ({ label: path, insert: path.endsWith("()") ? path : `\${${path}}` }))
-    .concat(xpathSuggestions(prefix).filter(option => !focusOptions.some(focus => focus.label === option.insert)),
-      mapperFunctionCatalog.filter(fn => fn.name.toLowerCase().startsWith(token.toLowerCase())).map(fn => ({ label: fn.signature, insert: fn.template }))) : [];
-  const options = [...focusOptions, ...pathOptions].slice(0, 30);
+    .map(path => ({ label: path, insert: path.endsWith("()") ? path : `\${${path}}` })) : [];
+  const options = [...focusOptions, ...pathOptions, ...functionOptions].slice(0, 80);
   // A highlighted suggestion is the one Enter applies. Nothing is highlighted while Enter would keep the text as it is.
   const highlighted = completionSelected || (typed && completionExpected(prefix, paths));
   const activeOption = options.length && highlighted ? Math.min(index, options.length - 1) : -1;
@@ -84,8 +86,10 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
     setCaret(null);
     setOpen(false); setIndex(0);
     if(option.needsArguments)requestAnimationFrame(()=>{
-      const position=completed.lastIndexOf('()')+1;
-      if(position>0){input.current?.focus();input.current?.setSelectionRange(position,position);setCaret(position);}
+      // The call ends where the text after the caret starts.
+      const selection=argumentSelection(option.insert);
+      const start=completed.length-(current.length-position)-option.insert.length;
+      if(selection&&start>=0){input.current?.focus();input.current?.setSelectionRange(start+selection[0],start+selection[1]);setCaret(start+selection[0]);}
     });
     return completed;
   };
@@ -100,7 +104,7 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
     const below = window.innerHeight - rect.bottom - margin;
     const above = rect.top - margin;
     const flip = below < 200 && above > below;
-    const width = Math.min(rect.width, window.innerWidth - 2 * margin);
+    const width = Math.min(Math.max(rect.width, 340), window.innerWidth - 2 * margin);  // Names stay readable beside a narrow field.
     return {
       top: flip ? undefined : rect.bottom, bottom: flip ? window.innerHeight - rect.top : undefined,
       left: Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin)), width,
@@ -108,7 +112,7 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
     };
   })() : null;
   return <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
-    <Input ref={input} data-mapping-input rows={multiline ? 1 : undefined} className={multiline ? "mapping-expression-multiline" : undefined} aria-label={label} role="combobox" aria-autocomplete="list" aria-expanded={open && !!options.length}
+    <Input ref={input} data-mapping-input rows={multiline ? 1 : undefined} className={multiline ? "mapping-expression-multiline" : undefined} aria-label={label} spellCheck={false} role="combobox" aria-autocomplete="list" aria-expanded={open && !!options.length}
       aria-activedescendant={activeOption >= 0 ? `${id}-${activeOption}` : undefined}
       aria-controls={id} value={text} placeholder={placeholder} style={{ width: "100%", boxSizing: "border-box" }}
       aria-invalid={!!error} aria-describedby={error ? `${id}-error` : undefined} title={error || text || undefined}
@@ -125,7 +129,7 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
         if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); event.stopPropagation(); const option = options[Math.max(0, activeOption)]; const completed = choose(option); if (event.key === "Enter" && !("needsArguments" in option && option.needsArguments)) commitAndAdvance(completed); }
       }}/>
     {error && <small id={`${id}-error`} className="mapping-validation-error" role="alert">{error}</small>}
-    {dropdown && createPortal(<div ref={listbox} id={id} role="listbox" style={{ position: "fixed", ...dropdown, boxSizing: "border-box", zIndex: 100000, overflow: "auto", background: "var(--panel, #102c3b)", color: "var(--text, #e0edf5)", border: "1px solid #528ba3" }}>
+    {dropdown && createPortal(<div ref={listbox} id={id} role="listbox" style={{ position: "fixed", ...dropdown, boxSizing: "border-box", zIndex: 100000, overflow: "auto", overflowWrap: "anywhere", background: "var(--panel, #102c3b)", color: "var(--text, #e0edf5)", border: "1px solid #528ba3" }}>
       {options.map((option, i) => <div id={`${id}-${i}`} role="option" aria-selected={i === activeOption} key={`${option.label}-${i}`}
         onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}
         style={{ padding: "6px 8px", cursor: "pointer", background: i === activeOption ? "#246282" : undefined, color: i === activeOption ? "#ffffff" : undefined }}>{option.label}</div>)}

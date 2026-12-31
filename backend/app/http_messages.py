@@ -1,10 +1,11 @@
 """Structured request inputs and MIME envelopes for HTTP and REST activities."""
 from __future__ import annotations
 from .json_exact import dumps_exact
+from .text_safety import XML_ILLEGAL, decode_received, header_bytes, header_text, query_pairs, tolerant_xml, utf8_bytes
 from decimal import Decimal
-import base64, json, re, urllib.parse, uuid
+import base64, binascii, json, re, urllib.parse, uuid
 from email import policy, encoders
-from email.message import Message
+from email.message import EmailMessage, Message
 from email.parser import BytesParser
 from pathlib import Path
 
@@ -22,11 +23,10 @@ def response_message(config, default_body=None):
             if len(values)!=1:raise ValueError('Content-Type is a non-repeating response header')
             value=values[0]
         for item in values:
-            if not isinstance(item,(str,int,float,bool)):raise ValueError('Response header values must be scalars')
+            if not isinstance(item,(str,int,float,bool,Decimal)):raise ValueError('Response header values must be scalars')
             text=wire_text(item)
             if any(ord(char)<32 and char!='\t' or ord(char)==127 for char in text):raise ValueError('Invalid response header value')
-            try:text.encode('latin1')
-            except UnicodeEncodeError:raise ValueError('Response header values must use HTTP Latin-1 encoding') from None
+            header_bytes(text)  # Half of an emoji has no form in a header.
         headers[name.lower()]=[wire_text(item) for item in values] if isinstance(value,list) else wire_text(value)
     for name,value in object_value(config.get('headers'),'Response headers').items():header(name,value)
     if config.get('contentType'):header('content-type',config['contentType'])
@@ -87,9 +87,16 @@ def _soap_root(value):
     from xml.etree import ElementTree
     if isinstance(value,(bytes,bytearray,memoryview)):value=bytes(value)
     elif not isinstance(value,str):return None
-    if re.search(r'<!\s*(?:DOCTYPE|ENTITY)\b' if isinstance(value,str) else rb'<!\s*(?:DOCTYPE|ENTITY)\b',value,re.I):return None
-    try:return ElementTree.fromstring(value)
-    except (ElementTree.ParseError,ValueError,LookupError,RecursionError):return None
+    # The words can also be ordinary text (CDATA, a comment) and UTF-16 hides them, so the parser decides then.
+    unsure=re.search(r'<!\s*(?:DOCTYPE|ENTITY)\b' if isinstance(value,str) else rb'<!\s*(?:DOCTYPE|ENTITY)\b|\x00',value,re.I)
+    class NoDoctype(ElementTree.TreeBuilder):
+        def doctype(self,name,pubid,system):raise ValueError('A SOAP message cannot have a DTD')
+    try:return ElementTree.fromstring(value,ElementTree.XMLParser(target=NoDoctype()) if unsure else None)
+    except (ElementTree.ParseError,ValueError,LookupError,RecursionError):
+        # Control characters, emoji halves or Windows-1252 bytes; a message with a DTD is still refused.
+        document=tolerant_xml(value)
+        try:return document.element_tree() if document is not None else None
+        except (ElementTree.ParseError,ValueError,RecursionError):return None
 
 
 def soap_version(envelope):
@@ -155,15 +162,17 @@ def soap_operation(envelope,headers=None):
     headers=headers or {}
     action=str(headers.get('soapaction') or '').strip().strip('"')
     if not action:
-        found=re.search(r';\s*action\s*=\s*"?([^";]+)',str(headers.get('content-type') or ''),re.I)
-        action=found[1].strip() if found else ''
+        media=Message();media['content-type']=re.sub(r'[\r\n]+',' ',str(headers.get('content-type') or ''))
+        found=media.get_param('action')
+        action=str(found[2] if isinstance(found,tuple) else found or '').strip()
     return action or None
 
 
 def soap_fault_envelope(message,soap12=False,client=False):
     """Render a transport or execution failure as the SOAP Fault a SOAP client can read."""
     from xml.sax.saxutils import escape
-    text=escape(str(message))
+    # XML 1.0 has no control characters or lone surrogates, not even escaped: show their number.
+    text=escape(XML_ILLEGAL.sub(lambda found:f'\\u{ord(found[0]):04x}',str(message)))
     if soap12:
         return (f'<?xml version="1.0" encoding="UTF-8"?><env:Envelope xmlns:env="{SOAP12_NAMESPACE}"><env:Body><env:Fault>'
                 f'<env:Code><env:Value>env:{"Sender" if client else "Receiver"}</env:Value></env:Code>'
@@ -222,7 +231,7 @@ def multi_values(pairs):
     return result
 
 def repeating(value):
-    if isinstance(value,dict) and value and all(str(key).isdigit() for key in value):return [value[key] for key in sorted(value,key=lambda item:int(item))]
+    if isinstance(value,dict) and value and all(str(key).isdecimal() for key in value):return [value[key] for key in sorted(value,key=lambda item:int(item))]
     return value
 
 def object_value(value, label):
@@ -249,13 +258,14 @@ def header_values(values):
         name=str(item.get('name',item.get('Name','')));value=item.get('value',item.get('Value'))
         if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+",name) or value is None:raise ValueError('Each dynamic header requires a valid name and value')
         entries = value if isinstance(value, list) else [value]
-        if any(not isinstance(entry, (str, int, float, bool)) for entry in entries):
+        if any(not isinstance(entry, (str, int, float, bool, Decimal)) for entry in entries):
             raise ValueError('Dynamic header values must be scalars or a list of scalars')
         key = name.lower()
         for entry in entries:
             text = wire_text(entry)
-            if not text.isascii() or '\r' in text or '\n' in text:
-                raise ValueError('Dynamic header values must be US-ASCII without newlines')
+            if '\r' in text or '\n' in text or '\x00' in text:
+                raise ValueError('Dynamic header values cannot contain newlines')
+            header_bytes(text)  # Half of an emoji has no form in a header.
             seen[key] = seen.get(key, 0) + 1
             if key in STANDARD_HEADERS and key != 'cookie' and seen[key] > 1:
                 raise ValueError(f'Header {name} is non-repeating')
@@ -287,7 +297,7 @@ def request_config(cfg):
         result['query'] = {**object_value(result.get('query'), 'Default query'),
                            **object_value(config['QueryParameters'], 'Query parameters')}
     if 'QueryString' in config:
-        result['query']={**object_value(result.get('query'), 'Query parameters'),**multi_values(urllib.parse.parse_qsl(str(config['QueryString'] or '').lstrip('?'),keep_blank_values=True))}
+        result['query']={**object_value(result.get('query'), 'Query parameters'),**multi_values(query_pairs(str(config['QueryString'] or '').lstrip('?')))}
     if any(key in config for key in ('host','Host','port','Port','scheme')):
         endpoint=urllib.parse.urlsplit(str(result.get('url') or ''))
         shared=urllib.parse.urlsplit(str(result.get('baseUrl') or ''))
@@ -295,7 +305,7 @@ def request_config(cfg):
         host=str(config.get('host') or config.get('Host') or base.hostname or result.get('host') or 'localhost')
         port=config.get('port',config.get('Port',base.port or result.get('port')))
         if port is not None:
-            if isinstance(port,bool) or not str(port).isdigit() or not 1<=int(port)<=65535:raise ValueError('Port must be an integer between 1 and 65535')
+            if isinstance(port,bool) or not str(port).isdecimal() or not 1<=int(port)<=65535:raise ValueError('Port must be an integer between 1 and 65535')
         scheme=str(config.get('scheme') or base.scheme or ('https' if str(result.get('tlsEnabled')).lower()=='true' else result.get('scheme') or 'http'))
         if ':' in host and not host.startswith('['):host='['+host+']'
         netloc=host+(f':{int(port)}' if port else '')
@@ -320,59 +330,112 @@ def request_config(cfg):
     result['_structuredRequest']=True
     return result
 
+def set_content_type(part,value):
+    """The media type as written. Message.set_type rejects a parameter value with a slash."""
+    value=str(value)
+    if '\r' in value or '\n' in value:raise ValueError('Invalid MIME header')
+    if not re.match(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+/[!#$%&'*+.^_`|~0-9A-Za-z-]+\s*(?:;|$)",value.strip()):raise ValueError('Invalid MIME content type: '+value[:80])
+    del part['MIME-Version'];part['MIME-Version']='1.0'
+    del part['Content-Type'];part['Content-Type']=value.strip()
+
+def set_multipart_type(message,value):
+    """A multipart type with its parameters, such as type and start of multipart/related, and this message's own boundary."""
+    if not str(value).strip().lower().startswith('multipart/'):raise ValueError('A MIME envelope requires a multipart content type')
+    boundary=message.get_boundary()
+    media=re.sub(r';\s*boundary\s*=\s*(?:"[^"]*"|[^;]*)','',str(value),flags=re.I).strip().rstrip('; ')
+    set_content_type(message,f'{media}; boundary="{boundary}"')
+
 def mime_message(envelope,limit,depth=0,budget=None):
     if depth>8:raise ValueError('MIME nesting exceeds 8 levels')
     if not isinstance(envelope,dict):raise ValueError('mimeEnvelopeElement must be an object')
-    budget=budget if budget is not None else [0,0]
+    budget=budget if budget is not None else [0,0,{}]
     parts=repeating(envelope.get('mimePart')) or []
     if isinstance(parts,dict):parts=[parts]
     if not isinstance(parts,list) or not parts:raise ValueError('mimeEnvelopeElement requires at least one mimePart')
-    message=Message(policy=policy.SMTP);message.set_type('multipart/mixed');message.set_boundary('mina-'+uuid.uuid4().hex)
+    message=Message(policy=policy.SMTP);set_content_type(message,'multipart/mixed; boundary="mina-'+uuid.uuid4().hex+'"')
     for part in parts:
         budget[0]+=1
         if budget[0]>256 or not isinstance(part,dict):raise ValueError('MIME envelope requires valid parts (maximum 256)')
         alternatives=[key for key in ('binaryContent','textContent','fileName','mimeEnvelopeElement') if key in part and part[key] is not None]
         if len(alternatives)!=1:raise ValueError('Each mimePart requires exactly one of binaryContent, textContent, fileName or mimeEnvelopeElement')
         choice=alternatives[0];headers=header_values(part.get('mimeHeaders') or {})
-        if choice=='mimeEnvelopeElement':child=mime_message(part[choice],limit,depth+1,budget)
+        if choice=='mimeEnvelopeElement':
+            child=mime_message(part[choice],limit,depth+1,budget)
+            if headers.get('content-type'):set_multipart_type(child,headers['content-type'])
+            headers.pop('content-type',None)
         else:
             value=part[choice]
             if choice=='fileName':
                 with Path(str(value)).expanduser().open('rb') as source:raw=source.read(limit+1)
             elif choice=='binaryContent':raw=bytes(value) if isinstance(value,(bytes,bytearray,list)) else base64.b64decode(str(value),validate=True)
-            else:raw=str(value).encode('utf-8')
+            else:raw=utf8_bytes(str(value),'The MIME text part')
             budget[1]+=len(raw)
             if budget[1]>limit:raise ValueError('MIME attachment body limit exceeded')
-            child=Message(policy=policy.SMTP);child.set_type(str(headers.pop('content-type','text/plain; charset=utf-8' if choice=='textContent' else 'application/octet-stream')));child.set_payload(raw)
+            child=Message(policy=policy.SMTP);set_content_type(child,headers.pop('content-type',None) or ('text/plain; charset=utf-8' if choice=='textContent' else 'application/octet-stream'));child.set_payload(raw)
             transfer=str(headers.pop('content-transfer-encoding','base64')).lower()
             if transfer=='base64':encoders.encode_base64(child)
-            elif transfer=='quoted-printable':encoders.encode_quopri(child)
-            elif transfer in ('binary','8bit','7bit'):child['Content-Transfer-Encoding']=transfer
+            elif transfer in ('quoted-printable','binary','8bit','7bit'):
+                # The email writer rewrites line ends and drops 8-bit bytes. Write a mark, and put the exact content in its place.
+                if transfer=='quoted-printable':raw=binascii.b2a_qp(raw,quotetabs=True,istext=False).replace(b'=\n',b'=\r\n')
+                mark='mina-part-'+uuid.uuid4().hex
+                budget[2][mark.encode()]=raw
+                child.set_payload(mark);child['Content-Transfer-Encoding']=transfer
             else:raise ValueError('Unsupported MIME content-transfer-encoding')
         for key,value in headers.items():
             if '\r' in key+str(value) or '\n' in key+str(value):raise ValueError('Invalid MIME header')
-            for text in value if isinstance(value,list) else [value]:child[key]=str(text)
+            for text in value if isinstance(value,list) else [value]:
+                text=wire_text(text)
+                if not text.isascii():
+                    # HTTP receivers expect the UTF-8 name as browsers send it, not the =?utf-8?...?= form of e-mail.
+                    mark='mina-part-'+uuid.uuid4().hex
+                    budget[2][mark.encode()]=utf8_bytes(text,f'MIME header {key}')
+                    text=mark
+                child[key]=text
         message.attach(child)
     return message
 
 def mime_body(envelope,limit,body=None,body_type='application/json'):
-    message=mime_message(envelope,limit)
-    if body_type.lower().startswith('multipart/'):
-        message.set_type(body_type.split(';',1)[0]);body_type='application/json'
+    marks={}
+    message=mime_message(envelope,limit,budget=[0,0,marks])
+    if body_type.strip().lower().startswith('multipart/'):
+        set_multipart_type(message,body_type)
+        root=message.get_param('type')
+        body_type=root if isinstance(root,str) and '/' in root and not root.lower().startswith('multipart/') else 'application/json'
     if body is not None:
-        part=Message(policy=policy.SMTP);part.set_type(body_type);part.set_payload(bytes(body) if isinstance(body,(bytes,bytearray)) else dumps_exact(body).encode() if isinstance(body,(dict,list,bool,int,float,Decimal)) else str(body).encode());encoders.encode_base64(part);message.set_payload([part,*message.get_payload()])
+        part=Message(policy=policy.SMTP);set_content_type(part,body_type);part.set_payload(bytes(body) if isinstance(body,(bytes,bytearray)) else dumps_exact(body).encode() if isinstance(body,(dict,list,bool,int,float,Decimal)) else str(body).encode());encoders.encode_base64(part);message.set_payload([part,*message.get_payload()])
     raw=message.as_bytes().split(b'\r\n\r\n',1)[1]
+    if marks:raw=re.sub(rb'mina-part-[0-9a-f]{32}',lambda found:marks.get(found[0],found[0]),raw)
     if len(raw)>limit:raise ValueError('MIME request body limit exceeded')
     return raw,message['Content-Type']
 
+class _WirePolicy(policy.EmailPolicy):
+    """Header bytes above ASCII are read (UTF-8, else Latin-1) instead of becoming U+FFFD: a file name of a browser form."""
+    def header_source_parse(self, sourcelines):
+        name, value = super().header_source_parse(sourcelines)
+        if not value.isascii():
+            value = header_text(value.encode('ascii', 'surrogateescape'))
+        return name, value
+
+
+class _Part(EmailMessage):
+    """A part whose attached message (message/rfc822) stays the bytes that were sent, not a parsed copy."""
+    opaque = True
+
+    def get_content_type(self):
+        media = super().get_content_type()
+        return 'application/octet-stream' if self.opaque and media.startswith('message/') else media
+
+
 def parse_mime_entity(content_type, raw):
-    return BytesParser(policy=policy.default).parsebytes(
+    message = BytesParser(_Part, policy=_WirePolicy()).parsebytes(
         ('Content-Type: ' + content_type + '\r\nMIME-Version: 1.0\r\n\r\n').encode() + raw
     )
+    for part in message.walk(): part.opaque = False
+    return message
 
 
 def response_encoding(response,raw):
-    return (response.charset_encoding and response.encoding) or xml_encoding(raw,response.headers.get('content-type','')) or 'utf-8'
+    return (response.charset_encoding and response.encoding) or xml_encoding(raw,response.headers.get('content-type',''))
 
 
 def response_tree(response,raw,*,mime=None,has_body=True):
@@ -383,7 +446,7 @@ def response_tree(response,raw,*,mime=None,has_body=True):
     result={'statusLine':{'httpVersion':response.http_version,'statusCode':response.status_code,'reasonPhrase':response.reason_phrase},'Headers':group,'body':None}
     if raw is None:
         return result
-    result.update(asciiContent=raw.decode(response_encoding(response,raw),errors='replace'),binaryContent=base64.b64encode(raw).decode())
+    result.update(asciiContent=decode_received(raw,response_encoding(response,raw)),binaryContent=base64.b64encode(raw).decode())
     if has_body and 'multipart/' in headers.get('content-type','').lower():
         message=mime if mime is not None else parse_mime_entity(headers['content-type'],raw);count=[0]
         def unpack(message,depth=0):
@@ -402,7 +465,7 @@ def response_tree(response,raw,*,mime=None,has_body=True):
                 if part.is_multipart():value['mimeEnvelopeElement']=unpack(part,depth+1)
                 else:
                     payload=part.get_payload(decode=True) or b''
-                    if part.get_content_maintype()=='text':value['textContent']=payload.decode(part.get_content_charset() or 'utf-8',errors='replace')
+                    if part.get_content_maintype()=='text':value['textContent']=decode_received(payload,part.get_content_charset())
                     else:value['binaryContent']=base64.b64encode(payload).decode()
                 parts.append(value)
             return {'mimePart':parts}

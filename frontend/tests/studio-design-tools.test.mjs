@@ -1,5 +1,6 @@
 // Arrange Task, Compare Environments, Design Document and Control Plane sign-in.
-import test from "node:test";
+import test, { after } from "node:test";
+import { createServer } from "vite";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
@@ -10,7 +11,9 @@ const compile = name => ts.transpileModule(read(name), { compilerOptions: { modu
 const compareUrl = encode(compile("environmentCompare.ts"));
 const { arrangeTask } = await import(encode(compile("taskLayout.ts")));
 const { compareEnvironments, addMissingProperties } = await import(compareUrl);
-const { designDocument } = await import(encode(compile("designDocument.ts").replace('"./environmentCompare"', JSON.stringify(compareUrl))));
+const vite = await createServer({ appType: "custom", logLevel: "silent", server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true } });
+after(() => vite.close());
+const { designDocument } = await vite.ssrLoadModule("/src/designDocument.ts");
 
 const step = (id, type = "basic", x = 0, y = 0) => ({ id, type, name: id, position: { x, y } });
 const link = (source, target) => ({ source, target });

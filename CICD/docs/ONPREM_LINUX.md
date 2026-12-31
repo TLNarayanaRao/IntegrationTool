@@ -69,7 +69,8 @@ and set `deploy.target: linux` in `CICD/environments/<env>.yaml`.
       failure: print the journal, switch back to the previous release (or previous configuration),
       restart it and exit 3.
 3. If a host fails, the remaining hosts are not touched and hosts already updated in this run
-   are rolled back (`MINA_ROLLBACK_ALL_ON_FAILURE=true`), so all hosts keep running one version.
+   return to the release they ran before (`MINA_ROLLBACK_ALL_ON_FAILURE=true`), so all hosts keep
+   running one version. A host that already had this release is left alone.
 
 Every host runs its own instance. For listeners behind a load balancer this gives
 redundancy; for singleton consumers or schedules list one host only.
@@ -118,13 +119,24 @@ journalctl -u mina-app@$APP -f
 ```bash
 sudo mina-app-install status --app orders      # current/previous release and unit state
 sudo mina-app-install list --app orders        # installed releases, newest first
+sudo mina-app-install logs --app orders --lines 200
+sudo mina-app-install restart --app orders     # waits until healthy (--health-url, --health-timeout)
+sudo mina-app-install stop --app orders        # stays stopped after a reboot
+sudo mina-app-install start --app orders       # also starts at boot again
 journalctl -u mina-app@orders -n 200           # application log (JSON when MINA_LOG_FORMAT=json)
 sudo systemctl stop mina-app@orders            # stop (in-flight jobs get MINA_SHUTDOWN_GRACE_SECONDS)
 ```
 
+From the runner, on every host: `MINA_LINUX_HOSTS=... CICD/linux/app-linux.sh restart orders`. From
+GitHub: **MINA apps operate** (see [OPERATIONS.md](OPERATIONS.md)). Hosts prepared before December
+2026 need `bootstrap-host.sh` once more for `start`, `stop`, `restart` and `logs`.
+
 ## Roll back
 
-- Automatic: a failed health check returns the host to the previous release.
+- Automatic: a failed health check returns the host to the previous release. The release to return to
+  stays the one from before the failed deployment.
+- Two changes of one application on a host wait for each other, 15 minutes at most (exit 6: nothing was
+  changed). Hosts get this, like every change of the installer, by running `bootstrap-host.sh` once more.
 - From the runner: `MINA_LINUX_HOSTS=... CICD/linux/rollback-linux.sh orders [release-id]`.
 - On a host: `sudo mina-app-install rollback --app orders [--to 1.3.2-abcdef012345]`.
 - From GitHub: re-run the deploy job of the last good workflow run, or run the deploy workflow

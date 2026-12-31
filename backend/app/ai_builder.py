@@ -442,6 +442,8 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
         'source protocol: amqp': ('amqp', 'receive', 'AMQP Receive Message'),
         'target protocol: amqp': ('amqp', 'send', 'AMQP Send Message'),
         'source protocol: sqs': ('basic', 'sqs_receive', 'SQS Receive Message'),
+        'source protocol: mllp': ('basic', 'mllp_receive', 'MLLP Receive'),
+        'target protocol: mllp': ('basic', 'mllp_send', 'MLLP Send'),
         'target protocol: sqs': ('basic', 'sqs_send', 'SQS Send Message'),
         'target protocol: s3': ('basic', 's3_put', 'S3 Write Object'),
         'target protocol: as2': ('basic', 'as2_send', 'AS2 Send'),

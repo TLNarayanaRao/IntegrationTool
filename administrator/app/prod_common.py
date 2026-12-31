@@ -13,18 +13,23 @@ import re
 import sqlite3
 import threading
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Annotated, Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import HTTPException, Request
+from pydantic import AfterValidator
 
 from . import access
 from .time_utils import log_timestamp
 
 _CORE: Any = None
+# Set while a request runs whose operator overrode an active calendar freeze.
+FREEZE_OVERRIDDEN: ContextVar[bool] = ContextVar("mina_freeze_overridden", default=False)
 ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}")
 TEXT_LIMIT = 2000
 
@@ -84,6 +89,24 @@ def require_time(value: Any, field: str) -> datetime:
     return parsed
 
 
+def require_date(value: Any, field: str) -> datetime:
+    """``require_time`` for a moment that is stored and calculated with: years 2000 to 9000 only.
+    Closer to the ends of the calendar, adding a shift, a duration or a time zone overflows."""
+    parsed = require_time(value, field)
+    if not 2000 <= parsed.year <= 9000:
+        raise HTTPException(422, f"{field} must be a year between 2000 and 9000")
+    return parsed
+
+
+def is_web_link(value: str) -> bool:
+    """True for an http(s) address with a host; malformed addresses such as ``http://[`` are not links."""
+    try:
+        parts = urlsplit(value)
+        return parts.scheme in {"http", "https"} and bool(parts.hostname)
+    except ValueError:
+        return False
+
+
 def age_seconds(value: Any) -> float | None:
     parsed = parse_time(value)
     return None if parsed is None else max(0.0, (utcnow() - parsed).total_seconds())
@@ -116,6 +139,9 @@ def batch():
         yield
     finally:
         _BATCH.values = None
+        connection, _BATCH.metrics = getattr(_BATCH, "metrics", None), None
+        if connection is not None:
+            connection[1].close()
 
 
 def once(key: Any, read: Any) -> Any:
@@ -163,6 +189,15 @@ def text(value: Any, limit: int = TEXT_LIMIT) -> str:
     return str(value or "").strip()[:limit]
 
 
+def _visible_name(value: str) -> str:
+    if not value.strip():
+        raise ValueError("Enter a name that is more than spaces")
+    return value.strip()
+
+
+Name = Annotated[str, AfterValidator(_visible_name)]  # a request field whose value is shown in lists
+
+
 def checked_id(value: Any, field: str = "id") -> str:
     candidate = str(value or "")
     if not ID_PATTERN.fullmatch(candidate):
@@ -173,7 +208,39 @@ def checked_id(value: Any, field: str = "id") -> str:
 # ----------------------------------------------------------------------- identity
 
 def caller(request: Request) -> dict[str, Any]:
-    return core().identity(request)
+    """The identity behind ``request``. For a read, ``readTeams`` lists every team it may see
+    (the console's "All my teams"); changes stay limited to the active team, ``teamId``."""
+    identity = core().identity(request)
+    if str(getattr(request, "method", "") or "").upper() in access.READ_METHODS:
+        teams = access.caller_teams(identity)
+        if teams is not None:
+            return {**identity, "readTeams": sorted(teams)}
+    return identity
+
+
+def readable_teams(identity: dict[str, Any]) -> set[str] | None:
+    """Teams whose records ``identity`` sees with this request (None: every team)."""
+    if is_technology(identity):
+        return None
+    teams = identity.get("readTeams")
+    return set(teams) if isinstance(teams, list) else {identity["teamId"]} if identity.get("teamId") else set()
+
+
+def reads_team(identity: dict[str, Any], team_id: Any) -> bool:
+    teams = readable_teams(identity)
+    return teams is None or team_id in teams
+
+
+def file_part(value: Any) -> str:
+    """Text that is safe inside a download file name."""
+    return "-".join("".join(letter if letter.isascii() and letter.isalnum() else " " for letter in str(value or "")).split())[:80] or "download"
+
+
+def as_team(identity: dict[str, Any], team_id: Any) -> dict[str, Any]:
+    """``identity`` with ``team_id`` as the active team and the roles it has there."""
+    if is_technology(identity) or not team_id or team_id == identity.get("teamId"):
+        return identity
+    return {**identity, "teamId": team_id, "roles": access.team_roles(identity, team_id)}
 
 
 def is_technology(identity: dict[str, Any]) -> bool:
@@ -194,15 +261,17 @@ def actor(identity: dict[str, Any]) -> dict[str, Any]:
             "teamId": text(identity.get("teamId"), 200), "roles": [text(role, 80) for role in identity.get("roles") or []][:10]}
 
 
-def service_request(identity: dict[str, Any]) -> Any:
+def service_request(identity: dict[str, Any], *, approved: bool = False) -> Any:
     """A request stand-in for background work done on behalf of ``identity``.
 
     The core lifecycle functions only read ``request.state.identity``, so a
-    background rollout keeps the permissions of the operator who started it."""
+    background rollout keeps the permissions of the operator who started it.
+    ``approved`` marks a change whose target environment was already checked
+    and approved (an executed change request)."""
     stored = {"principalId": identity.get("principalId"), "name": identity.get("name"), "teamId": identity.get("teamId"),
               "teamKind": identity.get("teamKind"), "controlPlaneAccess": bool(identity.get("controlPlaneAccess")),
               "roles": list(identity.get("roles") or [])}
-    return SimpleNamespace(state=SimpleNamespace(identity=stored), headers={}, client=None, url=SimpleNamespace(path="/internal"))
+    return SimpleNamespace(state=SimpleNamespace(identity=stored, approved_change=approved), headers={}, client=None, url=SimpleNamespace(path="/internal"))
 
 
 def audit(action: str, target: str, detail: str = "", *, identity: dict[str, Any] | None = None,
@@ -220,6 +289,11 @@ def deployments() -> list[dict[str, Any]]:
 
 def deployment(deployment_id: str) -> dict[str, Any] | None:
     return next((item for item in core().read_json(core().DEPLOYMENTS_FILE, []) if item.get("id") == deployment_id), None)
+
+
+def deployment_index() -> dict[str, dict[str, Any]]:
+    """Every stored deployment by id, read once per batch: read-only values for reports."""
+    return once("deployment-index", lambda: {item.get("id"): item for item in core().read_json(core().DEPLOYMENTS_FILE, [])})
 
 
 def plane_of(item: dict[str, Any]) -> str:
@@ -258,16 +332,28 @@ def _metrics_connection():
 
 
 def activity_query(sql: str, values: list[Any]) -> list[tuple]:
-    """Run a read-only query against the activity-metrics store; [] when absent."""
-    connection = _metrics_connection()
+    """Run a read-only query against the activity-metrics store; [] when absent.
+
+    Inside a batch one connection (and its page cache) serves every query; each
+    query still sees the newest data, because no transaction stays open."""
+    batched = getattr(_BATCH, "values", None) is not None
+    path = str(core().metrics_path())
+    kept = getattr(_BATCH, "metrics", None) if batched else None
+    if kept is not None and kept[0] != path:
+        kept[1].close()
+        kept = _BATCH.metrics = None
+    connection = kept[1] if kept else _metrics_connection()
     if connection is None:
         return []
+    if batched:
+        _BATCH.metrics = (path, connection)
     try:
         return connection.execute(sql, values).fetchall()
     except sqlite3.Error:
         return []
     finally:
-        connection.close()
+        if not batched:
+            connection.close()
 
 
 def percentile(sorted_values: list[float], fraction: float) -> float | None:

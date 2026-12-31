@@ -1,5 +1,6 @@
 // WSDL of a SOAP activity: load a document, choose an operation, copy a sample message.
 import { useEffect, useRef, useState } from "react";
+import { readTextFile } from "./textFile";
 import { ClipboardCopy, FileUp, Trash2 } from "lucide-react";
 import "./wsdl-panel.css";
 
@@ -44,12 +45,7 @@ export default function WsdlPanel({ config, setConfig }: { config: any; setConfi
   const load = async (file?: File) => {
     if (!file) return;
     if (file.size > LIMIT) { setStatus("The WSDL is larger than 8 MB. Enter its file path instead."); return; }
-    // Bytes keep a declared encoding readable: decode as the XML declaration says.
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const declared = new TextDecoder("latin1").decode(bytes.slice(0, 200)).match(/encoding\s*=\s*["']([\w.-]+)["']/i)?.[1];
-    const mark = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : declared || "utf-8";
-    let text = "";
-    try { text = new TextDecoder(mark).decode(bytes); } catch { text = new TextDecoder().decode(bytes); }
+    const text = await readTextFile(file);
     setStatus("");
     setConfig({ wsdlContent: text, wsdl: "" });
   };

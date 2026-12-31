@@ -54,7 +54,7 @@ export default function StudioCommands({ groups, onClose }: {
     onClose();
     command.action();
     requestAnimationFrame(() => {
-      if (document.activeElement === document.body && !document.querySelector(".viewport-modal-layer"))
+      if (document.activeElement === document.body && ![...document.querySelectorAll(".viewport-modal-layer")].some(item => item.getClientRects().length))
         previousFocus.current?.focus({preventScroll: true});
     });
   };

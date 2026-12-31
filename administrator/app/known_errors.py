@@ -16,7 +16,6 @@ from __future__ import annotations
 import hashlib
 import re
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -168,7 +167,7 @@ def _fields(payload: KnownErrorRequest) -> dict[str, Any]:
     fields = {key: value.strip() for key, value in payload.model_dump().items()}
     if len(_words(fields["messageContains"])) < 4 or len(fields["title"]) < 3 or len(fields["fix"]) < 3:
         raise HTTPException(422, "Enter a title, at least 4 characters of the message, and the fix")
-    if fields["link"] and (urlsplit(fields["link"]).scheme not in {"http", "https"} or not urlsplit(fields["link"]).hostname):
+    if fields["link"] and not pc.is_web_link(fields["link"]):
         raise HTTPException(422, "The link must be an http(s) URL")
     return fields
 

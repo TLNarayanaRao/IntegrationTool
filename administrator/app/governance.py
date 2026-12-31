@@ -21,7 +21,7 @@ runtime_ops.py). It registers ``/api/governance/*`` and:
   optional restart, and roll back to an earlier version. Values are never
   returned by the API, written to the audit trail or exported.
 * **Team quotas** - maximum active deployments, worker instances and packages
-  per team, enforced through ``main.DEPLOYMENT_GUARDS``.
+  per team, enforced through ``main.DEPLOYMENT_GUARDS`` and ``main.PACKAGE_GUARDS``.
 * **Security posture** - a checklist of risky settings and stale credentials.
 * **Configuration export/import** - teams, principals, resources, quotas and
   governance settings as JSON without secret values, with a dry-run plan.
@@ -49,7 +49,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import audit_ledger
+from . import audit_ledger, insight_logs
 from . import prod_common as pc
 
 LOG = logging.getLogger(__name__)
@@ -400,23 +400,49 @@ def classify(method: str, path: str, body: dict[str, Any]) -> tuple[list[str], b
     return ["admin"], False
 
 
+# The body fields each route group really acts on. Any other field is ignored by the
+# route, so it must not say which environment the request is about: an extra
+# "environment": "dev" let a dev-only account act on production records.
+BODY_TARGETS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("deployments", "bulk"), ("deploymentIds",)),
+    (("deployments",), ("environment",)),
+    (("releases",), ("environment",)),
+    (("production", "rollouts"), ("deploymentIds",)),
+    (("production", "promotions"), ("toStage",)),
+    (("runtime-ops", "failed-jobs"), ("deploymentId",)),
+    (("runtime-ops", "runbooks"), ("deploymentId",)),
+    (("governance", "secrets", "rotate"), ("deploymentIds",)),
+)
+
+
+def body_targets(parts: list[str], body: dict[str, Any]) -> dict[str, Any]:
+    fields = next((names for prefix, names in BODY_TARGETS if tuple(parts[:len(prefix)]) == prefix), ())
+    return {name: body[name] for name in fields if name in body}
+
+
 def request_environments(path: str, body: dict[str, Any]) -> set[str]:
-    """Environments a request acts on, from path ids, linked records and JSON body fields."""
+    """Environments a request acts on, from path ids, linked records and the JSON fields the route uses.
+
+    Empty when they cannot be determined, also when the stored record the path names has no known environment."""
     parts = [part for part in path.split("/") if part][1:]
+    sent, body = body, body_targets(parts, body)
     deployments = {str(item.get("id")): item for item in all_deployments()}
     found: set[str] = set()
     ids: set[str] = set()
     if parts[:1] == ["packages"] and len(parts) == 5 and parts[3] == "environments":
         found.add(parts[4])
-    for key in ("environment", "targetEnvironment"):
-        if isinstance(body.get(key), str) and body[key]:
-            found.add(body[key])
-    for key in ("deploymentId", "sourceDeploymentId", "targetDeploymentId"):
-        if isinstance(body.get(key), str):
-            ids.add(body[key])
+    if isinstance(body.get("environment"), str) and body["environment"]:
+        found.add(body["environment"])
+    if isinstance(body.get("deploymentId"), str):
+        ids.add(body["deploymentId"])
+    if parts[:2] in (["runtime-ops", "commands"], ["runtime-ops", "runbooks"]) and len(parts) >= 3:
+        target = runtime_record_target(parts, sent)
+        if target not in deployments:
+            return set()
+        ids.add(target)
     for key in ("deploymentIds",):
         if isinstance(body.get(key), list):
-            ids.update(str(value) for value in body[key][:500])
+            ids.update(str(value) for value in body[key])
     ids.update(part for part in parts if part in deployments)
     if isinstance(body.get("toStage"), str):
         try:
@@ -442,7 +468,9 @@ def request_environments(path: str, body: dict[str, Any]) -> set[str]:
             records = rollouts.rollouts() if parts[1] == "rollouts" else promotions.promotions()
             record = next((value for value in records if value.get("id") == parts[2]), None)
             if record:
-                ids.update(str(value) for value in record.get("deploymentIds") or [])
+                # A rollout stores its deployments by id; without them no environment-scoped
+                # account could promote, abort or roll back even its own rollout.
+                ids.update(str(value) for value in record.get("deployments") or {})
                 for key in ("targetEnvironment", "environment"):
                     if record.get(key):
                         found.add(str(record[key]))
@@ -455,6 +483,38 @@ def request_environments(path: str, body: dict[str, Any]) -> set[str]:
     return found
 
 
+def runtime_record_target(parts: list[str], body: dict[str, Any]) -> str | None:
+    """The deployment a stored runtime command or runbook acts on."""
+    from . import alert_rules, runbooks, runtime_commands
+    if parts[1] == "commands":
+        record = next((value for value in runtime_commands.commands() if value.get("id") == parts[2]), None)
+        return (record or {}).get("deploymentId")
+    record = next((value for value in runbooks.runbooks() if value.get("id") == parts[2]), None) or {}
+    if parts[3:] != ["run"] or record.get("deploymentId"):
+        return record.get("deploymentId")
+    incident = next((value for value in pc.load(alert_rules.INCIDENTS_FILE, []) if value.get("id") == body.get("incidentId")), None) \
+        if isinstance(body.get("incidentId"), str) else None
+    chosen = body.get("deploymentId") or ((incident or {}).get("scope") or {}).get("deploymentId")
+    return chosen if isinstance(chosen, str) else None
+
+
+def require_target_scopes(request: Request, environment: str, required: tuple[str, ...], action: str) -> None:
+    """Scope check for a target only the route can see: a backup file or a stored revision.
+
+    The middleware judges the deployment's current environment; a restore or revert can
+    move it into another one, where an environment-scoped account may have no rights."""
+    identity = getattr(request.state, "identity", None) or {}
+    if not identity.get("serviceAccountId") or "admin" in (identity.get("scopes") or []):
+        return
+    by_environment = identity.get("environmentScopes") or {}
+    granted = by_environment.get(environment) or [] if by_environment else identity.get("scopes") or []
+    missing = [scope for scope in required if scope not in granted]
+    if missing:
+        reason = f"This service account lacks the {', '.join(missing)} scope in environment {environment} for {action}"
+        pc.audit("service-account.denied", identity["serviceAccountId"], reason, identity=identity, outcome="failure")
+        raise HTTPException(403, reason)
+
+
 def authorize(identity: dict[str, Any], method: str, path: str, body: dict[str, Any],
               client_host: str | None) -> str | None:
     """None when the service account may make this request, otherwise the reason it may not."""
@@ -462,6 +522,7 @@ def authorize(identity: dict[str, Any], method: str, path: str, body: dict[str, 
     if networks:
         try:
             address = ipaddress.ip_address(client_host or "")
+            address = getattr(address, "ipv4_mapped", None) or address  # an IPv4 client of a dual-stack listener
             allowed = any(address in ipaddress.ip_network(value, strict=False) for value in networks)
         except ValueError:
             allowed = False
@@ -526,10 +587,6 @@ async def governance_middleware(request: Request, call_next):
                     await asyncio.to_thread(pc.audit, "service-account.denied", identity["serviceAccountId"],
                                             f"{request.method} {path}: {reason}"[:500], identity=identity, outcome="failure")
                     return JSONResponse(status_code=403, content={"detail": reason})
-        if request.method == "POST" and path == "/api/packages" and not locked and request.query_params.get("overwrite") != "true":
-            refusal = await asyncio.to_thread(package_quota_refusal, request)
-            if refusal:
-                return JSONResponse(status_code=409, content={"detail": refusal})
         response = await call_next(request)
         identity = getattr(request.state, "identity", None)
         if identity:
@@ -812,6 +869,21 @@ def team_usage(team_id: str) -> dict[str, int]:
             "packages": len(packages)}
 
 
+def usage_by_team() -> dict[str, dict[str, int]]:
+    """``team_usage`` of every team with one read of each inventory."""
+    output: dict[str, dict[str, int]] = {}
+    def team(value: Any) -> dict[str, int]:
+        return output.setdefault(value, {"deployments": 0, "instances": 0, "packages": 0})
+    for item in all_deployments():
+        if item.get("state") != "UNDEPLOYED":
+            usage = team(item.get("teamId") or tech_id())
+            usage["deployments"] += 1
+            usage["instances"] += int(item.get("desiredInstances") or 1)
+    for item in core().package_inventory():
+        team(item.get("teamId", tech_id()))["packages"] += 1
+    return output
+
+
 def quota_guard(team_id: str, item: dict[str, Any] | None, instances: int | None) -> None:
     """main.DEPLOYMENT_GUARDS entry (STATE_LOCK held)."""
     limits = quotas().get(team_id) or {}
@@ -833,20 +905,12 @@ def quota_guard(team_id: str, item: dict[str, Any] | None, instances: int | None
                                      f"(this change needs {total}). Ask the Technology Team to raise the quota.")
 
 
-def package_quota_refusal(request: Request) -> str | None:
-    module = core()
-    identity = module.agent_identity(request) or module.resolve_identity(request)
-    if not identity:
-        return None
-    team_id = request.query_params.get("teamId") or identity.get("teamId")
-    limit = (quotas().get(str(team_id)) or {}).get("maxPackages")
-    if limit is None:
-        return None
-    count = team_usage(str(team_id))["packages"]
-    if count >= limit:
-        return (f"Team quota reached: team {team_id} may store at most {limit} packages. "
-                "Delete unused package versions or ask the Technology Team to raise the quota.")
-    return None
+def package_quota_guard(team_id: str) -> None:
+    """main.PACKAGE_GUARDS entry (STATE_LOCK held); not called when an upload replaces a stored version."""
+    limit = (quotas().get(team_id) or {}).get("maxPackages")
+    if limit is not None and team_usage(team_id)["packages"] >= limit:
+        raise HTTPException(409, f"Team quota reached: team {team_id} may store at most {limit} packages. "
+                                 "Delete unused package versions or ask the Technology Team to raise the quota.")
 
 
 # ==================================================================== posture
@@ -964,6 +1028,11 @@ def redact(value: Any) -> tuple[Any, list[str]]:
             return output
         if isinstance(node, list):
             return [walk(child, f"{path}[{index}]") for index, child in enumerate(node)]
+        if isinstance(node, str):  # credentials inside a value, e.g. amqp://user:password@host
+            masked = insight_logs.redact_text(node)
+            if masked != node:
+                removed.append(path)
+            return masked
         return node
     return walk(value, ""), removed
 
@@ -993,6 +1062,37 @@ def export_configuration() -> dict[str, Any]:
                          "serviceAccounts": service_accounts}}
 
 
+def check_sections(sections: dict[str, Any]) -> None:
+    """Refuse an edited or damaged export: ids are used as keys and lists are walked while planning."""
+    def rows(name: str) -> list[dict[str, Any]]:
+        values = sections.get(name)
+        if values is not None and not isinstance(values, list):
+            raise HTTPException(422, f"sections.{name} must be a list")
+        return [value for value in values or [] if isinstance(value, dict)]
+
+    def texts(name: str, row: dict[str, Any], *keys: str) -> None:
+        for key in keys:
+            if row.get(key) is not None and not isinstance(row[key], str):
+                raise HTTPException(422, f"sections.{name}: {key} must be text")
+
+    for name in ("dataPlanes", "serviceAccounts"):
+        for row in rows(name):
+            texts(name, row, "id")
+    for row in rows("teams"):
+        texts("teams", row, "id")
+        scopes = row.get("namespaceScopes")
+        if scopes is not None and not (isinstance(scopes, list) and all(isinstance(scope, dict) for scope in scopes)):
+            raise HTTPException(422, "sections.teams: namespaceScopes must be a list of data plane namespaces")
+        for scope in scopes or []:
+            texts("teams", scope, "dataPlaneId", "namespace")
+    for row in rows("principals"):
+        texts("principals", row, "id", "teamId")
+    for row in rows("resources"):
+        texts("resources", row, "dataPlaneId")
+        if row.get("redactedFields") is not None and not isinstance(row["redactedFields"], list):
+            raise HTTPException(422, "sections.resources: redactedFields must be a list")
+
+
 def import_plan(document: dict[str, Any]) -> dict[str, Any]:
     module = core()
     if not isinstance(document, dict) or document.get("format") != EXPORT_FORMAT or document.get("version") != 1:
@@ -1000,6 +1100,7 @@ def import_plan(document: dict[str, Any]) -> dict[str, Any]:
     sections = document.get("sections")
     if not isinstance(sections, dict):
         raise HTTPException(422, "The export has no sections")
+    check_sections(sections)
     plan: dict[str, list[dict[str, Any]]] = {}
     planes = {plane.get("id"): plane for plane in module.read_json(module.MACHINES_FILE, [])}
     for plane in sections.get("dataPlanes") or []:
@@ -1170,6 +1271,13 @@ class ImportRequest(BaseModel):
 
 # ===================================================================== routes
 
+def checked_name(value: str) -> str:
+    name = pc.text(value, 120)
+    if not name:
+        raise HTTPException(422, "A name is required")
+    return name
+
+
 def register(router: APIRouter) -> None:
     # ---------------------------------------------------------- service accounts
     @router.get("/service-accounts")
@@ -1181,6 +1289,7 @@ def register(router: APIRouter) -> None:
     @router.post("/service-accounts")
     def create_account(payload: ServiceAccountRequest, request: Request):
         identity = pc.require_technology(request)
+        name = checked_name(payload.name)
         team_id = payload.teamId or tech_id()
         team = next((value for value in active_teams() if value.get("id") == team_id), None)
         if team is None:
@@ -1190,7 +1299,7 @@ def register(router: APIRouter) -> None:
         environment_scopes = checked_environment_scopes(payload.environmentScopes, technology)
         networks = checked_networks(payload.allowedNetworks)
         raw, digest, hint = new_token()
-        account = {"id": pc.new_id(), "name": pc.text(payload.name, 120), "description": pc.text(payload.description, 1000),
+        account = {"id": pc.new_id(), "name": name, "description": pc.text(payload.description, 1000),
                    "teamId": team_id, "scopes": scopes, "environmentScopes": environment_scopes, "allowedNetworks": networks,
                    "tokenHash": digest, "tokenHint": hint, "status": "ACTIVE", "createdAt": pc.stamp(),
                    "createdBy": caller_name(identity), "expiresAt": expiry_for(payload.expiresInDays)}
@@ -1213,7 +1322,7 @@ def register(router: APIRouter) -> None:
             values = accounts()
             account = find_account(values, account_id)
             technology = account.get("teamId") == tech_id()
-            account.update(name=pc.text(payload.name, 120), description=pc.text(payload.description, 1000),
+            account.update(name=checked_name(payload.name), description=pc.text(payload.description, 1000),
                            scopes=checked_scopes(payload.scopes, technology),
                            environmentScopes=checked_environment_scopes(payload.environmentScopes, technology),
                            allowedNetworks=checked_networks(payload.allowedNetworks), updatedAt=pc.stamp(),
@@ -1349,11 +1458,12 @@ def register(router: APIRouter) -> None:
     # ------------------------------------------------------------------- quotas
     @router.get("/quotas")
     def list_quotas(request: Request):
-        identity = pc.caller(request)
+        own = pc.caller_teams(request)
         values = quotas()
-        teams = active_teams() if pc.is_technology(identity) else [team for team in active_teams() if team.get("id") == identity.get("teamId")]
+        teams = [team for team in active_teams() if own is None or team.get("id") in own]
+        usage = usage_by_team()
         return [{"teamId": team["id"], "name": team.get("name"), "kind": team.get("kind"), "limits": values.get(team["id"]) or {},
-                 "usage": team_usage(team["id"])} for team in teams]
+                 "usage": usage.get(team["id"]) or {"deployments": 0, "instances": 0, "packages": 0}} for team in teams]
 
     @router.put("/quotas/{team_id}")
     def put_quota(team_id: str, payload: QuotaRequest, request: Request):
@@ -1458,6 +1568,8 @@ def install(app: FastAPI, module: Any) -> None:
         module.SECRETS_REMOVED_HOOKS.append(on_secrets_removed)
     if quota_guard not in module.DEPLOYMENT_GUARDS:
         module.DEPLOYMENT_GUARDS.append(quota_guard)
+    if package_quota_guard not in module.PACKAGE_GUARDS:
+        module.PACKAGE_GUARDS.append(package_quota_guard)
 
     async def stop() -> None:
         await asyncio.to_thread(flush_activity)

@@ -1,4 +1,5 @@
 import XsdStructurePicker from "./XsdStructurePicker";
+import { readTextFile } from "./textFile";
 import {selectXsdStructure, selectedSchemaText} from "./xsdSelection";
 import { useEffect, useRef, useState } from "react";
 import type { SchemaDoc } from "./SchemaStudio";
@@ -81,7 +82,7 @@ export default function EndpointSchemaPicker({ label, value, schemas, onChange }
     setError("");
     try {
       if (file.size > 8 * 1024 * 1024) throw new Error("Select a schema file up to 8 MiB.");
-      const text = await file.text();
+      const text = await readTextFile(file);
       if (read === pendingRead.current) commit({ source: "@file", text, name: file.name });
     } catch (error) {
       if (read === pendingRead.current) setError((error as Error).message);

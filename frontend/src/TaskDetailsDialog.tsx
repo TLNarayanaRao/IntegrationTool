@@ -4,6 +4,7 @@ import ModalLayer from "./ModalLayer";
 import { callMapPath } from "./callMap";
 import { taskCallers, taskCalls, type LinkedTask } from "./taskCalls";
 import { starterMode } from "./taskEntry";
+import { receivedPropertyNames } from "./callProperties";
 import "./environment-compare.css";
 
 type Task = LinkedTask & { description?: string; tracked_fields?: unknown[]; task_variables?: unknown[] };
@@ -18,6 +19,7 @@ export default function TaskDetailsDialog({ tasks, taskId, onOpen, onSave, onClo
   const close = () => { if (!changed || confirm("Discard your changes to the description?")) onClose(); };
   const open = (id: string, activityId?: string) => { if (changed) onSave(description); onOpen(id, activityId); };
   const callers = taskCallers(tasks, taskId), calls = taskCalls(tasks, task);
+  const sent = task.kind === "subtask" ? receivedPropertyNames(task, tasks) : [];
   const event = task.activities.find(activity => activity.type !== "start" && starterMode(activity));
   return <ModalLayer onEscape={close}>
     <form className="environment-compare task-details" role="dialog" aria-modal="true" aria-labelledby="task-details-title" style={{ width: "min(40rem, 100%)" }}
@@ -30,6 +32,7 @@ export default function TaskDetailsDialog({ tasks, taskId, onOpen, onSave, onClo
           <dt>Package</dt><dd>{task.package_path || "Default"}</dd>
           <dt>Task ID</dt><dd>{task.id}</dd>
           <dt>Contents</dt><dd>{task.activities.length} activities · {task.task_variables?.length || 0} task variables · {task.tracked_fields?.length || 0} tracked fields</dd>
+          {sent.length > 0 && <><dt>Properties</dt><dd>{sent.join(", ")} (sent by callers)</dd></>}
         </dl>
         <label>Description<textarea autoFocus value={description} maxLength={2000} placeholder="What this task does, for the people who open it next"
           onChange={change => setDescription(change.target.value)}/></label>

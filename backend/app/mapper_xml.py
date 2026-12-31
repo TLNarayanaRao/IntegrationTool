@@ -1,19 +1,22 @@
 """Offline XML bindings for the portable DataCompose."""
-from .json_exact import dumps_exact
+from .json_exact import dumps_exact, loads_exact
 import base64
 import json
+import math
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import time
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from threading import BoundedSemaphore
 
 from lxml import etree
 
+from .text_safety import refused_character, tolerant_xml
 from .xml_names import XML_ORDER, has_xml_order, legacy_namespace, xml_mapping_field
 
 XSL = '{http://www.w3.org/1999/XSL/Transform}'
@@ -40,15 +43,37 @@ def _xpath_string(value):
         return value.string_value
     if isinstance(value, bool):
         return str(value).lower()
+    if isinstance(value, float):
+        # XPath 1.0 section 4.2: an integer has no decimal point and no number has an exponent.
+        if not math.isfinite(value):
+            return 'NaN' if math.isnan(value) else 'Infinity' if value > 0 else '-Infinity'
+        return str(int(value)) if value.is_integer() else format(Decimal(repr(value)), 'f')
     return str(value) if value is not None else ''
 
 
+def _text_length(length):
+    # NaN and infinity are numbers that int() cannot read.
+    if isinstance(length, float) and not math.isfinite(length):
+        return sys.maxsize if length == math.inf else 0
+    return max(0, math.floor(length))
+
+
+def _base64_to_hex(value):
+    try: return base64.b64decode(''.join(_xpath_string(value).split()), validate=True).hex().upper()
+    except ValueError as error: raise ValueError('base64-to-hex: the text is not valid Base64') from error
+
+
+def _hex_to_base64(value):
+    try: return base64.b64encode(bytes.fromhex(_xpath_string(value).strip())).decode('ascii')
+    except ValueError as error: raise ValueError('hex-to-base64: the text is not valid hexadecimal') from error
+
+
 def _left(value, length):
-    return _xpath_string(value)[:max(0, int(length))]
+    return _xpath_string(value)[:_text_length(length)]
 
 
 def _right(value, length):
-    size = max(0, int(length))
+    size = _text_length(length)
     return _xpath_string(value)[-size:] if size else ''
 
 
@@ -90,9 +115,9 @@ _BW_FUNCTIONS = {
     'timestamp': (lambda: time.time_ns() // 1_000_000, (),
                   'floor((current-dateTime() - xs:dateTime("1970-01-01T00:00:00Z")) div xs:dayTimeDuration("PT0.001S"))',
                   ('xs:integer',)),
-    'base64-to-hex': (lambda value: base64.b64decode(''.join(_xpath_string(value).split()), validate=True).hex().upper(),
+    'base64-to-hex': (_base64_to_hex,
                       ('value',), 'string(xs:hexBinary(xs:base64Binary(string($value))))', ('item()?', 'xs:string')),
-    'hex-to-base64': (lambda value: base64.b64encode(bytes.fromhex(_xpath_string(value).strip())).decode('ascii'),
+    'hex-to-base64': (_hex_to_base64,
                       ('value',), 'string(xs:base64Binary(xs:hexBinary(string($value))))', ('item()?', 'xs:string')),
 }
 
@@ -210,14 +235,25 @@ def parse_xml(value, documents=None):
         value = value.get('xmlString') or value.get('xml') or value.get('content') or value.get('body')
     if not isinstance(value, (str, bytes)):
         raise ValueError('Select an XML source or supply XML text')
-    raw = value.encode('utf-8') if isinstance(value, str) else value
+    # Half of an emoji becomes a reference here, which the parser refuses below with a clear message.
+    raw = value.encode('utf-8', 'xmlcharrefreplace') if isinstance(value, str) else value
     if len(raw) > MAX_XML_BYTES:
         raise ValueError('DataCompose XML input exceeds 8 MiB')
     parser = etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True, huge_tree=False,
                              encoding='UTF-8' if isinstance(value, str) else None,
                              remove_comments=True, remove_pis=True)
     parser.resolvers.add(ProjectResolver(documents))
-    root = etree.fromstring(raw, parser)
+    try:
+        root = etree.fromstring(raw, parser)
+    except etree.XMLSyntaxError:
+        # An emoji as two surrogate references, or Windows-1252 bytes without a declaration.
+        document = tolerant_xml(value)
+        if document is None:
+            raise
+        if document.characters:
+            raise ValueError(f'The XML has the character U+{ord(refused_character(document)):04X}, which XML 1.0 does not allow, so XPath '
+                             'and XSLT cannot read it. Read it with Parse XML and map the parsed fields') from None
+        return parse_xml(document.text, documents)
     if root.getroottree().docinfo.doctype:
         raise ValueError('XML DTDs are disabled in DataCompose')
     return root
@@ -234,6 +270,9 @@ def element_value(element, *, local_names=False, shape=None):
     if element.text and element.text.strip():
         fields['#text'] = element.text
     order, shape_keys = [], []
+    # Text between child elements is kept in order, as Parse XML does.
+    mixed = any(child.tail and child.tail.strip() for child in element)
+    content = [{'#text': element.text}] if mixed and element.text else []
     for child in element:
         if not isinstance(child.tag, str):
             continue
@@ -243,12 +282,18 @@ def element_value(element, *, local_names=False, shape=None):
         key = field_key if local_names else child.tag
         order.append(key)
         shape_keys.append(field_key)
+        if mixed:
+            content.append({key: value})
+            if child.tail:
+                content.append({'#text': child.tail})
         if key not in fields:
             fields[key] = [value] if repeated else value
         elif isinstance(fields[key], list):
             fields[key].append(value)
         else:
             fields[key] = [fields[key], value]
+    if mixed:
+        fields['#content'] = content
     if has_xml_order(shape_keys if shape else order, shape):
         fields[XML_ORDER] = order
     return fields
@@ -262,8 +307,24 @@ def restricted_xpath2(allow_regex=False):
     if not allow_regex:
         disabled.update({'matches', 'replace', 'tokenize'})
 
+    class Language(XPath2Parser.symbol_table['lang']):
+        # The library reads xml:lang of a given node only from that node. It also applies to everything inside it.
+        def evaluate(self, context=None):
+            if len(self) < 2: return super().evaluate(context)
+            node = self.get_argument(self.context or context, index=1)
+            element = getattr(node, 'value', None)
+            if not isinstance(element, etree._Element):
+                element = getattr(getattr(node, 'parent', None), 'value', None)
+            name = '{http://www.w3.org/XML/1998/namespace}lang'
+            while isinstance(element, etree._Element) and element.get(name) is None: element = element.getparent()
+            if not isinstance(element, etree._Element): return False
+            wanted = (self.get_argument(self.context or context, cls=str) or '').strip().lower()
+            found = element.get(name).strip().lower()
+            return found == wanted or bool(wanted) and found.startswith(wanted + '-')
+
     class OfflineXPath2(XPath2Parser):
         symbol_table = {name: token for name, token in XPath2Parser.symbol_table.items() if name not in disabled}
+        symbol_table['lang'] = Language
 
     return OfflineXPath2
 
@@ -273,8 +334,8 @@ _XPATH_HELP = {
     'concat':('Strings','Join two or more text values.','first text','second text'),
     'string-join':('Strings','Join sequence items using a separator.','values','separator'),
     'substring':('Strings','Extract text starting at a one-based position, with an optional length.','text','start','length'),
-    'substring-before':('Strings','Return text before the first occurrence of a token.','text','token'),
-    'substring-after':('Strings','Return text after the first occurrence of a token.','text','token'),
+    'substring-before':('Strings','Return text before the first occurrence of a token.','text','token','collation'),
+    'substring-after':('Strings','Return text after the first occurrence of a token.','text','token','collation'),
     'string-length':('Strings','Count the characters in a string.','text'),
     'normalize-space':('Strings','Trim XML whitespace and collapse consecutive whitespace.','text'),
     'normalize-unicode':('Strings','Normalize Unicode text using the requested normalization form.','text','normalization form'),
@@ -328,6 +389,7 @@ _XPATH_HELP = {
     'document-uri':('Nodes and namespaces','Return the URI associated with a document node without retrieving it.','document node'),
     'lang':('Nodes and namespaces','Test the xml:lang language of a node.','language','node'),
     'id':('Nodes and namespaces','Find elements by XML ID values in the context tree.','ID values','node'),
+    'element-with-id':('Nodes and namespaces','Find elements by XML ID values in the context tree.','ID values','node'),
     'idref':('Nodes and namespaces','Find nodes that reference XML IDs.','ID values','node'),
     'QName':('Nodes and namespaces','Create a QName from a namespace URI and lexical name.','namespace URI','qualified name'),
     'resolve-QName':('Nodes and namespaces','Resolve a lexical QName against an element namespace context.','qualified name','element'),
@@ -356,6 +418,19 @@ _XPATH_HELP = {
     'nilled':('Nodes and namespaces','Test whether an element is marked nil.','node'),
     'unordered':('Sequences','Declare that the order of a sequence is not significant.','items'),
 }
+
+
+# The parser lists no signature for these. xs:NMTOKENS and the like give one value per word.
+_LIST_CONSTRUCTORS = {'xs:ENTITIES': 'xs:ENTITY', 'xs:IDREFS': 'xs:IDREF', 'xs:NMTOKENS': 'xs:NMTOKEN'}
+
+
+def _constructor_signature(name):
+    return f'function(xs:anyAtomicType?) as {_LIST_CONSTRUCTORS[name]}*' if name in _LIST_CONSTRUCTORS else \
+        f'function(xs:anyAtomicType?) as {name}?'
+
+
+def _extension_signature(types):
+    return f'function({", ".join(types[:-1])}) as {types[-1]}'
 
 
 def _xpath_palette_entry(name,arity,signature,category):
@@ -410,13 +485,32 @@ def xpath_function_palette(version):
                 probe.parse(f'xs:{name}(())')
             except ElementPathError:
                 continue
-            palette.append(_xpath_palette_entry('xs:'+name,1,'','XML Schema constructors'))
-    palette.extend({'name': 'ext:' + name, 'args': list(args), 'category': 'Extension functions', 'signature': '',
+            palette.append(_xpath_palette_entry('xs:'+name,1,_constructor_signature('xs:'+name),'XML Schema constructors'))
+    palette.extend({'name': 'ext:' + name, 'args': list(args), 'category': 'Extension functions', 'signature': _extension_signature(types),
                     'description':'Apply the '+name+' text, encoding or timestamp extension.'}
-                   for name, (_, args, _, _) in _BW_FUNCTIONS.items())
-    palette.append({'name': 'project:getMinaProperty', 'args': ['property name'], 'category': 'Extension functions', 'signature': '',
+                   for name, (_, args, _, types) in _BW_FUNCTIONS.items())
+    palette.append({'name': 'project:getMinaProperty', 'args': ['property name'], 'category': 'Extension functions',
+                    'signature': 'function(xs:string) as xs:anyAtomicType',
                     'description':'Read a configured project property by name.'})
     return sorted(palette, key=lambda entry: (entry['category'], entry['name'], len(entry['args'])))
+
+
+# How the parser names a Python type in an error, in the words of the mapping screens.
+_XPATH_TYPE_WORDS = {'str': 'text', 'int': 'a whole number', 'float': 'a number', 'Decimal': 'a decimal number', 'decimal': 'a decimal number',
+                     'bool': 'true or false', 'NoneType': 'no value', 'list': 'a list', 'UntypedAtomic': 'untyped XML text',
+                     'DateTime10': 'a date and time (xs:dateTime)', 'DateTime': 'a date and time (xs:dateTime)',
+                     'Date10': 'a date (xs:date)', 'Date': 'a date (xs:date)', 'Time': 'a time (xs:time)',
+                     'Duration': 'a duration (xs:duration)', 'DayTimeDuration': 'a duration (xs:dayTimeDuration)',
+                     'GregorianYear10': 'a year (xs:gYear)', 'GregorianYearMonth10': 'a year and month (xs:gYearMonth)',
+                     'GregorianMonth': 'a month (xs:gMonth)', 'GregorianDay': 'a day (xs:gDay)', 'GregorianMonthDay': 'a month and day (xs:gMonthDay)',
+                     'QName': 'a qualified name (xs:QName)', 'NumericProxy': 'a number', 'AnyURI': 'a URI (xs:anyURI)'}
+
+
+def _xpath_message(error):
+    def words(match):
+        name = match.group(1).rpartition('.')[2]
+        return _XPATH_TYPE_WORDS.get(name, 'an XML node' if name.endswith('Node') else name)
+    return re.sub(r"<class '([\w.]+)'>", words, str(error))
 
 
 def xpath_value(root, expression, version, namespace_text, variables=None, properties=None, *, _regex_worker=False):
@@ -427,7 +521,7 @@ def xpath_value(root, expression, version, namespace_text, variables=None, prope
                     for name, value in (variables or {}).items()}
         request = {'source': etree.tostring(root, encoding='unicode'), 'expression': expression,
                    'namespaces': namespace_text, 'variables': supplied, 'properties': properties}
-        return json.loads(_run_xml_worker(request, 5, 'XPath 2.0 regex'))
+        return loads_exact(_run_xml_worker(request, 5, 'XPath 2.0 regex'))
     namespaces = json.loads(namespace_text or '{}') if isinstance(namespace_text, str) else namespace_text or {}
     if not isinstance(namespaces, dict) or any(not isinstance(prefix, str) or not prefix or not isinstance(uri, str)
                                                for prefix, uri in namespaces.items()):
@@ -441,7 +535,9 @@ def xpath_value(root, expression, version, namespace_text, variables=None, prope
             raise ValueError('XPath variable names must be unprefixed XML names')
         if isinstance(value, dict) or isinstance(value, str) and value.lstrip().startswith('<'):
             value = parse_xml(value)
-        if not isinstance(value, (etree._Element, str, bool, int, float)) and value is not None:
+        if isinstance(value, Decimal) and (version == '1.0' or not value.is_finite()):
+            value = float(value)  # XPath 1.0 has only double numbers.
+        if not isinstance(value, (etree._Element, str, bool, int, float, Decimal)) and value is not None:
             raise ValueError(f'XPath variable {name!r} requires XML or a scalar value')
         bindings[name] = value
     if version == '1.0':
@@ -465,15 +561,26 @@ def xpath_value(root, expression, version, namespace_text, variables=None, prope
                 for uri in property_namespaces:
                     parser.external_function(_module_property(properties), name='getMinaProperty',
                                              prefix=prefixes[uri], sequence_types=('xs:string', 'item()'))
-                result = parser.parse(expression).get_results(XPathContext(root, namespaces=namespaces, variables=bindings))
+                token = parser.parse(expression)
+                result = token.get_results(XPathContext(root, namespaces=namespaces, variables=bindings, timezone='Z'))
+                call = token[1] if token.symbol == ':' else token
+                if isinstance(result, list) and len(result) == 1 and call.symbol == 'getMinaProperty':
+                    # One property is one value, as in XPath 1.0. An item() result is a list otherwise.
+                    result = result[0]
             else:
-                result = select(root, expression, namespaces=namespaces, parser=parser_class, variables=bindings)
+                # The clock and values without an offset are read as UTC, like the mapping functions,
+                # so the Studio and an exported engine give the same result on any computer.
+                result = select(root, expression, namespaces=namespaces, parser=parser_class, variables=bindings, timezone='Z')
         except ElementPathError as error:
-            raise ValueError(f'XPath 2.0: {error}') from error
+            raise ValueError(f'XPath 2.0: {_xpath_message(error)}') from error
     else:
         raise ValueError(f'Unsupported XPath version: {version}')
     def convert(value):
         if isinstance(value, etree._Element): return element_value(value)
+        if isinstance(value, Decimal) and value.is_finite():
+            # round(3.6) is the number 4, not the text "4".
+            if value == value.to_integral_value(): return int(value)
+            return float(value) if Decimal(repr(float(value))) == value else value
         if isinstance(value, (str, bool, int, float)) or value is None: return value
         return str(value)
     return [convert(value) for value in result] if isinstance(result, list) else convert(result)
@@ -538,7 +645,7 @@ def _run_xml_worker(payload, timeout, name):
     finally:
         _XSLT_WORKERS.release()
     if result.returncode:
-        raise ValueError(f'{name}: ' + (result.stdout.decode(errors='replace') or 'worker failed'))
+        raise ValueError(f'{name}: ' + (result.stdout.decode(errors='backslashreplace') or 'worker failed'))
     return result.stdout
 
 
@@ -550,7 +657,7 @@ def _transform_xslt2(root, binding, timeout, parameters):
 def xslt_worker():
     """Run one transform in a separate process with a scrubbed environment."""
     try:
-        request = json.load(sys.stdin.buffer)
+        request = loads_exact(sys.stdin.buffer.read())
         if isinstance(request, dict):
             value = xpath_value(parse_xml(request['source']), request['expression'], '2.0', request['namespaces'],
                                 request['variables'], request['properties'], _regex_worker=True)
@@ -571,7 +678,10 @@ def xslt_worker():
             for name, (kind, value) in parameters.items():
                 builders = {'boolean':processor.make_boolean_value, 'integer':processor.make_integer_value,
                             'float':processor.make_double_value, 'string':processor.make_string_value}
-                parameter = processor.parse_xml(xml_text=value) if kind in {'xml', 'xml-element'} else builders[kind](value)
+                if kind == 'decimal':
+                    parameter = processor.make_atomic_value('decimal', value) or processor.make_double_value(float(value))
+                else:
+                    parameter = processor.parse_xml(xml_text=value) if kind in {'xml', 'xml-element'} else builders[kind](value)
                 if kind == 'xml-element':
                     parameter = parameter.children[0]
                 executable.set_parameter(name, parameter)
@@ -581,7 +691,7 @@ def xslt_worker():
         sys.stdout.buffer.write(result.encode())
         return 0
     except Exception as exc:
-        sys.stdout.buffer.write(str(exc).encode(errors='replace')[:4096])
+        sys.stdout.buffer.write(str(exc).encode(errors='backslashreplace')[:4096])
         return 1
 
 
@@ -600,6 +710,7 @@ def transform_xml(root, stylesheet, timeout=30, variables=None, *, properties=No
             parameters[name] = ('xml-element' if element_variables else 'xml', etree.tostring(parse_xml(value), encoding='unicode'))
         elif isinstance(value, bool): parameters[name] = ('boolean', value)
         elif isinstance(value, int): parameters[name] = ('integer', value)
+        elif isinstance(value, Decimal) and value.is_finite(): parameters[name] = ('decimal', format(value, 'f'))
         elif isinstance(value, float): parameters[name] = ('float', value)
         elif isinstance(value, str): parameters[name] = ('string', value)
         else: raise ValueError(f'XSLT parameter {name!r} requires XML or a scalar value')

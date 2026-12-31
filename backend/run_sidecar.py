@@ -107,6 +107,8 @@ def bind_desktop_port(listener, port, *, timeout=30.0):
     which Windows can keep for a moment after the previous process ended."""
     import time
     deadline = time.monotonic() + timeout
+    if os.name != 'nt':  # Linux keeps a port of closed connections for a minute; a listening process still refuses it.
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     while True:
         try:
             listener.bind(('127.0.0.1', port))

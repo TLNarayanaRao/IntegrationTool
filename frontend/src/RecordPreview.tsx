@@ -1,3 +1,4 @@
+import { errorText } from "./apiError";
 import { useEffect, useRef, useState } from "react";
 import { ToolDialog } from "./DailyTools";
 import { CopyableResult } from "./IntegrationUtilities";
@@ -28,7 +29,7 @@ export default function RecordPreview({ tool, initial, onClose }: {
         body: JSON.stringify({ operation: join ? "join_records" : "compare_records", input: source }),
       });
       const body = await response.json();
-      if (!response.ok || typeof body.output !== "string") throw new Error(body.detail || "Preview failed.");
+      if (!response.ok || typeof body.output !== "string") throw new Error(errorText(body, "Preview failed."));
       setResult(body.output);
     } catch (reason) {
       if (!request.signal.aborted) setError((reason as Error).message);

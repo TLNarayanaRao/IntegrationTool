@@ -72,7 +72,7 @@ const CHG_RENDER={
     const data=await api('/api/change-control/inbox');chg.inbox=data.items||[];
     const counts=data.counts||{};
     setStats([metric(data.count||0,'AWAITING YOU','Items you can approve now'),metric(counts.change||0,'CHANGE REQUESTS'),metric((counts.promotion||0)+(counts.release||0),'PROMOTIONS & RELEASES'),metric(counts.rollout||0,'ROLLOUT WAVES')]);
-    const rows=chg.inbox.map((item,index)=>`<tr><td class="chg-inbox-type">${esc(CHG_INBOX_TYPES[item.type]||item.type)}</td><td><b>${esc(item.title)}</b><small>${esc(item.detail||'')}${item.ticket?` · ${esc(item.ticket)}`:''}${item.packageId?` · ${esc(item.packageId)}`:''}${item.source?` · ${esc(item.source)}`:''}</small>${(item.failedChecks||[]).length?`<small class="prod-bad">Checks failing: ${esc(item.failedChecks.join(', '))}</small>`:''}</td><td>${esc((item.applications||[]).join(', ')||'')}<small>${esc((item.environments||[]).filter(Boolean).join(', '))}</small>${item.risk?chgRisk(item.risk):''}</td><td>${item.requiredApprovals!=null?`${esc(item.approvals??0)}/${esc(item.requiredApprovals)}`:'—'}</td><td>${esc(item.requestedBy||'')}<small>${fmt(item.requestedAt)}</small>${chgTech()&&item.teamId?`<small>${esc(teamName(item.teamId))}</small>`:''}</td><td class="prod-row-actions"><div class="chg-inbox-actions">${chgButton(item.type==='rollout'?'Promote':'Approve','inbox-approve',String(index),'primary')}${chgButton(item.rejectLabel||'Reject','inbox-reject',String(index),'danger')}${item.type==='change'?chgButton('Open','change-open',item.id):''}</div></td></tr>`);
+    const rows=chg.inbox.map((item,index)=>`<tr><td class="chg-inbox-type">${esc(CHG_INBOX_TYPES[item.type]||item.type)}</td><td><b>${esc(item.title)}</b><small>${esc(item.detail||'')}${item.ticket?` · ${esc(item.ticket)}`:''}${item.packageId?` · ${esc(item.packageId)}`:''}${item.source?` · ${esc(item.source)}`:''}</small>${(item.failedChecks||[]).length?`<small class="prod-bad">Checks failing: ${esc(item.failedChecks.join(', '))}</small>`:''}</td><td>${esc((item.applications||[]).join(', ')||'')}<small>${esc((item.environments||[]).filter(Boolean).join(', '))}</small>${item.risk?chgRisk(item.risk):''}</td><td>${item.requiredApprovals!=null?`${esc(item.approvals??0)}/${esc(item.requiredApprovals)}`:'—'}</td><td>${esc(item.requestedBy||'')}<small>${fmt(item.requestedAt)}</small>${item.teamId&&(chgTech()||(state.session?.teams||[]).length>1)?`<small>${esc(teamName(item.teamId))}</small>`:''}</td><td class="prod-row-actions"><div class="chg-inbox-actions">${chgButton(item.type==='rollout'?'Promote':'Approve','inbox-approve',String(index),'primary')}${chgButton(item.rejectLabel||'Reject','inbox-reject',String(index),'danger')}${item.type==='change'?chgButton('Open','change-open',item.id):''}</div></td></tr>`);
     return panel('Awaiting my approval','Change requests, promotions, releases and rollout waves you can decide on now. Your own requests and items you already decided are not listed (four-eyes).',
       chgTable(['Type','Item','Scope','Approvals','Requested','Actions'],rows,'Nothing is waiting for your approval.'),chgButton('Refresh','refresh'));
   },
@@ -258,21 +258,21 @@ async function chgInboxDecision(index,approve){
     +(item.type==='rollout'&&!approve?checkbox('rollback','Roll back the waves already upgraded',true):'');
   const result=await prodDialog(`${label}: ${CHG_INBOX_TYPES[item.type]||item.type}`,body,{submit:label,onSubmit:form=>{
     const payload={comment:formValue(form,'comment')};if(item.type==='rollout'&&!approve)payload.rollback=formChecked(form,'rollback');
-    return prodJson(path,payload)}});
+    return api(path,{method:'POST',headers:{'Content-Type':'application/json',...(item.teamId&&!chgTech()?{'X-Mina-Team':item.teamId}:{})},body:JSON.stringify(payload)})}});
   if(result)await chgAfter(`${label}: ${item.title}`);
 }
 async function chgFreezeDialog(existing){
   const r=existing||{name:'',kind:'weekly',days:[4],start:'16:00',end:'08:00',environments:['production'],dataPlaneIds:[],reason:'',enabled:true};
   const planes=(state.dataPlanes||[]).map(p=>[p.id,p.name||p.id]);
   const body=field('Name',input('name',r.name,'text','required maxlength="120"'))+field('Type',select('kind',[['weekly','Weekly (recurring, UTC)'],['dates','Dated period']],r.kind))
-    +`<fieldset class="prod-fieldset"><legend>Weekly</legend>${field('Days',checklist('days',CHG_DAYS.map((d,i)=>[String(i),d]),(r.days||[]).map(String)))}<div class="chg-grid">${field('From (UTC)',input('start',r.start||'16:00','time'))}${field('Until (UTC)',input('end',r.end||'08:00','time'),'An earlier time than From ends the next day.')}</div></fieldset>`
+    +`<fieldset class="prod-fieldset"><legend>Weekly</legend>${field('Days',checklist('days',CHG_DAYS.map((d,i)=>[String(i),d]),(r.days||[]).map(String)))}<div class="chg-grid">${field('From (UTC)',input('start',r.start||'16:00','time'))}${field('Until (UTC)',input('end',r.end||'08:00','time'),'00:00 to 00:00 is the whole day.')}${field('Until day',select('endDay',[['','Same day, or the next if earlier than From'],...CHG_DAYS.map((d,i)=>[String(i),d])],r.endDay==null?'':String(r.endDay)),'For a freeze over several days: Fri from 16:00 until Mon 08:00.')}</div></fieldset>`
     +`<fieldset class="prod-fieldset"><legend>Dated period</legend><div class="chg-grid">${field('Starts (your local time)',chgLocalInput('startsAt',r.startsAt))}${field('Ends (your local time)',chgLocalInput('endsAt',r.endsAt))}</div></fieldset>`
     +field('Environments (comma separated, blank for all)',input('environments',(r.environments||[]).join(', '),'text','maxlength="2000"'))
     +field('Machines (none selected = all)',checklist('dataPlaneIds',planes,r.dataPlaneIds||[]))
     +field('Reason',input('reason',r.reason||'','text','maxlength="1000"'))+checkbox('enabled','Enabled',r.enabled!==false);
   const result=await prodDialog(existing?'Edit freeze':'New freeze',body,{submit:existing?'Save':'Create',wide:true,onSubmit:form=>{
     const kind=formValue(form,'kind');
-    const payload={name:formValue(form,'name'),kind,days:formList(form,'days').map(Number),start:formValue(form,'start')||'00:00',end:formValue(form,'end')||'00:00',
+    const payload={name:formValue(form,'name'),kind,days:formList(form,'days').map(Number),start:formValue(form,'start')||'00:00',end:formValue(form,'end')||'00:00',endDay:kind==='weekly'&&formValue(form,'endDay')!==''?Number(formValue(form,'endDay')):null,
       startsAt:kind==='dates'?prodIso(formValue(form,'startsAt'))||null:null,endsAt:kind==='dates'?prodIso(formValue(form,'endsAt'))||null:null,
       environments:formValue(form,'environments').split(',').map(x=>x.trim()).filter(Boolean),dataPlaneIds:formList(form,'dataPlaneIds'),reason:formValue(form,'reason'),enabled:formChecked(form,'enabled')};
     return existing?prodJson(`/api/change-control/freeze-calendar/${encodeURIComponent(existing.id)}`,payload,'PUT'):prodJson('/api/change-control/freeze-calendar',payload)}});
@@ -348,7 +348,7 @@ document.addEventListener('submit',event=>{
   Promise.resolve(chgSubmit(form)).catch(error=>toast(error.message,true));
 });
 // Overview and the change list refresh while visible; never while a dialog is open.
-setInterval(()=>{if(state.view==='changeControl'&&['overview','inbox','changes','calendar','conflicts'].includes(chg.tab)&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]'))chgLoad()},20000);
+setInterval(()=>{if(state.view==='changeControl'&&['overview','inbox','changes','calendar','conflicts'].includes(chg.tab)&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]')&&!prodFilterEdited())chgLoad()},20000);
 
 pageMeta.changeControl=['RUN & DELIVER','Change control','Approved, ticketed and scheduled deployment changes, freeze calendar, release history and rollback, and environment comparison.'];
 const previousChangeControlRender=render;

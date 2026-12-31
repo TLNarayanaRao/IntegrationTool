@@ -72,6 +72,7 @@ class PublisherReuseTests(unittest.TestCase):
             def __init__(self, config): self.callback = None
             def produce(self, *args, **kwargs): self.callback = kwargs['callback']; self.polls = 0
             def poll(self, timeout):
+                if timeout: time.sleep(min(timeout, .001))  # the real client waits too
                 if self.callback:
                     self.polls += 1
                     if self.error and self.polls >= 3:

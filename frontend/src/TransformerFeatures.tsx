@@ -1,3 +1,4 @@
+import { errorText } from "./apiError";
 import {useEffect, useRef, useState} from 'react';
 import PropertyField from './PropertyField';
 import XsdStructurePicker from './XsdStructurePicker';
@@ -27,39 +28,47 @@ export function TransformStreamEditor({config, setConfig}: any) {
 
 function VisualScript({config, setConfig}: any) {
   const [view,setView]=useState<any>(null), [error,setError]=useState('');
-  const revision=useRef(0);
+  const saves=useRef(0), edited=useRef(false), saved=useRef<string|undefined>(undefined), commit=useRef(setConfig);
+  // The caller makes a new setConfig on every render. Neither a reload nor a pending save may depend on that.
+  useEffect(()=>{commit.current=setConfig;});
   useEffect(()=>{
-    // A request counter, not a DOM node: cleanup must invalidate the latest value.
-    const counter=revision;
-    const current=++counter.current;
+    // The script this form just saved is what it already shows; reading it back would replace what is being typed.
+    if (saved.current!==undefined && saved.current===config.script) return;
+    saved.current=undefined;
+    edited.current=false;
+    saves.current++;
+    let active=true;
     const controller=new AbortController();
     const timer=setTimeout(async()=>{
       try {
         const response=await fetch('/api/transform-script/visual',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({script:config.script || '%mina 2.0\noutput application/json\n---\npayload'}),signal:controller.signal});
         const result=await response.json();
-        if (current!==revision.current) return;
-        if (!response.ok) throw new Error(result.detail || 'Unable to read visual mappings');
+        if (!active) return;
+        if (!response.ok) throw new Error(errorText(result, 'Unable to read visual mappings'));
         setView(result);setError('');
-      } catch(error:any) {if(current===revision.current && error.name!=='AbortError'){setError(error.message);setView(null);}}
+      } catch(error:any) {if(active){setError(error.message);setView(null);}}
     },250);
-    return ()=>{counter.current++;clearTimeout(timer);controller.abort();};
-  },[config.script,setConfig]);
+    return ()=>{active=false;clearTimeout(timer);controller.abort();};
+  },[config.script]);
+  const change=(mappings:any[])=>{edited.current=true;setView({...view,mappings});};
   const save=async(mappings:any[])=>{
-    const current=++revision.current;
+    const current=++saves.current;
+    edited.current=false;
     setView({...view,mappings});
     try {
       const response=await fetch('/api/transform-script/visual',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({header:view.header,mappings})});
       const result=await response.json();
-      if(current!==revision.current)return;
-      if(!response.ok)throw new Error(result.detail || 'Visual mapping error');
-      setConfig({script:result.script});setError('');
-    }catch(error:any){if(current===revision.current)setError(error.message);}
+      if(current!==saves.current)return;
+      if(!response.ok)throw new Error(errorText(result, 'Visual mapping error'));
+      saved.current=result.script;
+      commit.current({script:result.script});setError('');
+    }catch(error:any){if(current===saves.current)setError(error.message);}
   };
   return <details className="mapper-xpath-builder"><summary>Visual / script mappings</summary>
     <p>Object fields synchronize with the script. Complex expressions remain an editable whole-payload node; script headers and libraries are preserved.</p>
     {view?.mappings.map((row:any,index:number)=><div key={index} className="transform-policy-grid">
-      <label>Target path<input aria-label={`Visual target ${index+1}`} value={row.target} onChange={event=>{const mappings=[...view.mappings];mappings[index]={...row,target:event.target.value};setView({...view,mappings});}} onBlur={()=>save(view.mappings)}/></label>
-      <label>Expression<input aria-label={`Visual expression ${index+1}`} value={row.expression} onChange={event=>{const mappings=[...view.mappings];mappings[index]={...row,expression:event.target.value};setView({...view,mappings});}} onBlur={()=>save(view.mappings)}/></label>
+      <label>Target path<input aria-label={`Visual target ${index+1}`} value={row.target} onChange={event=>{const mappings=[...view.mappings];mappings[index]={...row,target:event.target.value};change(mappings);}} onBlur={()=>{if(edited.current)save(view.mappings);}}/></label>
+      <label>Expression<input aria-label={`Visual expression ${index+1}`} value={row.expression} onChange={event=>{const mappings=[...view.mappings];mappings[index]={...row,expression:event.target.value};change(mappings);}} onBlur={()=>{if(edited.current)save(view.mappings);}}/></label>
       <button type="button" onClick={()=>save(view.mappings.filter((_:any,i:number)=>i!==index))}>Remove field</button>
     </div>)}
     {view?.mode==='object' && <button type="button" onClick={()=>save([...view.mappings,{target:`field${view.mappings.length+1}`,expression:'null'}])}>Add field mapping</button>}

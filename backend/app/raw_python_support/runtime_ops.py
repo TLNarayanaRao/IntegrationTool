@@ -39,7 +39,8 @@ import logging
 import os
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, time as clock_time, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +50,48 @@ STATUS_INTERVAL_SECONDS = 2.0
 MAX_FAILED_JOB_FILES = 1000
 MAX_FAILED_INPUT_BYTES = 256 * 1024
 MAX_WAIT_SLICE_SECONDS = 1.0
+MAX_TYPED_VALUES = 2000
+
+# Values JSON has no type for are written as text; ``inputTypes`` lists where they were,
+# so that a replayed job gets the same amounts, dates and bytes as the original one.
+_TEXT_TYPES = (
+    ('decimal', Decimal, str, Decimal),
+    ('bytes', (bytes, bytearray), lambda value: base64.b64encode(value).decode('ascii'), lambda text: base64.b64decode(text, validate=True)),
+    ('datetime', datetime, datetime.isoformat, datetime.fromisoformat),
+    ('date', date, date.isoformat, date.fromisoformat),
+    ('time', clock_time, clock_time.isoformat, clock_time.fromisoformat),
+    ('uuid', uuid.UUID, str, uuid.UUID),
+)
+
+
+def _as_text(value: Any, path: list, found: list) -> Any:
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    if isinstance(value, dict):
+        return {key: _as_text(item, [*path, str(key)], found) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_as_text(item, [*path, index], found) for index, item in enumerate(value)]
+    for name, kind, write, _read in _TEXT_TYPES:
+        if isinstance(value, kind) and len(found) < MAX_TYPED_VALUES:
+            found.append({'path': path, 'type': name})
+            return write(value)
+    return value
+
+
+def _from_text(value: Any, types: Any) -> Any:
+    """Turn the texts listed in ``inputTypes`` back into their types. An edited value that no longer fits stays text."""
+    readers = {name: read for name, _kind, _write, read in _TEXT_TYPES}
+    holder = {'input': value}
+    for item in types if isinstance(types, list) else []:
+        try:
+            parent, key = holder, 'input'
+            for step in item['path']:
+                parent, key = parent[key], step
+            if isinstance(parent[key], str):
+                parent[key] = readers[item['type']](parent[key])
+        except (ArithmeticError, IndexError, KeyError, TypeError, ValueError):
+            continue
+    return holder['input']
 
 
 def _stamp(value: float | None = None) -> str:
@@ -74,6 +117,12 @@ def _thread_counts() -> dict[str, Any] | None:
             return None
     inventory = thread_inventory(limit=0)
     return {key: inventory[key] for key in ('total', 'minaTotal', 'mina')}
+
+
+def _labels(**values: str) -> str:
+    def escaped(value: Any) -> str:
+        return str(value).replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
+    return '{' + ','.join(f'{name}="{escaped(value)}"' for name, value in values.items()) + '}'
 
 
 def _engine_module(name: str) -> Any:
@@ -106,10 +155,11 @@ def _write_atomic(path: Path, body: bytes) -> None:
 class _Starter:
     __slots__ = ('kind', 'in_flight', 'admitted', 'rejected', 'completed', 'failed', 'consecutive_failures',
                  'breaker', 'open_until', 'trips', 'next_token_at', 'last_job_at', 'last_rejected', 'waiting',
-                 'next_run_at')
+                 'next_run_at', 'link')
 
     def __init__(self) -> None:
         self.kind = ''
+        self.link = None  # retry_policy.ListenerLink of a listener or consumer
         self.in_flight = self.admitted = self.rejected = self.completed = self.failed = 0
         self.consecutive_failures = self.trips = 0
         self.breaker = 'CLOSED'
@@ -130,10 +180,13 @@ class RuntimeOps:
         self._control_checked = 0.0
         self._starters: dict[str, _Starter] = {}
         self._status_written = 0.0
+        self._status_pending = False  # counters changed since the last write
+        self._failed_files: int | None = None  # estimate; the folder is listed when it may be over the limit
         self.store_scope: str | None = None  # set when the application uses message stores or golden records
         self.failover = False  # set when an HTTP connection has backup URLs
         self._clock = time.monotonic
         self._store_status: dict[str, Any] = {}
+        self.metric_starters: dict[str, str] = {}  # listeners, consumers and timers, reported from 0 on
 
     @classmethod
     def from_environment(cls) -> 'RuntimeOps':
@@ -252,6 +305,7 @@ class RuntimeOps:
         state.last_job_at = _stamp()
         # Jobs admitted before the breaker opened may still end while it is open.
         # They count, but only the trial job after the cooldown closes or re-opens it.
+        breaker_before = state.breaker
         opened = state.breaker == 'OPEN'
         if ok:
             state.completed += 1
@@ -268,7 +322,15 @@ class RuntimeOps:
                 cooldown = _positive(breaker.get('cooldownSeconds'), 86400) or 60.0
                 state.breaker, state.open_until = 'OPEN', self._clock() + cooldown
                 state.trips += 1
-        self.write_status(force=True)
+        # Writing the file for every job took longer than a small job itself.
+        self.write_status(force=state.breaker != breaker_before)
+
+    def watch_link(self, task_id: str, kind: str, link: Any) -> None:
+        """Report `waitingFor: reconnecting` while this Starter Task has no connection."""
+        self._state(task_id, kind).link = link
+
+    def links_down(self) -> int:
+        return sum(state.link is not None and state.link.down for state in self._starters.values())
 
     def note_next_run(self, task_id: str, delay_seconds: float | None) -> None:
         state = self._state(task_id)
@@ -286,11 +348,33 @@ class RuntimeOps:
                 'completed': state.completed, 'failed': state.failed, 'consecutiveFailures': state.consecutive_failures,
                 'breaker': state.breaker, 'breakerTrips': state.trips,
                 'breakerRetryInSeconds': round(max(0.0, state.open_until - current), 1) if state.breaker == 'OPEN' else None,
-                'waitingFor': state.waiting, 'lastRejected': state.last_rejected,
+                'waitingFor': state.waiting or ('reconnecting' if state.link is not None and state.link.down else None),
+                'lastRejected': state.last_rejected,
                 'lastJobAt': state.last_job_at, 'nextRunAt': state.next_run_at}
         return {'instanceId': self.instance_id, 'pid': os.getpid(), 'updatedAt': _stamp(),
                 'controlRevision': self.controls().get('revision'), 'starters': starters,
                 'threads': _thread_counts(), **self._store_status}
+
+    def metrics(self, health: dict[str, Any]) -> str:
+        """The counters as Prometheus text (GET /metrics on MINA_HEALTH_PORT)."""
+        idle = _Starter()
+        rows = [(task_id, self._starters.get(task_id, idle)) for task_id in sorted({*self.metric_starters, *self._starters})]
+        families = (
+            ('mina_ready', 'gauge', '1 when the application is ready for work.', [('', int(health['status'] == 'ready'))]),
+            ('mina_jobs_in_flight', 'gauge', 'Jobs running now.', [('', health['jobsInFlight'])]),
+            ('mina_starters_retrying', 'gauge', 'Starter Tasks whose listener failed and is retried.', [('', health['startersRetrying'])]),
+            ('mina_jobs_total', 'counter', 'Finished jobs by Starter Task and result.',
+             [(labels, count) for task_id, state in rows
+              for labels, count in ((_labels(starter=task_id, result='completed'), state.completed),
+                                    (_labels(starter=task_id, result='failed'), state.failed))]),
+            ('mina_intake_rejected_total', 'counter', 'HTTP requests refused by an intake control.',
+             [(_labels(starter=task_id), state.rejected) for task_id, state in rows]),
+            ('mina_circuit_open', 'gauge', '1 while the circuit breaker of a Starter Task refuses work.',
+             [(_labels(starter=task_id), int(state.breaker == 'OPEN')) for task_id, state in rows]))
+        lines = []
+        for name, kind, text, samples in families:
+            lines += [f'# HELP {name} {text}', f'# TYPE {name} {kind}', *(f'{name}{labels} {value}' for labels, value in samples)]
+        return '\n'.join(lines) + '\n'
 
     def watch(self, project: Any) -> None:
         """Report the stores and backup endpoints this application uses."""
@@ -315,9 +399,11 @@ class RuntimeOps:
         if self.status_path is None:
             return
         current = self._clock()
-        if not force and current - self._status_written < STATUS_INTERVAL_SECONDS:
+        if not force and self._status_written and current - self._status_written < STATUS_INTERVAL_SECONDS:
+            self._status_pending = True  # status_loop writes it
             return
         self._status_written = current
+        self._status_pending = False
         try:
             _write_atomic(self.status_path, json.dumps(self.status(), default=str).encode('utf-8'))
         except OSError:
@@ -326,12 +412,19 @@ class RuntimeOps:
     async def status_loop(self) -> None:
         if self.status_path is None:
             return
-        while True:
-            # The store file may be busy for a moment; never hold up the event loop for it.
-            # Only this read leaves the loop: controls and counters are not thread-safe.
-            self._store_status = await asyncio.to_thread(self._stores)
-            self.write_status(force=True)
-            await asyncio.sleep(5)
+        try:
+            while True:
+                # The store file may be busy for a moment; never hold up the event loop for it.
+                # Only this read leaves the loop: controls and counters are not thread-safe.
+                self._store_status = await asyncio.to_thread(self._stores)
+                self.write_status(force=True)
+                for _ in range(10):
+                    await asyncio.sleep(0.5)
+                    if self._status_pending:
+                        self.write_status()
+        finally:
+            if self._status_pending:  # the application ends: keep the final counts
+                self.write_status(force=True)
 
     # ---------------------------------------------------------- failed jobs
     @staticmethod
@@ -347,14 +440,13 @@ class RuntimeOps:
             lossy.append(type(value).__name__)
             return str(value)
         try:
-            text = json.dumps(payload, ensure_ascii=False, default=fallback)
+            types: list = []
+            text = json.dumps(_as_text(payload, [], types), ensure_ascii=False, default=fallback)
         except (TypeError, ValueError, RecursionError):
-            text, lossy = json.dumps(str(payload), ensure_ascii=False), ['unserializable']
-        # The record must be valid UTF-8 JSON for the agent and the Control Plane: half
-        # of a surrogate pair becomes "?" and NaN/Infinity become text, reported as lossy.
-        body = text.encode('utf-8', 'replace')
-        if body != text.encode('utf-8', 'surrogatepass'):
-            lossy.append('invalid Unicode')
+            text, lossy, types = json.dumps(str(payload), ensure_ascii=False), ['unserializable'], []
+        # The record must be valid UTF-8 JSON for the agent and the Control Plane: half of an
+        # emoji is kept as its JSON escape; NaN/Infinity become text, reported as lossy.
+        body = text.encode('utf-8', 'backslashreplace')
 
         def constant(name):
             lossy.append('non-finite number')
@@ -363,6 +455,8 @@ class RuntimeOps:
         if size > MAX_FAILED_INPUT_BYTES:
             return {'input': None, 'inputTruncated': True, 'inputBytes': size}
         output: dict[str, Any] = {'input': json.loads(body, parse_constant=constant), 'inputEncoding': 'json', 'inputBytes': size}
+        if types:
+            output['inputTypes'] = types
         if lossy:
             output['inputLossy'] = sorted(set(lossy))[:10]
         return output
@@ -371,7 +465,7 @@ class RuntimeOps:
     def decode_input(job: dict[str, Any]) -> Any:
         if job.get('inputEncoding') == 'base64':
             return base64.b64decode(str(job.get('input') or ''))
-        return job.get('input')
+        return _from_text(job.get('input'), job.get('inputTypes'))
 
     @staticmethod
     def fault_of(result: Any) -> dict[str, Any]:
@@ -411,10 +505,17 @@ class RuntimeOps:
             record['trackedFields'] = tracked[:20]  # business keys (masked ones as hash + last 4)
         try:
             name = f'{time.strftime("%Y%m%dT%H%M%S", time.gmtime())}-{record["id"]}.json'
-            _write_atomic(self.failed_dir / name, json.dumps(record, ensure_ascii=False, default=str).encode('utf-8', 'replace'))
-            files = sorted(self.failed_dir.glob('*.json'))
-            for stale in files[:max(0, len(files) - MAX_FAILED_JOB_FILES)]:
-                stale.unlink(missing_ok=True)
+            _write_atomic(self.failed_dir / name, json.dumps(record, ensure_ascii=False, default=str).encode('utf-8', 'backslashreplace'))
+            if self._failed_files is not None:
+                self._failed_files += 1
+            if self._failed_files is None or self._failed_files > MAX_FAILED_JOB_FILES:
+                files = sorted(self.failed_dir.glob('*.json'))
+                # Make some room, so that the next failure need not list a full folder again.
+                keep = MAX_FAILED_JOB_FILES - MAX_FAILED_JOB_FILES // 20
+                excess = files[:-keep] if len(files) > MAX_FAILED_JOB_FILES else []
+                for stale in excess:
+                    stale.unlink(missing_ok=True)
+                self._failed_files = len(files) - len(excess)
         except OSError:
             pass
 

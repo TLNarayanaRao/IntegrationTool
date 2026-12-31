@@ -62,7 +62,7 @@ async def serve_http2(routes,handler,ready):
         methods=cfg.get('methods') or cfg.get('method') or 'POST'
         for method in methods if isinstance(methods,list) else str(methods).split(','):
             identity=(re.sub(r'\{[^}]+\}','{}',cfg['path']).rstrip('/'),method.strip().upper())
-            if identity in identities:raise HTTPFault('Duplicate listener route and HTTP method','HTTP_CONFIGURATION',400)
+            if identity in identities:raise HTTPFault(f'Duplicate listener route and HTTP method: {identity[1]} {cfg["path"]}','HTTP_CONFIGURATION',400)
             identities.add(identity)
     context=tls_context(connection,server=True);context.set_alpn_protocols(['h2','http/1.1'])
     bound_sockets = []

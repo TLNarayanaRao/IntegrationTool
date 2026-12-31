@@ -18,7 +18,7 @@ SPEC.loader.exec_module(compiler)
 class EngineExportTests(unittest.TestCase):
     BASE = {'runtime', 'models', 'transform_compat', 'mapper', 'mapping_literals', 'time_utils', 'flow_graph', 'flow_intake', 'group_execution', 'data_formats',
             'faults', 'json_exact', 'schema_validation', 'retry_policy', 'mapper_binding', 'mapper_coercions', 'mapper_xml', 'xml_names', 'xsd_catalog', 'mapping_documents', 'mapping_shapes', 'mapper_document_xslt', 'mapper_library', 'observability',
-            'variable_state', 'task_variable_schema', 'schema_import', 'runtime_lookups', 'tracked_fields'}
+            'variable_state', 'task_variable_schema', 'schema_import', 'runtime_lookups', 'tracked_fields', 'text_safety'}
 
     def project(self, kind='log'):
         return dict(id='sample', name='Sample', resources=[], tasks=[dict(
@@ -141,7 +141,7 @@ asyncio.run(check())
             ('snowflake', {'snowflake', 'sql_bindings'}),
             ('script_transform', {'script_transform', 'transform_libraries', 'transform_engine',
                                   'transform_stream', 'file_batches', 'xsd_openapi'}),
-            ('kafka', {'kafka_payload'}),
+            ('kafka', {'kafka_payload', 'kafka_client'}),
             ('file', {'file_operations'}), ('ftp', {'transfer','sftp','file_operations'}), ('sftp', {'transfer','sftp','file_operations'}),
             ('excel', {'excel_activity'}),
         ]:
@@ -151,7 +151,7 @@ asyncio.run(check())
     def test_sap_over_kafka_includes_kafka_payload_codec(self):
         project = self.project('sap')
         project['tasks'][0]['activities'][0]['config'] = {'operation': 'idoc_listener', 'messagingSource': 'Kafka'}
-        self.assertIn('kafka_payload', self.modules(project))
+        self.assertTrue({'kafka_payload', 'kafka_client'} <= self.modules(project))
 
     def test_format_activities_link_the_xsd_projection(self):
         for kind in ('xml', 'json', 'flat'):

@@ -14,8 +14,9 @@ function scalar(type: string, name: string, position: number): unknown {
   const kind = type.replace(/^xsd?:/i, "").toLowerCase();
   if (NUMBER.test(kind)) return position;
   if (kind === "boolean" || kind === "bool") return position === 1;
-  if (kind === "date") return `2026-01-0${position}`;
-  if (kind === "datetime" || kind === "date-time") return `2026-01-0${position}T10:00:00Z`;
+  const day = String(position).padStart(2, "0");
+  if (kind === "date") return `2026-01-${day}`;
+  if (kind === "datetime" || kind === "date-time") return `2026-01-${day}T10:00:00Z`;
   if (kind === "time") return "10:00:00";
   if (kind === "null") return null;
   return `${name || "text"}-${position}`;
@@ -46,6 +47,9 @@ function usageOf(active: any[]) {
   };
 }
 
+/** A part of a reference, which may hold a percent sign that is no escape. */
+const decoded = (text: string) => { try { return decodeURIComponent(text); } catch { return text; } };
+
 /** An example of a JSON Schema: constants, defaults and enums first, then a value of the right type. */
 export function schemaSample(schema: any, usage: (name: string) => string = () => "string"): unknown {
   let budget = 2000;
@@ -54,7 +58,7 @@ export function schemaSample(schema: any, usage: (name: string) => string = () =
     if (typeof node.$ref === "string") {
       if (!node.$ref.startsWith("#") || active.includes(node.$ref)) return {};
       const target = node.$ref.slice(1).split("/").filter(Boolean)
-        .reduce((value: any, key: string) => value?.[decodeURIComponent(key).replace(/~1/g, "/").replace(/~0/g, "~")], schema);
+        .reduce((value: any, key: string) => value?.[decoded(key).replace(/~1/g, "/").replace(/~0/g, "~")], schema);
       return visit(target, name, position, [...active, node.$ref]);
     }
     if ("const" in node) return node.const;
@@ -74,18 +78,23 @@ export function schemaSample(schema: any, usage: (name: string) => string = () =
       return Object.fromEntries(properties.map(([key, child]) => [key, visit(child, key, position, active)]));
     }
     if (type === "array") {
-      const count = Math.max(1, Math.min(node.maxItems ?? 2, Math.max(2, Math.min(node.minItems ?? 0, 10))));
+      const count = Math.min(10, Math.max(1, node.minItems ?? 0, Math.min(node.maxItems ?? 2, 2)));
       return Array.from({ length: count }, (_, index) => visit(Array.isArray(node.items) ? node.items[index] ?? node.items[0] : node.items, name, index + 1, active));
     }
     if (type === "number" || type === "integer") {
       const step = node.multipleOf > 0 ? node.multipleOf : 1;
       const low = typeof node.exclusiveMinimum === "number" ? node.exclusiveMinimum + step : node.minimum;
       const value = Math.max(typeof low === "number" ? Math.ceil(low / step) * step : step * position, step * position);
-      return typeof node.maximum === "number" && value > node.maximum ? node.maximum : value;
+      if (typeof node.maximum === "number" && value > node.maximum) return node.maximum;
+      const below = node.exclusiveMaximum;
+      if (typeof below !== "number" || value < below) return value;
+      // Below an exclusive maximum: one step less, or halfway when a whole step does not fit.
+      const open = node.exclusiveMinimum, floor = typeof open === "number" ? open : node.minimum;
+      return type === "integer" || node.multipleOf || typeof floor !== "number" || below - step > floor || below - step === node.minimum ? below - step : (floor + below) / 2;
     }
     if (type !== "string") return scalar(type, name, position);
     if (!node.format && !node.pattern && node.maxLength === undefined && name && usage(name) === "date") return scalar("date", name, position);
-    const formats: Record<string, string> = { email: `user${position}@example.com`, uri: "https://example.com", uuid: `00000000-0000-4000-8000-00000000000${position}` };
+    const formats: Record<string, string> = { email: `user${position}@example.com`, uri: "https://example.com", uuid: `00000000-0000-4000-8000-${String(position).padStart(12, "0")}` };
     const text = formats[node.format] ?? String(scalar(["date", "date-time", "time"].includes(node.format) ? node.format : "string", name, position));
     return text.padEnd(Math.min(node.minLength || 0, 1000), "x").slice(0, node.maxLength ?? undefined);
   };
@@ -149,7 +158,7 @@ export function rulesSample(rules: any[], sources: Source[] = []): unknown {
     const found = mappingReferences({ value }, scopeOf(loop));
     // ../id and parent-item()/id belong to the record around the current one.
     for (const text of [value].flat().filter((item): item is string => typeof item === "string")) {
-      for (const match of text.replace(/"[^"]*"|'[^']*'/g, '""').matchAll(/((?:\.\.\/)+|parent-item\(\)\/)([\p{L}_@#][\p{L}\p{N}_-]*(?:\/[\p{L}_@#][\p{L}\p{N}_-]*)*)/gu)) {
+      for (const match of text.replace(/"[^"]*"|'[^']*'/g, '""').matchAll(/((?:\.\.\/)+|parent-item\(\)\/)([\p{L}\p{M}\p{So}\u200d_@#][\p{L}\p{M}\p{So}\u200d\p{N}_-]*(?:\/[\p{L}\p{M}\p{So}\u200d_@#][\p{L}\p{M}\p{So}\u200d\p{N}_-]*)*)/gu)) {
         let outer = loop;
         for (let level = match[1].startsWith("..") ? match[1].length / 3 : 1; level > 0 && outer; level--) outer = parentLoop(outer);
         const base = scopeOf(outer);

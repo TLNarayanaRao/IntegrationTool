@@ -32,7 +32,7 @@ def change_items(identity: dict[str, Any]) -> list[dict[str, Any]]:
     for record in change_requests.requests():
         if record.get("status") != "PENDING_APPROVAL" or not change_requests.visible(identity, record):
             continue
-        if not change_requests.can_approve(identity, record) or decided(identity, record.get("approvals") or []):
+        if not change_requests.can_approve(pc.as_team(identity, record.get("teamId")), record) or decided(identity, record.get("approvals") or []):
             continue
         if promotions.same_person(identity, record.get("requestedBy") or {}) and not record.get("allowSelfApproval"):
             continue
@@ -57,7 +57,7 @@ def promotion_items(identity: dict[str, Any]) -> list[dict[str, Any]]:
     for promotion in promotions.promotions():
         if promotion.get("status") != "PENDING_APPROVAL" or not promotions.visible(identity, promotion):
             continue
-        if not promotions.can_approve(identity, promotion) or decided(identity, promotion.get("approvals") or []):
+        if not promotions.can_approve(pc.as_team(identity, promotion.get("teamId")), promotion) or decided(identity, promotion.get("approvals") or []):
             continue
         stage = stages.get(promotion.get("toStage")) or {}
         if promotions.same_person(identity, promotion.get("requestedBy") or {}) and not stage.get("allowSelfApproval"):
@@ -82,13 +82,12 @@ def promotion_items(identity: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def rollout_items(identity: dict[str, Any]) -> list[dict[str, Any]]:
-    technology = pc.is_technology(identity)
-    if not technology and "Application Manager" not in (identity.get("roles") or []):
-        return []
     output = []
     for rollout in rollouts.rollouts():
-        if rollout.get("status") != "WAITING_APPROVAL" or not (technology or rollout.get("teamId") == identity.get("teamId")):
+        if rollout.get("status") != "WAITING_APPROVAL" or not pc.reads_team(identity, rollout.get("teamId")):
             continue
+        if not pc.is_technology(identity) and "Application Manager" not in (pc.as_team(identity, rollout.get("teamId")).get("roles") or []):
+            continue  # the roles of the rollout's own team decide
         pending = rollout.get("request")
         if pending and pending.get("id") != (rollout.get("handledRequest") or {}).get("id"):
             continue  # a promote or abort is already queued for the runner

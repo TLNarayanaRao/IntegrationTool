@@ -1,6 +1,6 @@
 from __future__ import annotations
 import json
-from unicodedata import normalize
+from unicodedata import category, normalize
 from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, JsonValue, PrivateAttr, field_validator, model_validator
 from .transform_compat import normalize_transform_activity
@@ -66,7 +66,9 @@ class EnvironmentProperty(BaseModel):
     @model_validator(mode='after')
     def coerce_typed_value(self):
         if self.data_type in ('integer','long') and isinstance(self.value, str) and self.value.strip(): self.value = int(self.value)
-        elif self.data_type == 'number' and isinstance(self.value, str) and self.value.strip(): self.value = float(self.value)
+        elif self.data_type == 'number' and isinstance(self.value, str) and self.value.strip():
+            self.value = float(self.value)
+            if self.value != self.value or abs(self.value) == float('inf'): raise ValueError('must be a finite number')
         elif self.data_type == 'boolean' and isinstance(self.value, str): self.value = self.value.lower() in ('true','1','yes','on')
         elif self.data_type == 'json' and isinstance(self.value, str) and self.value.strip():
             import json
@@ -238,8 +240,21 @@ class ProcessDefinition(BaseModel):
             verified.update(visited)
         return self
 
+class TaskNote(BaseModel):
+    """A note on the Studio canvas. It documents the design; no engine reads it."""
+    id: str = Field(min_length=1, max_length=200)
+    text: str = Field(default='', max_length=4000)
+    x: float = Field(default=80, ge=0, allow_inf_nan=False)
+    y: float = Field(default=80, ge=0, allow_inf_nan=False)
+    width: float = Field(default=200, gt=0, le=2000, allow_inf_nan=False)
+    height: float = Field(default=110, gt=0, le=2000, allow_inf_nan=False)
+    color: Literal['yellow', 'blue', 'green', 'pink', 'grey'] = 'yellow'
+    fontSize: float | None = Field(default=None, ge=6, le=96, allow_inf_nan=False, exclude_if=lambda value: value is None)
+
+
 class TaskDefinition(ProcessDefinition):
     kind: Literal['starter', 'subtask'] = 'starter'
+    notes: list[TaskNote] = Field(default_factory=list, max_length=200, exclude_if=lambda value: not value)
     description: str = ''
     package_path: PackagePath = 'Default'
     input_schema: dict[str, Any] = Field(default_factory=dict)
@@ -315,7 +330,7 @@ def validate_lookup_resources(tables):
         for entries in layers.values():
             if len(entries) > 5000 or any(not key.strip() for key in entries):
                 raise ValueError(f'{name} needs nonempty keys and at most 5,000 entries per layer')
-    if len(json.dumps(tables, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()) > 8 * 1024 * 1024:
+    if len(json.dumps(tables, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8', 'backslashreplace')) > 8 * 1024 * 1024:
         raise ValueError('Lookup tables exceed 8 MiB')
     return tables
 
@@ -363,14 +378,14 @@ class Project(BaseModel):
     def validate_test_suites(cls, suites):
         names = {name.lower() for name in suites}
         if len(names) != len(suites) or any(not name or name != name.strip() or len(name) > 120
-                                            or not name.isprintable() for name in suites):
+                                            or any(category(char) in ('Cc', 'Cs') for char in name) for name in suites):
             raise ValueError('MYPYUnit suite names must be unique and contain 1–120 printable characters')
         total = 0
         for suite in suites.values():
             cases = suite.get('cases')
             if not isinstance(cases, list) or not 1 <= len(cases) <= 100 or any(not isinstance(case, dict) for case in cases):
                 raise ValueError('Each saved MYPYUnit suite needs 1–100 case objects')
-            size = len(json.dumps(suite, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8'))
+            size = len(json.dumps(suite, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8', 'backslashreplace'))
             if size > 1024 * 1024:
                 raise ValueError('A saved MYPYUnit suite exceeds 1 MiB')
             total += size
@@ -427,6 +442,7 @@ class RunRequest(BaseModel):
     task_id: str | None = None
     retain_history_input: bool = False
     test_subtask: Literal[False] = False
+    task_properties: dict[str, Any] = Field(default_factory=dict)  # what a Call Sub Task would send beside the input
 
 class SubtaskRunRequest(RunRequest):
     input: JsonValue = Field(default_factory=dict)

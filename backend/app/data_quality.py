@@ -16,7 +16,8 @@ from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 
 from .faults import MinaFault
-from .json_exact import dumps_exact, loads_exact
+from .json_exact import dumps_exact, jsonable, loads_exact
+from .text_safety import decode_received
 
 OPERATIONS = frozenset({'data_mask', 'validate_document'})
 MASK_CONFIGURATION = 'DATA_MASK_CONFIGURATION'
@@ -626,7 +627,7 @@ def validate_document(config, payload, schemas=()):
     document = payload if config.get('document') in (None, '') else config.get('document')
     schema, filename, asset = _schema_source(config, schemas)
     rules = _rules(config)
-    raw = document.decode('utf-8', 'replace') if isinstance(document, (bytes, bytearray)) else document
+    raw = decode_received(document) if isinstance(document, (bytes, bytearray)) else document
     xml = document_type == 'xml' or document_type == 'auto' and (
         _is_xsd(schema) or isinstance(raw, str) and raw.lstrip('\ufeff \t\r\n').startswith('<'))
     errors = []
@@ -651,7 +652,7 @@ def validate_document(config, payload, schemas=()):
     else:
         if _is_xsd(schema):
             raise _config_fault('JSON documents require a JSON Schema')
-        value = raw
+        value = jsonable(raw)  # dates of a database row are checked as the text they are sent as
         parsed = True
         if isinstance(raw, str) and (document_type == 'json' or raw.lstrip('\ufeff \t\r\n')[:1] in ('{', '[')):
             try:

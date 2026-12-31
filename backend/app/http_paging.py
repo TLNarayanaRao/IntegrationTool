@@ -5,6 +5,8 @@ import re
 import time
 import urllib.parse
 
+from .text_safety import query_pairs
+
 MODES = ('none', 'link_header', 'next_url', 'cursor', 'page', 'offset')
 
 
@@ -110,7 +112,7 @@ def paged(cfg, send):
             seen.add(target)
             parts = urllib.parse.urlsplit(target)
             # The link carries its own query; keep it as the only one.
-            following = {**request, 'query': multi_values(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))}
+            following = {**request, 'query': multi_values(query_pairs(parts.query))}
             if parts.path != urllib.parse.urlsplit(current).path:
                 following.update(url=urllib.parse.urlunsplit(parts._replace(query='', fragment='')), pathParameters=None)
                 if following.get('openApiDocument'):

@@ -1,7 +1,6 @@
 """Deployment preflight for a generated Python application."""
 from __future__ import annotations
 
-import argparse
 import importlib.util
 import json
 import os
@@ -13,6 +12,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
+from .command_line import build_parser
 from .deployment_values import deployment_overrides, environment_overrides, typed_override
 from .requirements import CHECKS, EXTERNAL_FILES, PATH_PROPERTIES, PATH_PROPERTY_KEYS, TYPED_OVERRIDES
 try:
@@ -141,9 +141,10 @@ def _path_values(environment: str, overrides: dict[str, Any]) -> dict[str, Any]:
     return values
 
 
-def check_runtime(environment: str | None = None) -> dict[str, Any]:
+def check_runtime(environment: str | None = None, settings: dict[str, str] | None = None) -> dict[str, Any]:
+    """``settings``: the values of --set, which win over every other override."""
     if environment is None:
-        environment = os.environ.get('MINA_ENVIRONMENT', next(iter(PATH_PROPERTIES), 'local'))
+        environment = os.environ.get('MINA_ENVIRONMENT') or next(iter(PATH_PROPERTIES), 'local')
     checks: list[dict[str, Any]] = []
     if environment not in PATH_PROPERTIES:
         issue = {'name': environment, 'kind': 'environment', 'ok': False,
@@ -179,7 +180,7 @@ def check_runtime(environment: str | None = None) -> dict[str, Any]:
                                   'scripts/build-java-bridge.ps1) and set MINA_JAVA_BRIDGE_HOME to the folder that contains classes.'})
     declared_keys = {key for keys in PATH_PROPERTY_KEYS.values() for key in keys}
     try:
-        overrides = deployment_overrides(os.environ.get('MINA_SECRET_FILE'), os.environ.get('MINA_SECRET_VALUES'))
+        overrides = {**deployment_overrides(os.environ.get('MINA_SECRET_FILE'), os.environ.get('MINA_SECRET_VALUES')), **(settings or {})}
         for key in missing_secrets(environment, overrides):
             checks.append({'name': key, 'kind': 'secret', 'ok': False, 'required': [key], 'found': None,
                            'install': f'Supply {key!r} in MINA_SECRET_VALUES or MINA_SECRET_FILE, or set MINA_PROP_{key}.'})
@@ -232,12 +233,11 @@ def check_runtime(environment: str | None = None) -> dict[str, Any]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description='Check exported Python runtime requirements')
-    parser.add_argument('--check', action='store_true', help=argparse.SUPPRESS)
-    parser.add_argument('--environment', help='Check dependencies for a packaged environment')
-    # The same command line also runs the application (`run.py --task t
-    # --input ...`); a preflight check ignores the run-only options.
-    report = check_runtime(parser.parse_known_args()[0].environment)
+    # `run.py --check` may repeat the options of the run it prepares. They have no
+    # effect here, but a misspelled one must not check another environment.
+    parser = build_parser(PATH_PROPERTIES, os.environ.get('MINA_ENVIRONMENT') or next(iter(PATH_PROPERTIES), 'local'), preflight=True)
+    args = parser.parse_args()
+    report = check_runtime(args.environment, dict(args.settings))
     print(json.dumps(report, indent=2))
     return 0 if report['ready'] else 2
 

@@ -29,6 +29,23 @@ function ropsAgentNote(seconds){if(seconds==null)return '<em class="prod-tag dan
 async function ropsDeployments(){if(!rops.cache.deployments){const values=await api('/api/runtime-ops/intake');rops.cache.deployments=values.map(v=>({id:v.deploymentId,application:v.application,environment:v.environment,state:v.state}))}return rops.cache.deployments}
 function ropsDeploymentOptions(values,blank='All deployments'){return [['',blank],...values.map(v=>[v.id,ropsName(v)])]}
 
+// A page with thousands of deployments stays usable: a search, "needs attention" and 25 at a time.
+const ROPS_PAGE=25;
+rops.find={intake:{q:'',problems:false,shown:ROPS_PAGE},schedules:{q:'',problems:false,shown:ROPS_PAGE}};
+function ropsPick(key,values,starters,problem){
+  const f=rops.find[key],words=f.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const found=values.filter(v=>{
+    if(f.problems&&!problem(v))return false;
+    const text=[v.application,v.environment,v.dataPlaneId,...starters(v).flatMap(s=>[s.name,s.taskId])].join(' ').toLowerCase();
+    return words.every(word=>text.includes(word));
+  });
+  const rows=found.slice(0,f.shown),left=found.length-rows.length;
+  const form=values.length>1||f.q||f.problems?`<form class="prod-filter rops-filter" data-rops-form="find" data-key="${esc(key)}" aria-label="Find deployments">${field('Search',input('q',f.q,'search','maxlength="200" placeholder="Application, environment, Data Plane, starter"'))}${checkbox('problems','Needs attention only',f.problems)}<button type="submit">Search</button><span class="rops-found" role="status">${found.length===values.length?`${values.length} deployments`:`${found.length} of ${values.length} deployments`}</span></form>`:'';
+  const more=left?`<div class="list-more"><span>Showing ${rows.length} of ${found.length}</span>${ropsButton(`Show ${Math.min(ROPS_PAGE,left)} more`,'find-more',key)}</div>`:'';
+  return {rows,form,more:found.length?more:'<div class="empty">Nothing matches this search.</div>'};
+}
+function ropsIntakeProblem(v){return v.supported&&!v.applied||v.starters.some(s=>s.reconnecting||s.effective?.paused||String(s.status?.breaker||'').toUpperCase()==='OPEN')}
+
 // ------------------------------------------------------------------- render
 function renderRuntimeOps(){
   if(!ROPS_TABS.some(([id])=>id===rops.tab))rops.tab='overview';
@@ -47,7 +64,7 @@ const ROPS_RENDER={
   async overview(){
     const o=await api('/api/runtime-ops/overview');
     setStats([metric(o.openFailedJobs,'OPEN FAILED JOBS','Waiting for replay or a decision'),metric(o.pausedStarters,'PAUSED STARTERS','Intake paused by operators, schedules or blackouts'),
-      metric(o.openBreakers,'OPEN CIRCUIT BREAKERS','Starters refusing work after repeated failures'),metric(o.pendingCommands,'PENDING COMMANDS','Replays and manual runs waiting for an agent')]);
+      metric(o.openBreakers,'OPEN CIRCUIT BREAKERS','Starters refusing work after repeated failures'),metric(o.pendingCommands,'PENDING COMMANDS','Replays and manual runs waiting for an agent'),metric(o.reconnectingStarters??0,'STARTERS WITHOUT CONNECTION','They try to reconnect by themselves')]);
     const tiles=[['failed','Failed jobs & replay','Inspect the fault and input of failed jobs, replay one or many (optionally with an edited payload) or close them. Message starters form the dead-letter view.'],
       ['intake','Intake controls','Pause intake, cap concurrency, rate-limit and add circuit breakers per starter. Applied live, no restart or redeploy.'],
       ['schedules','Schedules','Pause, resume or run timers now, see the next run and define blackout windows. Timers can pause during maintenance windows.'],
@@ -76,26 +93,26 @@ const ROPS_RENDER={
   async intake(){
     const values=await api('/api/runtime-ops/intake');rops.cache.intake=values;
     if(!values.length)return panel('Intake controls','Back-pressure for running flows','<div class="empty">No Python runtime deployments are visible.</div>');
-    const manage=ropsCanManage();
-    return values.map(v=>{
+    const manage=ropsCanManage(),page=ropsPick('intake',values,v=>v.starters,ropsIntakeProblem);
+    return page.form+page.rows.map(v=>{
       const applied=v.applied?`<span class="prod-ok">Applied (revision ${esc(v.effectiveRevision)})</span>`:v.appliedRevision==null?'<span class="prod-bad">Not confirmed by the engine yet</span>':`<span class="prod-bad">Pending: engine at ${esc(v.appliedRevision)}, desired ${esc(v.effectiveRevision)}</span>`;
       const rows=v.starters.map(s=>{const e=s.effective||{},live=s.status||{};const limits=[e.paused?`<em class="prod-tag danger">paused${e.reason&&e.reason!=='operator'?`: ${esc(e.reason)}`:''}</em>`:'',e.maxConcurrent?`<em class="prod-tag">max ${esc(e.maxConcurrent)} concurrent</em>`:'',e.ratePerMinute?`<em class="prod-tag">${esc(e.ratePerMinute)}/min</em>`:'',e.breaker?`<em class="prod-tag">breaker ${esc(e.breaker.failureThreshold)} failures / ${esc(e.breaker.cooldownSeconds)} s</em>`:''].join(' ')||'<small>No limits</small>';
-        return `<tr><td><b>${esc(s.taskName||s.taskId)}</b><small>${esc(s.kind)}${s.eventType?` · ${esc(s.eventType)}`:''}${s.state==='STOPPED'?' · stopped':''}</small></td><td>${limits}</td><td>${live.breaker?status(live.breaker):'—'}${live.waitingFor?`<small>waiting: ${esc(live.waitingFor)}</small>`:''}</td><td>${esc(ropsNumber(live.inFlight,0))} in flight<small>${esc(ropsNumber(live.admitted,0))} admitted · ${esc(ropsNumber(live.rejected,0))} refused · ${esc(ropsNumber(live.failed,0))} failed</small></td><td class="prod-row-actions">${manage?ropsButton('Edit','intake-edit',`${v.deploymentId}/${s.taskId}`):''}</td></tr>`});
+        return `<tr><td><b>${esc(s.name||s.taskId)}</b><small>${esc(s.kind)}${s.eventType?` · ${esc(s.eventType)}`:''}${s.state==='STOPPED'?' · stopped':''}</small></td><td>${limits}</td><td>${live.breaker?status(live.breaker):'—'}${s.reconnecting?`<small class="prod-bad">no connection for ${s.reconnecting.atLeast?'at least ':''}${esc(deskDuration(s.reconnecting.seconds))}</small>`:live.waitingFor?`<small>waiting: ${esc(live.waitingFor)}</small>`:''}</td><td>${esc(ropsNumber(live.inFlight,0))} in flight<small>${esc(ropsNumber(live.admitted,0))} admitted · ${esc(ropsNumber(live.rejected,0))} refused · ${esc(ropsNumber(live.failed,0))} failed</small></td><td class="prod-row-actions">${manage?ropsButton('Edit','intake-edit',`${v.deploymentId}/${s.taskId}`):''}</td></tr>`});
       const actions=manage?ropsButton('Pause all intake','intake-pause-all',v.deploymentId,'danger')+ropsButton('Resume all','intake-resume-all',v.deploymentId)+ropsButton('History','intake-history',v.deploymentId):ropsButton('History','intake-history',v.deploymentId);
       return panel(ropsName(v),`${v.dataPlaneId} · revision ${v.revision}${v.updatedBy?` by ${v.updatedBy}`:''}`,`<p class="rops-applied">${applied} ${ropsAgentNote(v.agentLastSeenSeconds)}${v.supported?'':' <em class="prod-tag danger">not supported here (Kubernetes, the standalone Linux agent or a non-Python package)</em>'}</p>`+ropsTable(['Starter','Controls','Breaker','Live','Actions'],rows,'This deployment has no Starter Tasks.'),actions);
-    }).join('');
+    }).join('')+page.more;
   },
 
   async schedules(){
     const values=await api('/api/runtime-ops/schedules');rops.cache.schedules=values;
     if(!values.length)return panel('Schedules','Timer starters','<div class="empty">No visible deployment has timer starters.</div>');
-    const manage=ropsCanManage();
-    return values.map(v=>{
-      const rows=v.timers.map(t=>`<tr><td><b>${esc(t.taskName||t.taskId)}</b><small>${esc(t.kind)}${t.starterStopped?' · starter stopped':''}</small></td><td>${t.effectivePaused?`${status('PAUSED')}<small>${esc(t.pausedBecause||'')}</small>`:status('ACTIVE')}${t.paused&&t.pauseReason?`<small>${esc(t.pausedBy||'')}: ${esc(t.pauseReason)}</small>`:''}</td><td>${fmt(t.nextRunAt)}<small>last job ${fmt(t.lastJobAt)}</small></td><td>${t.nextBlackout?`${esc(t.nextBlackout.name)}${t.nextBlackout.active?' <em class="prod-tag danger">active</em>':''}<small>${fmt(t.nextBlackout.startsAt)} – ${fmt(t.nextBlackout.endsAt)}</small>`:'—'}</td><td class="prod-row-actions">${manage?(t.paused?ropsButton('Resume','schedule-resume',`${v.deploymentId}/${t.taskId}`):ropsButton('Pause','schedule-pause',`${v.deploymentId}/${t.taskId}`))+ropsButton('Run now','schedule-run',`${v.deploymentId}/${t.taskId}`,'primary'):''}</td></tr>`);
+    const manage=ropsCanManage(),page=ropsPick('schedules',values,v=>v.timers,v=>v.timers.some(t=>t.effectivePaused||t.starterStopped));
+    return page.form+page.rows.map(v=>{
+      const rows=v.timers.map(t=>`<tr><td><b>${esc(t.name||t.taskId)}</b><small>${esc(t.kind)}${t.starterStopped?' · starter stopped':''}</small></td><td>${t.effectivePaused?`${status('PAUSED')}<small>${esc(t.pausedBecause||'')}</small>`:status('ACTIVE')}${t.paused&&t.pauseReason?`<small>${esc(t.pausedBy||'')}: ${esc(t.pauseReason)}</small>`:''}</td><td>${fmt(t.nextRunAt)}<small>last job ${fmt(t.lastJobAt)}</small></td><td>${t.nextBlackout?`${esc(t.nextBlackout.name)}${t.nextBlackout.active?' <em class="prod-tag danger">active</em>':''}<small>${fmt(t.nextBlackout.startsAt)} – ${fmt(t.nextBlackout.endsAt)}</small>`:'—'}</td><td class="prod-row-actions">${manage?(t.paused?ropsButton('Resume','schedule-resume',`${v.deploymentId}/${t.taskId}`):ropsButton('Pause','schedule-pause',`${v.deploymentId}/${t.taskId}`))+ropsButton('Run now','schedule-run',`${v.deploymentId}/${t.taskId}`,'primary'):''}</td></tr>`);
       const blackouts=v.blackouts.map(b=>`<tr><td><b>${esc(b.name)}</b><small>${esc(b.reason||'')}</small></td><td>${b.type==='daily'?`${esc(b.dailyStart)}–${esc(b.dailyEnd)} UTC<small>${esc((b.days||[]).map(d=>ROPS_DAYS[d]).join(', '))}</small>`:`${fmt(b.startsAt)}<small>until ${fmt(b.endsAt)}</small>`}</td><td>${esc((b.starterIds||[]).join(', ')||'All timers')}</td><td class="prod-row-actions">${manage?ropsButton('Delete','blackout-delete',`${v.deploymentId}/${b.id}`,'danger'):''}</td></tr>`);
       const actions=manage?ropsButton('New blackout window','blackout-new',v.deploymentId,'primary')+ropsButton(v.pauseDuringMaintenance?'Keep running in maintenance':'Pause during maintenance','schedule-maintenance',v.deploymentId):'';
       return panel(ropsName(v),`${v.pauseDuringMaintenance?'Timers pause during maintenance windows':'Timers keep running during maintenance windows'}${v.maintenanceActive?' · a maintenance window is active now':''}`,`${v.supported?'':'<p class="notice failure">Pause and blackouts need a Python runtime on a host or agent Data Plane.</p>'}`+ropsTable(['Timer','State','Next run','Next blackout','Actions'],rows,'No timers.')+`<h3 class="rops-subtitle">Blackout windows</h3>`+ropsTable(['Window','When','Timers','Actions'],blackouts,'No blackout windows.'),actions);
-    }).join('');
+    }).join('')+page.more;
   },
 
   async stores(){
@@ -142,7 +159,7 @@ const ROPS_RENDER={
         <div class="rops-kpis">${metric(ropsNumber(j.jobs,0),'JOBS',`${ropsNumber(j.errorRatePercent,2)} % failed`)}${metric(ropsMs(j.p50Ms),'P50')}${metric(ropsMs(j.p95Ms),'P95')}${metric(ropsMs(j.p99Ms),'P99')}${metric(ropsNumber(qp.inFlight,0),'IN FLIGHT',`${qp.startersWaiting} starter(s) holding back`)}${metric(ropsNumber(qp.openFailedJobs,0),'OPEN FAILED JOBS',`${qp.pendingCommands} pending command(s)`)}</div>
         <div class="rops-trend" role="img" aria-label="Jobs over the window">${bars}</div>${qp.breakersOpen.length?`<p class="notice failure">Open breakers: ${esc(qp.breakersOpen.join(', '))}</p>`:''}${hostRows}</section>`}).join('');
     const rows=r.deployments.map(d=>`<tr><td><b>${esc(d.application)}</b><small>${esc(d.environment)} · ${esc(d.dataPlaneId)}</small></td><td>${status(d.state)}</td><td>${esc(ropsNumber(d.jobs.jobs,0))}<small>${esc(ropsNumber(d.jobs.errorRatePercent,2))} % failed</small></td><td>${esc(ropsMs(d.jobs.p50Ms))} / ${esc(ropsMs(d.jobs.p95Ms))} / ${esc(ropsMs(d.jobs.p99Ms))}</td><td>${esc(ropsNumber(d.queue.inFlight,0))} in flight<small>${esc(d.queue.openFailedJobs)} failed jobs open</small></td><td>${d.metricsEnabled?'':'<small>Activity timing is off</small>'}</td></tr>`);
-    return windowForm+(r.hostMetrics?'':'<p class="notice">Host CPU, memory and disk are visible to the Technology Team only.</p>')+`<div class="rops-cards">${cards||'<div class="empty">No machines.</div>'}</div>`
+    return windowForm+(r.hostMetrics?'':'<p class="notice">Host CPU, memory and disk are visible to the Technology Team only.</p>')+(r.trendTruncated?'<p class="notice">This window holds more jobs than one chart can load: the numbers are exact, the bars show part of the jobs. Choose a shorter window for a full chart.</p>':'')+`<div class="rops-cards">${cards||'<div class="empty">No machines.</div>'}</div>`
       +panel('Deployments','Job latency is measured per job (correlation) from activity timing; switch timing on per deployment to collect it',ropsTable(['Deployment','State','Jobs','p50 / p95 / p99','Queue',''],rows,'No deployments.'));
   },
 
@@ -205,6 +222,7 @@ function ropsParseInput(text){if(!text.trim())throw Error('Enter the payload as 
 const ROPS_ACTIONS_HANDLERS={
   async tab(id){rops.tab=id;rops.storeView=null;renderRuntimeOps()},
   async refresh(){await ropsLoad()},
+  async 'find-more'(key){rops.find[key].shown+=ROPS_PAGE;await ropsLoad()},
   async 'jobs-page'(direction){const f=rops.jobs;f.offset=Math.max(0,f.offset+(direction==='next'?f.limit:-f.limit));await ropsLoad()},
   async 'jobs-select-all'(){document.querySelectorAll('#ropsPanel input[data-rops-select]').forEach(x=>{x.checked=true})},
   async 'job-view'(id){
@@ -303,7 +321,7 @@ const ROPS_ACTIONS_HANDLERS={
     const body=field('Name',input('name','','text','required maxlength="120"'))+field('Type',select('type',[['once','Once (local time)'],['daily','Every week on chosen days (UTC)']],'once'))
       +`<fieldset class="rops-fieldset"><legend>Once</legend>${field('Starts',input('startsAt',prodLocal(start),'datetime-local'))}${field('Ends',input('endsAt',prodLocal(end),'datetime-local'),'At most 31 days.')}</fieldset>`
       +`<fieldset class="rops-fieldset"><legend>Weekly (UTC)</legend>${field('From (HH:MM)',input('dailyStart','22:00','text','pattern="[0-2][0-9]:[0-5][0-9]"'))}${field('To (HH:MM)',input('dailyEnd','02:00','text','pattern="[0-2][0-9]:[0-5][0-9]"'),'A window may cross midnight.')}${checklist('days',ROPS_DAYS.map((d,i)=>[String(i),d]),['0','1','2','3','4','5','6'])}</fieldset>`
-      +field('Timers',checklist('starterIds',view.timers.map(t=>[t.taskId,t.taskName||t.taskId]),[]),'None ticked means every timer of this deployment.')+field('Reason',input('reason','','text','maxlength="500"'));
+      +field('Timers',checklist('starterIds',view.timers.map(t=>[t.taskId,t.name||t.taskId]),[]),'None ticked means every timer of this deployment.')+field('Reason',input('reason','','text','maxlength="500"'));
     const result=await prodDialog('New blackout window',body,{submit:'Create',wide:true,onSubmit:form=>{const type=formValue(form,'type');
       return prodJson(`/api/runtime-ops/schedules/${encodeURIComponent(deploymentId)}/blackouts`,{name:formValue(form,'name'),type,starterIds:formList(form,'starterIds'),reason:formValue(form,'reason'),
         ...(type==='once'?{startsAt:prodIso(formValue(form,'startsAt')),endsAt:prodIso(formValue(form,'endsAt'))}:{dailyStart:formValue(form,'dailyStart'),dailyEnd:formValue(form,'dailyEnd'),days:formList(form,'days').map(Number)})})}});
@@ -387,13 +405,14 @@ document.addEventListener('click',event=>{
 document.addEventListener('submit',event=>{
   const form=event.target.closest('[data-rops-form]');if(!form)return;event.preventDefault();
   if(form.dataset.ropsForm==='jobs')Object.assign(rops.jobs,{deploymentId:formValue(form,'deploymentId'),status:formValue(form,'status'),kind:formValue(form,'kind'),q:formValue(form,'q'),deadLetter:formChecked(form,'deadLetter'),offset:0});
+  if(form.dataset.ropsForm==='find')Object.assign(rops.find[form.dataset.key],{q:formValue(form,'q').trim(),problems:formChecked(form,'problems'),shown:ROPS_PAGE});
   if(form.dataset.ropsForm==='capacity')rops.window=formValue(form,'window')||'1h';
   if(form.dataset.ropsForm==='golden'){const v=rops.storeView;if(v)ropsStoreOpen(v.deploymentId,v.name,'golden',0,formValue(form,'q')).catch(error=>toast(error.message,true));return}
   if(form.dataset.ropsForm==='commands')rops.commandStatus=formValue(form,'status');
   ropsLoad();
 });
 // Live tabs refresh while visible; never while a dialog is open or a row is selected.
-rops.timer=setInterval(()=>{if(state.view==='runtimeOps'&&(['overview','intake','schedules','capacity','commands'].includes(rops.tab)||['stores','golden'].includes(rops.tab)&&!rops.storeView)&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]'))ropsLoad()},15000);
+rops.timer=setInterval(()=>{if(state.view==='runtimeOps'&&(['overview','intake','schedules','capacity','commands'].includes(rops.tab)||['stores','golden'].includes(rops.tab)&&!rops.storeView)&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]')&&!prodFilterEdited())ropsLoad()},15000);
 
 pageMeta.runtimeOps=['RUN & DELIVER','Runtime operations','Failed-job replay, intake and schedule control, runbooks and capacity for running integration flows.'];
 const previousRuntimeOpsRender=render;

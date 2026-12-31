@@ -15,6 +15,12 @@ type PropertySource = {
   owner?: string;
   /** Adds the property to every environment. Gives the reason when it cannot. */
   create?: (property: Property) => string;
+  /** The project's own functions, offered in mapping fields. */
+  functions?: Array<{ name: string; parameters: string[]; expression?: string }>;
+  /** Name of the environment the properties belong to. */
+  environment?: string;
+  /** Task input of the last Studio run, to start the values a mapping is tried with. */
+  lastInput?: unknown;
 };
 export const PropertyContext = createContext<PropertySource>({ properties: [] });
 

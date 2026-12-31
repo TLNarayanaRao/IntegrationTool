@@ -18,7 +18,7 @@ import sys
 from threading import Lock
 from pathlib import Path
 from app.library_overrides import activate, diagnostic
-from app.runtime_heartbeat import with_runtime_heartbeat
+from app.runtime_heartbeat import mark_ready, with_runtime_heartbeat
 activate()
 if __name__ == '__main__' and sys.argv[1:] == ['--mina-library-info']:
     diagnostic()
@@ -179,6 +179,7 @@ async def run_deployment(application: Path, environment: str) -> None:
             raise ValueError("The packaged application has no enabled Starter Tasks")
         # Every Starter Task was stopped in the Control Plane: stay up, as Engine Python does.
         print(json.dumps(_worker_record("INFO", "lifecycle", "All Starter Tasks are stopped; the application remains idle")), flush=True)
+        mark_ready()
         await asyncio.Event().wait()
 
     startup = {"time": runtime_api.log_timestamp(), "level": "INFO", "kind": "lifecycle", "message": f"Deployment worker started: {project.name}", "environment": environment}
@@ -238,7 +239,10 @@ async def run_deployment(application: Path, environment: str) -> None:
         for task, event in other_tasks:
             jobs.create_task(run_starter(task, event))
         if routes:
-            jobs.create_task(serve(routes, handle_http))
+            listening = asyncio.Event()
+            jobs.create_task(serve(routes, handle_http, listening))
+            await listening.wait()  # a listener that cannot open ends the group instead
+        mark_ready()
     if startup_failures:
         raise startup_failures[0]
     # A one-shot application remains managed until Control Plane stops it.

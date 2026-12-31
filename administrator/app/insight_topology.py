@@ -144,6 +144,10 @@ def _read_json(path: Path) -> Any:
 
 def package_model(package: dict[str, Any]) -> dict[str, Any]:
     """Resources and profiles of a stored package (cached per package version on disk)."""
+    return pc.once(("package-model", package.get("storagePath")), lambda: _package_model(package))
+
+
+def _package_model(package: dict[str, Any]) -> dict[str, Any]:
     try:
         root = pc.core().stored_package_path(package)
     except Exception:  # HTTPException for a damaged storage path
@@ -188,6 +192,23 @@ def package_model(package: dict[str, Any]) -> dict[str, Any]:
         while len(_PACKAGE_CACHE) > _CACHE_PACKAGES:
             _PACKAGE_CACHE.popitem(last=False)
     return model
+
+
+def environment_profile(package: dict[str, Any], environment: str) -> list[dict[str, Any]] | None:
+    """Properties of one environment, or None when the package has none for it.
+
+    ``environments/<name>.json`` counts when it exists. Engine Python packages have no such file: their
+    properties are read from application/project.py as text, the code is never run. Password values are blank."""
+    core = pc.core()
+    path = core.stored_package_path(package) / "environments" / f"{core.safe(environment)}.json"
+    if path.is_file():
+        values = pc.once(("profile", str(path)), lambda: core.read_json(path, []))
+    else:
+        values = package_model(package)["properties"].get(environment)
+        if values is None:
+            return None
+    rows = [value for value in values if isinstance(value, dict) and str(value.get("key") or "").strip()] if isinstance(values, list) else []
+    return [{**row, "value": ""} if row.get("data_type") == "password" else row for row in rows]
 
 
 def clear_cache() -> None:
@@ -253,7 +274,7 @@ def _from_url(text: str, resource_type: str) -> list[dict[str, Any]]:
             else:  # oracle:thin:@host:port:sid
                 parts = rest.split(":")
                 host = parts[0]
-                port = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1521
+                port = int(parts[1]) if len(parts) > 1 and parts[1].isdecimal() else 1521
                 return [{"scheme": "oracle", "host": host.lower(), "port": port}] if _valid_host(host) else []
         candidate = candidate.split(";", 1)[0]  # sqlserver://host:1433;databaseName=...
     if "://" not in candidate:
@@ -331,11 +352,11 @@ def endpoints_of(resource: dict[str, Any], properties: dict[str, str]) -> tuple[
             deploy_time = deploy_time or port_missing
             if port_value is None and flat.get("systemnumber") and not flat.get("messageserverhost"):
                 number, _ = _resolve(flat["systemnumber"], properties)  # SAP gateway: 33 and the system number
-                port_text = f"33{number.zfill(2)}" if number and number.isdigit() and len(number) <= 2 else None
+                port_text = f"33{number.zfill(2)}" if number and number.isdecimal() and len(number) <= 2 else None
             if host and "://" in host:
                 found.extend(_from_url(host, resource_type))
             elif _valid_host(host):
-                port = int(port_text) if port_text and port_text.isdigit() else TYPE_PORTS.get(resource_type.lower())
+                port = int(port_text) if port_text and port_text.isdecimal() else TYPE_PORTS.get(resource_type.lower())
                 found.append({"scheme": resource_type.lower() or "tcp", "host": host, "port": port})
     unique: dict[str, dict[str, Any]] = {}
     for endpoint in found:

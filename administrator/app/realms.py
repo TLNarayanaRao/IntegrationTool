@@ -257,6 +257,12 @@ def find_user(connection, realm: dict[str, Any], username: str) -> dict[str, Any
     return found[0] if len(found) == 1 else None
 
 
+def directory_name(realm: dict[str, Any], user: dict[str, Any], username: str) -> str:
+    """The user name as the directory spells it. Directories match names case-insensitively (and a filter may
+    accept a mail address), so the typed text would give one person several identities."""
+    return next((value.strip() for value in values(user, realm.get("usernameAttribute") or "") if value.strip()), username)
+
+
 def user_groups(connection, realm: dict[str, Any], user: dict[str, Any], username: str) -> set[str]:
     """Normalized DNs of the user's groups (direct memberOf plus a member search under the group base)."""
     groups = {normalize_dn(value) for value in values(user, realm.get("memberOfAttribute") or "")}
@@ -307,6 +313,12 @@ def check_filter(value: str, field: str) -> str:
     return text
 
 
+def server_key(url: str) -> str:
+    """One spelling per server: ldaps://DC and ldaps://dc:636 are the same."""
+    scheme, _, host = url.lower().rstrip("/").partition("://")
+    return f"{scheme}://{host}" if re.search(r":\d+$", host) else f"{scheme}://{host}:{636 if scheme == 'ldaps' else 389}"
+
+
 def build_realm(payload: RealmRequest, existing: dict[str, Any] | None) -> dict[str, Any]:
     defaults = DEFAULTS[payload.type]
     urls = []
@@ -328,11 +340,14 @@ def build_realm(payload: RealmRequest, existing: dict[str, Any] | None) -> dict[
     user_filter = check_filter(payload.userFilter or defaults["userFilter"], "userFilter")
     if "{username}" not in user_filter:
         raise HTTPException(422, "userFilter must contain the {username} placeholder")
+    if not payload.name.strip():
+        raise HTTPException(422, "A name is required")
     item = {
         "name": payload.name.strip(), "type": payload.type, "serverUrls": urls, "startTls": payload.startTls,
         "allowInsecure": payload.allowInsecure, "caFile": payload.caFile.strip(), "bindDn": payload.bindDn.strip(),
         "userBaseDn": payload.userBaseDn.strip(), "userFilter": user_filter,
-        "usernameAttribute": payload.usernameAttribute or defaults["usernameAttribute"],
+        "usernameAttribute": (payload.usernameAttribute or (existing or {}).get("usernameAttribute") if (existing or {}).get("type") == payload.type
+                              else payload.usernameAttribute) or defaults["usernameAttribute"],
         "groupBaseDn": payload.groupBaseDn.strip(), "groupFilter": check_filter(payload.groupFilter or defaults["groupFilter"], "groupFilter"),
         "groupNameAttribute": payload.groupNameAttribute or "cn", "memberAttribute": payload.memberAttribute or "member",
         "memberOfAttribute": payload.memberOfAttribute, "nestedGroups": payload.nestedGroups,
@@ -342,6 +357,10 @@ def build_realm(payload: RealmRequest, existing: dict[str, Any] | None) -> dict[
     if payload.bindPassword:
         item["bindPasswordEncrypted"] = core().secret_cipher().encrypt(payload.bindPassword.encode()).decode()
     elif existing and existing.get("bindPasswordEncrypted") and payload.bindDn.strip() == existing.get("bindDn"):
+        # The stored password goes only to servers it was entered for, at least as protected as before.
+        if (not {server_key(url) for url in urls} <= {server_key(url) for url in existing.get("serverUrls") or []} or existing.get("startTls") and not payload.startTls
+                or payload.allowInsecure and not existing.get("allowInsecure") or item["caFile"] != (existing.get("caFile") or "")):
+            raise HTTPException(422, "Enter the bind password again: the servers or the connection security of this realm changed")
         item["bindPasswordEncrypted"] = existing["bindPasswordEncrypted"]
     if item["bindDn"] and not item.get("bindPasswordEncrypted"):
         raise HTTPException(422, "A bind password is required with a bind DN")
@@ -653,6 +672,7 @@ def register(router: APIRouter) -> None:
         created_team = None
         if payload.provisionTeam:
             provision = payload.provisionTeam
+            checked_roles(core().safe(provision.id or provision.name.lower()), payload.roles)  # before the team exists
             response = core().create_team(core().TeamRequest(id=provision.id, name=provision.name, description=provision.description,
                                                              kind="delivery", namespaceScopes=provision.namespaceScopes), request)
             created_team = response
@@ -680,7 +700,7 @@ def register(router: APIRouter) -> None:
             user = find_user(connection, item, username)
             if user is None:
                 raise HTTPException(404, "No unique directory user matches that username")
-            groups = user_groups(connection, item, user, username)
+            groups = user_groups(connection, item, user, directory_name(item, user, username))
         finally:
             connection.unbind()
         technology, team_roles, matched = grants_for(realm_id, groups)
@@ -739,6 +759,7 @@ def register(router: APIRouter) -> None:
             except DirectoryUnavailable as error:
                 LOG.warning("Realm %s unavailable while verifying a password: %s", realm["id"], error)
                 raise HTTPException(503, "The directory is unavailable; try again later or use an access key") from None
+            username = directory_name(realm, user, username)
             groups = user_groups(connection, realm, user, username)
         finally:
             connection.unbind()

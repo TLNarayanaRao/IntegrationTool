@@ -493,6 +493,11 @@ class SapJavaBridgeTests(unittest.TestCase):
         # A table-typed field stays a list of rows; DATS uses JCo's text; BigDecimal is plain.
         self.assertEqual(result['structure'], {'VBELN': '4711', 'AMOUNT': 1000, 'ITEMS': [
             {'POSNR': '000010', 'EDATU': '2024-01-15'}, {'POSNR': '000020', 'EDATU': '2024-01-15'}]})
+        # Nested tables, single-value tables and table-typed import parameters are written in row order.
+        self.assertEqual(result['imports'], {'HEADER': {'ITEMS': [{'MATNR': 'A', 'TEXTS': [{}, {'T': 'second'}]}, {'MATNR': 'B'}]},
+                                             'IT_IDS': [{'line': '7'}, {'line': '8'}], 'IT_ROWS': [{'A': '1'}]})
+        self.assertEqual([row['TEXT'] for row in result['tables']['OPTIONS']], [f'row{index}' for index in range(12)])
+        self.assertIn('MISSING', result['missing'])
         # The Python mapping understands what the bridge reports.
         error = JavaBridgeError(result['abap']['message']); error.response = result['abap']
         fault = sap_fault_from_bridge(error)

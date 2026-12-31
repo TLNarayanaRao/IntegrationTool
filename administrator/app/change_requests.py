@@ -45,9 +45,9 @@ FINAL = {"COMPLETED", "FAILED", "PARTIALLY_FAILED", "REJECTED", "CANCELLED", "EX
 LIFECYCLE = {"start", "stop", "restart", "undeploy"}
 VERSIONED = {"upgrade", "revert"}
 STARTS = {"start", "restart", "redeploy", "upgrade", "revert"}
-EXECUTION_STALE_SECONDS = 3600
 HISTORY_LIMIT = 200
 _TICK = threading.Lock()
+_RUNNING: set[str] = set()  # changes this process executes; changed under STATE_LOCK
 
 
 class ActionSpec(BaseModel):
@@ -63,7 +63,7 @@ class PlanRequest(BaseModel):
 
 
 class ChangeRequestCreate(PlanRequest):
-    title: str = Field(min_length=1, max_length=160)
+    title: pc.Name = Field(min_length=1, max_length=160)
     ticket: str = Field(default="", max_length=120)
     releaseNotes: str = Field(default="", max_length=8000)
     rollbackPlan: str = Field(default="", max_length=4000)
@@ -115,8 +115,21 @@ def history(record: dict[str, Any], actor: str, event: str, detail: str = "") ->
     record["updatedAt"] = pc.stamp()
 
 
+def needed_packages() -> dict[tuple[str, str], dict[str, Any]]:
+    """The open change that needs a package, by (team id, package id)."""
+    output: dict[tuple[str, str], dict[str, Any]] = {}
+    for record in requests():
+        if record.get("status") in OPEN:
+            for row in record.get("plan") or []:
+                # An upgrade names its version; a revert may bring back the version of its revision.
+                for package_id in (row.get("packageId"), (row.get("target") or {}).get("packageId")):
+                    if package_id:
+                        output.setdefault((record.get("teamId") or pc.core().TECHNOLOGY_TEAM_ID, package_id), record)
+    return output
+
+
 def visible(identity: dict[str, Any], record: dict[str, Any]) -> bool:
-    return pc.is_technology(identity) or record.get("teamId") == identity.get("teamId")
+    return pc.reads_team(identity, record.get("teamId"))
 
 
 def summary(record: dict[str, Any]) -> dict[str, Any]:
@@ -163,7 +176,7 @@ def plan_action(spec: dict[str, Any], identity: dict[str, Any], *, moment=None, 
     row: dict[str, Any] = {"deploymentId": deployment_id, "action": action, "packageId": spec.get("packageId"),
                            "revision": spec.get("revision"), "problems": [], "warnings": []}
     item = (deployments or {}).get(deployment_id) if deployments is not None else pc.deployment(deployment_id)
-    if item is None or item.get("state") == "UNDEPLOYED" or not (pc.is_technology(identity) or item.get("teamId") == identity.get("teamId")):
+    if item is None or item.get("state") == "UNDEPLOYED" or not pc.reads_team(identity, item.get("teamId")):
         row["problems"].append("Deployment not found")
         row["eligible"] = False
         return row
@@ -216,6 +229,11 @@ def plan_action(spec: dict[str, Any], identity: dict[str, Any], *, moment=None, 
             if package_id == item.get("packageId") and all(state.get(key) == value for key, value in (
                     ("environment", item.get("environment")), ("instances", item.get("desiredInstances")))):
                 warnings.append("The revision runs the same version and environment as now; only its settings are restored")
+    moving = bool(target_environment) and target_environment != item.get("environment")
+    if moving:  # a revert into another environment is a change to that environment too
+        row["targetEnvironment"] = target_environment
+        row["protected"] = row["protected"] or cc.protected(target_environment)
+        warnings.append(f"Moves the deployment from {item.get('environment')} to {target_environment}")
     needs_secrets = action in {"start", "restart", "upgrade", "revert"} or (action == "redeploy" and item.get("state") == "RUNNING")
     if needs_secrets and target_package is not None and target_environment:
         _, missing = core.missing_deployment_secrets(item, target_environment, target_package)
@@ -227,7 +245,7 @@ def plan_action(spec: dict[str, Any], identity: dict[str, Any], *, moment=None, 
     elif core.rollout_active(item):
         warnings.append("A worker operation is in progress; the action waits until it completes")
     if action != "stop":  # stopping is always allowed as a mitigation
-        freeze = cc.any_freeze(item, moment)
+        freeze = cc.any_freeze(item, moment) or (cc.any_freeze({**item, "environment": target_environment}, moment) if moving else None)
         if freeze:
             row["freeze"] = freeze
             text = f"Change freeze '{freeze.get('name')}' until {freeze.get('until')}"
@@ -266,7 +284,7 @@ def approvals_needed(rows: list[dict[str, Any]]) -> tuple[bool, int]:
 def scheduled_moment(value: str | None, field: str = "scheduledFor"):
     if not value:
         return None
-    moment = pc.require_time(value, field)
+    moment = pc.require_date(value, field)
     limit = int(cc.policy().get("maxScheduleDays") or 90)
     if moment > pc.utcnow() + timedelta(days=limit):
         raise HTTPException(422, f"{field} can be at most {limit} days ahead")
@@ -275,6 +293,8 @@ def scheduled_moment(value: str | None, field: str = "scheduledFor"):
 
 def plan_document(payload: PlanRequest, identity: dict[str, Any]) -> dict[str, Any]:
     moment = scheduled_moment(payload.scheduledFor)
+    if moment and moment <= pc.utcnow():
+        moment = None  # a time that has passed means now: the freezes of now decide, not those of back then
     rows = make_plan([spec.model_dump() for spec in payload.actions], identity, moment=moment)
     is_protected, required = approvals_needed(rows)
     teams = sorted({row.get("teamId") for row in rows if row.get("teamId")})
@@ -300,7 +320,7 @@ def run_revert(deployment_id: str, revision: int, identity: dict[str, Any]) -> s
     current = {"environment": item.get("environment"), "instances": item.get("desiredInstances"),
                "healthCheckEnabled": item.get("healthCheckEnabled", True), "starterStates": item.get("starterStates", {})}
     if any(key in state and state[key] != value for key, value in current.items()):
-        core.revert_deployment_action(deployment_id, {"revision": revision}, pc.service_request(identity))
+        core.revert_deployment_action(deployment_id, {"revision": revision}, pc.service_request(identity, approved=True))
         steps.append(f"configuration of revision {revision}")
     return "Restored " + (" and ".join(steps) if steps else "nothing (already at that revision)")
 
@@ -326,8 +346,26 @@ def run_action(spec: dict[str, Any], identity: dict[str, Any]) -> str:
     raise HTTPException(400, f"Unsupported action {action}")
 
 
+def approval_problem(record: dict[str, Any], row: dict[str, Any]) -> str | None:
+    """Why the approvals of ``record`` no longer cover this action, or None.
+
+    The deployment can have moved into a protected environment after the change
+    was approved for an unprotected one."""
+    if record.get("protected") or not row.get("protected"):
+        return None
+    needed = int(cc.policy().get("requiredApprovals") or 0)
+    given = sum(value.get("decision") == "approve" for value in record.get("approvals") or [])
+    if given >= needed:
+        return None
+    return (f"The deployment is now in protected environment {row.get('targetEnvironment') or row.get('environment')}: this change "
+            f"has {given} of {needed} approvals. Create a new change request.")
+
+
 def execute(change_id: str, identity: dict[str, Any], *, trigger: str, emergency: str = "", comment: str = "") -> dict[str, Any]:
-    """Claim an APPROVED change, run its actions and record the outcome."""
+    """Claim an APPROVED change, run its actions and record the outcome.
+
+    Whatever goes wrong after the claim, the change ends in a final state; one whose
+    outcome cannot be stored is closed by the next ``tick``."""
     claimed: dict[str, Any] = {}
 
     def claim(record: dict[str, Any]) -> None:
@@ -340,38 +378,63 @@ def execute(change_id: str, identity: dict[str, Any], *, trigger: str, emergency
                       emergencyOverride=emergency or None, results=[])
         history(record, identity.get("name") or trigger, "executing", (f"emergency: {emergency}; " if emergency else "") + comment)
         claimed.update(record)
+        _RUNNING.add(change_id)
 
-    update(change_id, claim)
+    try:
+        update(change_id, claim)
+        return run_claimed(claimed, identity, trigger=trigger, emergency=emergency)
+    finally:
+        if claimed:  # not when the claim was refused: another execution may be running
+            with pc.core().STATE_LOCK:
+                _RUNNING.discard(change_id)
+
+
+def run_actions(claimed: dict[str, Any], identity: dict[str, Any], results: list[dict[str, Any]], emergency: str) -> None:
+    """Run the actions in order, appending one result each to ``results``."""
+    change_id = claimed["id"]
     if emergency:
         pc.audit("change-request.freeze-override", change_id, emergency, identity=identity, team_id=claimed.get("teamId"))
-    results: list[dict[str, Any]] = []
     failed = False
     for spec in claimed.get("actions") or []:
         result = {"deploymentId": spec["deploymentId"], "action": spec["action"], "startedAt": pc.stamp()}
         if failed and claimed.get("stopOnFailure", True):
             result.update(status="SKIPPED", detail="Skipped after an earlier failure")
         else:
-            check = plan_action(spec, identity, ignore_freeze=bool(emergency))
-            if not check["eligible"]:
-                result.update(status="FAILED", detail="; ".join(check["problems"])[:1000])
-            else:
-                try:
+            try:
+                check = plan_action(spec, identity, ignore_freeze=bool(emergency))
+                unapproved = approval_problem(claimed, check)
+                if not check["eligible"] or unapproved:
+                    result.update(status="FAILED", detail="; ".join([*check["problems"], *([unapproved] if unapproved else [])])[:1000])
+                else:
                     result.update(status="SUCCEEDED", detail=run_action(spec, identity))
-                except HTTPException as error:
-                    result.update(status="FAILED", detail=pc.text(error.detail, 1000))
-                except Exception as error:  # a runtime adapter failure is recorded, not raised
-                    cc.LOG.exception("Change %s action failed", change_id)
-                    result.update(status="FAILED", detail=pc.text(error, 1000))
+            except HTTPException as error:
+                result.update(status="FAILED", detail=pc.text(error.detail, 1000))
+            except Exception as error:  # a runtime adapter failure is recorded, not raised
+                cc.LOG.exception("Change %s action failed", change_id)
+                result.update(status="FAILED", detail=pc.text(error, 1000))
             failed = failed or result["status"] == "FAILED"
         result["finishedAt"] = pc.stamp()
         results.append(result)
         update(change_id, lambda record, rows=list(results): record.update(results=rows, updatedAt=pc.stamp()))
+
+
+def run_claimed(claimed: dict[str, Any], identity: dict[str, Any], *, trigger: str, emergency: str) -> dict[str, Any]:
+    change_id, actions = claimed["id"], claimed.get("actions") or []
+    results: list[dict[str, Any]] = []
+    problem = ""
+    try:
+        run_actions(claimed, identity, results, emergency)
+    except Exception as error:  # e.g. the progress or the audit entry cannot be stored: run nothing more
+        cc.LOG.exception("Change %s stopped", change_id)
+        problem = f"Execution stopped: {pc.text(error, 500)}"
+        results += [{"deploymentId": spec.get("deploymentId"), "action": spec.get("action"), "status": "SKIPPED", "detail": problem,
+                     "finishedAt": pc.stamp()} for spec in actions[len(results):]]
     succeeded = sum(value["status"] == "SUCCEEDED" for value in results)
-    status = "COMPLETED" if not failed else ("PARTIALLY_FAILED" if succeeded else "FAILED")
+    status = "COMPLETED" if succeeded == len(results) else ("PARTIALLY_FAILED" if succeeded else "FAILED")
 
     def finish(record: dict[str, Any]) -> None:
         record.update(status=status, results=results, completedAt=pc.stamp())
-        history(record, identity.get("name") or trigger, status.lower(), f"{succeeded}/{len(results)} action(s) succeeded")
+        history(record, identity.get("name") or trigger, status.lower(), f"{succeeded}/{len(results)} action(s) succeeded" + (f". {problem}" if problem else ""))
 
     record = update(change_id, finish)
     pc.audit(f"change-request.{status.lower()}", change_id, f"{record.get('title')}: {succeeded}/{len(results)} succeeded",
@@ -386,7 +449,7 @@ def tick() -> int:
         return 0
     try:
         now = pc.utcnow()
-        due, expired, stale = [], [], []
+        due, expired, executing = [], [], []
         for record in requests():
             status = record.get("status")
             not_after = pc.parse_time(record.get("notAfter"))
@@ -397,9 +460,7 @@ def tick() -> int:
                 if moment and moment <= now:
                     due.append(record)
             elif status == "EXECUTING":
-                started = pc.parse_time(record.get("executionStartedAt"))
-                if started and (now - started).total_seconds() > EXECUTION_STALE_SECONDS:
-                    stale.append(record["id"])
+                executing.append(record["id"])
         for change_id in expired:
             def expire(record: dict[str, Any]) -> None:
                 if record.get("status") in {"PENDING_APPROVAL", "APPROVED"}:
@@ -409,26 +470,40 @@ def tick() -> int:
             pc.audit("change-request.expire", change_id, record.get("title", ""), identity={"name": "change-scheduler"},
                      team_id=record.get("teamId"), outcome="failure")
             notify(record, f"Change expired: {record.get('title')}", "warning")
-        for change_id in stale:
+        for change_id in executing:
+            closed = []
+
             def interrupt(record: dict[str, Any]) -> None:
-                if record.get("status") == "EXECUTING":
-                    record.update(status="FAILED", completedAt=pc.stamp())
-                    history(record, "scheduler", "failed", "Execution was interrupted (Control Plane restart?)")
-            update(change_id, interrupt)
+                # A change this process does not run was cut off, e.g. by a restart. One it runs may take any time.
+                if record.get("status") == "EXECUTING" and change_id not in _RUNNING:
+                    succeeded = any(value.get("status") == "SUCCEEDED" for value in record.get("results") or [])
+                    record.update(status="PARTIALLY_FAILED" if succeeded else "FAILED", completedAt=pc.stamp())
+                    history(record, "scheduler", record["status"].lower(), "Execution was interrupted (Control Plane restart?). "
+                            "Check the deployments: the action that was running may have taken effect")
+                    closed.append(record)
+            if change_id in _RUNNING:
+                continue
+            record = update(change_id, interrupt)
+            if closed:
+                pc.audit("change-request.interrupted", change_id, record.get("title", ""), identity={"name": "change-scheduler"},
+                         team_id=record.get("teamId"), outcome="failure")
+                notify(record, f"Change interrupted: {record.get('title')}", "critical")
         executed = 0
         for record in due:
             identity = record.get("requestedBy") or {}
-            blocked = [row for row in make_plan(record.get("actions") or [], identity) if row.get("freeze")]
-            if blocked:
-                note = f"Deferred: change freeze '{blocked[0]['freeze'].get('name')}' until {blocked[0]['freeze'].get('until')}"
-                if (record.get("history") or [{}])[-1].get("detail") != note:
-                    update(record["id"], lambda value, text=note: history(value, "scheduler", "deferred", text))
-                continue
             try:
+                blocked = [row for row in make_plan(record.get("actions") or [], identity) if row.get("freeze")]
+                if blocked:
+                    note = f"Deferred: change freeze '{blocked[0]['freeze'].get('name')}' until {blocked[0]['freeze'].get('until')}"
+                    if (record.get("history") or [{}])[-1].get("detail") != note:
+                        update(record["id"], lambda value, text=note: history(value, "scheduler", "deferred", text))
+                    continue
                 execute(record["id"], identity, trigger="schedule")
                 executed += 1
             except HTTPException as error:
                 cc.LOG.warning("Scheduled change %s did not run: %s", record["id"], error.detail)
+            except Exception:  # the other changes still run on time
+                cc.LOG.exception("Scheduled change %s did not run", record["id"])
         return executed
     finally:
         _TICK.release()
@@ -507,7 +582,7 @@ def register(router: APIRouter) -> None:
         if problem:
             raise HTTPException(422, problem)
         scheduled = scheduled_moment(payload.scheduledFor)
-        not_after = pc.require_time(payload.notAfter, "notAfter") if payload.notAfter else None
+        not_after = pc.require_date(payload.notAfter, "notAfter") if payload.notAfter else None
         if not_after and not_after <= (scheduled or pc.utcnow()):
             raise HTTPException(422, "notAfter must be after the scheduled time")
         policy = cc.policy()

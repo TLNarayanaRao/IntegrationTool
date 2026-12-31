@@ -1,5 +1,6 @@
 // Project Explorer actions that do not draw anything: filter, move, and paste between projects.
 import { studioNameKey, workspaceNameConflict } from "./studioObjectName";
+import { declaredProperties, propertyReferences } from "./propertyNames";
 
 type Category = "tasks" | "resources" | "schemas";
 type Item = { id: string; name: string; package_path?: string; type?: string; library_origin?: unknown };
@@ -28,8 +29,8 @@ export type PasteSource = { projectId: string; names: Record<Category, Record<st
 export const pasteSource = (projectId: string, project: Workspace): PasteSource => ({ projectId, names: Object.fromEntries(
   (Object.keys(labels) as Category[]).map(category => [category, Object.fromEntries(project[category].map(item => [item.id, { name: item.name, type: item.type }]))])) as PasteSource["names"] });
 
-const settingCategory = (key: string): Category | undefined => /resource_?id$|connection_?id$/i.test(key) ? "resources"
-  : /schema_?id$/i.test(key) ? "schemas" : /^(dynamic)?task_?id$/i.test(key) ? "tasks" : undefined;
+const settingCategory = (key: string): Category | undefined => /(resource|connection|manager)_?id$/i.test(key) ? "resources"
+  : /(schema|format|formatasset)_?id$/i.test(key) ? "schemas" : /^(dynamic)?task_?id$/i.test(key) ? "tasks" : undefined;
 
 /** Ids belong to one project. Links to the object with the same name here, and clears and lists the rest. */
 export function relinkPasted<T>(value: T, source: PasteSource, target: Workspace): { value: T; missing: string[] } {
@@ -47,4 +48,13 @@ export function relinkPasted<T>(value: T, source: PasteSource, target: Workspace
     }));
   };
   return { value: visit(value) as T, missing: [...missing] };
+}
+
+/** Copied activities as another open project can use them, and what it lacks. In their own project nothing changes. */
+export function pasteInto<T extends { source?: PasteSource }>(copied: T, project: Workspace & { id: string; properties: Record<string, { key: string }[]> }): { value: T; missing: string[] } {
+  const { source, ...content } = copied;
+  if (!source || source.projectId === project.id) return { value: copied, missing: [] };
+  const { value, missing } = relinkPasted(content, source, project), keys = declaredProperties(project.properties);
+  const properties = [...new Set(propertyReferences(value, keys))].filter(key => !keys.has(key)).map(key => `property ${key}`);
+  return { value: value as T, missing: [...missing, ...properties] };
 }

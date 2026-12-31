@@ -238,6 +238,7 @@ test('selected project schema renders only its selector; inline schema remains e
 test('Start, End and Parse/Render imported schema cards hide the raw schema and preserve structure choices',()=>{
   const context=vm.createContext({React:{createElement:(type,props,...children)=>({type,props,children:children.flat(Infinity)})},
     Braces:'icon',XsdStructurePicker:'structure-picker',SchemaHierarchyPreview:'preview',
+    StartCallProperties:'call-properties',receivedPropertyNames:()=>[],startOverrides:()=>[],
     selectedSchemaText:(value,snapshot)=>snapshot||value,selectXsdStructure:value=>value,sharedDataFormat:()=>undefined,
     activitySchemaAsset:(node,schemas)=>schemas.find(schema=>schema.id===node.config.schemaId),activitySchemaText:node=>node.config.schemaText, useState:value=>[value,()=>{}], ...schemaAssets});
   for(const name of ['TaskBoundarySchemaEditor','DataContractSchemaEditor']){
@@ -250,6 +251,7 @@ test('Start, End and Parse/Render imported schema cards hide the raw schema and 
     const props={node:{type,config},config,schemas,direction:'input',setConfig:value=>patch=value};
     const tree=all(boundary?context.TaskBoundarySchemaEditor(props):context.DataContractSchemaEditor(props));
     assert.equal(tree.filter(node=>node.type==='textarea').length,0,type);
+    assert.equal(tree.filter(node=>node.type==='call-properties').length,type==='start'?1:0,type);
     const picker=tree.find(node=>node.type==='structure-picker');assert.equal(picker.props.text,'<selected/>');
     picker.props.onChange('<another-structure/>');
     assert.equal(patch[boundary?'interfaceSchemaText':'schemaText'],'<another-structure/>');

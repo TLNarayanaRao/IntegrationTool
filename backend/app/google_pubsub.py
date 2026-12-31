@@ -318,6 +318,32 @@ def create_client(client_class, config: dict[str, Any], *, publisher: bool | Non
         raise
 
 
+def require_connection(client, seconds: float = 5) -> None:
+    """Raise ConnectionError when the gRPC channel of this client has no connection."""
+    import grpc
+    channel = getattr(getattr(client, 'transport', None), 'grpc_channel', None)
+    if not isinstance(channel, grpc.Channel):
+        return
+    ready = grpc.channel_ready_future(channel)
+    try:
+        ready.result(timeout=seconds)
+    except grpc.FutureTimeoutError:
+        ready.cancel()
+        raise ConnectionError('Google Pub/Sub cannot be reached. Check the endpoint, proxy and firewall settings') from None
+
+
+class PubSubReceiver:
+    """The subscriber client a starter keeps until it stops."""
+    def __init__(self, client):
+        self.client = client
+        self.closed = False
+
+    def close(self) -> None:
+        if not self.closed:
+            self.closed = True
+            self.client.close()
+
+
 def credential_summary(config: dict[str, Any]) -> dict[str, str]:
     """Return safe parsed identity details without exposing the private key."""
     info = _connection_identity(config, _authentication_mode(config))

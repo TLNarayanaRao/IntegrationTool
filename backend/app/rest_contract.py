@@ -2,6 +2,8 @@
 from __future__ import annotations
 import copy, json, re, urllib.parse
 from .http_contracts import bundle_document, schema_errors
+from .json_exact import dumps_exact
+from .text_safety import received_text, utf8_bytes
 
 def operation_config(config, *, document=None):
     supplied=config.get('openApiDocument')
@@ -119,16 +121,29 @@ def operation_config(config, *, document=None):
         elif supplied.get('swagger')=='2.0' and supplied.get('basePath'):cfg['basePath']=supplied['basePath']
     return cfg
 
+def cookie_values(header):
+    """Name and value of every cookie. One unusual cookie never hides the others, as http.cookies does."""
+    text = '; '.join(map(str, header)) if isinstance(header, list) else str(header or '')
+    result = {}
+    for name, value in re.findall(r'([^=;\s]+)\s*=\s*("(?:[^\\"]|\\.)*"(?=\s*(?:;|$))|[^;]*)', text):
+        value = value.strip()
+        if len(value) > 1 and value[0] == value[-1] == '"':
+            value = re.sub(r'\\(?:([0-3][0-7]{2})|(.))', lambda part: chr(int(part[1], 8)) if part[1] else part[2], value[1:-1])
+        result[name] = value
+    return result
+
+
 def _primitive(value, schema):
     kind=schema.get('type')
     if value is None:return None
     if kind=='integer':
-        if isinstance(value,bool) or not __import__('re').fullmatch(r'-?\d+',str(value)):raise ValueError()
+        if isinstance(value,bool) or not re.fullmatch('-?[0-9]+',str(value)):raise ValueError()
         return int(value)
     if kind=='number':
-        import math
-        converted=float(value)
-        if isinstance(value,bool) or not math.isfinite(converted):raise ValueError()
+        from .json_exact import exact_float
+        if isinstance(value,bool) or not re.fullmatch(r'[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?',str(value)):raise ValueError()
+        converted=exact_float(str(value))
+        if converted in (float('inf'),float('-inf')):raise ValueError()
         return converted
     if kind=='boolean':
         if str(value).lower() not in ('true','false'):raise ValueError()
@@ -197,9 +212,9 @@ def multipart_form_bytes(cfg, body, limit):
             if binary:
                 content = base64.b64decode(value, validate=True)
             elif media.split(';',1)[0].endswith(('/json','+json')):
-                content = json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
+                content = dumps_exact(value, ensure_ascii=False, allow_nan=False).encode()
             else:
-                content = ('true' if value is True else 'false' if value is False else str(value)).encode()
+                content = utf8_bytes('true' if value is True else 'false' if value is False else str(value), f'Multipart field {name!r}')
             size += len(content)
             if size > limit or len(parts) >= 256:
                 raise ValueError('Multipart request exceeds configured limits')
@@ -234,7 +249,7 @@ def validate_part_headers(settings, supplied, *, apply_defaults=False):
         if isinstance(value, list) or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name):
             raise ValueError('Invalid multipart part header')
         text = 'true' if value is True else 'false' if value is False else str(value)
-        if not text.isascii() or '\r' in text or '\n' in text:
+        if '\r' in text or '\n' in text or '\x00' in text:
             raise ValueError('Invalid multipart part header value')
         if schema_errors(_primitive(text, schema), schema):
             raise ValueError(f'Multipart part header {name} violates its schema')
@@ -275,7 +290,7 @@ def decode_multipart_form(cfg, message):
         if field.get('format') == 'binary':
             value = base64.b64encode(content).decode()
         else:
-            value = content.decode(part.get_content_charset() or 'utf-8')
+            value = received_text(content, part.get_content_charset())
             value = parse_json(value) if content_type.endswith(('/json','+json')) else _primitive(value, field)
         if repeated:
             output.setdefault(name, []).append(value)
@@ -300,19 +315,22 @@ def parameter_value(parameter, values):
         delimiter={'spaceDelimited':' ','pipeDelimited':'|','label':'.' if explode else ','}.get(style,{'ssv':' ','pipes':'|','tsv':'\t'}.get(parameter.get('collectionFormat'),','))
         if not isinstance(value,list):
             if style=='matrix':
-                value=[item.split('=',1)[-1] for item in str(value).lstrip(';').split(';')] if explode else str(value).split('=',1)[-1].split(',')
+                value=[item.split('=',1)[-1] for item in str(value).removeprefix(';').split(';')] if explode else str(value).split('=',1)[-1].split(',')
             elif style=='form' and explode and parameter.get('collectionFormat','multi')=='multi':value=[value]
-            else:value=str(value).lstrip('.').split(delimiter)
+            else:value=(str(value).removeprefix('.') if style=='label' else str(value)).split(delimiter)
         return [_primitive(item,schema.get('items') or {}) for item in value]
     if kind=='object':
         if not isinstance(value,dict):
-            if style=='matrix':items=str(value).lstrip(';').split(';')
-            else:items=str(value).lstrip('.').split('.' if style=='label' and explode else ',')
+            text=str(value)
+            if style=='matrix':
+                text=text.removeprefix(';')
+                items=text.split(';') if explode else text.removeprefix(f'{name}=').split(',')
+            else:items=(text.removeprefix('.') if style=='label' else text).split('.' if style=='label' and explode else ',')
             if explode:value=dict(item.split('=',1) for item in items)
             else:value=dict(zip(items[::2],items[1::2],strict=True))
         return {key:_primitive(item,(schema.get('properties') or {}).get(key,{})) for key,item in value.items()}
     if isinstance(value,list):raise ValueError('Scalar parameter is repeated')
-    if style=='label':value=str(value).lstrip('.')
+    if style=='label':value=str(value).removeprefix('.')
     if style=='matrix':value=str(value).split('=',1)[-1]
     return _primitive(value,schema)
 
@@ -415,16 +433,12 @@ def compatible_security(cfg):
 
 def authorize_contract(cfg, headers, query, claims, verified_mtls):
     import hmac
-    from http.cookies import SimpleCookie
-
     alternatives = cfg.get('_restSecurityAlternatives') or []
     if not alternatives:
         return
     scope_claim = claims.get('scope', claims.get('scp', ''))
     granted = scope_claim.split() if isinstance(scope_claim, str) else scope_claim if isinstance(scope_claim, list) and all(isinstance(value, str) for value in scope_claim) else []
-    cookies = SimpleCookie()
-    cookies.load(str(headers.get('cookie') or ''))
-    values = {'header': headers, 'query': query, 'cookie': {name: cookie.value for name, cookie in cookies.items()}}
+    values = {'header': headers, 'query': query, 'cookie': cookie_values(headers.get('cookie'))}
     secrets = cfg['_restApiKeySecrets']
     def matches(name, location, field):
         value = values[location].get(field.lower() if location == 'header' else field)
@@ -438,12 +452,10 @@ def authorize_contract(cfg, headers, query, claims, verified_mtls):
 
 def validate_parameters(cfg,parameters,query,headers,body,decoded=None):
     """Validate presence and primitive wire types before invoking a workflow/API."""
-    from http.cookies import SimpleCookie
     errors=[];headers={str(key).lower():value for key,value in headers.items()}
-    cookies=SimpleCookie();cookies.load('; '.join(headers.get('cookie',[])) if isinstance(headers.get('cookie'),list) else str(headers.get('cookie') or ''))
-    cookie_values={key:item.value for key,item in cookies.items()}
+    cookies=cookie_values(headers.get('cookie'))
     for parameter in cfg.get('_restParameters') or []:
-        name=parameter.get('name');location=parameter.get('in');values=parameters if location=='path' else query if location=='query' else cookie_values if location=='cookie' else (body if isinstance(body,dict) else {}) if location=='formData' else headers
+        name=parameter.get('name');location=parameter.get('in');values=parameters if location=='path' else query if location=='query' else cookies if location=='cookie' else (body if isinstance(body,dict) else {}) if location=='formData' else headers
         try:value=parameter_value(parameter,values)
         except (ValueError,TypeError):errors.append(f'{location} parameter {name} has an invalid value');continue
         if value is None:
@@ -460,7 +472,7 @@ def serialize_parameter(parameter,value):
     """OpenAPI form/simple/label/matrix and Swagger collection serialization."""
     location=parameter.get('in');name=parameter.get('name');style=parameter.get('style') or ('form' if location in ('query','cookie') else 'simple')
     explode=parameter.get('explode',style=='form')
-    primitive=lambda item:'true' if item is True else 'false' if item is False else str(item)
+    primitive=lambda item:'true' if item is True else 'false' if item is False else '' if item is None else str(item)
     if isinstance(value,dict):
         if style=='deepObject':return {f'{name}[{key}]':primitive(item) for key,item in value.items()}
         if style=='form' and explode:return {key:primitive(item) for key,item in value.items()}
@@ -482,6 +494,8 @@ def wire_parameters(cfg,location,values):
         if parameter.get('in')!=location:continue
         name=str(parameter.get('name'));name=name.lower() if location=='header' else name
         if name not in values:continue
+        if values[name] is None and location!='path':
+            result.pop(name);continue  # An optional parameter without a value is not sent.
         encoded=serialize_parameter(parameter,values[name])
         if isinstance(encoded,dict):result.pop(name,None);result.update(encoded)
         else:result[name]=encoded
@@ -492,7 +506,7 @@ def reserved_query_keys(cfg, values):
     keys = set()
     for parameter in cfg.get('_restParameters', []):
         name = parameter.get('name')
-        if parameter.get('in') == 'query' and parameter.get('allowReserved') is True and name in values:
+        if parameter.get('in') == 'query' and parameter.get('allowReserved') is True and values.get(name) is not None:
             encoded = serialize_parameter(parameter, values[name])
             keys.update(encoded if isinstance(encoded, dict) else [name])
     return keys

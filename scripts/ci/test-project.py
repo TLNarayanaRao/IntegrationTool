@@ -14,15 +14,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'backend'))
 
 from app.integration_libraries import studio_project_input
 from app.main import _environment_values
-from app.mypyunit import check_case, run_case, validate_suite
+from app.mypyunit import activity_names, check_case, run_case, validate_suite
 from app.raw_python import engine_python_files
 from project_source import read_project
 
 
-def run_package(root, kind, case, environment, timeout, mock_only):
+def run_package(root, kind, case, environment, timeout, mock_only, names):
     result = subprocess.run(
         [sys.executable, str(Path(__file__).with_name('mypyunit-archive.py').resolve()), kind, environment],
-        input=json.dumps({'case': case, 'mockOnly': mock_only}, allow_nan=False), cwd=root,
+        input=json.dumps({'case': case, 'mockOnly': mock_only, 'names': [[*key, name] for key, name in names.items()]}, allow_nan=False), cwd=root,
         capture_output=True, text=True, encoding='utf-8', timeout=timeout,
         env={**os.environ, 'PYTHONUTF8': '1'}, check=False)
     if result.returncode:
@@ -93,7 +93,7 @@ def main():
             return 0
         profiles = {args.environment: [prop.model_dump() for prop in project.properties[args.environment]]}
         properties = _environment_values(project, args.environment)
-        results = []
+        results, names = [], activity_names(project)
         with tempfile.TemporaryDirectory(prefix='mina-tests-') as directory:
             runners = [(name, None, None) for key, name in [('run', 'Run'), ('debug', 'Debug')] if key in modes]
             unavailable = set()
@@ -120,13 +120,14 @@ def main():
                         elif root is None:
                             observation = asyncio.run(run_case(project, case, args.environment, properties, name, timeout,
                                                                mock_only=args.mock_only))
-                            result = check_case(case, observation)
+                            result = check_case(case, observation, names)
                         else:
-                            result = run_package(root, kind, case, args.environment, timeout, args.mock_only)
+                            result = run_package(root, kind, case, args.environment, timeout, args.mock_only, names)
                     except (TimeoutError, subprocess.TimeoutExpired):
                         result = {'status': 'timeout', 'passed': False, 'errors': ['Case timed out'], 'coverage': []}
-                    except (ValueError, TypeError):
-                        result = {'status': 'error', 'passed': False, 'errors': ['Case could not execute'], 'coverage': []}
+                    except Exception as exc:  # noqa: BLE001 - the other cases still run and the report is still written
+                        result = {'status': 'error', 'passed': False, 'coverage': [],
+                                  'errors': [f'Case could not execute ({type(exc).__name__})']}
                     results.append({'case': index, 'name': case.get('name', ''), 'mode': name,
                                     'durationMs': round((perf_counter() - started) * 1000, 2),
                                     'order': result.get('order', []),

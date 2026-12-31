@@ -51,7 +51,7 @@ class InputXPathAndConnectorTests(unittest.TestCase):
                   'result.explicit':'xpath2("floor(9.8)", ${input.xmlString})'}
         project=helper.project(input_mappings=mappings)
         payload={'xmlString':'<orders><order amount="2"/><order amount="3"/></orders>'}
-        expected={'total':5.0,'name':'orders','encoded':'a%20b','explicit':'9'}
+        expected={'total':5.0,'name':'orders','encoded':'a%20b','explicit':9}
         helper.assert_studio(project,payload,expected)
         helper.assert_exports(project,payload,expected)
         self.assertIn('elementpath>=5.1.4,<6',mapper_xml_dependencies(project))

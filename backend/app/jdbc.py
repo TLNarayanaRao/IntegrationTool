@@ -95,6 +95,10 @@ def _connect_postgresql(config: dict):
     # Named options take precedence over the same settings in the URL.
     options.update({{"database": "dbname"}.get(key, key): replacement
                     for key, replacement in (config.get("connectionOverride") or {}).items() if key in ("host", "port", "database")})
+    # Without these a statement waits for hours when the server or a firewall drops the
+    # connection silently. Settings in the URL are kept.
+    options.update({key: setting for key, setting in (("keepalives_idle", 60), ("keepalives_interval", 10), ("keepalives_count", 5),
+                                                      ("tcp_user_timeout", 60000)) if key not in value})
     connection = psycopg.connect(value, **options)
     try:
         if config.get("schema"):
@@ -177,6 +181,9 @@ def _connect_mysql(config: dict):
             logging.getLogger(__name__).warning(
                 "MySQL connection to %s is not encrypted: sslMode PREFERRED tried TLS but the server did not offer it. "
                 "Set sslMode to REQUIRED, VERIFY_CA or VERIFY_IDENTITY to refuse plaintext connections", host)
+    if (native_socket := getattr(connection, '_sock', None)) is not None:
+        from .retry_policy import keep_alive
+        keep_alive(native_socket)
     return connection
 
 
@@ -668,7 +675,7 @@ def _connect_native(config: dict):
             return pyodbc.connect(connection_string, timeout=int(config.get("timeoutSeconds") or 30))
         if driver == "oracle":
             import oracledb
-            return oracledb.connect(user=config.get("username"), password=config.get("password"), dsn=config.get("dsn") or _oracle_dsn(config, oracledb),tcp_connect_timeout=_seconds(config.get('timeoutSeconds'),30))
+            return oracledb.connect(user=config.get("username"), password=config.get("password"), dsn=config.get("dsn") or _oracle_dsn(config, oracledb),tcp_connect_timeout=_seconds(config.get('timeoutSeconds'),30),expire_time=1)  # probe an idle connection every minute
         if driver == "db2":
             import ibm_db_dbi
             return ibm_db_dbi.connect(_db2_connection_string(config), "", "")
@@ -1182,12 +1189,9 @@ def _zoned_parameters(connection_config, config, zone):
             **({'records': [record(row) for row in records]} if isinstance(records, list) else {})}
 
 
-# Characters XML 1.0 cannot carry, not even as a character reference.
-_INVALID_XML = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')
-
-
 def _shaped(result, config, zone):
     """Apply the result settings, and return TIME values as times."""
+    from .text_safety import escape_xml_value
     clean, omit = _as_bool(config.get('interpretInvalidXmlChars')), _as_bool(config.get('omitNullColumns'))
     stamps = {item['name'] for item in result.get('columns') or [] if re.search('datetime|timestamp', str(item.get('dataType')), re.IGNORECASE)} if zone else set()
 
@@ -1203,7 +1207,7 @@ def _shaped(result, config, zone):
                 try: moment = datetime.fromisoformat(value)
                 except ValueError: return value
                 return value if moment.tzinfo else moment.replace(tzinfo=zone).isoformat()
-            if clean: return _INVALID_XML.sub('', value)
+            if clean: return escape_xml_value(value)  # Kept as _xHHHH_, never deleted.
         return value
 
     sets = [result['rows']] if isinstance(result.get('rows'), list) else result.get('resultSets') or []

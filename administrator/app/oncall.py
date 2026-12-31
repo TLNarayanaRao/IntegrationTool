@@ -22,10 +22,10 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from . import alert_rules, maintenance, notifications
@@ -61,6 +61,7 @@ class ScheduleRequest(BaseModel):
     teamId: str | None = Field(default=None, max_length=160)
     startsAt: str
     shiftHours: int = Field(default=168, ge=1, le=24 * 31)
+    timeZone: str = Field(default="", max_length=64)  # handover keeps this zone's wall-clock time; blank: a fixed number of hours
     members: list[Member] = Field(min_length=1, max_length=50)
     overrides: list[Override] = Field(default_factory=list, max_length=100)
 
@@ -124,7 +125,36 @@ def _append_pages(values: list[dict[str, Any]]) -> None:
 # ------------------------------------------------------------------ schedules
 
 def _time(value: str, field: str) -> datetime:
-    return pc.require_time(value, field)
+    # Shifts are counted from these moments: one that overflows would break the page and every escalation.
+    return pc.require_date(value, field)
+
+
+def _shift(schedule: dict[str, Any], start: datetime, moment: datetime) -> tuple[int, datetime, datetime]:
+    """(number, start, end) of the regular shift at ``moment``."""
+    length = timedelta(hours=int(schedule.get("shiftHours") or 168))
+    index = int((moment - start) // length)
+    name = str(schedule.get("timeZone") or "")
+    if name:
+        from .operating_hours import zone_of
+        try:
+            zone = zone_of(name)
+        except ValueError:  # saved on a server that knew the zone
+            LOG.warning("On-call schedule %s: time zone %s is not known on this server; handovers use fixed hours", schedule.get("id"), name)
+        else:
+            try:
+                first = start.astimezone(zone).replace(tzinfo=None)
+
+                def begins(number: int) -> datetime:
+                    return (first + length * number).replace(tzinfo=zone).astimezone(timezone.utc)
+                number = index
+                while begins(number) > moment:
+                    number -= 1
+                while begins(number + 1) <= moment:
+                    number += 1
+                return number, begins(number), begins(number + 1)
+            except OverflowError:  # saved before such start dates were refused; someone must stay on call
+                LOG.warning("On-call schedule %s starts at %s; handovers use fixed hours", schedule.get("id"), schedule.get("startsAt"))
+    return index, start + length * index, start + length * (index + 1)
 
 
 def on_call(schedule: dict[str, Any], moment: datetime | None = None) -> dict[str, Any] | None:
@@ -139,12 +169,50 @@ def on_call(schedule: dict[str, Any], moment: datetime | None = None) -> dict[st
     start = pc.parse_time(schedule.get("startsAt"))
     if not members or start is None:
         return None
-    shift = timedelta(hours=int(schedule.get("shiftHours") or 168))
-    index = int((moment - start) // shift)
+    index, since, until = _shift(schedule, start, moment)
     member = members[index % len(members)]
-    since = start + shift * index
     return {"name": member.get("name"), "channelId": member.get("channelId"), "contact": member.get("contact") or "",
-            "since": since.isoformat(), "until": (since + shift).isoformat(), "override": False}
+            "since": since.isoformat(), "until": until.isoformat(), "override": False}
+
+
+def _handover(schedule: dict[str, Any], current: dict[str, Any], moment: datetime) -> datetime:
+    """When ``current`` ends: an override may start inside a shift."""
+    until = pc.parse_time(current["until"]) or moment
+    starts = [pc.parse_time(value.get("startsAt")) for value in schedule.get("overrides") or []]
+    return min([value for value in starts if value and moment < value < until] or [until])
+
+
+def _ics_text(value: Any) -> str:
+    text = str(value or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
+    return " ".join(text.replace("\r", "\n").split("\n"))
+
+
+def _ics_line(text: str) -> str:
+    """One iCalendar content line, folded at 75 bytes (RFC 5545 section 3.1)."""
+    output, size = [], 0
+    for letter in text:
+        width = len(letter.encode("utf-8"))
+        if size + width > 74:
+            output.append("\r\n ")
+            size = 1
+        output.append(letter)
+        size += width
+    return "".join(output) + "\r\n"
+
+
+def calendar(schedule: dict[str, Any], days: int) -> str:
+    """The shifts of the next ``days`` days as an iCalendar file for Outlook, Google Calendar and others."""
+    def moment(value: str) -> str:
+        return (pc.parse_time(value) or pc.utcnow()).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//MINA//Control Plane on-call//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
+             f"X-WR-CALNAME:{_ics_text('On call: ' + str(schedule.get('name') or ''))}"]
+    for shift in timeline(schedule, days):
+        lines += ["BEGIN:VEVENT", f"UID:{schedule.get('id')}-{moment(shift['until'])}@mina-control-plane", f"DTSTAMP:{moment(pc.stamp())}",
+                  f"DTSTART:{moment(shift['since'])}", f"DTEND:{moment(shift['until'])}",
+                  f"SUMMARY:{_ics_text('On call: ' + str(shift['name'] or ''))}",
+                  f"DESCRIPTION:{_ics_text(schedule.get('name'))}" + (_ics_text(f", contact {shift['contact']}") if shift.get("contact") else "")
+                  + (_ics_text(", override") if shift["override"] else ""), "TRANSP:TRANSPARENT", "END:VEVENT"]
+    return "".join(_ics_line(line) for line in [*lines, "END:VCALENDAR"])
 
 
 def timeline(schedule: dict[str, Any], days: int) -> list[dict[str, Any]]:
@@ -155,21 +223,28 @@ def timeline(schedule: dict[str, Any], days: int) -> list[dict[str, Any]]:
         current = on_call(schedule, moment)
         if current is None:
             break
-        until = pc.parse_time(current["until"]) or end
-        # An override may start inside a regular shift: stop the shift there.
-        starts = [pc.parse_time(value.get("startsAt")) for value in schedule.get("overrides") or []]
-        cut = min([value for value in starts if value and moment < value < until] or [until])
+        cut = _handover(schedule, current, moment)
         output.append({**current, "since": moment.isoformat(), "until": cut.isoformat()})
         moment = cut
     return output
 
 
 def public_schedule(schedule: dict[str, Any]) -> dict[str, Any]:
-    return {**schedule, "onCallNow": on_call(schedule)}
+    now = pc.utcnow()
+    current = on_call(schedule, now)
+    return {**schedule, "onCallNow": {**current, "until": _handover(schedule, current, now).isoformat()} if current else None}
 
 
 def _validate_schedule(payload: ScheduleRequest, identity: dict[str, Any]) -> dict[str, Any]:
+    if not pc.text(payload.name, 160):
+        raise HTTPException(422, "A name is required")
     _time(payload.startsAt, "startsAt")
+    if payload.timeZone.strip():
+        from .operating_hours import zone_of
+        try:
+            zone_of(payload.timeZone.strip())
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
     known = {channel["id"] for channel in notifications.channels()}
     for member in [*payload.members, *payload.overrides]:
         if member.channelId and member.channelId not in known:
@@ -184,17 +259,20 @@ def _validate_schedule(payload: ScheduleRequest, identity: dict[str, Any]) -> di
         pc.core().team_record(payload.teamId)
     return {"name": pc.text(payload.name, 160), "description": pc.text(payload.description, 1000),
             "teamId": payload.teamId or pc.core().TECHNOLOGY_TEAM_ID, "startsAt": payload.startsAt, "shiftHours": payload.shiftHours,
+            "timeZone": payload.timeZone.strip(),
             "members": [value.model_dump() for value in payload.members], "overrides": overrides,
             "updatedAt": pc.stamp(), "updatedBy": pc.actor(identity)["name"]}
 
 
 def _visible_schedule(identity: dict[str, Any], schedule: dict[str, Any]) -> bool:
-    return pc.is_technology(identity) or schedule.get("teamId") in {identity.get("teamId"), pc.core().TECHNOLOGY_TEAM_ID}
+    return schedule.get("teamId") == pc.core().TECHNOLOGY_TEAM_ID or pc.reads_team(identity, schedule.get("teamId"))
 
 
 # ------------------------------------------------------------------- policies
 
 def _validate_policy(payload: PolicyRequest) -> dict[str, Any]:
+    if not pc.text(payload.name, 160):
+        raise HTTPException(422, "A name is required")
     known_schedules = {value["id"] for value in schedules()}
     known_channels = {value["id"] for value in notifications.channels()}
     for level in payload.levels:
@@ -212,22 +290,26 @@ def _validate_policy(payload: PolicyRequest) -> dict[str, Any]:
             "updatedAt": pc.stamp()}
 
 
-def _environment_of(incident: dict[str, Any]) -> str | None:
+def _deployment_of(incident: dict[str, Any], known: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The deployment an incident is about; ``known`` (by id) spares reading the inventory per incident."""
+    deployment_id = (incident.get("scope") or {}).get("deploymentId")
+    if not deployment_id:
+        return {}
+    return (known.get(deployment_id) if known is not None else pc.deployment(deployment_id)) or {}
+
+
+def _environment_of(incident: dict[str, Any], known: dict[str, dict[str, Any]] | None = None) -> str | None:
     if incident.get("environment"):
         return str(incident["environment"])
-    deployment_id = (incident.get("scope") or {}).get("deploymentId")
-    item = pc.deployment(deployment_id) if deployment_id else None
-    return (item or {}).get("environment")
+    return _deployment_of(incident, known).get("environment")
 
 
-def _team_of(incident: dict[str, Any]) -> str:
-    deployment_id = (incident.get("scope") or {}).get("deploymentId")
-    item = pc.deployment(deployment_id) if deployment_id else None
-    return str((item or {}).get("teamId") or incident.get("teamId") or pc.core().TECHNOLOGY_TEAM_ID)
+def _team_of(incident: dict[str, Any], known: dict[str, dict[str, Any]] | None = None) -> str:
+    return str(_deployment_of(incident, known).get("teamId") or incident.get("teamId") or pc.core().TECHNOLOGY_TEAM_ID)
 
 
-def match_policy(incident: dict[str, Any]) -> dict[str, Any] | None:
-    environment, team = _environment_of(incident), _team_of(incident)
+def match_policy(incident: dict[str, Any], known: dict[str, dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    environment, team = _environment_of(incident, known), _team_of(incident, known)
     for policy in sorted(policies(), key=lambda value: (int(value.get("priority", 100)), str(value.get("name")))):
         if not policy.get("enabled", True):
             continue
@@ -295,17 +377,26 @@ def escalate() -> dict[str, Any]:
         live = {value["id"] for value in incidents}
         state = {key: value for key, value in state.items() if key in live}
         sent: list[dict[str, Any]] = []
+        known = pc.deployment_index() if incidents else {}
         for incident in incidents:
             entry = state.get(incident["id"]) or {"levels": [], "repeats": 0}
             if incident.get("acknowledgedAt"):
                 entry["stopped"] = "acknowledged"
                 state[incident["id"]] = entry
                 continue
-            policy = next((value for value in policies() if value.get("id") == entry.get("policyId")), None) or match_policy(incident)
+            policy = next((value for value in policies() if value.get("id") == entry.get("policyId") and value.get("enabled", True)),
+                          None) or match_policy(incident, known)
             if policy is None:
                 continue
             entry["policyId"] = policy["id"]
             started = pc.parse_time(incident.get("firingSince")) or current
+            scope = incident.get("scope") or {}
+            window = maintenance.suppressing(deployment_id=scope.get("deploymentId"), plane_id=scope.get("dataPlaneId"))
+            if window is not None:
+                entry["suppressedAt"] = current.isoformat()
+            else:  # escalation starts when the window ends: nobody was told before
+                entry.pop("suppressedLevels", None)
+                started = max(started, pc.parse_time(entry.get("suppressedAt")) or started)
             elapsed = (current - started).total_seconds()
             levels = policy.get("levels") or []
             due = [index for index, level in enumerate(levels)
@@ -315,16 +406,19 @@ def escalate() -> dict[str, Any]:
                 last = pc.parse_time(entry.get("lastPagedAt")) or current
                 if (current - last).total_seconds() >= int(policy["repeatLastLevelMinutes"]) * 60 and entry["repeats"] < MAX_REPEATS:
                     due, repeat = [len(levels) - 1], entry["repeats"] + 1
-            scope = incident.get("scope") or {}
             for index in due:
+                if window is not None and index in entry.get("suppressedLevels", []):
+                    continue
                 resolved = resolve_level(policy, index, current)
                 record = {"id": pc.new_id(), "at": pc.stamp(), "incidentId": incident["id"], "ruleName": incident.get("ruleName"),
                           "targetName": incident.get("targetName"), "severity": incident.get("severity"), "policyId": policy["id"],
                           "policyName": policy.get("name"), "level": resolved["level"], "repeat": repeat, "source": "escalation",
-                          "targets": resolved["targets"], "deliveryIds": [], "teamId": _team_of(incident)}
-                window = maintenance.suppressing(deployment_id=scope.get("deploymentId"), plane_id=scope.get("dataPlaneId"))
+                          "targets": resolved["targets"], "deliveryIds": [], "teamId": _team_of(incident, known)}
                 if window is not None:
-                    record.update(suppressed=True, note=f"Suppressed by maintenance window {window.get('name')}")
+                    record.update(suppressed=True, note=f"Suppressed by maintenance window {window.get('name')}; paged when it ends")
+                    entry.setdefault("suppressedLevels", []).append(index)
+                    sent.append(record)
+                    continue
                 else:
                     channels = [value["channelId"] for value in resolved["targets"] if value.get("channelId")]
                     record["deliveryIds"] = _send(channels, _page_event(incident, policy, resolved, repeat))
@@ -378,6 +472,15 @@ def register(router: APIRouter) -> None:
         if not _visible_schedule(identity, schedule):
             raise HTTPException(404, "Schedule not found")
         return {"scheduleId": schedule_id, "shifts": timeline(schedule, max(1, min(90, days)))}
+
+    @router.get("/oncall/schedules/{schedule_id}/calendar")
+    def schedule_calendar(schedule_id: str, request: Request, days: int = 90):
+        """The rota as an .ics file to import into a calendar."""
+        schedule = _find(schedules(), schedule_id, "Schedule")
+        if not _visible_schedule(pc.caller(request), schedule):
+            raise HTTPException(404, "Schedule not found")
+        return Response(calendar(schedule, max(1, min(366, days))), media_type="text/calendar; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="on-call-{pc.file_part(schedule.get("name"))}.ics"'})
 
     @router.post("/oncall/schedules")
     def create_schedule(payload: ScheduleRequest, request: Request):
@@ -481,7 +584,7 @@ def register(router: APIRouter) -> None:
     @router.get("/oncall/pages")
     def list_pages(request: Request, incidentId: str | None = None, limit: int = 200):
         identity = pc.caller(request)
-        values = [value for value in pages() if pc.is_technology(identity) or value.get("teamId") == identity.get("teamId")]
+        values = [value for value in pages() if pc.reads_team(identity, value.get("teamId"))]
         if incidentId:
             values = [value for value in values if value.get("incidentId") == incidentId]
         return list(reversed(values))[:max(1, min(1000, limit))]

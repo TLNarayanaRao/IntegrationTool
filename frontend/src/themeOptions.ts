@@ -1,5 +1,6 @@
 // Themes offered in the header and in Studio Commands. ThemeBackdrop decides which are animated.
 export const themeOptions = [
+  { value: "mina-phoenix", label: "MINA Phoenix", detail: "Glossy glass over crimson and gold ribbons, in light or dark" },
   { value: "autumn-leaves", label: "Autumn Leaves", detail: "Amber leaves drift past an autumn woodland and silver-grey glass" },
   { value: "winter-snowfall", label: "Winter Snowfall", detail: "Falling snow and icy blue-grey glass" },
   { value: "firefly-night", label: "Firefly Night", detail: "Fireflies drift and glow over a dusk-green backdrop" },

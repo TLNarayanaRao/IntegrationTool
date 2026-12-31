@@ -191,7 +191,8 @@ class AutomationTests(unittest.TestCase):
                 asyncio.run(exercise())
                 self.assertEqual([path for path,_,_ in calls if path.startswith('/customers/')],['/customers/'+str(n) for n in range(4)])
                 self.assertTrue(all(not auth for path,auth,_ in calls if path.startswith('/customers/') or path=='/reserve'))
-                self.assertEqual([auth for path,auth,_ in calls if path=='/orders'],['Bearer test-1']*3+['Bearer test-2'])
+                # The server refuses the third order with 401: it is sent once more with a new token, then the job fails.
+                self.assertEqual([auth for path,auth,_ in calls if path=='/orders'],['Bearer test-1']*3+['Bearer test-2','Bearer test-3'])
             finally:
                 server.shutdown()
                 server.server_close()

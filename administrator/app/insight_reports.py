@@ -62,11 +62,17 @@ def slo_counts(deployment_id: str, since: datetime, until: datetime, task: str |
 
 
 def build(deployments: list[dict[str, Any]], since: datetime, until: datetime) -> dict[str, Any]:
+    with pc.batch():  # the health store is read once, not once per deployment
+        return _build(deployments, since, until)
+
+
+def _build(deployments: list[dict[str, Any]], since: datetime, until: datetime) -> dict[str, Any]:
     if until <= since:
         raise HTTPException(422, "until must be after since")
     if until - since > timedelta(days=MAX_RANGE_DAYS):
         raise HTTPException(422, f"A report covers at most {MAX_RANGE_DAYS} days")
     rows = capacity.job_rows([item["id"] for item in deployments], since, until)
+    complete = len(rows) < capacity.MAX_JOB_ROWS
     by_deployment: dict[str, list[tuple]] = {}
     for row in rows:
         by_deployment.setdefault(row[0], []).append(row)
@@ -79,9 +85,9 @@ def build(deployments: list[dict[str, Any]], since: datetime, until: datetime) -
     output = []
     totals = {"jobs": 0, "failed": 0}
     for item in sorted(deployments, key=lambda value: (str(value.get("application")), str(value.get("environment")))):
-        summary = capacity.summarize(by_deployment.get(item["id"], []))
+        summary = capacity.totals(by_deployment.get(item["id"], []), complete, [item["id"]], since, until)
         success = round((summary["jobs"] - summary["failed"]) * 100 / summary["jobs"], 3) if summary["jobs"] else None
-        availability = slo.availability(item["id"], since).get("availabilityPercent")
+        availability = slo.availability(item["id"], since, until).get("availabilityPercent")
         slo_rows = []
         for value in objectives.get(item["id"], []):
             total, bad = slo_counts(item["id"], since, until, value.get("taskId"), value.get("latencyThresholdMs"))
@@ -201,19 +207,20 @@ def tick(now: datetime | None = None) -> int:
     if not _RUN_LOCK.acquire(blocking=False):
         return 0
     try:
-        due = []
+        due, changed = [], False
         with pc.core().STATE_LOCK:
             values = schedules()
             for value in values:
                 if not value.get("enabled", True):
                     continue
                 scheduled = pc.parse_time(value.get("nextRunAt"))
-                if scheduled is None:
+                if scheduled is None or scheduled <= now:
                     value["nextRunAt"] = next_run(value, now).isoformat()
-                elif scheduled <= now:
-                    value["nextRunAt"] = next_run(value, now).isoformat()
-                    due.append(dict(value))
-            pc.save(SCHEDULES_FILE, values)
+                    changed = True
+                    if scheduled is not None:
+                        due.append(dict(value))
+            if changed:
+                pc.save(SCHEDULES_FILE, values)
         for value in due:
             try:
                 entry = generate(value, now=now)

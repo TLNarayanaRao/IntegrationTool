@@ -179,7 +179,7 @@ def logical_rows(handle, delimiter, any_character, fixed, maximum, max_lines, re
             while text and not text.endswith(('\n','\r')):
                 more = handle.readline(maximum+1)
                 if not more or more.endswith(('\n','\r')): break
-            return (text.encode('utf-8')[:maximum].decode('utf-8',errors='replace'), tell(), True, number)
+            return (text.encode('utf-8')[:maximum].decode('utf-8',errors='ignore'), tell(), True, number)
         return text, tell(), False, number
     single = len(delimiter) == 1
     while True:
@@ -280,8 +280,8 @@ def execute_stream(formats, cfg, ctx):
                     if rejects:
                         safe = dict(error)
                         raw = safe.get('raw','').encode('utf-8'); message = safe.get('message','').encode('utf-8')
-                        safe['raw'] = raw[:maximum//4].decode('utf-8',errors='replace')
-                        safe['message'] = message[:maximum//4].decode('utf-8',errors='replace')
+                        safe['raw'] = raw[:maximum//4].decode('utf-8',errors='ignore')
+                        safe['message'] = message[:maximum//4].decode('utf-8',errors='ignore')
                         safe['rawTruncated'] = len(raw)>maximum//4
                         write_record(safe,rejects)
                 if result['done']: break

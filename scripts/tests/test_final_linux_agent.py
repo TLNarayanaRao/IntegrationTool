@@ -103,6 +103,35 @@ class LinuxAgentCrashRestartTests(unittest.TestCase):
         self.ns["reconcile"]([self.deployment])
         self.assertEqual(self.ns["crashes"]["qa-1"], 1)
 
+    def wait(self, during=None):
+        """Seconds until the next cycle; ``during`` maps a second to something that happens then."""
+        begun = self.clock[0]
+
+        def sleep(seconds):
+            self.clock[0] += seconds
+            for second, action in (during or {}).items():
+                if self.clock[0] - begun == second:
+                    action()
+        self.ns["wait_for_next_cycle"](sleep)
+        return self.clock[0] - begun
+
+    def test_the_next_cycle_starts_early_for_an_exit_and_for_its_restart(self):
+        self.assertEqual(self.wait(), self.ns["INTERVAL"])
+        self.ns["reconcile"]([self.deployment])
+        self.assertEqual(self.wait({4: self.crash}), 4)
+        self.ns["reconcile"]([self.deployment])  # schedules the restart in 2 s
+        self.assertEqual(self.wait(), 2)
+        # A cycle that could not act (Control Plane away) does not turn into a busy loop.
+        self.assertEqual(self.wait(), self.ns["INTERVAL"])
+
+    def test_the_next_cycle_starts_early_when_an_application_has_started(self):
+        self.ns["reconcile"]([self.deployment])
+        self.ns["LOG_ROOT"].mkdir(parents=True, exist_ok=True)
+        marker = self.ns["LOG_ROOT"] / "qa-1-1.heartbeat"
+        marker.write_text("starting")
+        self.assertEqual(self.wait({3: lambda: marker.write_text("ready")}), 3)
+        self.assertEqual(self.wait(), self.ns["INTERVAL"])
+
 
 class LinuxAgentRuntimeOpsTests(unittest.TestCase):
     """Symptom: replays and run-now commands for this agent waited 15 minutes and expired;

@@ -332,6 +332,10 @@ class OnCallTests(ReliabilityTestCase):
         self.assertTrue(page["suppressed"])
         self.assertEqual(page["deliveryIds"], [])
         self.ok(self.client.post(f"/api/production/maintenance-windows/{window['id']}/cancel"))
+        # Nobody was told during the window: the first page is sent when it ends, then the repeats start.
+        self.assertEqual(self.ok(self.client.post("/api/reliability/oncall/escalate"))["pages"], 1)
+        first = self.ok(self.client.get("/api/reliability/oncall/pages"))[0]
+        self.assertEqual((first["repeat"], len(first["deliveryIds"])), (0, 1))
         state = pc.load(oncall.STATE_FILE, {})
         for value in state.values():
             value["lastPagedAt"] = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()

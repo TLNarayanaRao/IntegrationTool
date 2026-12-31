@@ -1,7 +1,7 @@
 """Apache Avro container and single-datum activities."""
 
 import base64
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from io import BytesIO
 import json
@@ -9,6 +9,7 @@ import math
 from uuid import UUID
 
 from .faults import MinaFault
+from .json_exact import scalar_text
 
 
 MAX_BYTES = 64 * 1024 * 1024
@@ -188,26 +189,49 @@ def _writer_value(schema, value, named):
     """Restore the logical and binary values represented as text in Studio."""
     if isinstance(schema, list):
         concrete = [item for item in schema if item != 'null' and item != {'type': 'null'}]
-        return _writer_value(concrete[0], value, named) if value is not None and len(concrete) == 1 else value
+        if value is not None and len(concrete) == 1:
+            return _writer_value(concrete[0], value, named)
+        if not any(isinstance(item, dict) and item.get('logicalType') for item in concrete):
+            # A database value in a union of plain types: the number or text it stands for.
+            if isinstance(value, Decimal):
+                whole = value.is_finite() and value == value.to_integral_value() and ('long' in concrete or 'int' in concrete)
+                return int(value) if whole else float(value)
+            if 'string' in concrete and not isinstance(value, (bytes, bytearray)):
+                return scalar_text(value) or value
+        return value
     if isinstance(schema, str):
         if schema in named:
             return _writer_value(named[schema], value, named)
         schema = {'type': schema}
     kind = schema['type']
+    logical_type = schema.get('logicalType') or ''
+    if logical_type == 'decimal' and isinstance(value, (int, float)) and not isinstance(value, bool):
+        return Decimal(str(value))  # a JSON number
+    if isinstance(value, Decimal) and logical_type != 'decimal':
+        if kind in ('float', 'double'):
+            return float(value)
+        if kind in ('int', 'long') and value.is_finite() and value == value.to_integral_value():
+            return int(value)
+    if kind == 'string' and isinstance(value, (datetime, date, time, UUID)):
+        return scalar_text(value)
     if isinstance(value, str):
-        logical_type = schema.get('logicalType') or ''
         if logical_type == 'decimal':
             return Decimal(value)
         if logical_type == 'date':
+            if len(value) > 10 and datetime.fromisoformat(value).time() == time():
+                return datetime.fromisoformat(value).date()  # a database date with its 00:00:00
             return date.fromisoformat(value)
         if logical_type.startswith('time-'):
             return time.fromisoformat(value)
         if logical_type.startswith(('timestamp-', 'local-timestamp-')):
-            return datetime.fromisoformat(value)
+            value = datetime.fromisoformat(value)
         if kind in ('bytes', 'fixed'):
             return base64.b64decode(value, validate=True)
         if kind in ('float', 'double') and value in ('nan', 'inf', '-inf'):
             return float(value)
+    if isinstance(value, datetime) and value.tzinfo is None and logical_type.startswith('timestamp-'):
+        # The Avro library reads such a time as UTC on Windows and as local time on Linux. It is always UTC here.
+        return value.replace(tzinfo=timezone.utc)
     if kind in ('record', 'error') and isinstance(value, dict):
         fields = {field['name']: field['type'] for field in schema['fields']}
         return {key: _writer_value(fields[key], item, named) if key in fields else item for key, item in value.items()}

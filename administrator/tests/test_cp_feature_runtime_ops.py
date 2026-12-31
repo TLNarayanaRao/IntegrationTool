@@ -20,7 +20,8 @@ import unittest
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -168,11 +169,10 @@ class RuntimeOpsTestCase(unittest.TestCase):
         client = self.client
 
         async def request(method, path, **kwargs):
-            response = client.request(method, path, headers={"x-control-plane-key": agent_headers["X-Control-Plane-Key"],
+            response = client.request(method, path, headers={**kwargs.pop("headers", {}), "x-control-plane-key": agent_headers["X-Control-Plane-Key"],
                                                              "X-Admin-Key": ""}, **kwargs)
-            response.raise_for_status()
             return response
-        agent._request = request
+        agent.client = SimpleNamespace(request=request, aclose=AsyncMock())  # the agent's own _request encodes the body
         self.agent = agent
         return agent
 
@@ -324,7 +324,7 @@ class FailedJobReplayTests(RuntimeOpsTestCase):
         asyncio.run(agent.ops._upload_failed_jobs(item["id"]))
         self.assertEqual({job["id"] for job in self.jobs(item["id"])["items"]}, {"nan-job", "half-job"})
         self.assertFalse(list(folder.glob("*.json")))
-        for job_id, expected in (("nan-job", {"amount": "NaN"}), ("half-job", {"text": "a?b"})):
+        for job_id, expected in (("nan-job", {"amount": "NaN"}), ("half-job", {"text": "a\ud800b"})):
             self.assertEqual(self.ok(self.client.get(f"/api/runtime-ops/failed-jobs/{item['id']}/{job_id}"))["input"], expected)
         for text in ('{"text":"\\ud800"}', '{"n":NaN}'):
             body = f'{{"deploymentId":"{item["id"]}","jobIds":["nan-job"],"reason":"edited","useEditedInput":true,"input":{text}}}'

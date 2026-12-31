@@ -5,6 +5,8 @@
 // built-in operation, stored documents/samples and library objects
 // are never searched or changed. Pure functions: callers apply the returned
 // project as one undoable change.
+import { studioEnvironmentEnabled } from "./studioObjectName";
+
 type Config = Record<string, unknown>;
 type Activity = { id: string; name: string; config: Config; [key: string]: unknown };
 type Group = { id?: string; name: string; config: Config; [key: string]: unknown };
@@ -33,7 +35,7 @@ const SECRET_KEY = /pass(word)?|secret|token|private.?key|api.?key|credential/i;
 // Text replaced there silently points the activity at nothing.
 const SELECTOR_KEY = /(?:resource|connection|manager|schema|task|asset|format)Id$/i;
 const REFERENCE = /\$\{[^{}]+\}/;
-const isProduction = (environment: string) => /^(prod|production)$/i.test(environment.trim());
+const isProduction = (environment: string) => !studioEnvironmentEnabled(environment);
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const path = (asset: { package_path?: string; name: string }) => `${asset.package_path || "Default"}/${asset.name}`;
 export const REPLACE_MATCH_LIMIT = 2000;

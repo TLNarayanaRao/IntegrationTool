@@ -19,6 +19,7 @@ from collections import deque
 IDLE_SECONDS = 60           # above the minimum size
 MAXIMUM_IDLE_SECONDS = 600  # every session
 PING_AFTER_SECONDS = 30     # ask the server before reusing an older session
+PING_SECONDS = 10           # a server that does not answer within this time is gone
 REAP_SECONDS = 15
 
 _ORDINARY = re.compile(r'(?:SELECT|WITH|INSERT|UPDATE|DELETE|MERGE|REPLACE|VALUES)\b', re.IGNORECASE)
@@ -53,7 +54,8 @@ def _alive(connection, idle):
     """Find a session the server closed; ask the server only after a long pause."""
     ping = getattr(connection, 'pool_ping', None)
     if ping is not None:  # Java session
-        return bool(ping(idle >= PING_AFTER_SECONDS))
+        # Only the server can tell here whether the database was restarted; it costs one round trip.
+        return bool(ping(idle >= 1))
     native = getattr(connection, '_mina_connection', connection)
     if getattr(native, 'closed', False) is True:
         return False
@@ -74,16 +76,61 @@ def _alive(connection, idle):
                 return True
     elif idle < 1:
         return True
-    cursor = connection.cursor()
+    module = type(native).__module__
+    if module.startswith('psycopg'):
+        return _postgres_answers(native)
+    # A firewall may have dropped the connection without telling anyone: do not
+    # wait for the statement timeout of the driver, which can be unlimited.
+    limit = next((item for prefix, item in (('pymysql', ('_read_timeout', PING_SECONDS)), ('oracledb', ('call_timeout', PING_SECONDS * 1000)),
+                                            ('pyodbc', ('timeout', PING_SECONDS))) if module.startswith(prefix)), None)
+    def ask():
+        cursor = connection.cursor()
+        try:
+            cursor.execute('SELECT 1 FROM DUAL' if module.startswith('oracledb') else 'VALUES 1' if module.startswith('ibm_db') else 'SELECT 1')
+            cursor.fetchall()
+        finally:
+            cursor.close()
+        connection.rollback()
+        return True
+    if not limit:
+        # SQLite has no server, and its sessions stay in one thread.
+        return ask() if module.startswith('sqlite3') else _within(ask, PING_SECONDS)
+    previous = getattr(native, limit[0])
+    setattr(native, *limit)
     try:
-        oracle = type(native).__module__.startswith('oracledb')
-        db2 = type(native).__module__.startswith('ibm_db')
-        cursor.execute('SELECT 1 FROM DUAL' if oracle else 'VALUES 1' if db2 else 'SELECT 1')
-        cursor.fetchall()
+        return ask()
     finally:
-        cursor.close()
-    connection.rollback()
-    return True
+        setattr(native, limit[0], previous)
+
+
+def _within(ask, seconds):
+    """The answer of ``ask``, or False after ``seconds``: Db2 and some other drivers have no time limit of their own."""
+    answers = []
+    def run():
+        try:
+            answers.append(ask())
+        except Exception:
+            answers.append(False)
+    worker = threading.Thread(target=run, name='mina-jdbc-check', daemon=True)
+    worker.start()
+    worker.join(seconds)
+    return bool(answers and answers[0])
+
+
+def _postgres_answers(native):
+    """One empty round trip with a time limit; psycopg itself waits without one."""
+    server, deadline = native.pgconn, time.monotonic() + PING_SECONDS
+    server.send_query(b'')
+    while True:
+        writing = server.flush()
+        while not writing and not server.is_busy():
+            if server.get_result() is None:
+                return True
+        ready = select.select([server.socket], [server.socket] if writing else [], [], max(0, deadline - time.monotonic()))
+        if not (ready[0] or ready[1]):
+            return False
+        if ready[0]:
+            server.consume_input()
 
 
 def _close(connection):
@@ -125,7 +172,12 @@ class Pool:
                 alive = False
             if alive:
                 return entry[0], True
-            _close(entry[0])
+            # The other sessions have been idle for longer, so they are gone as well: waiting for
+            # each of them would take longer than a new session. Closing may block on a dead network.
+            with self.changed:
+                gone = [entry[0], *(item[0] for item in self.idle)]
+                self.idle.clear()
+            threading.Thread(target=lambda: [_close(item) for item in gone], name='mina-jdbc-close', daemon=True).start()
             self._release()
 
     def _release(self):

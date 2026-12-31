@@ -39,7 +39,7 @@ const quoted = (text: string) => /^"(?:\\[\s\S]|[^"\\])*"$/.test(text) || /^'[^'
 const reference = (text: string) => /^\$\{[^{}]+\}$/.test(text);
 const functionCallPattern = /^(?:custom:)?[A-Za-z_][\w:-]*\([\s\S]*\)$/;
 // Paths from the loop focus, e.g. ./sku, ../id or current()/sku, as the loop rows write them.
-const focusPathPattern = /^(?:\.\.?|current\(\)|current-element\(\)|parent-item\(\))(?:\/[\p{L}_@][\p{L}\p{N}_.@:-]*)+$/u;
+const focusPathPattern = /^(?:\.\.?|current\(\)|current-element\(\)|parent-item\(\))(?:\/[\p{L}\p{M}\p{So}\u200d_@][\p{L}\p{M}\p{So}\u200d\p{N}_.@:-]*)+$/u;
 const keepAsWritten = (text: string) => reference(text) || focusExpressions.has(text) || focusPathPattern.test(text) || functionCallPattern.test(text);
 const stringTypes = /^(?:xs[d]?:)?(?:string|text|normalizedstring|token|date|datetime|time|anyuri|id|idref|nmtoken|language|name|ncname|qname)$/i;
 
@@ -48,7 +48,7 @@ export function fieldExpression(raw: string): string {
   const text = String(raw ?? "").trim();
   if (!text) return "";
   if (keepAsWritten(text)) return text;
-  if (/^[\p{L}_][\p{L}\p{N}_.@#:[\]-]*$/u.test(text)) return "${" + text + "}";
+  if (/^[\p{L}\p{So}_][\p{L}\p{M}\p{So}\u200d\p{N}_.@#:[\]-]*$/u.test(text)) return "${" + text + "}";
   return text;
 }
 
@@ -112,10 +112,17 @@ export function conditionExpression(condition: GuidedCondition, paths: string[] 
 /** Split a comma-separated list while keeping quoted commas and references intact. */
 export function splitList(text: string): string[] {
   const output: string[] = [];
-  let current = "", quote = "", depth = 0;
+  let current = "", quote = "", depth = 0, escaped = false;
   for (const character of String(text ?? "")) {
-    if (quote) { current += character; if (character === quote) quote = ""; continue; }
-    if (character === "\"" || character === "'") { quote = character; current += character; continue; }
+    if (quote) {
+      current += character;
+      if (escaped) escaped = false;
+      else if (character === "\\" && quote === "\"") escaped = true;
+      else if (character === quote) quote = "";
+      continue;
+    }
+    // The apostrophe of O'Brien is part of the value; a quote opens one only at its start or inside brackets.
+    if ((character === "\"" || character === "'") && (depth > 0 || !current.trim())) { quote = character; current += character; continue; }
     if ("({[".includes(character)) depth += 1;
     if (")}]".includes(character)) depth -= 1;
     if (character === "," && depth === 0) { if (current.trim()) output.push(current.trim()); current = ""; continue; }
@@ -155,16 +162,19 @@ function unquote(text: string): string {
   if (/^'[^']*'$/.test(text)) return text.slice(1, -1);
   return text;
 }
-// Quoted text that would read back as a number, boolean or reference keeps its quotes.
-const valueText = (text: string) => {
+// Quoted text loses its quotes only when it reads back as the same text, not as a number, reference, field or function.
+const valueText = (text: string, paths: string[]) => {
   if (!quoted(text)) return text;
   const inner = unquote(text);
-  return numberPattern.test(inner.trim()) || /^(?:true|false|null)$/.test(inner.trim()) || inner.trim().startsWith("${") ? text : inner;
+  return comparisonValue(inner, paths) === JSON.stringify(inner) ? inner : text;
 };
-const fieldText = (text: string) => (reference(text) ? text.slice(2, -1) : text);
+const barePath = (text: string) => (reference(text) ? text.slice(2, -1) : text);
+/** A name with a space or slash keeps its ${...}: without it, it would not read back as a field. */
+const fieldText = (text: string) => (fieldExpression(barePath(text)) === text ? barePath(text) : text);
+const listItem = (value: string) => !quoted(value) && !reference(value) && /[,"'()[\]{}]/.test(value) ? JSON.stringify(value) : value;
 const isField = (text: string) => reference(text) || focusPathPattern.test(text);
 
-function parsePart(text: string): ConditionPart | null {
+function parsePart(text: string, paths: string[]): ConditionPart | null {
   const value = text.trim();
   const call = value.match(/^(empty|exists|contains|startsWith|endsWith|matches)\((.*)\)$/s);
   if (call) {
@@ -172,36 +182,36 @@ function parsePart(text: string): ConditionPart | null {
     if (!isField(args[0] || "")) return null;
     if (call[1] === "empty" || call[1] === "exists") return args.length === 1 ? { field: fieldText(args[0]), operator: call[1] === "empty" ? "empty" : "notEmpty", value: "" } : null;
     if (args.length !== 2) return null;
-    return { field: fieldText(args[0]), operator: call[1] as ConditionOperator, value: valueText(args[1]) };
+    return { field: fieldText(args[0]), operator: call[1] as ConditionOperator, value: valueText(args[1], paths) };
   }
   if (value.startsWith("(") && value.endsWith(")")) {
     const inner = splitTopLevel(value.slice(1, -1), /^or\s/i);
-    const parsed = inner.map(parsePart);
+    const parsed = inner.map(part => parsePart(part, paths));
     if (parsed.length > 1 && parsed.every(part => part?.operator === "equals" && part.field === parsed[0]!.field)) {
-      return { field: parsed[0]!.field, operator: "oneOf", value: parsed.map(part => part!.value.includes(",") ? JSON.stringify(part!.value) : part!.value).join(", ") };
+      return { field: parsed[0]!.field, operator: "oneOf", value: parsed.map(part => listItem(part!.value)).join(", ") };
     }
     return null;
   }
-  const match = value.match(/^(\$\{[^{}]+\}|(?:\.\.?|current\(\))(?:\/[\p{L}_@][\p{L}\p{N}_.@:-]*)+)\s*(!=|>=|<=|==|=|>|<)\s*(.+)$/su);
+  const match = value.match(/^(\$\{[^{}]+\}|(?:\.\.?|current\(\))(?:\/[\p{L}\p{M}\p{So}\u200d_@][\p{L}\p{M}\p{So}\u200d\p{N}_.@:-]*)+)\s*(!=|>=|<=|==|=|>|<)\s*(.+)$/su);
   if (!match) return null;
   const right = match[3].trim();
   if (!(quoted(right) || isField(right) || numberPattern.test(right) || /^(?:true|false|null)$/.test(right))) return null;
   const operator = ({ "=": "equals", "==": "equals", "!=": "notEquals", ">": "greater", ">=": "greaterOrEqual", "<": "less", "<=": "lessOrEqual" } as const)[match[2] as "="];
-  return { field: fieldText(match[1]), operator, value: valueText(match[3].trim()) };
+  return { field: fieldText(match[1]), operator, value: valueText(match[3].trim(), paths) };
 }
 
-/** Re-open a condition in the guided builder. Returns null for custom expressions. */
-export function parseCondition(text: string): GuidedCondition | null {
+/** Re-open a condition in the guided builder. Returns null for custom expressions. `paths` are the fields a value could be mistaken for. */
+export function parseCondition(text: string, paths: string[] = []): GuidedCondition | null {
   const value = String(text ?? "").trim();
   if (!value) return { parts: [{ field: "", operator: "equals", value: "" }], join: "and" };
   for (const join of ["and", "or"] as const) {
     const parts = splitTopLevel(value, join === "and" ? /^and\s/i : /^or\s/i);
     if (parts.length > 1) {
-      const parsed = parts.map(parsePart);
+      const parsed = parts.map(part => parsePart(part, paths));
       return parsed.every(Boolean) ? { parts: parsed as ConditionPart[], join } : null;
     }
   }
-  const part = parsePart(value);
+  const part = parsePart(value, paths);
   return part ? { parts: [part], join: "and" } : null;
 }
 
@@ -231,8 +241,8 @@ export function loopRule(kind: "for-each" | "for-each-group", source: string, op
 
 /** A grouping key or sort key relative to the repeating source, as the loop row expects. */
 export function relativeKey(source: string, field: string): string {
-  const base = fieldText(String(source ?? "").trim());
-  const path = fieldText(String(field ?? "").trim());
+  const base = barePath(String(source ?? "").trim());
+  const path = barePath(String(field ?? "").trim());
   if (!path) return "";
   return base && path.startsWith(base + ".") ? path.slice(base.length + 1) : path;
 }

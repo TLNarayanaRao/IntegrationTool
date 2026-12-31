@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 from .rest_contract import encode_reserved_query, multipart_contract, multipart_form_bytes, operation_config, reserved_query_keys, validate_parameters, wire_parameters
 from .http_messages import request_config, mime_body, response_encoding, response_tree, soap_multipart, wire_text, multi_values, object_value as message_object_value
+from .text_safety import decode_received, header_bytes, query_pairs, text_bytes, unencodable
 from .http_security import api_key, apply_api_key, sign_aws, supplied_api_keys, validate_aws
 from .http_contracts import schema_errors, response_schema,request_schema,media_schema,response_content,parse_json
 from .http_policy import (cache_only_request, cached_http_response, circuit_enter, circuit_result, invalidate_shared_cache, outbound_trace,
@@ -289,12 +290,18 @@ def _acquire_route(client, route, timeout):
     return gate
 
 _NETWORK=('defaultConfidentiality','confidentiality','tlsEnabled','verifyTls','tlsVersion','maximumTlsVersion','cipherSuites','certificateAuthorityFile','trustStoreFile','trustStoreType','trustStorePassword','identityStoreFile','identityStoreType','identityStorePassword','keyAlias','certificateFile','privateKeyFile','privateKeyPassword','clientCertificateFile','clientKeyFile','clientKeyPassword','crlFile','proxyHost','proxyPort','proxyUrl','proxyUsername','proxyPassword','httpVersion','maximumTotalConnections','maximumConnectionsPerHost','idleConnectionTimeoutMs','disableConnectionPooling','usePersistentConnections','authentication','username','password','bearerToken','oauthClientId','oauthClientSecret','oauthTokenUrl','oauthScope','oauthGrantType','oauthRefreshToken','oauthAuthorizationCode','oauthRedirectUri','jwtSecret','jwtToken','hmacSecret','hmacKeyId','enableCookies','resourceId','_httpScope','baseUrl','oauthCodeVerifier','oauthClientAuthentication','jwtPrivateKeyFile','jwtPublicKeyFile','apiKeySecret','awsAccessKeyId','oauthUsername','oauthAudience','oauthResource')
-def _fingerprint(cfg):
+_TLS_FILES=('certificateAuthorityFile','trustStoreFile','identityStoreFile','certificateFile','privateKeyFile','clientCertificateFile','clientKeyFile','crlFile')
+def _fingerprint(cfg,files=True):
+    """Identity of a client. `files`: a certificate renewed on disk needs a new client."""
     values={key:cfg.get(key) for key in _NETWORK}
+    for key in _TLS_FILES if files else ():
+        if cfg.get(key):
+            try:status=os.stat(os.path.expanduser(str(cfg[key])));values['_'+key]=(status.st_mtime_ns,status.st_size)
+            except (OSError,ValueError):pass  # reported when the client is created
     if str(cfg.get('httpVersion')) == '3':
         values.update({key:cfg.get(key) for key in ('_inboundHttp','maxRequestBodyBytes','maxResponseBodyBytes','activityTimeoutSeconds')})
     folder=cfg.get('trustedCertificateFolder');values['trustedCertificateFolder']=folder
-    if folder:
+    if folder and files:
         try:values['_certificateFiles']=[(str(path),path.stat().st_mtime_ns,path.stat().st_size) for path in certificate_files(folder)]
         except OSError:raise HTTPFault('Trusted certificate folder cannot be read','HTTP_CONFIGURATION',400) from None
     return hashlib.sha256(json.dumps(values,sort_keys=True,default=str).encode()).hexdigest()
@@ -302,7 +309,13 @@ def _fingerprint(cfg):
 def client_for(cfg):
     key=_fingerprint(cfg)
     with _POOL_LOCK:
-        if key in _POOL:return _POOL[key]
+        if key in _POOL:
+            _POOL[key]._mina_used=time.monotonic()
+            return _POOL[key]
+        if len(_POOL)>=128:
+            # Over weeks, renewed certificates and changing settings leave clients that nobody uses.
+            unused=[item for item,client in _POOL.items() if not getattr(client,'_mina_route_users',None) and time.monotonic()-getattr(client,'_mina_used',0)>=600]
+            if unused:_POOL.pop(min(unused,key=lambda item:getattr(_POOL[item],'_mina_used',0))).close()
         if len(_POOL)>=128: raise HTTPFault('HTTP shared client limit reached; close unused clients','HTTP_CONFIGURATION',400)
         total=int(number(cfg,'maximumTotalConnections',200,1,100000));per=int(number(cfg,'maximumConnectionsPerHost',20,1,total))
         persistent=boolean(cfg.get('usePersistentConnections'),True) and not boolean(cfg.get('disableConnectionPooling'))
@@ -332,7 +345,7 @@ def client_for(cfg):
             def set_ok(self,cookie,request):return False
         cookies=None if boolean(cfg.get('enableCookies')) else http.cookiejar.CookieJar(policy=RejectCookies())
         client=httpx.Client(cookies=cookies,verify=tls_context(cfg),proxy=proxy or None,http2=version=='2',transport=transport,trust_env=False,limits=httpx.Limits(max_connections=total,max_keepalive_connections=total if persistent else 0,keepalive_expiry=number(cfg,'idleConnectionTimeoutMs',30000)/1000),timeout=30,event_hooks={'request':[_validate_redirect_target]})
-        client._mina_route_limit=per;client._mina_routes={};client._mina_lock=threading.Lock();client._mina_scope=cfg.get('_httpScope');_POOL[key]=client
+        client._mina_route_limit=per;client._mina_routes={};client._mina_lock=threading.Lock();client._mina_scope=cfg.get('_httpScope');client._mina_used=time.monotonic();_POOL[key]=client
         client._mina_network_fingerprint = key
         return client
 
@@ -445,14 +458,21 @@ def _oauth_key(cfg):
     if cfg.get('sessionExchange'):
         # Both the response path and the receiving origin are part of token identity.
         cfg = {**cfg, 'oauthScope': json.dumps([cfg['sessionExchange'],cfg.get('url')],sort_keys=True)}
-    return hashlib.sha256((_fingerprint(cfg)+json.dumps({k:cfg.get(k) for k in ('oauthTokenUrl','oauthClientId','oauthClientSecret','oauthScope','oauthGrantType','oauthRefreshToken','oauthAuthorizationCode','oauthRedirectUri','oauthClientPrivateKeyFile','oauthClientAssertionAlgorithm','oauthClientAssertionKeyId','oauthUsername','oauthPassword','oauthAudience','oauthResource')},sort_keys=True)).encode()).hexdigest()
+    # Without the file stamps: a renewed certificate must not lose the refresh token.
+    return hashlib.sha256((_fingerprint(cfg,False)+json.dumps({k:cfg.get(k) for k in ('oauthTokenUrl','oauthClientId','oauthClientSecret','oauthScope','oauthGrantType','oauthRefreshToken','oauthAuthorizationCode','oauthRedirectUri','oauthClientPrivateKeyFile','oauthClientAssertionAlgorithm','oauthClientAssertionKeyId','oauthUsername','oauthPassword','oauthAudience','oauthResource')},sort_keys=True)).encode()).hexdigest()
+
+
+_OAUTH_LOCKS=tuple(threading.RLock() for _ in range(64))
+def _oauth_lock(key):
+    # One slow token service must not stop the requests to all other systems.
+    return _OAUTH_LOCKS[int(key[:2],16)%64]
 
 
 def _oauth(cfg,client):
     token_url=secure_url(str(cfg.get('oauthTokenUrl') or ''),{**cfg,'confidentiality':True})
     key=_oauth_key(cfg)
     # Lock prevents simultaneous refreshes and authorization-code re-use.
-    with _SECURITY_LOCK:
+    with _oauth_lock(key):
         cached=_TOKENS.get(key)
         if cached and cached[1]>time.time()+5:return cached[0]
         grant=str(cfg.get('oauthGrantType') or 'client_credentials');data={'grant_type':grant}
@@ -545,7 +565,9 @@ def _dispatch(cfg):
         from .http_failover import balanced, endpoints
         urls=endpoints(cfg)
         if urls:return balanced(cfg,urls,_request)
-    return _request(cfg)
+    try:return _request(cfg)
+    except UnicodeEncodeError as error:  # form fields, query and path values are UTF-8
+        raise HTTPFault(unencodable(error.object,error.encoding,error,'An HTTP request value'),'HTTP_CONFIGURATION',400) from None
 
 def _not_sent(fault):
     """The endpoint certainly did not receive the request, so another one may process it."""
@@ -600,7 +622,7 @@ def _request(cfg):
         raise HTTPFault('URI parameters may only be used in the request path', 'HTTP_CONFIGURATION', 400)
     url = urllib.parse.urlunsplit(parts._replace(path=path))
     mapped_query = object_value(cfg.get('query'), 'Query parameters')
-    url_query = multi_values(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
+    url_query = multi_values(query_pairs(parts.query))
     if operation != 'websocket_exchange':
         secure_url(url,cfg)
     method='GET' if operation == 'sse_read' else str(cfg.get('method') or 'GET').upper()
@@ -612,6 +634,10 @@ def _request(cfg):
     if cfg.get('contentType'):headers.setdefault('content-type',str(cfg['contentType']))
     # Check every item of a repeated header; str() of a list escapes CR/LF.
     if any(any(c in k+item for c in '\r\n\x00') for k,v in headers.items() for item in (v if isinstance(v,list) else [v])) or any(c in str(cfg.get('lastEventId') or '') for c in '\r\n\x00'):raise HTTPFault('HTTP headers cannot contain newlines','HTTP_CONFIGURATION',400)
+    for value in headers.values():
+        for item in value if isinstance(value,list) else [value]:
+            try:header_bytes(item)
+            except ValueError as error:raise HTTPFault(str(error),'HTTP_CONFIGURATION',400) from None
     if operation == 'websocket_exchange':
         from .http_streams import websocket_exchange
         query = httpx.QueryParams(parts.query).merge(mapped_query)
@@ -678,8 +704,8 @@ def _request(cfg):
         except (ValueError,TypeError):raise HTTPFault('Request body is not valid JSON','HTTP_CONFIGURATION',400) from None
         headers.setdefault('content-type','application/json')
     else:
-        try:raw=str(body).encode(str(cfg.get('encoding') or 'utf-8'))
-        except (LookupError, UnicodeError):raise HTTPFault('HTTP request body cannot be represented in the selected encoding','HTTP_CONFIGURATION',400) from None
+        try:raw=text_bytes(str(body),request_type,cfg.get('encoding'))
+        except ValueError as error:raise HTTPFault(f'HTTP request body cannot be represented in the selected encoding: {error}','HTTP_CONFIGURATION',400) from None
     if len(raw)>number(cfg,'maxRequestBodyBytes',64*1024**2,1):raise HTTPFault('HTTP request body limit exceeded','HTTP_BAD_REQUEST',413)
     if boolean(cfg.get('compressRequest')) and (raw or content_factory) and 'content-encoding' not in headers:
         if content_factory:raise HTTPFault('Request compression needs a buffered request body','HTTP_CONFIGURATION',400)
@@ -714,21 +740,30 @@ def _request(cfg):
         if value is None or value>activity_limit:setattr(timeout,phase,activity_limit)
     started=time.monotonic();maximum=int(number(cfg,'maxResponseBodyBytes',64*1024**2,1));retries=int(number(cfg,'retryCount',0,0,10))
     deadline=started+activity_limit
-    renew_once = scheme=='oauth2' and method in ('GET','HEAD') and boolean(cfg.get('renewRejectedSession'))
+    # 401 means that the server refused the token and did not process the request: any method can be sent again.
+    renew_once = scheme=='oauth2' and boolean(cfg.get('renewRejectedSession'),True)
+    # A kept connection can close in the moment it is used again. Reading once more is safe; a write is not.
+    # A server that breaks a new connection is reported at once.
+    opened = []
+    def note_connection(event, _info):
+        if event == 'connection.connect_tcp.started': opened.append(True)
+    reconnect_once = method in ('GET','HEAD','OPTIONS') and body is None
     # Per-route gates complement HTTPX's global connection limit.
     route=urllib.parse.urlsplit(url).netloc
     gate=_acquire_route(client,route,timeout.pool)
     circuit=None;failed=False
     try:
         attempt = 0
-        for send_index in range(retries+1+int(renew_once)):
+        for send_index in range(retries+1+int(renew_once)+int(reconnect_once)):
+            received=False
             try:
                 if time.monotonic()>=deadline:raise HTTPFault('HTTP activity timeout','HTTP_TIMEOUT',504)
-                pairs=[(key,item) for key,value in headers.items() for item in (value if isinstance(value,list) else [value])]
+                pairs=[(key,item if item.isascii() else header_bytes(item)) for key,value in headers.items() for item in (value if isinstance(value,list) else [value])]
                 from .http_streams import ReplayStream
                 content=ReplayStream(content_factory) if content_factory else raw if body is not None or mime_envelope is not None else None
                 req=client.build_request(method,url,params=query,headers=pairs,content=content,timeout=timeout)
                 req.extensions['mina_remaining']=max(0.001,deadline-time.monotonic())
+                if reconnect_once:opened.clear();req.extensions['trace']=note_connection
                 if not boolean(cfg.get('enableCookies')) and not any(key.lower()=='cookie' for key in headers):req.headers.pop('cookie',None)
                 if scheme in ('hmac','aws signature v4'):
                     if boolean(cfg.get('followRedirects')):raise HTTPFault(('Signed HMAC' if scheme=='hmac' else 'AWS signed')+' requests cannot follow redirects','HTTP_CONFIGURATION',400)
@@ -765,22 +800,26 @@ def _request(cfg):
                         circuit=circuit_enter(cfg,route)
                         if circuit is not None and circuit.ticket.probe:
                             retries = 0
-                            renew_once = False
+                            renew_once = reconnect_once = False
                     elif circuit is not None and not circuit.allows_retry():
                         raise HTTPFault('HTTP circuit opened during retry', 'HTTP_CIRCUIT_OPEN', 503)
                     response=client.send(req,auth=auth,follow_redirects=follow,stream=True)
                 else:
                     response=cached
+                received=True
                 try:
                     if response.status_code == 401 and scheme == 'oauth2':
-                        # Force renewal on the next call without replaying a write or
-                        # discarding the refresh token or a newer concurrent token.
-                        with _SECURITY_LOCK:
-                            key = _oauth_key(cfg)
+                        # Force renewal without discarding the refresh token or a newer concurrent token.
+                        key = _oauth_key(cfg)
+                        with _oauth_lock(key):
                             rejected = _TOKENS.get(key)
                             if rejected and rejected[0] == token:
                                 _TOKENS[key] = (token, 0, rejected[2])
-                        if renew_once and attempt <= retries:
+                        # A redirect was answered by a server that did accept the write. Without a grant
+                        # that can be repeated there is no new token: report the 401 itself.
+                        repeatable = method in ('GET','HEAD') or not response.history and bool(
+                            (rejected and rejected[2]) or str(cfg.get('oauthGrantType') or 'client_credentials') in ('client_credentials','password'))
+                        if renew_once and repeatable and attempt <= retries:
                             renew_once = False
                             response.close()
                             token = _oauth(cfg,client)
@@ -838,7 +877,7 @@ def _request(cfg):
                         raise
                     finally:
                         if sink:sink.close()
-                    data=b''.join(chunks);text=data.decode(response_encoding(response,data),errors='replace')
+                    data=b''.join(chunks);text=decode_received(data,response_encoding(response,data))
                     actual_media = response.headers.get('content-type', '')
                     response_type=actual_media.split(';',1)[0].strip().lower()
                     value=text
@@ -888,6 +927,10 @@ def _request(cfg):
                 attempt += 1
                 if time.monotonic()+delay>=deadline:raise HTTPFault('HTTP retry exceeds activity timeout','HTTP_TIMEOUT',504)
                 time.sleep(delay)
+            except (httpx.RemoteProtocolError,httpx.ReadError,httpx.WriteError) as error:
+                if received or opened or not reconnect_once or time.monotonic()>=deadline:
+                    raise HTTPFault('HTTP transport failed'+_connection_detail(url,error),'HTTP_CONNECTIVITY',502) from None
+                reconnect_once = False
             except httpx.PoolTimeout:raise _local_limit(HTTPFault('HTTP pool timeout','HTTP_TIMEOUT',504)) from None
             except httpx.TimeoutException:raise HTTPFault('HTTP request timed out','HTTP_TIMEOUT',504) from None
             except httpx.LocalProtocolError:raise HTTPFault('The HTTP request cannot be sent; check its header names and values','HTTP_CONFIGURATION',400) from None

@@ -30,6 +30,7 @@ PROTOCOLS = (
     (r'(?:sap\s+)?idoc|sap', ('sap', 'idoc_listener'), ('sap', 'post_idoc')),
     (r'(?:(?:amazon|aws)\s+)?sqs', ('basic', 'sqs_receive'), ('basic', 'sqs_send')),
     (r'(?:(?:amazon|aws)\s+)?s3', ('basic', 's3_event'), ('basic', 's3_put')),
+    (r'(?:hl7(?:\s+v?2)?(?:\s*(?:over|/|via)?\s*mllp)?|mllp)', ('basic', 'mllp_receive'), ('basic', 'mllp_send')),
     (r'(?:postgres(?:ql)?\s+(?:cdc|change(?:s|\s+data\s+capture))|change\s+data\s+capture|cdc)', ('basic', 'cdc_receive'), None),
     (r'(?:timer|scheduler|schedule|cron)', ('timer', 'schedule'), None),
     (r'(?:file\s+system|filesystem|(?:incoming\s+|new\s+)?files?|(?:local\s+)?(?:folder|directory))', ('file', 'poll'), ('file', 'write')),

@@ -8,7 +8,7 @@ from datetime import datetime
 from urllib.parse import unquote, urlsplit
 
 from .http_contracts import load_document
-from .json_exact import exact_float
+from .json_exact import exact_float, jsonable
 from .schema_validation import schema_errors
 
 
@@ -175,7 +175,7 @@ def _execute(operation, config, payload):
     if operation == 'asyncapi_validate':
         return _validate_message(config, payload)
     if operation == 'cloudevent_encode':
-        attributes = _object(config.get('eventAttributes') or {}, 'CloudEvents attributes')
+        attributes = jsonable(_object(config.get('eventAttributes') or {}, 'CloudEvents attributes'))
         if {'data', 'data_base64'} & attributes.keys():
             raise ValueError('Map CloudEvents payload separately from attributes')
         event = {'specversion': '1.0', 'id': str(uuid.uuid4()), **attributes}

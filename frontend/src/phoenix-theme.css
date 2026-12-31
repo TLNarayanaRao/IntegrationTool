@@ -1,0 +1,222 @@
+/*
+ * MINA Phoenix: glossy glass over polished crimson and gold ribbons, in a dark and a light mode.
+ *
+ * The glass does not use backdrop-filter: blurring live content behind every pane dropped Studio to about
+ * 10 frames per second on integrated graphics. Instead --sheet is one picture of the ribbons as seen through
+ * bent glass, attached to the window, and every pane shows its own slice of it. If the ribbon artwork in
+ * assets/phoenix changes, the glass-*.webp pictures must be rendered again to match.
+ *
+ * Dialogs, pickers and the mapper take their colours from the --seasonal-* tokens of dynamic-themes.css.
+ */
+/* [data-plain-mode] makes these win over the light glass tokens that dynamic-themes.css sets later. */
+body[data-theme="mina-phoenix"][data-plain-mode] {
+  color-scheme: dark;
+  --shell: #0c0709; --panel: #1b1013; --panel2: #2b181c; --surface: #150c0f;
+  --line: #d9ae5a42; --text: #fbf4ec; --muted: #dccabf; --accent: #f0c766; --accent2: #ff9a90;
+  --glow: #f0c76640; --wire: #f0c766;
+
+  --glass-home: url(./assets/phoenix/glass-home-dark.webp); --glass-work: url(./assets/phoenix/glass-work-dark.webp);
+  --sheet: var(--glass-work) 0 0 / 100% 100% no-repeat fixed;
+  --glare: radial-gradient(130% 78% at 50% -34%, #ffffff5c 0, #ffffff2e 62%, #ffffff12 99.4%, transparent 100%);
+  --pane-glare: radial-gradient(130% 40% at 30% -12%, #ffffff2e 0, #ffffff12 99.4%, transparent 100%), linear-gradient(118deg, transparent 60%, #ffffff12 60.2%, #ffffff08 70%, transparent 70.2%);
+  --bar: radial-gradient(75% 120% at 50% -62%, #ffffff33 0, #ffffff17 98.6%, transparent 100%), linear-gradient(180deg, #ffffff12, transparent 60%, #ff8a4d12), linear-gradient(#140508b8, #140508b8);
+  --veil: linear-gradient(#0c04067a, #0c04067a);
+  --tint: linear-gradient(165deg, #2c0a0f8c, #0b0406a6);
+  --edge: inset 0 0 0 1px #ffffff2e, inset 1.5px 2px 1.5px -.5px #fff6e0d9, inset -1.5px -2px 2px -.5px #ffcf8a8c, inset 0 -22px 30px -22px #ff8a4d80, inset 0 14px 22px -16px #ffffff4d;
+  --fine-edge: inset 0 0 0 1px #ffffff1f, inset 0 1.5px 1px -.5px #fff0d0a6, inset 0 -1.5px 1.5px -.5px #ffcf8a59, 0 6px 14px -8px #000;
+  --rim: inset 0 1px 0 #fff0d08c, inset 0 -1px 0 #ffcf8a47;
+  --drop: 0 34px 90px #000000b3;
+  --row-active: linear-gradient(90deg, #c8161e99, #c8161e33);
+
+  --ambient-glass: linear-gradient(155deg, #5a26295c, #21101566 42%, #0f080b80);
+  --ambient-dialog: linear-gradient(165deg, #26080dd1, #0f0507e0), var(--sheet);
+  --ambient-highlight: #ffe6b04d;
+  --seasonal-canvas: #0a040659; --seasonal-field: #12080bcc; --input-bg: #12080bcc;
+  --seasonal-active: #6b1c24; --seasonal-hover: #4a1c21; --seasonal-subtask: #cdb4ff;
+  --seasonal-danger: #ffabb0; --seasonal-error-bg: #4a1218;
+  --seasonal-success: #8fe3bd; --seasonal-success-bg: #12382a;
+  --seasonal-warning: #ffd98a; --seasonal-warning-bg: #40300f;
+}
+body[data-theme="mina-phoenix"][data-plain-mode="light"] {
+  color-scheme: light;
+  --shell: #dcdbe2; --panel: #efeef2; --panel2: #fbfafc; --surface: #f4f3f6;
+  --line: #a8626c66; --text: #1e0c10; --muted: #40262c; --accent: #8c0d19; --accent2: #6e4406;
+  --glow: #c8161e2e; --wire: #a5202a;
+
+  --glass-home: url(./assets/phoenix/glass-home-light.webp); --glass-work: url(./assets/phoenix/glass-work-light.webp);
+  --glare: radial-gradient(130% 78% at 50% -34%, #fffffffa 0, #ffffffb8 62%, #ffffff73 99.4%, transparent 100%);
+  --pane-glare: radial-gradient(130% 40% at 30% -12%, #ffffffd9 0, #ffffff8c 99.4%, transparent 100%), linear-gradient(118deg, transparent 60%, #ffffff73 60.2%, #ffffff38 70%, transparent 70.2%);
+  --bar: radial-gradient(75% 120% at 50% -62%, #fff 0, #ffffffbd 98.6%, transparent 100%), linear-gradient(180deg, #ffffffb3, #e3dee899 62%, #ffffffc2);
+  --veil: linear-gradient(#faf8fc6b, #f1edf46b);
+  --tint: linear-gradient(165deg, #ffffff57, #f3eff64d);
+  --edge: inset 0 0 0 1px #ffffff99, inset 2px 2.5px 1.5px -.5px #fff, inset -1.5px -2px 2px -.5px #ffffffe6, inset 0 -20px 26px -20px #fff, inset 0 -3px 5px -2px #8c3a4a59;
+  --fine-edge: var(--edge), 0 8px 16px -10px #7a101c80;
+  --rim: inset 0 1.5px 0 #fff, inset 0 -1.5px 0 #ffffffd9, inset 0 -3px 5px -2px #8c3a4a47;
+  --drop: 0 30px 80px #5a0a1473;
+  --row-active: linear-gradient(90deg, #d8202c59, #f0b33f4d);
+
+  --ambient-glass: linear-gradient(155deg, #ffffffb8, #ffffff80 45%, #f3eef29c);
+  --ambient-dialog: linear-gradient(165deg, #fbf9fcd1, #f0ecf3d1), var(--sheet);
+  --ambient-highlight: #fff;
+  --seasonal-canvas: #ffffff4d; --seasonal-field: #ffffffc7; --input-bg: #ffffffc7;
+  --seasonal-active: #f0cfc8; --seasonal-hover: #f6e2da; --seasonal-subtask: #533e7c;
+  --seasonal-danger: #821e31; --seasonal-error-bg: #f7dde1;
+  --seasonal-success: #1f5746; --seasonal-success-bg: #d3e6de;
+  --seasonal-warning: #694818; --seasonal-warning-bg: #f0e3c8;
+}
+body[data-theme="mina-phoenix"][data-phoenix-view="home"] { --sheet: var(--glass-home) 0 0 / 100% 100% no-repeat fixed; --ambient-dialog: linear-gradient(165deg, #26080dd1, #0f0507e0), var(--sheet); }
+body[data-theme="mina-phoenix"][data-phoenix-view="home"][data-plain-mode="light"] { --ambient-dialog: linear-gradient(165deg, #fbf9fcd1, #f0ecf3d1), var(--sheet); }
+
+/* ---- Backdrop: ribbons, the phoenix behind an open project, a soft light streak and drifting embers ---- */
+.phoenix-scene { position: absolute; inset: 0; overflow: clip; contain: paint; background: linear-gradient(160deg, #240a0e, #060304 55%, #1a070a); }
+.phoenix-ribbons { position: absolute; inset: -5%; background: url(./assets/phoenix/ribbons-dark.svg) center / 100% 100% no-repeat; opacity: .4; filter: blur(5px); transition: transform .5s cubic-bezier(.2, .7, .2, 1); will-change: transform; }
+.phoenix-bird { position: absolute; left: 47%; top: 50%; width: min(78vh, 60vw); aspect-ratio: 1; transform: translate(-50%, -50%); background: url(./assets/phoenix/phoenix.webp) center / contain no-repeat; opacity: .36; }
+.phoenix-streak { position: absolute; inset: 0; background: linear-gradient(118deg, transparent 30%, #ffffff1f 38%, #ffffff08 44%, transparent 45%, transparent 58%, #ffffff17 62%, transparent 66%); }
+.phoenix-scene > i { position: absolute; left: var(--left); top: var(--top); width: var(--size); height: var(--size); border-radius: 50%; opacity: var(--glow-opacity);
+  background: radial-gradient(circle, #fff0c0, #f0b13c 45%, #d6431a00 75%); box-shadow: 0 0 10px 2px #ff9a3c66; animation: phoenix-ember 14s linear var(--delay) infinite; }
+body[data-phoenix-view="home"] .phoenix-ribbons { opacity: 1; filter: none; }
+body[data-phoenix-view="home"] .phoenix-bird { display: none; }
+body[data-plain-mode="light"] .phoenix-scene { background: radial-gradient(ellipse 50% 60% at 84% 6%, #fff, transparent 70%), linear-gradient(160deg, #f4f3f8, #cfcdd8 48%, #ece9ef); }
+body[data-plain-mode="light"] .phoenix-ribbons { background-image: url(./assets/phoenix/ribbons-light.svg); filter: blur(3px); }
+body[data-plain-mode="light"][data-phoenix-view="home"] .phoenix-ribbons { opacity: .96; filter: none; }
+body[data-plain-mode="light"] .phoenix-bird { opacity: .42; }
+body[data-plain-mode="light"] .phoenix-scene > i { background: radial-gradient(circle, #e2a93a, #d9822b88 45%, transparent 75%); box-shadow: 0 0 9px 2px #e0a02c4d; }
+@keyframes phoenix-ember {
+  0% { transform: translate3d(0, 60px, 0); }
+  50% { transform: translate3d(18px, -60px, 0); }
+  100% { transform: translate3d(0, -180px, 0) scale(.3); }
+}
+.ambient-anchor[data-playback="paused"] .phoenix-scene > i { animation-play-state: paused; }
+/* The pointer light is its own layer so moving it never repaints Studio. */
+.phoenix-light { position: fixed; left: -320px; top: -320px; z-index: 1400; width: 640px; height: 640px; pointer-events: none; opacity: 0; transition: opacity .5s; will-change: transform; background: radial-gradient(circle, #ffd9a829, #ff9a6b12 45%, transparent 70%); }
+body[data-plain-mode="light"] .phoenix-light { background: radial-gradient(circle, #ffffff3d, #ffffff1a 42%, transparent 70%); }
+
+/* ---- Panes ---- */
+body[data-theme="mina-phoenix"][data-ambient] :is(.app, .app > main, .mina-launch-home, .project-home) { background: transparent; }
+body[data-theme="mina-phoenix"][data-ambient] :is(.app > header, .menu-bar, .studio-ribbon, .workspace-tabs, .mina-launch-home > header, .mina-launch-home > footer, .canvas-toolbar, .studio-status-bar, .task-editor-tabs) {
+  background: var(--bar), var(--sheet) !important; border-color: var(--line) !important; box-shadow: var(--rim) !important; }
+body[data-theme="mina-phoenix"][data-ambient] :is(.explorer, .config, .monitor, .execution-console, .orchestrator-empty) {
+  background: var(--pane-glare), var(--veil), var(--sheet) !important; border-color: var(--line) !important; box-shadow: var(--rim) !important; }
+body[data-theme="mina-phoenix"][data-ambient] .explorer .palette,
+body[data-theme="mina-phoenix"][data-ambient] .config :is(.config-body, .activity-tab, .contract-config, .tabs) { background: transparent !important; }
+body[data-theme="mina-phoenix"][data-ambient] .canvas {
+  background-color: var(--seasonal-canvas) !important; background-image: radial-gradient(color-mix(in srgb, var(--accent) 28%, transparent) .9px, transparent .9px) !important; }
+body[data-theme="mina-phoenix"] :is(.config-splitter, .pane-splitter) { background: var(--bar) !important; }
+body[data-theme="mina-phoenix"] .viewport-modal-layer { background: #0000004d; backdrop-filter: none; }
+body[data-theme="mina-phoenix"][data-plain-mode="light"] .viewport-modal-layer { background: #7a101c1f; }
+
+/* Menus and dialogs are thicker glass */
+body[data-theme="mina-phoenix"] :is(.menu-dropdown, .ribbon-dropdown, .glossy-menu, .canvas-menu, .resource-menu, .task-tab-context, .schema-context-menu, .mapping-context-menu, .viewport-modal-layer > [role="dialog"], .home-create-dialog) {
+  background: radial-gradient(120% 46% at 26% -14%, #ffffff3d 0, #ffffff17 99.5%, transparent 100%), var(--ambient-dialog) !important;
+  border: 1px solid #ffe0b059 !important; box-shadow: var(--edge), var(--drop) !important; backdrop-filter: none !important; }
+body[data-theme="mina-phoenix"][data-plain-mode="light"] :is(.menu-dropdown, .ribbon-dropdown, .glossy-menu, .canvas-menu, .resource-menu, .task-tab-context, .schema-context-menu, .mapping-context-menu, .viewport-modal-layer > [role="dialog"], .home-create-dialog) {
+  background: radial-gradient(120% 46% at 26% -14%, #ffffffd9 0, #ffffff80 99.5%, transparent 100%), var(--ambient-dialog) !important; border-color: #fff !important; }
+body[data-theme="mina-phoenix"] .viewport-modal-layer > [role="dialog"] > :is(header, footer) { background: var(--glare), var(--ambient-glass) !important; border-color: var(--line) !important; }
+body[data-theme="mina-phoenix"] :is(.menu-dropdown, .ribbon-dropdown, .glossy-menu) button:not(.danger) svg { color: var(--accent); }
+body[data-theme="mina-phoenix"] :is(.viewport-modal-layer footer, .runtime-modal footer, .home-create-dialog > footer, .ai-insights-dialog, .ai-developer-actions) button.primary.primary:not(:disabled),
+body[data-theme="mina-phoenix"] button.generate-ai-design.generate-ai-design:not(:disabled) {
+  color: #fff !important; border: 1px solid #ffd98a !important;
+  background: linear-gradient(180deg, #ffffff4d 0, #ffffff17 47%, transparent 50%, #ffffff14 100%), linear-gradient(180deg, #b9111b, #860810 55%, #a8111b) !important; box-shadow: inset 0 1px 0 #fff2d6, 0 8px 20px -8px #c4101f99 !important; }
+body[data-theme="mina-phoenix"] :is(.viewport-modal-layer footer, .runtime-modal footer, .home-create-dialog > footer, .ai-insights-dialog, .ai-developer-actions) button.primary.primary:is(:hover, :focus-visible):not(:disabled),
+body[data-theme="mina-phoenix"] button.generate-ai-design.generate-ai-design:is(:hover, :focus-visible):not(:disabled) {
+  background: linear-gradient(180deg, #ffffff40 0, #ffffff14 47%, transparent 50%, #ffffff1f 100%), linear-gradient(180deg, #c9141f, #960a13 55%, #bb1520) !important; }
+
+body[data-theme="mina-phoenix"] .viewport-modal-layer .sample-gallery { background: var(--pane-glare), var(--ambient-dialog); border-color: var(--line); box-shadow: var(--edge), var(--drop); }
+body[data-theme="mina-phoenix"] .viewport-modal-layer .sample-gallery :is(.sample-gallery-header, .sample-gallery-footer) { background: var(--glare), var(--ambient-glass); }
+body[data-theme="mina-phoenix"] .viewport-modal-layer .sample-gallery :is(.sample-gallery-search, .sample-gallery-content) { background: transparent; }
+
+/* ---- Small convex controls ---- */
+body[data-theme="mina-phoenix"] :is(.palette-toggle, .activity-group > .group-title, .canvas-view-tools > button, .canvas-toolbar button, .task-editor-tab.active, .config .tabs button.active) {
+  background: radial-gradient(130% 78% at 50% -34%, #ffffff42 0, #ffffff1c 99.4%, transparent 100%), linear-gradient(#1c090ccc, #1c090ccc) !important;
+  border-color: transparent !important; color: var(--text) !important; box-shadow: var(--fine-edge) !important; }
+body[data-theme="mina-phoenix"][data-plain-mode="light"] :is(.palette-toggle, .activity-group > .group-title, .canvas-view-tools > button, .canvas-toolbar button, .task-editor-tab.active, .config .tabs button.active) { background: var(--glare), var(--tint) !important; }
+body[data-theme="mina-phoenix"] :is(.canvas-toolbar button, .canvas-view-tools > button) { border-radius: 9px; }
+body[data-theme="mina-phoenix"] .studio-ribbon button { border-radius: 12px; }
+body[data-theme="mina-phoenix"] :is(.studio-ribbon button, .menu-root > button):hover:not(:disabled),
+body[data-theme="mina-phoenix"] .menu-root > button[aria-expanded="true"] { background: var(--glare), var(--tint) !important; box-shadow: var(--edge), 0 8px 18px -8px #0006 !important; }
+body[data-theme="mina-phoenix"] .project-tree .tree-row.active { background: var(--glare), var(--row-active) !important; box-shadow: inset 3px 0 var(--accent), var(--rim) !important; }
+body[data-theme="mina-phoenix"] :is(input, select, textarea):not([type="checkbox"], [type="radio"], [type="color"], [type="range"]) { box-shadow: inset 0 2px 6px #0000004d; }
+body[data-theme="mina-phoenix"][data-plain-mode="light"] :is(input, select, textarea):not([type="checkbox"], [type="radio"], [type="color"], [type="range"]) { box-shadow: inset 0 2px 5px #7a101c26, 0 1px 0 #fff; }
+
+body[data-theme="mina-phoenix"] .plain-mode-toggle { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--seasonal-field); box-shadow: inset 0 0 0 1px var(--line); }
+body[data-theme="mina-phoenix"] .plain-mode-toggle button { min-height: 22px; padding: 2px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--text); font-family: inherit; cursor: pointer; }
+body[data-theme="mina-phoenix"] .plain-mode-toggle button:hover { background: var(--seasonal-hover); }
+body[data-theme="mina-phoenix"] .plain-mode-toggle button[aria-pressed="true"] { background: linear-gradient(180deg, #b9111b, #860810); color: #fff; box-shadow: inset 0 1px 0 #ffffff66; }
+
+/* ---- Icons, labels and wires ---- */
+body[data-theme="mina-phoenix"] :is(.studio-ribbon, .canvas-toolbar) button svg { color: var(--accent); }
+body[data-theme="mina-phoenix"] :is(.theme-picker label, .palette-toggle small, .canvas-toolbar > span, .task-actions small, .crumb small, .viewport-modal-layer label, .status-environment) { color: var(--muted); }
+body[data-theme="mina-phoenix"] .studio-status-bar .status-environment { color: var(--accent); }
+body[data-theme="mina-phoenix"]:not([data-plain-mode="light"]) :is(input, select, textarea) { color-scheme: dark; }
+body[data-theme="mina-phoenix"]:not([data-plain-mode="light"]) .project-tree .explorer-task-row.starter > svg { color: var(--accent); }
+body[data-theme="mina-phoenix"]:not([data-plain-mode="light"]) .task-entry-icon > image { filter: none; }
+body[data-theme="mina-phoenix"]:not([data-plain-mode="light"]) .schema-preview-code :is(.schema-token-key, .schema-token-tag) { color: var(--accent); }
+body[data-theme="mina-phoenix"]:not([data-plain-mode="light"]) .canvas .node > strong { background: transparent; text-shadow: 0 1px 3px #000, 0 0 8px #000; }
+/* The round tree toggles are pale gold in dark mode and need a dark sign. */
+body[data-theme="mina-phoenix"]:not([data-plain-mode="light"]) :is(.tree-toggle, .tree-disclosure) { background: linear-gradient(145deg, #ffe6a3, #d9a63f); }
+body[data-theme="mina-phoenix"]:not([data-plain-mode="light"]) :is(.tree-toggle, .tree-toggle > i, .tree-disclosure) { color: #2a0a0d; text-shadow: none; }
+body[data-theme="mina-phoenix"] .wires g.transition-edge .edge-line { stroke-width: 2.2; }
+
+/* ---- Home ---- */
+body[data-theme="mina-phoenix"] .mina-launch-home::before { display: none; }
+body[data-theme="mina-phoenix"] .home-aurora { display: none; }
+body[data-theme="mina-phoenix"] .mina-live-map > .home-watermark { opacity: .32; }
+body[data-theme="mina-phoenix"][data-ambient] :is(.mina-live-map, .launch-actions) {
+  border: 0 !important; border-radius: 30px !important; box-shadow: var(--edge), 0 40px 70px -18px #000000d9, 0 0 60px -10px #ff5a3a40 !important;
+  background: radial-gradient(120% 52% at 28% -16%, #ffffff42 0, #ffffff1a 70%, #ffffff0d 99.5%, transparent 100%),
+    linear-gradient(118deg, transparent 58%, #ffffff17 58.2%, #ffffff0a 66%, transparent 66.2%, transparent 68%, #ffffff12 68.2%, transparent 72%), linear-gradient(#12060980, #0a0305a3), var(--sheet) !important; }
+body[data-theme="mina-phoenix"][data-ambient][data-plain-mode="light"] :is(.mina-live-map, .launch-actions) {
+  box-shadow: var(--edge), 0 40px 70px -20px #6b0f1c8c, 0 10px 22px -8px #6b0f1c40 !important;
+  background: radial-gradient(120% 52% at 28% -16%, #ffffffe0 0, #ffffff8f 70%, #ffffff61 99.5%, transparent 100%),
+    linear-gradient(118deg, transparent 58%, #ffffff85 58.2%, #ffffff40 66%, transparent 66.2%, transparent 68%, #ffffff5c 68.2%, transparent 72%), linear-gradient(#f9f6fb7a, #efebf37a), var(--sheet) !important; }
+body[data-theme="mina-phoenix"] .launch-actions { padding: 22px 24px; }
+body[data-theme="mina-phoenix"] :is(.system-node, .launch-buttons > button) {
+  border: 1px solid transparent !important; border-radius: 20px; color: var(--text); background: var(--glare), var(--tint) !important; box-shadow: var(--edge), 0 14px 26px -12px #000000b3 !important; }
+body[data-theme="mina-phoenix"][data-plain-mode="light"] :is(.system-node, .launch-buttons > button) { box-shadow: var(--edge), 0 14px 24px -12px #7a101c80 !important; }
+body[data-theme="mina-phoenix"] .launch-buttons > button.create-project {
+  background: radial-gradient(130% 78% at 50% -34%, #ffffff73 0, #ffffff33 60%, #ffffff17 99.4%, transparent 100%), radial-gradient(90% 60% at 50% 118%, #ff7a4dcc, transparent 70%), linear-gradient(180deg, #b9111b, #7d060f 58%, #a50f19) !important;
+  box-shadow: inset 0 0 0 1px #ffd98acc, inset 2px 2px 1.5px -.5px #fff3d6, inset -1.5px -2px 2px -.5px #ffb36b, 0 18px 36px -10px #c4101fcc, 0 0 34px -6px #ff4a3a8c !important; }
+body[data-theme="mina-phoenix"] .launch-buttons > button.create-project :is(b, small, svg) { color: #fff !important; text-shadow: 0 1px 2px #5a0008cc; }
+body[data-theme="mina-phoenix"] .launch-eyebrow { color: #ffe09a; }
+body[data-theme="mina-phoenix"][data-plain-mode="light"] .launch-eyebrow { color: var(--accent); }
+body[data-theme="mina-phoenix"] :is(.mina-home-title > span, .mina-core strong) { padding-bottom: .1em; margin-bottom: -.02em; color: transparent !important; background: linear-gradient(100deg, #fff0c4, #f0c766 48%, #ffb37a 95%) text; }
+body[data-theme="mina-phoenix"][data-plain-mode="light"] :is(.mina-home-title > span, .mina-core strong) { background-image: linear-gradient(100deg, #7f0a12, #b5121b 50%, #8a5a10 98%); }
+body[data-theme="mina-phoenix"] .mina-core { filter: drop-shadow(0 16px 44px #c8161e59); background:
+  radial-gradient(ellipse 36% 15% at 50% 21%, #ffffffc4, #ffffff38 62%, transparent 100%), radial-gradient(ellipse 26% 7% at 50% 86%, #ffb36b80, transparent 100%),
+  radial-gradient(circle, transparent 56.5%, #6b430f 57%, #ffe9a8 58.2%, #c98a24 60%, #5a370b 61.4%, transparent 62%), radial-gradient(circle, #64181f 0, #340d12 30%, #0a0406 56%, #0a0406 60%, transparent 61%); }
+body[data-theme="mina-phoenix"][data-plain-mode="light"] .mina-core { filter: drop-shadow(0 16px 34px #7f0a1230); background:
+  radial-gradient(ellipse 36% 15% at 50% 21%, #fff, #ffffffb3 62%, transparent 100%),
+  radial-gradient(circle, transparent 56.5%, #8f611d 57%, #ffe9a8 58.2%, #d9a02f 60%, #8f611d 61.4%, transparent 62%), radial-gradient(circle, #fff 0, #fdf1ef 32%, #ecc9c7 56%, #ecc9c7 60%, transparent 61%); }
+body[data-theme="mina-phoenix"] .mina-core :is(b, .mina-core-arc) { color: #f3dfbd; }
+body[data-theme="mina-phoenix"][data-plain-mode="light"] .mina-core :is(b, .mina-core-arc) { color: #5a2a30; }
+body[data-theme="mina-phoenix"] .mina-routes path { stroke: #f0c766b3; }
+body[data-theme="mina-phoenix"][data-plain-mode="light"] .mina-routes path { stroke: #b5121ba6; }
+
+/* ---- Touch: an edge light near the pointer, a shine that sweeps across, and buttons that lift and press ---- */
+body[data-theme="mina-phoenix"] :is(.system-node, .launch-buttons > button)::before {
+  content: ""; position: absolute; inset: 0; padding: 1.5px; border-radius: inherit; pointer-events: none; opacity: var(--near, 0); transition: opacity .3s;
+  background: radial-gradient(circle 170px at var(--light-x, 50%) var(--light-y, 0), #fffbe8, #ffd07acc 40%, transparent 75%);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+body[data-theme="mina-phoenix"] .launch-buttons > button { position: relative; overflow: hidden; transition: scale .28s cubic-bezier(.2, 1.5, .4, 1), translate .28s cubic-bezier(.2, 1.5, .4, 1), filter .2s; }
+body[data-theme="mina-phoenix"] .launch-buttons > button::after {
+  content: ""; position: absolute; inset: -40% -60%; pointer-events: none; transform: translate3d(-80%, 0, 0);
+  background: linear-gradient(112deg, transparent 42%, #ffffff59 49%, #ffffff99 50%, #ffffff2e 52%, transparent 58%); }
+@media (prefers-reduced-motion: no-preference) {
+  body[data-theme="mina-phoenix"][data-phoenix-motion] .launch-buttons > button:hover:not(:disabled) { translate: 0 -3px; scale: 1.018; filter: brightness(1.08); }
+  body[data-theme="mina-phoenix"][data-phoenix-motion] .launch-buttons > button:hover:not(:disabled)::after { transform: translate3d(80%, 0, 0); transition: transform .85s cubic-bezier(.2, .7, .2, 1); }
+  body[data-theme="mina-phoenix"][data-phoenix-motion] .launch-buttons > button:active:not(:disabled) { translate: 0 1px; scale: .975; filter: brightness(.93); transition-duration: .07s; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .phoenix-scene > i { animation: none; }
+  .phoenix-light { display: none; }
+}
+@media (forced-colors: active) {
+  .phoenix-scene, .phoenix-light { display: none; }
+}
+@media (max-width: 650px) {
+  body[data-theme="mina-phoenix"] .mina-launch-home > header { flex-wrap: wrap; height: auto; padding-block: 8px; gap: 8px; }
+  body[data-theme="mina-phoenix"] :is(.workspace-home-actions, .workspace-home-actions .theme-picker) { min-width: 0; flex-wrap: wrap; justify-content: flex-start; }
+  body[data-theme="mina-phoenix"] .theme-picker { display: flex; align-items: center; }
+  body[data-theme="mina-phoenix"] .launch-actions { padding: 16px 14px; border-radius: 20px !important; }
+  body[data-theme="mina-phoenix"] .mina-live-map { border-radius: 20px !important; }
+}

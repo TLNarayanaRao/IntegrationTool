@@ -31,7 +31,7 @@ def run_job_process(arguments: list[str], cwd: Path, environment: dict[str, str]
     handle, path = tempfile.mkstemp(prefix=".mina-job-", suffix=".json", dir=str(directory) if directory else None)
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            json.dump(job, stream, ensure_ascii=False)
+            json.dump(job, stream)
         # The job leads its own process group so a timeout can stop the whole
         # tree: the runtime may start a Java bridge or SAP worker of its own.
         options: dict[str, Any] = {}
@@ -63,7 +63,7 @@ def run_job_process(arguments: list[str], cwd: Path, environment: dict[str, str]
         if stopped_for_shutdown:
             return "UNKNOWN", {"message": "The job was stopped because its host (Control Plane or data-plane agent) shut down; "
                                           "it may or may not have completed and is not re-run.", "exitCode": process.returncode}
-        return interpret(process.returncode, stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace"),
+        return interpret(process.returncode, stdout.decode("utf-8", "backslashreplace"), stderr.decode("utf-8", "backslashreplace"),
                          keep_output=job.get("mode") == "store")
     finally:
         try:
@@ -114,7 +114,7 @@ def _stop_tree(process: subprocess.Popen) -> None:
 
 def interpret(exit_code: int | None, stdout: str, stderr: str, keep_output: bool = False) -> tuple[str, dict[str, Any]]:
     report: dict[str, Any] = {}
-    for line in reversed([line for line in stdout.splitlines() if line.strip()]):
+    for line in reversed([line for line in stdout.split("\n") if line.strip()]):
         try:
             value = json.loads(line)
         except ValueError:
@@ -125,7 +125,7 @@ def interpret(exit_code: int | None, stdout: str, stderr: str, keep_output: bool
     result = {"exitCode": exit_code, "jobStatus": report.get("status"), "correlationId": report.get("correlationId"),
               "runId": report.get("runId"), "durationMs": report.get("durationMs"), "fault": report.get("fault"),
               "outputPreview": json.dumps(report.get("output"), default=str)[:4000] if "output" in report else None,
-              "stderrTail": "\n".join(stderr.splitlines()[-40:])[-8000:]}
+              "stderrTail": "\n".join(stderr.replace("\r\n", "\n").removesuffix("\n").split("\n")[-40:])[-8000:]}
     if keep_output:  # an answer for the operator who asked (message stores, golden records), not a job result
         result["outputPreview"] = None
         if isinstance(report.get("output"), dict):

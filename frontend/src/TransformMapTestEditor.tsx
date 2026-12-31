@@ -1,3 +1,4 @@
+import { errorText as answerText } from "./apiError";
 /** DataCompose Map & Test tab. Loaded on demand so it stays out of the ActivityEditor chunk. */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowRight, CheckCircle2, ClipboardCopy, FlaskConical } from "lucide-react";
@@ -82,7 +83,7 @@ export default function TransformMapTestEditor({ task, config, schemas = [], sou
           `Mapping failed with ${errors.length} ${errors.length === 1 ? "error" : "errors"}.`);
         return;
       }
-      if (!response.ok) throw new Error(result.detail || result.message || "Mapping test failed");
+      if (!response.ok) throw new Error(answerText(result, "Mapping test failed"));
       setOutputText(result.outputText ?? (typeof result.output === "string" ? result.output : JSON.stringify(result.output ?? {}, null, 2)));
       setStatus(result.valid === false ? "error" : "valid");
       const recovered = result.mappingErrors || [];

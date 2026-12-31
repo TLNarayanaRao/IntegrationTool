@@ -3,7 +3,8 @@
     "basic": [
       "sqs_receive",
       "s3_event",
-      "cdc_receive"
+      "cdc_receive",
+      "mllp_receive"
     ],
     "timer": [
       "schedule"

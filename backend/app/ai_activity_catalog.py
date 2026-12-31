@@ -77,7 +77,7 @@ def publication_operation(pair):
         or kind in ('jdbc', 'snowflake') and op in ('insert', 'update', 'delete', 'truncate', 'bulk_load')
         or kind in ('amqp', 'jms', 'ems', 'kafka', 'pubsub') and op in ('send', 'send_message', 'publish', 'reply', 'reply_message', 'dead_letter')
         or kind == 'sap' and op in ('post_idoc', 'reply_rfc_bapi', 'idoc_confirmation', 'idoc_acknowledgment')
-        or kind == 'basic' and op in ('as2_send', 'as2_mdn_deliver', 's3_put', 'sqs_send', 'sqs_ack', 'cdc_ack')
+        or kind == 'basic' and op in ('as2_send', 'as2_mdn_deliver', 's3_put', 'sqs_send', 'sqs_ack', 'cdc_ack', 'mllp_reply')
         or kind == 'basic' and op in ('email_send', 'ldap_modify')
     )
 
@@ -91,7 +91,7 @@ SOURCE_OUTPUTS = {
     ('kafka', 'receive'): 'messages.0.data', ('kafka', 'get'): 'messages.0.data',
     ('pubsub', 'subscribe'): 'Data', ('amqp', 'receive'): 'body', ('amqp', 'get'): 'body',
     ('basic', 'sqs_receive'): 'body',
-    ('basic', 's3_event'): 'body',
+    ('basic', 's3_event'): 'body', ('basic', 'mllp_receive'): 'message',
 }
 
 

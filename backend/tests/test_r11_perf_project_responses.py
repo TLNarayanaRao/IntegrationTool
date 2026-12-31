@@ -68,7 +68,9 @@ class ProjectResponseTests(unittest.TestCase):
 
     def test_payloads_json_cannot_encode_keep_the_framework_path(self):
         stamp = {'at': datetime(2026, 1, 1, tzinfo=timezone.utc)}
-        self.assertIs(main._plain_json_response(stamp), stamp)
+        self.assertEqual(main._plain_json_response(stamp).body, default_bytes(stamp))  # same text as the framework
+        unknown = {'value': {1, 2}}
+        self.assertIs(main._plain_json_response(unknown), unknown)
         nan = {'value': float('nan')}
         self.assertIs(main._plain_json_response(nan), nan)
         legacy = {'_sa_instance_state': 1}

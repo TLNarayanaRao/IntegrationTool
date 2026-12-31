@@ -25,6 +25,7 @@ const project = {
   tasks: [
     { id: "t", name: "Send", kind: "starter", activities: [
       { id: "in", name: "Listen", type: "http_listener", config: { resourceId: "web", url: "http://0.0.0.0:8080" } },
+      { id: "hl7", name: "Hear HL7", type: "basic", config: { operation: "mllp_receive", host: "127.0.0.1", port: 2575 } },
       { id: "db", name: "Read", type: "jdbc", config: { resourceId: "db" } },
       { id: "call", name: "Call", type: "http", config: { url: "/orders", inputMappings: { url: '__mina_constant__:"https://partner.example/orders"' } } },
       { id: "dynamic", name: "Dynamic", type: "http", config: { inputMappings: { url: "${input.link}" } } }] },

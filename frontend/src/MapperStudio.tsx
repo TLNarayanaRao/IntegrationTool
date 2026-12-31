@@ -1,3 +1,5 @@
+import { errorText } from "./apiError";
+import { readTextFile } from "./textFile";
 import XsdStructurePicker from "./XsdStructurePicker";
 import { hasXsdDependencies, isAvroSchemaAsset, projectSchemaContract } from "./schemaAssets";
 import {selectXsdStructure, selectedSchemaText} from "./xsdSelection";
@@ -247,7 +249,7 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
       });
       const response = await fetch("/api/mapper/share", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...matchingSchemas(), mappings }) });
       const output = await response.json();
-      if (!response.ok) throw new Error(output.detail || "Could not share mappings");
+      if (!response.ok) throw new Error(errorText(output, "Could not share mappings"));
       setMessage(output.shared ? `Shared ${output.shared} reviewed field pairs with this Studio server.` : "No reviewed, direct mappings between compatible schema fields to share.");
     } catch (error: any) { setMessage(error.message); }
     finally { setBusy(false); }
@@ -255,7 +257,7 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
   const bindingRequest = async (payload: object) => {
     const response = await fetch("/api/mapper/binding", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
     const output = await response.json();
-    if (!response.ok) throw new Error(output.detail || "Could not process the XSLT binding");
+    if (!response.ok) throw new Error(errorText(output, "Could not process the XSLT binding"));
     return output;
   };
   const bindingPreferences = toolkitConfig.xmlBindingPreferences ?? (targetText.trimStart().startsWith("<")
@@ -280,7 +282,7 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
   const openBinding = async (file: File) => {
     try {
       if (file.size > 8 * 1024 * 1024) throw new Error("Select a binding of at most 8 MiB.");
-      const binding = await bindingRequest({ stylesheet: await file.text() });
+      const binding = await bindingRequest({ stylesheet: await readTextFile(file) });
       const editable = Array.isArray(binding.mappings);
       if (editable) {
         setRules(binding.mappings);
@@ -320,7 +322,7 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
         sourceLevel: toolkitConfig.sourceMatchLevel ?? 4, targetLevel: toolkitConfig.targetMatchLevel ?? 4
       }) });
       const output = await response.json();
-      if (!response.ok) throw new Error(output.detail || "Mapping suggestions failed");
+      if (!response.ok) throw new Error(errorText(output, "Mapping suggestions failed"));
       if (controller.signal.aborted || rulesRef.current !== baseRules) return;
       const review = {...output,baseRules};
       if (toolkitConfig.requireAiReview === false) applyPlan(review); else setMappingPlan(review);
@@ -346,7 +348,7 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
       const {mappings, ...settings} = mappingTestSettings(previewConfig,lookupTables);
       const functions = [...new Map([...(settings.customFunctions || []), ...customFunctions].map((item:any)=>[item.name,item])).values()];
       const response = await fetch("/api/mapper/test", { method: "POST", signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ ...input, mappings, options:{...settings, customFunctions:functions} }) });
-      const output = await response.json(); if (!response.ok) throw new Error(output.detail || "Mapping test failed");
+      const output = await response.json(); if (!response.ok) throw new Error(errorText(output, "Mapping test failed"));
       return {output, sampleInput};
   };
   const test = async () => {

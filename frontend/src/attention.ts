@@ -93,6 +93,16 @@ export function scanAttention<P extends AttentionProject>(project: P, environmen
   return items;
 }
 
+/** The findings that contain every word of the search, in the message, the advice or the task. */
+export function attentionMatches(items: AttentionItem[], filter: string): AttentionItem[] {
+  const words = filter.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return items;
+  return items.filter(item => {
+    const text = `${item.area} ${item.message} ${item.remedy}`.toLocaleLowerCase();
+    return words.every(word => text.includes(word));
+  });
+}
+
 /** Only what the chosen tasks, and the Subtasks they call, need in order to run. */
 export function attentionForLaunch<P extends AttentionProject>(items: AttentionItem[], project: P, taskIds: string[], environment: string): AttentionItem[] {
   const chosen = project.tasks.filter(task => taskIds.includes(task.id));

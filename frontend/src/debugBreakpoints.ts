@@ -39,7 +39,7 @@ export function followRenamedActivities(rules: DebugBreakpointRule[], before: re
     const old = earlier.get(task.id);
     if (!old || old === task || old.activities.length !== task.activities.length) continue;
     const oldIds = new Set(old.activities.map(item => item.id)), newIds = new Set(task.activities.map(item => item.id));
-    const renamed: Record<string, string> = {};
+    const renamed: Record<string, string> = Object.create(null); // An activity can be called "constructor".
     old.activities.forEach((item, index) => {
       const id = task.activities[index].id;
       if (item.id !== id && !newIds.has(item.id) && !oldIds.has(id)) renamed[item.id] = id;

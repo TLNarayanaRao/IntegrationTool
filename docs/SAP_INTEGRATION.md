@@ -54,11 +54,65 @@ Java 8, 11, 17, 21, and 25; re-check SAP's support page when qualifying a build.
    ALE/IDoc traffic.
 4. For qRFC, configure and monitor the queue in SMQ1/SMQ2 and set a non-empty
    SAP queue name in the activity.
-5. Make each concurrently deployed registered server identity unambiguous.
+5. Make each concurrently deployed registered server identity unambiguous. Only
+   instances of the same application may share a Program ID; see
+   [Running several engine instances on one Program ID](#running-several-engine-instances-on-one-program-id).
 6. Keep the TID store on durable writable storage. Never share one TID file
    between unrelated Program IDs.
 7. Validate `STFC_CONNECTION`, fetch the actual IDoc/RFC metadata, and save the
    selected metadata with the project before packaging.
+
+## Running several engine instances on one Program ID
+
+One exported Python engine uses about one processor core. When one instance is
+too slow, run several instances of the same exported application on the same
+Program ID. The SAP gateway then hands each IDoc or RFC call to one of the
+registered instances.
+
+By default MINA refuses a second listener for a Program ID on the same machine,
+with "already registered by another MINA Studio on this machine" or "already
+owned by another MINA listener on this machine". This stops two developers from
+taking each other's IDocs. Set `MINA_SAP_SHARED_PROGRAM_ID=1` to allow it.
+
+| Setting | Value for each instance |
+| --- | --- |
+| `MINA_SAP_SHARED_PROGRAM_ID` | `1` in **every** instance, the first one included. The default is `0`. |
+| `MINA_DATA_DIR` | The **same** durable folder. It holds the transaction (TID) store `sap-tids-<Program ID>.properties` and its `.committed` folder, so an instance recognizes an IDoc that another instance has committed. |
+| `MINA_LOG_FILE`, `MINA_HEALTH_PORT` | A **different** file and port, if you use them. |
+
+Linux, two instances from the same exported folder:
+
+```bash
+export MINA_SAP_SHARED_PROGRAM_ID=1 MINA_DATA_DIR=/var/lib/mina/orders
+MINA_LOG_FILE=/var/log/mina/orders-1.log MINA_HEALTH_PORT=8081 .venv/bin/python run.py &
+MINA_LOG_FILE=/var/log/mina/orders-2.log MINA_HEALTH_PORT=8082 .venv/bin/python run.py &
+```
+
+Windows PowerShell, once per window with its own log file and health port:
+
+```powershell
+$env:MINA_SAP_SHARED_PROGRAM_ID = '1'
+$env:MINA_DATA_DIR = 'D:\mina-data\orders'
+$env:MINA_LOG_FILE = 'D:\mina-logs\orders-1.log'
+$env:MINA_HEALTH_PORT = '8081'
+.venv\Scripts\python run.py
+```
+
+Before you use it:
+
+- Registrations at the gateway are the number of instances multiplied by
+  **Maximum connections**. Check the gateway limits and `reginfo` rules.
+- IDocs are processed in parallel, so their order is not kept. Use one instance
+  with one connection when the order matters.
+- An instance recognizes a resend after the first delivery was committed. A
+  resend that reaches another instance while the first is still being processed
+  is not recognized, so receivers must check the IDoc number.
+- Do not set it for Studio on a shared development machine, or for different
+  applications: each needs its own Program ID.
+- Instances on different machines need no setting, because the check covers one
+  machine only. They still need a common TID store on shared durable storage.
+- An HTTP listener in the same application cannot open its port twice. Run it
+  in one instance only, with `MINA_ENABLED_STARTERS`.
 
 ## Resource and failure behavior
 
@@ -246,7 +300,9 @@ seconds. Include the real downstream activities. Compare SAP packaging, RFC
 registration count (`maximumConnections`), MINA workflow concurrency
 (`maxConcurrentIdocs`, defaulting to the connection count), gateway limits,
 disk latency, and the slowest downstream activity. Use one active listener per
-registered Program ID on a host. Benchmark RFC/BAPI operations separately in
+registered Program ID on a host, or
+[several instances](#running-several-engine-instances-on-one-program-id) with
+`MINA_SAP_SHARED_PROGRAM_ID=1`. Benchmark RFC/BAPI operations separately in
 calls per second and distinguish them from IDocs per second. At eight workers,
 sustaining the IDoc target requires a mean worker time below 48 ms even before
 accounting for idle time.

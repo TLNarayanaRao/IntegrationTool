@@ -9,7 +9,7 @@ import re
 
 from fastapi import APIRouter, HTTPException
 
-from .mypyunit import Probes, run_case
+from .mypyunit import CHANGES_EVERY_RUN, Probes, run_case
 
 router = APIRouter()
 
@@ -77,7 +77,7 @@ class RecordingProbes(Probes):
         self.warnings = []
 
     async def invoke(self, key, kind, config, invoke, fault_class, payload=None):
-        if self.isolated_activity(kind, config):
+        if self.in_memory(kind, config) and config.get('operation') not in CHANGES_EVERY_RUN:
             return await super().invoke(key, kind, config, invoke, fault_class, payload)
         outcomes = self.recorded.setdefault(key, [])
         try:
@@ -125,18 +125,21 @@ def _task(project, task_id):
     return task
 
 
-async def record_case(project, task_id, payload, environment, properties, *, timeout=30, name=''):
+async def record_case(project, task_id, payload, environment, properties, *, timeout=30, name='', task_properties=None):
     """Run a task live once and turn the run into an offline regression case."""
     task = _task(project, task_id)
     _entry_start(task)
     if not isinstance(payload, dict):
         raise ValueError('Recorded input must be a JSON object.')
+    if task_properties is not None and not isinstance(task_properties, dict):
+        raise ValueError('Properties from the caller must be a JSON object of names and values.')
+    sent = {'taskProperties': deepcopy(task_properties)} if task_properties else {}
     probes = RecordingProbes()
-    observation = await run_case(project, {'task': task.id, 'input': deepcopy(payload)}, environment, properties,
+    observation = await run_case(project, {'task': task.id, 'input': deepcopy(payload), **sent}, environment, properties,
                                  'Run', timeout, probes=probes)
     status = observation['status']
     warnings = list(dict.fromkeys(probes.warnings))
-    case = {'name': (name or f'Recorded - {task.name}')[:120], 'task': task.id, 'input': deepcopy(payload)}
+    case = {'name': (name or f'Recorded - {task.name}')[:120], 'task': task.id, 'input': deepcopy(payload), **sent}
     if status == 'completed':
         case['expected'] = _json_value(observation['output'], warnings, 'Task result')
         ignore = volatile_paths(case['expected'])
@@ -290,7 +293,7 @@ async def record_mypyunit_case(project_id: str, payload: dict):
         if len(json.dumps(payload.get('input', {}), allow_nan=False).encode()) > MAX_RECORDED_BYTES:
             raise ValueError('Recorded input exceeds 512 KiB')
         return await record_case(project, payload['taskId'], payload.get('input', {}), environment, properties,
-                                 timeout=timeout, name=name)
+                                 timeout=timeout, name=name, task_properties=payload.get('taskProperties'))
     except TimeoutError as exc:
         raise HTTPException(408, 'The recorded run timed out') from exc
     except (TypeError, ValueError) as exc:

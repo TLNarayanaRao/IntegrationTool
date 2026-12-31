@@ -189,7 +189,8 @@ def tail_text(path: Path, budget: int) -> str:
             continue  # rotated between listing and reading
         if not data:
             continue
-        text = data.decode("utf-8", errors="replace")
+        # A library may print in the Windows code page: such a byte shows as \xe9 instead of vanishing.
+        text = data.decode("utf-8", errors="backslashreplace")
         if take < size:
             text = text.partition("\n")[2]
         if text and not text.endswith("\n"):
@@ -221,9 +222,9 @@ def signature(path: Path) -> tuple:
 
 
 def instance_files(directory: Path, instance_prefix: str) -> list[Path]:
-    """Log, console capture, heartbeat and rotated files of ``<prefix>-<n>`` worker instances."""
+    """Log, console capture, heartbeat, launch marker and rotated files of ``<prefix>-<n>`` worker instances."""
     pattern = re.compile(re.escape(instance_prefix) + r"-[0-9]+(?:\.log|" + re.escape(CONSOLE_SUFFIX) +
-                         r")(?:\.[0-9]{1,4}|\.rotating)?|" + re.escape(instance_prefix) + r"-[0-9]+\.heartbeat")
+                         r")(?:\.[0-9]{1,4}|\.rotating)?|" + re.escape(instance_prefix) + r"-[0-9]+\.(?:heartbeat|launched)")
     try:
         return [path for path in Path(directory).iterdir() if pattern.fullmatch(path.name) and not path.is_dir()]
     except OSError:

@@ -44,6 +44,27 @@ on:
         description: Verify and render only; do not change any target
         type: boolean
         default: false
+      version:
+        description: Version of this build, for example 1.4.0 (blank = the version in the project)
+        type: string
+        default: ''
+      strategy:
+        description: Control Plane rollout (auto = canary when an app has several deployments)
+        type: choice
+        options: [auto, canary, staged, all-at-once]
+        default: auto
+      bake_seconds:
+        description: Control Plane - seconds to watch each rollout wave (blank = 60)
+        type: string
+        default: ''
+      wait_minutes:
+        description: Control Plane - most minutes to wait for one release, approvals included
+        type: string
+        default: '50'
+      comment:
+        description: Control Plane - text shown with the release and its approval
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -83,13 +104,23 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           TAG: ${{ github.event.release.tag_name }}
+          WANTED: ${{ inputs.version }}
+          FROM_RUN: ${{ inputs.from_run_id }}
+          BUILD_VERSIONS: ${{ vars.MINA_BUILD_VERSIONS }}
         run: |
-          version=""
-          if [[ "$EVENT" == release ]]; then
-            version="${TAG#v}"
-            [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { echo "::error::Release tag $TAG is not a valid version"; exit 1; }
+          version="$WANTED"
+          suffix=""
+          if [[ "$EVENT" == release ]]; then version="${TAG#v}"; fi
+          if [[ -n "$version" ]]; then
+            [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { echo "::error::'$version' is not a valid version"; exit 1; }
+            [[ -z "$FROM_RUN" ]] || { echo "::error::version cannot be used with from_run_id: that archive is reused unchanged"; exit 1; }
+          elif [[ "$BUILD_VERSIONS" == true ]]; then
+            # The Control Plane never changes a stored version, so every build needs a version of its own.
+            suffix="build.$GITHUB_RUN_NUMBER"
           fi
+          if [[ -n "$FROM_RUN" && ! "$FROM_RUN" =~ ^[0-9]+$ ]]; then echo "::error::from_run_id must be the number of a workflow run"; exit 1; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "suffix=$suffix" >> "$GITHUB_OUTPUT"
 
       - name: Reuse the archive of run ${{ inputs.from_run_id }}
         if: inputs.from_run_id != ''
@@ -104,11 +135,13 @@ jobs:
         if: inputs.from_run_id == ''
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          SUFFIX: ${{ steps.version.outputs.suffix }}
         run: |
           read -r -a patterns <<< "$MINA_PROJECTS"
           args=()
           for pattern in "${patterns[@]}"; do args+=(--project "$pattern"); done
           if [[ -n "$VERSION" ]]; then args+=(--version "$VERSION"); fi
+          if [[ -n "$SUFFIX" ]]; then args+=(--version-suffix "$SUFFIX"); fi
           python CICD/scripts/mina_export.py export "${args[@]}" --output-dir dist
 
       - name: Verify checksums and preflight
@@ -137,6 +170,10 @@ jobs:
       apps: ${{ inputs.apps || '' }}
       delivery_team: ${{ inputs.delivery_team || '' }}
       dry_run: ${{ inputs.dry_run == true }}
+      strategy: ${{ inputs.strategy || 'auto' }}
+      bake_seconds: ${{ inputs.bake_seconds || '' }}
+      wait_minutes: ${{ inputs.wait_minutes || '50' }}
+      comment: ${{ inputs.comment || '' }}
     secrets: inherit
 
   deploy-qa:
@@ -155,6 +192,10 @@ jobs:
       apps: ${{ inputs.apps || '' }}
       delivery_team: ${{ inputs.delivery_team || '' }}
       dry_run: ${{ inputs.dry_run == true }}
+      strategy: ${{ inputs.strategy || 'auto' }}
+      bake_seconds: ${{ inputs.bake_seconds || '' }}
+      wait_minutes: ${{ inputs.wait_minutes || '50' }}
+      comment: ${{ inputs.comment || '' }}
     secrets: inherit
 
   deploy-pre:
@@ -170,6 +211,10 @@ jobs:
       apps: ${{ inputs.apps || '' }}
       delivery_team: ${{ inputs.delivery_team || '' }}
       dry_run: ${{ inputs.dry_run == true }}
+      strategy: ${{ inputs.strategy || 'auto' }}
+      bake_seconds: ${{ inputs.bake_seconds || '' }}
+      wait_minutes: ${{ inputs.wait_minutes || '50' }}
+      comment: ${{ inputs.comment || '' }}
     secrets: inherit
 
   deploy-prod:
@@ -188,4 +233,8 @@ jobs:
       apps: ${{ inputs.apps || '' }}
       delivery_team: ${{ inputs.delivery_team || '' }}
       dry_run: ${{ inputs.dry_run == true }}
+      strategy: ${{ inputs.strategy || 'auto' }}
+      bake_seconds: ${{ inputs.bake_seconds || '' }}
+      wait_minutes: ${{ inputs.wait_minutes || '50' }}
+      comment: ${{ inputs.comment || '' }}
     secrets: inherit

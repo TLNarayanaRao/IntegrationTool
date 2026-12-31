@@ -127,6 +127,18 @@ class LinuxSetupTests(unittest.TestCase):
                 self.assertFalse(any('/data/' in name or '/.venv/' in name for name in names))
                 self.assertIn('software/docs/LINUX_SETUP.md', names)
 
+    def test_transfer_bundle_carries_every_file_of_the_control_plane_pages(self):
+        web = setup.SOFTWARE / 'administrator' / 'web'
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / 'transfer.zip'
+            setup.bundle(output)
+            with zipfile.ZipFile(output) as archive:
+                prefix = 'software/administrator/web/'
+                packed = {name.removeprefix(prefix): archive.read(name) for name in archive.namelist() if name.startswith(prefix)}
+        # The logo and the browser icon were left out: a broken image on every Linux Control Plane.
+        self.assertEqual({path.relative_to(web).as_posix() for path in web.rglob('*') if path.is_file()}, set(packed))
+        self.assertEqual(packed['mina-mark.png'], (web / 'mina-mark.png').read_bytes())
+
     def test_script_normalization_needs_no_manual_linux_edit(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder); script = root / 'scripts/linux/run.sh'; script.parent.mkdir(parents=True)

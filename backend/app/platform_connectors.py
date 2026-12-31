@@ -1,5 +1,6 @@
 """Cloud object/queue operations and leased PostgreSQL change events."""
 from .json_exact import dumps_exact
+from .text_safety import XML_ILLEGAL, utf8_bytes
 import base64
 import json
 import os
@@ -47,7 +48,8 @@ def _s3(operation, config, payload):
             if config.get('continuationToken'):
                 args['ContinuationToken'] = config['continuationToken']
             result = client.list_objects_v2(**args)
-            return {'objects': [{'key': item['Key'], 'size': item['Size'], 'etag': item.get('ETag')}
+            return {'objects': [{'key': item['Key'], 'size': item['Size'], 'etag': item.get('ETag'),
+                                 'lastModified': item['LastModified'].isoformat() if item.get('LastModified') else None}
                                 for item in result.get('Contents', [])],
                     'continuationToken': result.get('NextContinuationToken')}
         args = {'Bucket': bucket, 'Key': _required(config, 'objectKey')}
@@ -80,7 +82,7 @@ def _s3(operation, config, payload):
         elif isinstance(payload, (bytes, bytearray, memoryview)):
             content = bytes(payload)
         elif isinstance(payload, str):
-            content = payload.encode()
+            content = utf8_bytes(payload, 'The S3 content')
         else:
             content = dumps_exact(payload, ensure_ascii=False, allow_nan=False).encode()
         if len(content) > limit:
@@ -109,6 +111,11 @@ def _sqs(operation, config, payload):
                     raise ValueError('SQS message body must be UTF-8 text; Base64-encode binary payloads first') from None
             else:
                 body = payload if isinstance(payload, str) else dumps_exact(payload, ensure_ascii=False, allow_nan=False)
+                if not isinstance(payload, str) and XML_ILLEGAL.search(body):
+                    body = dumps_exact(payload, allow_nan=False)  # as JSON escapes
+            if refused := XML_ILLEGAL.search(body):
+                raise ValueError(f'Amazon SQS does not accept the character U+{ord(refused[0]):04X} (position {refused.start()}) in a message. '
+                                 'Send the text inside a JSON object, or Base64-encode it first')
             if config.get('messageGroupId'):
                 args['MessageGroupId'] = config['messageGroupId']
             if config.get('deduplicationId'):
@@ -120,7 +127,7 @@ def _sqs(operation, config, payload):
             return {'acknowledged': True}
         if operation not in {'sqs_receive', 's3_event'}:
             raise ValueError('Unsupported SQS operation')
-        result = client.receive_message(**args, MaxNumberOfMessages=1,
+        result = client.receive_message(**args, MaxNumberOfMessages=1, AttributeNames=['ApproximateReceiveCount'],
             WaitTimeSeconds=_bounded(config, 'waitSeconds', 10, 0, 20),
             VisibilityTimeout=_bounded(config, 'visibilitySeconds', 120, 1, 43200))
         messages = result.get('Messages') or []
@@ -128,11 +135,16 @@ def _sqs(operation, config, payload):
             return {'received': False}
         message = messages[0]
         output = {'received': True, 'messageId': message['MessageId'],
-                  'body': message['Body'], 'receiptHandle': message['ReceiptHandle']}
+                  'body': message['Body'], 'receiptHandle': message['ReceiptHandle'],
+                  'receiveCount': int((message.get('Attributes') or {}).get('ApproximateReceiveCount') or 1)}
         if operation == 's3_event':
             event = json.loads(output['body'])
             if not isinstance(event, dict):
                 raise ValueError('Expected an S3 bucket notification')
+            if event.get('Type') == 'Notification' and isinstance(event.get('Message'), str):
+                event = json.loads(event['Message'])  # the bucket notifies an SNS topic that feeds the queue
+                if not isinstance(event, dict):
+                    raise ValueError('Expected an S3 bucket notification')
             if event.get('Event') == 's3:TestEvent':
                 output['records'] = []
             else:
@@ -145,7 +157,7 @@ def _sqs(operation, config, payload):
                                       'versionId': record['s3']['object'].get('versionId')}
                                      for record in records if record.get('eventSource') == 'aws:s3']
                 if len(output['records']) != len(records):
-                    raise ValueError('Only direct S3 notifications are supported')
+                    raise ValueError('Only S3 notifications are supported')
         return output
 
 

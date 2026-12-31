@@ -40,7 +40,35 @@ class StatusLineConnection(h11.Connection):
 
 
 class StatusLineProtocol(H11Protocol):
+    header_timer=None  # closes a connection that never sends a complete request head
+
+    def connection_made(self,transport):
+        super().connection_made(transport)
+        self._watch_request_head()
+
+    def data_received(self,data):
+        super().data_received(data)
+        self._watch_request_head()
+
+    def _watch_request_head(self):
+        """Allow the idle timeout for a whole request head; more bytes do not extend it."""
+        waiting=self.conn.their_state is h11.IDLE and not self.transport.is_closing() and self.timeout_keep_alive_task is None
+        if not waiting:self._stop_header_timer()
+        elif self.header_timer is None:
+            self.header_timer=self.loop.call_later(max(1,self.timeout_keep_alive),self._request_head_timeout)
+
+    def _stop_header_timer(self):
+        if self.header_timer is not None:
+            self.header_timer.cancel()
+            self.header_timer=None
+
+    def _request_head_timeout(self):
+        self.header_timer=None
+        if self.conn.their_state is h11.IDLE and self.timeout_keep_alive_task is None and not self.transport.is_closing():
+            self.transport.close()
+
     def connection_lost(self,exc):
+        self._stop_header_timer()
         try:super().connection_lost(exc)
         finally:
             # Reset/aborted connections need the same timer cleanup as clean EOF.

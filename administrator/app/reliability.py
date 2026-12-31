@@ -44,12 +44,11 @@ def overview(request: Request) -> dict[str, Any]:
     identity = pc.caller(request)
     deployments = pc.visible_deployments(request)
     cards = scorecards.scorecards(deployments)
-    visible_pages = [page for page in status_pages.pages() if pc.is_technology(identity) or page.get("teamId") == identity.get("teamId")]
+    visible_pages = [page for page in status_pages.pages() if pc.reads_team(identity, page.get("teamId"))]
     everything = pc.deployments()
     page_states = [status_pages.evaluate(page, everything)["status"] for page in visible_pages]
-    schedules = [value for value in oncall.schedules() if pc.is_technology(identity)
-                 or value.get("teamId") in {identity.get("teamId"), pc.core().TECHNOLOGY_TEAM_ID}]
-    recent = [value for value in oncall.pages() if pc.is_technology(identity) or value.get("teamId") == identity.get("teamId")]
+    schedules = [value for value in oncall.schedules() if oncall._visible_schedule(identity, value)]
+    recent = [value for value in oncall.pages() if pc.reads_team(identity, value.get("teamId"))]
     day_ago = pc.window_since(86400)
     return {"time": pc.stamp(), "scorecards": scorecards.summary(cards),
             "statusPages": {"count": len(visible_pages), "notOperational": sum(1 for value in page_states if value not in {"operational", "unknown"})},

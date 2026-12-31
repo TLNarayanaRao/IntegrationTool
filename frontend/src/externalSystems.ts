@@ -4,6 +4,7 @@
 // passwords and paths in a URL are left out, and a password property is never
 // read. An address that is only known while a task runs is reported as such.
 import { csvText } from "./csvDownload";
+import { studioEnvironmentEnabled } from "./studioObjectName";
 import { propertyPath, propertyReference } from "./propertyNames";
 import { projectReferences, type SearchLocation, type SearchProject } from "./projectSearch";
 
@@ -30,7 +31,7 @@ const SCHEME_PORTS: Record<string, number> = { http: 80, https: 443, ws: 80, wss
   mqtt: 1883, mqtts: 8883, redis: 6379, rediss: 6379, postgresql: 5432, postgres: 5432, mysql: 3306, mariadb: 3306, sqlserver: 1433, oracle: 1521,
   mongodb: 27017, kafka: 9092, snowflake: 443, databricks: 443, smtp: 25, imap: 993 };
 const LOCAL = /^(localhost|127(?:\.\d+){3}|::1|0\.0\.0\.0|::)$/;
-const isProduction = (environment: string) => /^(prod|production)$/i.test(environment.trim());
+const isProduction = (environment: string) => !studioEnvironmentEnabled(environment);
 const label = (key: string) => key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/^./, letter => letter.toUpperCase());
 
 function address(authority: string, scheme: string, fallback = ""): SystemAddress | null {
@@ -170,7 +171,8 @@ export function externalSystems(project: SystemProject, environments: string[]):
     }
     const location: SearchLocation = { kind: "task", id: task.id, activityId: activity.id };
     add({ id: `a:${task.id}:${activity.id}`, name: activity.name, kind: activity.type, location,
-      usedBy: [{ name: task.name, location }] }, config, activity.type, false);
+      // The host of MLLP Receive is the address it listens on, not a system it calls.
+      usedBy: [{ name: task.name, location }] }, config, activity.type, config.operation === "mllp_receive");
   }
   return rows;
 }

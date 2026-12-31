@@ -15,6 +15,7 @@ HOSTS="${MINA_LINUX_HOSTS:?set MINA_LINUX_HOSTS}"
 HOSTS="${HOSTS//,/ }"
 SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes
           -o "UserKnownHostsFile=${MINA_SSH_KNOWN_HOSTS_FILE:-$HOME/.ssh/known_hosts}"
+          -o ConnectTimeout=15 -o ServerAliveInterval=15
           -i "${MINA_SSH_KEY_FILE:-$HOME/.ssh/id_ed25519}" -p "${MINA_SSH_PORT:-22}")
 args=(sudo /usr/local/sbin/mina-app-install rollback --app "$APP")
 if [[ -n "$TO" ]]; then args+=(--to "$TO"); fi

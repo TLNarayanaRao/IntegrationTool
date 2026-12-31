@@ -31,7 +31,7 @@ def retained_input(value):
         for piece in encoder.iterencode(value):
             if len(encoded) + len(piece) > INPUT_LIMIT:
                 return _MISSING
-            encoded.extend(piece.encode('utf-8'))
+            encoded.extend(piece.encode('utf-8', 'backslashreplace'))  # half of an emoji stays as its JSON escape
             if len(encoded) > INPUT_LIMIT:
                 return _MISSING
         return json.loads(encoded)
@@ -97,7 +97,7 @@ def output_snapshot(task_outputs, names):
                 text = json.dumps(record['output'], ensure_ascii=False, sort_keys=True, default=str, allow_nan=False)
             except (TypeError, ValueError, RecursionError):
                 text = json.dumps(str(record['output'])[:OUTPUT_PREVIEW])
-            size = len(text.encode('utf-8'))
+            size = len(text.encode('utf-8', 'backslashreplace'))
             entry = ({'output': json.loads(text)} if size <= OUTPUT_ACTIVITY_LIMIT
                      else {'truncated': True, 'bytes': size, 'preview': text[:OUTPUT_PREVIEW]})
             cost = min(size, OUTPUT_ACTIVITY_LIMIT)
@@ -143,8 +143,13 @@ def delete_project_history(project_id):
 
 def replay_input(value, *, enabled, **options):
     # An empty input carries no user data and can always be replayed.
-    if not enabled and value != {}:
+    properties = options.pop('taskProperties', None)
+    if not enabled and (value != {} or properties):
         return None
+    if properties:
+        options['taskProperties'] = retained_input(properties)
+        if options['taskProperties'] is _MISSING:
+            return None
     snapshot = retained_input(value)
     return None if snapshot is _MISSING else {'input': snapshot, **options}
 

@@ -9,6 +9,8 @@ on:
       - 'CICD/**'
       - 'backend/app/**'
       - 'backend/requirements.txt'
+      - 'administrator/app/**'
+      - 'scripts/tests/test_*cicd*.py'
       - '.github/workflows/mina-apps-*.yml'
   workflow_dispatch:
 
@@ -48,10 +50,12 @@ jobs:
 
       - name: Check deployment assets
         run: |
-          for script in CICD/linux/*.sh CICD/kubernetes/*.sh CICD/control-plane/*.sh; do bash -n "$script"; done
-          if command -v shellcheck >/dev/null; then shellcheck -S warning CICD/linux/*.sh CICD/kubernetes/*.sh CICD/control-plane/*.sh; fi
+          for script in CICD/*/*.sh; do bash -n "$script"; done
+          if command -v shellcheck >/dev/null; then shellcheck -S warning CICD/*/*.sh; fi
           for overlay in CICD/kubernetes/overlays/*/; do kubectl kustomize "$overlay" > /dev/null; done
-          PYTHONPATH="backend:." python -m unittest discover -s scripts/tests -p 'test_r16_cicd_*.py'
+          # Includes runs of the pipeline's own scripts against a temporary Control Plane on this runner.
+          python -m pip install --disable-pip-version-check -r administrator/requirements.txt PyYAML
+          PYTHONPATH="backend:." python -m unittest discover -s scripts/tests -p 'test_*cicd*.py'
 
       - name: Export Engine Python archives (DEV, QA, PRE, PROD profiles)
         run: |

@@ -82,7 +82,7 @@ class PasswordCipher:
 
     def encrypt(self, value) -> str:
         try:
-            raw = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+            raw = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode('utf-8', 'backslashreplace')
         except (UnicodeError, TypeError, ValueError):
             raise PasswordProtectionError('The password value could not be encoded as JSON.') from None
         return PASSWORD_PREFIX + self._fernet(create=True).encrypt(raw).decode('ascii')

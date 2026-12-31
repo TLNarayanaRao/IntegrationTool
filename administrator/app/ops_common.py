@@ -14,7 +14,8 @@ import time
 from contextlib import contextmanager
 from typing import Any
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Request, Response
+from fastapi.encoders import jsonable_encoder
 
 from . import prod_common as pc
 
@@ -145,8 +146,17 @@ def starters(item: dict[str, Any]) -> list[dict[str, Any]]:
     plain Start; its type decides the kind (timer, http, message
     consumer/listener, direct). The engine's own status report, when present,
     names the exact event type."""
-    starter_ids, by_id = _package_tasks(item)
     states = item.get("starterStates") or {}
+    return [{**row, "state": states.get(row["taskId"], "STARTED")} for row in _package_starters(item)]
+
+
+def _package_starters(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """The part of ``starters`` that is the same for every deployment of a package (kept inside a read pass)."""
+    cache = _pass_cache()
+    key = ("starters", item.get("teamId", pc.core().TECHNOLOGY_TEAM_ID), item.get("packageId"))
+    if cache is not None and key in cache:
+        return cache[key]
+    starter_ids, by_id = _package_tasks(item)
     output = []
     for task_id in starter_ids[:200]:
         task = by_id.get(task_id, {})
@@ -156,8 +166,9 @@ def starters(item: dict[str, Any]) -> list[dict[str, Any]]:
         kind = classify(event.get("type") if event else None)
         output.append({"taskId": task_id, "name": task.get("name") or task_id, "kind": kind,
                        "eventActivityId": event.get("id") if event else None,
-                       "eventType": event.get("type") if event else None,
-                       "state": states.get(task_id, "STARTED")})
+                       "eventType": event.get("type") if event else None})
+    if cache is not None:
+        cache[key] = output
     return output
 
 
@@ -204,7 +215,7 @@ def is_python_runtime(item: dict[str, Any]) -> bool:
 # -------------------------------------------------------------------- sealing
 
 def seal(value: Any) -> str:
-    return pc.core().secret_cipher().encrypt(json.dumps(value, ensure_ascii=False).encode("utf-8")).decode("ascii")
+    return pc.core().secret_cipher().encrypt(json.dumps(value).encode("ascii")).decode("ascii")
 
 
 def unseal(token: str | None, default: Any = None) -> Any:
@@ -216,18 +227,115 @@ def unseal(token: str | None, default: Any = None) -> Any:
         return default
 
 
+def json_answer(value: Any) -> Response:
+    """An API answer that may hold a job input: half of an emoji travels as its JSON escape instead of failing the answer."""
+    return Response(json.dumps(jsonable_encoder(value)), media_type="application/json")
+
+
 # --------------------------------------------------------------------- status
 
+INTERNAL_STATUS = {"receivedMonotonic", "links"}
+STATUS_GAP_SECONDS = 60  # after a longer silence nobody knows what happened in between
+STATUS_FRESH_SECONDS = 180  # an older status says nothing about now
+LOST_FILE = "lost-connections.json"  # so that a restart of the Control Plane does not start the time again
+LOST_SAVE_SECONDS = 120.0
+LOST_RESTORE_SECONDS = 600
+_LOST_LOCK = threading.Lock()  # taken before _STATUS_LOCK and never while it is held
+_LOST: dict[str, Any] = {"before": None, "savedAt": None, "saved": {}}
+
+
+def _lost_before(deployment_id: str) -> dict[str, Any]:
+    """Connections that were lost shortly before this process started: task id -> since."""
+    with _LOST_LOCK:
+        if _LOST["before"] is None:
+            stored = load(LOST_FILE, {})
+            age = pc.age_seconds(stored.get("seenAt"))
+            known = stored.get("deployments")
+            _LOST["before"] = dict(known) if isinstance(known, dict) and age is not None and age <= LOST_RESTORE_SECONDS else {}
+            _LOST["saved"] = known if isinstance(known, dict) else {}
+        value = _LOST["before"].pop(deployment_id, None)
+        return value if isinstance(value, dict) else {}
+
+
+def _lost_due() -> bool:
+    return _LOST["savedAt"] is None or time.monotonic() - _LOST["savedAt"] >= LOST_SAVE_SECONDS
+
+
+def _save_lost() -> None:
+    """Written when a connection is lost or comes back, and every two minutes while one is lost."""
+    with _LOST_LOCK:
+        with _STATUS_LOCK:
+            current = {key: {task: link["since"] for task, link in value["links"].items()} for key, value in _STATUS.items() if value.get("links")}
+        # Deployments that did not report since the start keep what was known about them.
+        current = {**(_LOST["before"] or {}), **current}
+        if current == _LOST["saved"] and not (current and _lost_due()):
+            return
+        try:
+            save(LOST_FILE, {"seenAt": pc.stamp(), "deployments": current})
+        except OSError:
+            return  # only a comfort: the status itself does not depend on the file
+        _LOST.update(saved=current, savedAt=time.monotonic())
+
+
 def record_status(deployment_id: str, plane_id: str, instances: list[dict[str, Any]]) -> None:
+    down: dict[str, int] = {}
+    for instance in instances:
+        for task_id, row in (instance.get("starters") or {}).items():
+            if row.get("waitingFor") == "reconnecting":
+                down[task_id] = down.get(task_id, 0) + 1
+    current = time.monotonic()
     with _STATUS_LOCK:
+        first = deployment_id not in _STATUS
+    restored = {}
+    for task_id, since in (_lost_before(deployment_id) if first else {}).items():
+        age = pc.age_seconds(since)
+        if age is not None and age >= 0:
+            restored[task_id] = {"since": since, "monotonic": current - age, "atLeast": False}
+    with _STATUS_LOCK:
+        previous = _STATUS.get(deployment_id)
+        known = previous is not None and current - previous["receivedMonotonic"] <= STATUS_GAP_SECONDS
+        before = previous.get("links") or {} if known else restored
+        links = {task_id: {**(before.get(task_id) or {"since": pc.stamp(), "monotonic": current, "atLeast": not known}), "instances": count}
+                 for task_id, count in down.items()}
         _STATUS[deployment_id] = {"deploymentId": deployment_id, "dataPlaneId": plane_id, "receivedAt": pc.stamp(),
-                                  "receivedMonotonic": time.monotonic(), "instances": instances}
+                                  "receivedMonotonic": current, "instances": instances, "links": links}
+    if set(links) != set((previous or {}).get("links") or restored) or (links and _lost_due()):
+        _save_lost()
+
+
+def status_known(item: dict[str, Any]) -> bool:
+    """Whether the engines of a deployment reported recently."""
+    with _STATUS_LOCK:
+        value = _STATUS.get(str(item.get("id")))
+        return value is not None and time.monotonic() - value["receivedMonotonic"] <= STATUS_FRESH_SECONDS
+
+
+def reconnecting(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """Starter Tasks of a running deployment that have no connection to their server, the longest first.
+
+    ``atLeast``: the connection was already lost when this Control Plane first heard of it."""
+    if item.get("state") != "RUNNING":
+        return []
+    current = time.monotonic()
+    with _STATUS_LOCK:
+        value = _STATUS.get(str(item.get("id")))
+        if not value or not value.get("links") or current - value["receivedMonotonic"] > STATUS_FRESH_SECONDS:
+            return []
+        rows = [{"taskId": task_id, "since": link["since"], "seconds": int(current - link["monotonic"]), "atLeast": link["atLeast"],
+                 "instances": link["instances"]} for task_id, link in value["links"].items()]
+    return sorted(rows, key=lambda row: (-row["seconds"], row["taskId"]))
+
+
+def with_reconnecting(item: dict[str, Any]) -> dict[str, Any]:
+    """The fields the application list and detail show for lost connections ({} when there are none)."""
+    rows = reconnecting(item)
+    return {"reconnecting": rows} if rows else {}
 
 
 def status_of(deployment_id: str) -> dict[str, Any] | None:
     with _STATUS_LOCK:
         value = _STATUS.get(deployment_id)
-        return None if value is None else {key: item for key, item in value.items() if key != "receivedMonotonic"} | {
+        return None if value is None else {key: item for key, item in value.items() if key not in INTERNAL_STATUS} | {
             "ageSeconds": round(time.monotonic() - value["receivedMonotonic"], 1)}
 
 
@@ -236,6 +344,8 @@ def clear_status() -> None:
         _STATUS.clear()
         _AGENT_SEEN.clear()
         _AGENT_MODE.clear()
+    with _LOST_LOCK:
+        _LOST.update(before=None, savedAt=None, saved={})
 
 
 _AGENT_MODE: dict[str, str] = {}

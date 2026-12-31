@@ -25,8 +25,7 @@ from . import prod_common as pc
 
 def overview(request: Request) -> dict[str, Any]:
     identity = pc.caller(request)
-    technology = pc.is_technology(identity)
-    visible = [value for value in releases.releases() if technology or value.get("teamId") == identity.get("teamId")]
+    visible = [value for value in releases.releases() if pc.reads_team(identity, value.get("teamId"))]
     residue = runtime_residue.visible_findings(identity)
     return {"time": pc.stamp(),
             "releases": {"open": sum(value.get("status") in releases.OPEN for value in visible),

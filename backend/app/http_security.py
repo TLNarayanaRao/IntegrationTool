@@ -99,7 +99,7 @@ def sign_aws(cfg, method, url, headers, payload_hash, now=None):
     path = parts.path or '/'
     if service == 's3':
         signed['x-amz-content-sha256'] = added['x-amz-content-sha256'] = payload_hash
-        path = urllib.parse.quote(urllib.parse.unquote(path), safe='/-_.~')
+        path = urllib.parse.quote(urllib.parse.unquote_to_bytes(path), safe='/-_.~')
     else:
         segments = []
         for segment in path.split('/'):
@@ -110,7 +110,7 @@ def sign_aws(cfg, method, url, headers, payload_hash, now=None):
         path = '/' + '/'.join(segments) + ('/' if segments and path.endswith('/') else '')
         path = urllib.parse.quote(path, safe='/-_.~')  # the already encoded path is encoded once more
     def encode(value):
-        return urllib.parse.quote(urllib.parse.unquote(value), safe='-_.~')
+        return urllib.parse.quote(urllib.parse.unquote_to_bytes(value), safe='-_.~')
     query = sorted((encode(name), encode(value)) for name, _, value in (item.partition('=') for item in parts.query.split('&') if item))
     names = ';'.join(sorted(signed))
     canonical = '\n'.join((method.upper(), path, '&'.join(f'{name}={value}' for name, value in query),

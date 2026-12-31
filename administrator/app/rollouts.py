@@ -38,6 +38,7 @@ EVENT_LIMIT = 200
 RUN_LOCK = threading.Lock()
 LOG = logging.getLogger(__name__)
 LOOP = {"intervalSeconds": 2.0}
+MAX_DEPLOYMENTS = 100
 
 
 class GateConfig(BaseModel):
@@ -53,7 +54,7 @@ class RolloutRequest(BaseModel):
     name: str = Field(default="", max_length=160)
     targetPackageId: str = Field(min_length=1, max_length=300)
     teamId: str | None = None
-    deploymentIds: list[str] = Field(min_length=1, max_length=100)
+    deploymentIds: list[str] = Field(min_length=1, max_length=MAX_DEPLOYMENTS)
     strategy: Literal["canary", "staged", "all-at-once"] = "canary"
     canaryCount: int = Field(default=1, ge=1, le=100)
     batchSize: int | None = Field(default=None, ge=1, le=100)
@@ -195,6 +196,8 @@ def create(payload: RolloutRequest, identity: dict[str, Any], *, promotion_id: s
             "createdBy": pc.actor(identity), "createdAt": pc.stamp(), "updatedAt": pc.stamp(), "events": [],
             "promotionId": promotion_id, "request": None, "handledRequest": None,
         }
+        if pc.FREEZE_OVERRIDDEN.get():
+            rollout["freezeOverriddenAt"] = pc.utcnow().isoformat()
         rollout["createdBy"].update(controlPlaneAccess=bool(identity.get("controlPlaneAccess")), teamKind=identity.get("teamKind"))
         event(rollout, f"Created with {len(waves)} wave(s) by {identity.get('name')}")
         store(rollout)
@@ -338,6 +341,21 @@ def fail(rollout: dict[str, Any], wave: dict[str, Any], reason: str) -> None:
         notify(rollout, f"Rollout failed: {rollout['name']}", "critical")
 
 
+def freeze_for(rollout: dict[str, Any], deployment_id: str) -> dict[str, Any] | None:
+    """The maintenance or calendar freeze that keeps this wave waiting, or None."""
+    from . import change_control  # imported here: change_control imports this module
+    item = pc.deployment(deployment_id)
+    plane = pc.plane_of(item) if item else None
+    window = maintenance.freezing(deployment_id=deployment_id, plane_id=plane)
+    if window or not item:
+        return window
+    rule = change_control.freeze_rule(environment=item.get("environment"), plane_id=plane)
+    overridden = pc.parse_time(rollout.get("freezeOverriddenAt"))
+    if rule and overridden and overridden >= (pc.parse_time(rule.get("activeFrom")) or overridden):
+        return None  # an operator overrode this freeze when the rollout was started or promoted
+    return rule
+
+
 def step(rollout: dict[str, Any]) -> bool:
     """Advance one rollout by one step; return True when something changed."""
     before = copy.deepcopy({key: rollout.get(key) for key in ("status", "currentWave", "waves", "deployments", "handledRequest")})
@@ -356,8 +374,7 @@ def step(rollout: dict[str, Any]) -> bool:
         if wave["status"] == "DEPLOYING":
             frozen = None
             for deployment_id in wave["deploymentIds"]:
-                item = pc.deployment(deployment_id)
-                frozen = maintenance.freezing(deployment_id=deployment_id, plane_id=pc.plane_of(item) if item else None)
+                frozen = freeze_for(rollout, deployment_id)
                 if frozen:
                     break
             if frozen:
@@ -418,7 +435,8 @@ def step(rollout: dict[str, Any]) -> bool:
                 continue
             if busy(deployment_id):
                 return False  # a lifecycle action owns the workers; retry on the next tick
-            current = (pc.deployment(deployment_id) or {}).get("packageId")
+            item = pc.deployment(deployment_id) or {}
+            current, stopped = item.get("packageId"), item.get("state") == "STOPPED"
             if current not in {rollout.get("targetPackageId"), entry["previousPackageId"]}:
                 # Rolling back an old rollout must not overwrite a version
                 # deployed since (a later rollout, upgrade or revert).
@@ -428,7 +446,8 @@ def step(rollout: dict[str, Any]) -> bool:
                 continue
             try:
                 change_version(deployment_id, entry["previousPackageId"], identity)
-                restart_if_needed(deployment_id, identity)
+                if not stopped:  # someone stopped it after the rollout: restore the version only
+                    restart_if_needed(deployment_id, identity)
                 entry.update(status="ROLLED_BACK", rolledBackAt=pc.stamp())
                 event(rollout, f"Rolled back {entry.get('application')} to {entry['previousPackageId']}")
             except Exception as error:
@@ -509,6 +528,8 @@ def request_action(rollout_id: str, action: str, payload: ActionRequest, http_re
                                          "wait for it to finish before rolling back")
         rollout["request"] = {"id": pc.new_id(), "action": action, "by": identity.get("name"), "at": pc.stamp(),
                               "comment": payload.comment, "rollback": payload.rollback}
+        if action == "promote" and pc.FREEZE_OVERRIDDEN.get():
+            rollout["freezeOverriddenAt"] = pc.utcnow().isoformat()
         pc.save(ROLLOUTS_FILE, values)
     pc.audit(f"rollout.{action}", rollout_id, payload.comment, identity=identity, team_id=rollout.get("teamId"))
     if action == "rollback" and rollout.get("status") in TERMINAL:
@@ -531,7 +552,7 @@ def register(router: APIRouter) -> None:
     @router.get("/rollouts")
     def list_rollouts(request: Request, status: str | None = None):
         identity = pc.caller(request)
-        values = [value for value in rollouts() if pc.is_technology(identity) or value.get("teamId") == identity.get("teamId")]
+        values = [value for value in rollouts() if pc.reads_team(identity, value.get("teamId"))]
         if status:
             values = [value for value in values if value.get("status") == status.upper()]
         return [public(value) for value in reversed(values)]
@@ -544,7 +565,7 @@ def register(router: APIRouter) -> None:
     def get_rollout(rollout_id: str, request: Request):
         identity = pc.caller(request)
         rollout = find(rollout_id)
-        if rollout is None or (not pc.is_technology(identity) and rollout.get("teamId") != identity.get("teamId")):
+        if rollout is None or not pc.reads_team(identity, rollout.get("teamId")):
             raise HTTPException(404, "Rollout not found")
         return public(rollout)
 

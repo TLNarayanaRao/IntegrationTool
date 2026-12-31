@@ -17,7 +17,10 @@ public final class MinaJavaBridgeSapTest {
             Files.writeString(legacy, "old=COMMITTED\ninterrupted=RECEIVED\n");
             MinaJavaBridge.SapTidStore store = new MinaJavaBridge.SapTidStore(legacy);
             require(!store.check("old"), "Legacy committed transaction can replay");
-            require(store.check("interrupted") && !store.check("interrupted"), "An interrupted transaction must be retried once");
+            require(store.check("interrupted"), "An interrupted transaction must be retried");
+            boolean refused = false;
+            try { store.check("interrupted"); } catch (IllegalStateException inFlight) { refused = true; }
+            require(refused, "A transaction still in flight must be refused, so that SAP repeats it later");
             store.rollback("interrupted");
             require(store.check("interrupted"), "Rolled back transaction could not retry");
             store.commit("interrupted");
@@ -27,6 +30,14 @@ public final class MinaJavaBridgeSapTest {
             store.confirm("old");
             store = new MinaJavaBridge.SapTidStore(legacy);
             require(store.check("old") && store.check("interrupted"), "Confirmed TIDs were not cleared");
+
+            // Instances that share a program ID use one store: each sees what another committed.
+            MinaJavaBridge.SapTidStore other = new MinaJavaBridge.SapTidStore(legacy);
+            require(store.check("shared"), "New TID refused");
+            store.commit("shared");
+            require(!other.check("shared"), "Another instance accepted a committed TID again");
+            store.confirm("shared");
+            require(other.check("shared"), "A confirmed TID was not cleared for another instance");
 
             Method split = MinaJavaBridge.class.getDeclaredMethod("splitIdocPackage", Map.class);
             split.setAccessible(true);

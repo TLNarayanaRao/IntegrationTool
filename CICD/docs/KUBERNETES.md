@@ -101,7 +101,13 @@ kubectl -n mina-prod logs deployment/orders-mina -c preflight     # dependency/s
 kubectl -n mina-prod logs deployment/orders-mina -f
 kubectl -n mina-prod rollout history deployment/orders-mina
 CICD/kubernetes/rollback-k8s.sh mina-prod orders [revision]
+CICD/kubernetes/app-k8s.sh stop mina-prod orders       # scales to 0 and remembers the number of pods
+CICD/kubernetes/app-k8s.sh start mina-prod orders      # the same number again, waits until ready
+CICD/kubernetes/app-k8s.sh undeploy mina-prod orders   # everything the deployment created
 ```
+
+From GitHub: **MINA apps operate** (see [OPERATIONS.md](OPERATIONS.md)). A Secret you created yourself
+(`secret_mode: external`) stays after `undeploy`.
 
 ## Applications that need Java or vendor drivers
 

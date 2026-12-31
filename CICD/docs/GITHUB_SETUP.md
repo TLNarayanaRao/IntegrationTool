@@ -7,7 +7,8 @@ secret values in workflow files, environment YAML files or project JSON.
 ## 1. Workflows
 
 The live workflows are `.github/workflows/mina-apps-ci.yml`, `mina-apps-deploy.yml` and
-`mina-apps-deploy-environment.yml` (copies in `CICD/github-workflows/`). They use pinned major
+`mina-apps-deploy-environment.yml`, with `mina-apps-operate.yml` and `mina-apps-undeploy.yml` for
+deployed applications (copies in `CICD/github-workflows/`). They use pinned major
 versions of `actions/checkout@v4`, `actions/setup-python@v5`, `actions/upload-artifact@v4`,
 `actions/download-artifact@v4` and `docker/login-action@v3`. Organizations that require SHA
 pinning can replace the tags with commit SHAs (as `python-dependency-audit.yml` does).
@@ -16,7 +17,7 @@ Permissions are least-privilege: `contents: read` by default, `actions: read` on
 build job (to reuse an earlier run's artifact) and `packages: write` only for deploy jobs
 (to push images to GHCR). Each environment has its own concurrency group
 (`mina-apps-deploy-<env>`), so two deployments never run against the same environment at the
-same time, and a queued one is not cancelled.
+same time. GitHub keeps one queued run for each group: a third run replaces the one that waits.
 
 ## 2. Environments
 
@@ -36,6 +37,7 @@ A job that targets `pre` or `prod` pauses until a reviewer approves it in the ru
 | Variable | Default | Purpose |
 |---|---|---|
 | `MINA_PROJECTS` | `integrations/**/*.json` | space separated globs of Studio projects |
+| `MINA_BUILD_VERSIONS` | off | `true` gives every build its own version (`1.4.0-build.57`), needed when each push is deployed through the Control Plane |
 | `MINA_RUNS_ON` | `"ubuntu-24.04"` | JSON runner label(s) for deploy jobs, e.g. `["self-hosted","linux","mina-deploy"]` when on-prem hosts are only reachable from inside the network |
 
 ## 4. Per-environment secrets and variables
@@ -73,9 +75,10 @@ Kubernetes (`kubernetes`):
 MINA Control Plane (`control-plane`, the default):
 
 1. In the Control Plane open **Security & access → Service accounts** and create one account for
-   each environment. Give it a username such as `github-dev`, the scopes `read, deploy`, and an
-   environment scope with `deploy` for that environment. Add `secrets` when first deployments send
-   secrets.
+   each environment. Give it a username such as `github-dev`, the scope `read`, and for that
+   environment `deploy` and `operate` (start, stop, restart and the other operations of
+   [OPERATIONS.md](OPERATIONS.md)). Add `secrets` when first deployments or `update-secrets` send
+   secrets. An environment-specific entry replaces the general scopes for that environment.
 2. Choose its team. An account of the Technology Team can deploy to every delivery team's space.
    An account of a delivery team can deploy to that team's space only.
 3. Store the username and the token shown once as the two secrets below. The pipeline sends them
@@ -92,6 +95,7 @@ MINA Control Plane (`control-plane`, the default):
 | `MINA_CONTROL_PLANE_MODE` | variable, optional | `release` (default, CI release API) or `deploy` (legacy); overrides `deploy.control_plane.mode` |
 | `MINA_DATA_PLANE` / `MINA_NAMESPACE` | variables, optional | space for the first deployment of an app; not needed when the team has exactly one space |
 | `MINA_CONTROL_PLANE_CREATE_DATA_PLANE` / `MINA_CONTROL_PLANE_CREATE_NAMESPACE` | variables, optional | older names of the two above; they win when both are set |
+| `MINA_VERIFY_ROLLBACK` | variable, optional | `false`: when an application's `verify_url` fails, only report it; default `true` returns to the version before |
 | `MINA_CAPABILITY_ID` | variable, optional | deploy mode only: target capability |
 
 **Which delivery team receives an application.** The first one that is set wins:

@@ -45,6 +45,9 @@ export function validateMapping(value: unknown, fieldType: string, paths: string
   if (!text) return "";
   const stack: string[] = [];
   let quote = "", escaped = false, unquoted = "";
+  // A mapping that is one known field works whatever its name contains, also a quote as in ${Start.o'neil}.
+  const whole = /^\$\{([^{}]+)\}$/.exec(text)?.[1].trim();
+  if (whole && /["'()[\]]/.test(whole) && pathIndex(paths).prefixes.has(whole)) return "";
   for (const character of text) {
     if (quote) {
       if (escaped) escaped = false;
@@ -62,8 +65,9 @@ export function validateMapping(value: unknown, fieldType: string, paths: string
   if (stack.length) return "Close the expression's brackets and parentheses.";
   for (const match of unquoted.matchAll(/\$\{([^}]*)\}/g)) {
     const path = match[1].trim();
-    // Unicode names, #text, @attributes and Q~namespace~name keys are valid backend fields; [-1] is the last item.
-    if (!/^[\p{L}\p{N}_@#%~:-]+(?:\.[\p{L}\p{N}_@#%~:-]+|\[-?\d+\])*$/u.test(path)) return "Enter a valid source field path inside ${…}.";
+    // Names in any script, emojis, #text, @attributes and Q~namespace~name keys are valid backend fields; [-1] is the last item.
+    // Spaces and signs such as & are only accepted in the name of a field that exists, so that a formula inside ${} is still found.
+    if (!/^(?:[\w@#%~:-]|[^\x00-\x7F\s])+(?:\.(?:[\w@#%~:-]|[^\x00-\x7F\s])+|\[-?\d+\])*$/u.test(path) && !pathIndex(paths).prefixes.has(path.replace(/\[-?\d+\]/g, ""))) return "Enter a valid source field path inside ${…}.";
     const root = path.split(/[.[]/)[0];
     // ${connections.name} is the short form of a property. Validate Project names the ones no environment has.
     if (["properties", "connections", "vars", "context", "tasks"].includes(root)) continue;
@@ -79,7 +83,7 @@ export function validateMapping(value: unknown, fieldType: string, paths: string
     if (!candidates) return `Unknown mapping source: ${root}.`;
     if (candidates > 1 && fieldMissing(paths, index, normalized)) return `Source field not found: ${path}.`;
   }
-  if (/^\.\.?(?:\/[\w@#%~.:-]+(?:\[\d+\])*)*$/.test(text)) return "";
+  if (/^\.\.?(?:\/(?:[\w@#%~.:-]|[^\x00-\x7F\s])+(?:\[\d+\])*)*$/u.test(text)) return "";
   if (unquoted.includes("${") || /[\w:-]+\s*\(/.test(unquoted)) return "";
   if (/^\$/.test(text)) return "Use ${source.field} for a field mapping.";
   const types = fieldType.toLowerCase().replace(/\bxs[d]?:/g, "").split("|");

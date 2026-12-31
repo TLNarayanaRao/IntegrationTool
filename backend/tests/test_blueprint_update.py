@@ -141,7 +141,7 @@ async def main():
                 try:
                     response=await client.get('http://127.0.0.1:{port}/v1/books?page=3',timeout=.3)
                     break
-                except (httpx.ConnectError,httpx.ConnectTimeout):await asyncio.sleep(.05)
+                except httpx.TransportError:await asyncio.sleep(.05)
             else:raise AssertionError('API did not start')
             assert response.status_code==200,response.text
             assert response.json()==[{{'id':'42','title':'custom'}}],response.text

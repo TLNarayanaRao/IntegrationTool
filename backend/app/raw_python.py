@@ -82,6 +82,9 @@ def _finish_python_archive(files, project, kind, checks, external_files):
         if problem := _syntax_problem(body, name):
             raise ValueError(f'Generated Python is invalid in {name}: {problem}')
     files.update(_archive_legal_files(files, project, kind, checks, external_files))
+    # The Dockerfile copies this folder: keep the settings (app.env can hold secrets), logs and
+    # the virtual environment that service.sh leaves here out of the image.
+    files['.dockerignore'] = b'.venv\napp.env\n*.env\nlogs\nservice.pid\n**/__pycache__\nDockerfile\n.dockerignore\n'
     return files
 
 
@@ -111,7 +114,7 @@ SUPPORTED = {
                                               'sign_payload', 'verify_signature', 'data_mask', 'validate_document'))),
     *((('basic', operation) for operation in ('edi_parse', 'edi_split', 'edi_render', 'edi_ack_create', 'edi_ack_read', 'as2_send', 'as2_receive', 'as2_receipt', 'as2_lookup', 'as2_mdn_receive', 'as2_mdn_deliver'))),
     *((('basic', operation) for operation in TOOLKIT_OPERATIONS)), ('basic', 'odata_query'),
-    *((('basic', operation) for operation in ('hl7_parse', 'hl7_render', 'hl7_ack', 'mllp_send', 'mqtt_publish', 'mqtt_receive',
+    *((('basic', operation) for operation in ('hl7_parse', 'hl7_render', 'hl7_ack', 'mllp_send', 'mllp_receive', 'mllp_reply', 'mqtt_publish', 'mqtt_receive',
                                               'yaml_parse', 'yaml_render', 'signal_wait', 'signal_notify',
                                               'copybook_parse', 'copybook_render', 'copybook_layout',
                                               'protobuf_parse', 'protobuf_render', 'grpc_invoke'))),
@@ -143,6 +146,7 @@ SUPPORTED = {
 }
 # HL7/MLLP, MQTT, YAML and Wait/Notify activities and the engine module each one links.
 NEW_PROTOCOL_MODULES = {'hl7_parse': 'hl7', 'hl7_render': 'hl7', 'hl7_ack': 'hl7', 'mllp_send': 'hl7',
+                        'mllp_receive': 'mllp_listener', 'mllp_reply': 'mllp_listener',
                         'mqtt_publish': 'mqtt_connector', 'mqtt_receive': 'mqtt_connector',
                         'yaml_parse': 'yaml_documents', 'yaml_render': 'yaml_documents',
                         'signal_wait': 'signals', 'signal_notify': 'signals',
@@ -615,6 +619,12 @@ def _starter_event(task: dict) -> dict | None:
     return candidate if mode(candidate) in ('http', 'listener', 'schedule') else None
 
 
+def _task_modules(tasks: list[dict]) -> dict[str, str]:
+    """Module name per Task. The number keeps it unique; a long ID is cut, or Windows (260 characters
+    for a whole path) and Linux (255 for a file name) cannot unpack the archive."""
+    return {task['id']: f'task_{index}_{_identifier(str(task["id"]))[:64]}' for index, task in enumerate(tasks)}
+
+
 def _identifier(value: str) -> str:
     result = re.sub(r'[^A-Za-z0-9_]', '_', value).strip('_') or 'task'
     return f'_{result}' if result[0].isdigit() else result
@@ -714,7 +724,7 @@ def raw_python_requirements(project: dict, *, mode: str = 'engine') -> tuple[lis
         add('PostgreSQL state and change capture', ['psycopg'], 'python -m pip install "psycopg[binary]>=3.2"')
     if any(kind in {'xml','json'} for kind,_ in activity_pairs):add('Data schema validation',['jsonschema','regex'],'python -m pip install jsonschema regex')
     if any(kind=='xml' for kind,_ in activity_pairs):add('XML schema validation',['lxml.etree'],'python -m pip install lxml')
-    if any(kind == 'avro' for kind, _ in activity_pairs):
+    if any(kind == 'avro' for kind, _ in activity_pairs) or _uses_kafka_avro(project):
         add('Apache Avro', ['fastavro'], 'python -m pip install "fastavro>=1.9,<2"')
     if any(kind=='script_transform' for kind,_ in activity_pairs) or any(a.get('config',{}).get('streamEnabled') for t in project.get('tasks',[]) for a in t.get('activities',[])):
         add('Transformation contracts',['lxml.etree','jsonschema','regex'],'python -m pip install lxml jsonschema regex')
@@ -731,9 +741,10 @@ def raw_python_requirements(project: dict, *, mode: str = 'engine') -> tuple[lis
     if any(kind == 'http_listener' or kind == 'rest' and op == 'receiver' or kind == 'soap' and op == 'service' for kind,op in activity_pairs):
         # http1_protocol imports h11 directly (uvicorn installs it).
         add('HTTP server', ['uvicorn', 'h11'], 'python -m pip install uvicorn')
-    if any(str(c.get('authentication','')).lower()=='jwt' or c.get('oauthClientAuthentication') == 'private_key_jwt' for c in http_configs):add('JWT authentication',['jwt','cryptography'],'python -m pip install "PyJWT[crypto]>=2.15,<3" "cryptography>=50"')
-    if any(str(c.get('authentication','')).lower()=='ldap' for c in http_configs):add('LDAP authentication',['ldap3'],'python -m pip install ldap3')
-    if any(str(c.get('authentication','')).lower()=='ntlm' for c in http_configs):add('NTLM authentication',['httpx_ntlm'],'python -m pip install httpx-ntlm')
+    authentications = set().union(*(setting_values(c.get('authentication') or '') for c in http_configs))
+    if 'jwt' in authentications or any( 'private_key_jwt' in setting_values(c.get('oauthClientAuthentication') or '') for c in http_configs):add('JWT authentication',['jwt','cryptography'],'python -m pip install "PyJWT[crypto]>=2.15,<3" "cryptography>=50"')
+    if 'ldap' in authentications:add('LDAP authentication',['ldap3'],'python -m pip install ldap3')
+    if 'ntlm' in authentications:add('NTLM authentication',['httpx_ntlm'],'python -m pip install httpx-ntlm')
     http_versions = set().union(*(setting_values(config.get('httpVersion')) for config in http_configs))
     if '2' in http_versions:
         add('HTTP/2', ['h2'], 'python -m pip install h2')
@@ -743,15 +754,15 @@ def raw_python_requirements(project: dict, *, mode: str = 'engine') -> tuple[lis
         add('HTTP/3 transport',['hypercorn','aioquic'],'python -m pip install hypercorn aioquic')
     if ('http', 'websocket_exchange') in activity_pairs:
         add('WebSocket client',['websockets'],'python -m pip install "websockets>=15,<18"')
-    if any(str(c.get('policyStore',''))=='redis' for c in http_configs):add('Distributed HTTP policies',['redis'],'python -m pip install redis')
+    if any('redis' in setting_values(c.get('policyStore') or '') for c in http_configs):add('Distributed HTTP policies',['redis'],'python -m pip install redis')
     pattern_configs = [a.get('config') or {} for t in project.get('tasks', []) for a in t.get('activities', [])
                        if a.get('type') == 'basic' and str((a.get('config') or {}).get('operation') or '').startswith(('cache_', 'rate_limit', 'claim_check_'))]
     if any('redis' in setting_values(c.get(key) or '') for c in pattern_configs for key in ('cacheStore', 'rateLimitStore')):
         add('Distributed integration patterns', ['redis'], 'python -m pip install "redis>=5.2,<7"')
     if any('s3' in setting_values(c.get('claimStore') or '') for c in pattern_configs):
         add('AWS S3 and SQS', ['boto3'], 'python -m pip install "boto3>=1.36,<2"')
-    if any(str(c.get(key,'' )).upper()=='JKS' for c in http_configs for key in ('trustStoreType','identityStoreType')):add('JKS stores',[],'Provision Java keytool or convert JKS stores to PKCS12.',java=True)
-    if any(str(c.get(key,'' )).upper() in {'PKCS12','P12','PFX'} for c in http_configs for key in ('trustStoreType','identityStoreType')):add('PKCS12 stores',['cryptography'],'python -m pip install cryptography')
+    if any('jks' in setting_values(c.get(key) or '') for c in http_configs for key in ('trustStoreType','identityStoreType')):add('JKS stores',[],'Provision Java keytool or convert JKS stores to PKCS12.',java=True)
+    if any({'pkcs12','p12','pfx'} & setting_values(c.get(key) or '') for c in http_configs for key in ('trustStoreType','identityStoreType')):add('PKCS12 stores',['cryptography'],'python -m pip install cryptography')
     if 'pattern' in repr(project.get('schemas', [])) or 'pattern' in repr([a.get('config', {}) for t in project.get('tasks', []) for a in t.get('activities', [])]):
         add('Schema patterns', ['regex'], 'python -m pip install regex')
     if re.search(r'''\b(?:matches|replace|tokenize|split|regexExtract|regexExtractAll)(?:\s*\(|['"])''', repr(project.get('tasks', [])) + repr(project.get('custom_functions', [])), re.I):
@@ -763,9 +774,10 @@ def raw_python_requirements(project: dict, *, mode: str = 'engine') -> tuple[lis
     excel_configs = [activity.get('config') or {} for task in project.get('tasks', [])
                      for activity in task.get('activities', []) if activity.get('type') == 'excel']
     if excel_configs:
-        if any(str(config.get('filePath') or config.get('path') or '').lower().endswith('.xls') for config in excel_configs):
+        excel_paths = set().union(*(setting_values(config.get('filePath') or config.get('path') or '') for config in excel_configs))
+        if any(path.endswith('.xls') for path in excel_paths):
             add('Legacy Excel reader', ['xlrd'], 'python -m pip install xlrd')
-        if any(not str(config.get('filePath') or config.get('path') or '').lower().endswith('.xls') for config in excel_configs):
+        if not excel_paths or any(not path.endswith('.xls') for path in excel_paths):
             add('Excel reader', ['openpyxl'], 'python -m pip install openpyxl')
     if any(kind == 'snowflake' for kind, _ in activity_pairs): add('Snowflake client', ['snowflake.connector'], 'python -m pip install "snowflake-connector-python>=4.7.3,<5"')
     if any(kind == 'amqp' for kind, _ in activity_pairs):
@@ -932,6 +944,13 @@ ENGINE_CAPABILITY_MODULES = {
 }
 
 
+def _uses_kafka_avro(project) -> bool:
+    fields = ('keySerializer', 'valueSerializer', 'keyDeserializer', 'valueDeserializer')
+    return any(str(value).strip().lower() == 'avro schema' or '${' in str(value)
+               for task in project.get('tasks', []) for activity in task.get('activities', []) if activity.get('type') in ('kafka', 'sap')
+               for value in ((activity.get('config') or {}).get(field) or '' for field in fields))
+
+
 def _engine_lazy_imports(source: str, modules: set[str], package: str) -> str:
     return _engine_lazy_imports_cached(source, frozenset(modules), package)
 
@@ -1051,6 +1070,11 @@ def _engine_module_files(project: dict, source_root: Path) -> dict[str, bytes]:
     optional = set(ENGINE_CAPABILITY_MODULES.values()) | {'http_policy', 'transform_engine', 'event_contracts', 'platform_connectors', 'trading_partner', 'file_batches', 'payload_codecs', 'watermark_state', 'control_totals', 'record_tools'}
     pending = {'runtime', 'models', 'mapper', 'time_utils'}
     optional.add('delivery_recovery')
+    optional.update({'kafka_client', 'schema_registry'})
+    if 'kafka' in kinds:
+        pending.add('kafka_client')
+        if _uses_kafka_avro(project):
+            pending.add('schema_registry')
     # Message and WSDL handling belong to the HTTP family only.
     optional.update({'http_messages', 'soap_contract'})
     if kinds & {'http', 'http_listener', 'http_response', 'rest', 'soap'}:
@@ -1224,6 +1248,7 @@ for _task in _project.tasks:
             _cfg['lookupTables'] = {**_tables, **(_cfg.get('lookupTables') or {})}
 """
     files['run_tests.py'] = (prefix + """import json, sys
+sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
 results = {name: run_cases(config) for name, config in ASSETS.items() if config.get('testCases')}
 print(json.dumps(results, ensure_ascii=False, indent=2))
 raise SystemExit(0 if results and all(result['passed'] for result in results.values()) else 1)
@@ -1233,6 +1258,10 @@ parser = argparse.ArgumentParser(description='Stream JSON Lines through a saved 
 parser.add_argument('--activity', required=True, choices=sorted(ASSETS))
 parser.add_argument('--batch-size', type=int, default=100)
 arguments = parser.parse_args()
+# JSON Lines are UTF-8, whatever code page the console has.
+sys.stdin.reconfigure(encoding='utf-8-sig')
+sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
+sys.stderr.reconfigure(encoding='utf-8', errors='backslashreplace')
 def records():
     while True:
         line = sys.stdin.readline(1024 * 1024 + 1)
@@ -1406,10 +1435,12 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]],
     files: dict[str, bytes] = {
         'application/__init__.py': (support / '__init__.py').read_bytes(),
         'application/diagnostics.py': (support / 'diagnostics.py').read_bytes(),
+        'application/command_line.py': (support / 'command_line.py').read_bytes(),
         'application/deployment_values.py': (support / 'deployment_values.py').read_bytes(),
         'application/qualification.py': (support / 'qualification.py').read_bytes(),
         'application/runtime_ops.py': (support / 'runtime_ops.py').read_bytes(),
         'application/batch_file.py': (support / 'batch_file.py').read_bytes(),
+        'application/connection_probe.py': (support / 'connection_probe.py').read_bytes(),
         'application/health_port.py': (support / 'health_port.py').read_bytes(),
         'application/runtime_heartbeat.py': (source_root / 'runtime_heartbeat.py').read_bytes(),
         'application/main.py': _engine_lazy_imports(
@@ -1422,8 +1453,7 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]],
     task_imports: list[str] = []
     task_calls: list[str] = []
     builders = _engine_names(project['tasks'], 'build_task_')
-    modules = {task['id']: f'task_{index}_{_identifier(str(task["id"]))}'
-               for index, task in enumerate(project['tasks'])}
+    modules = _task_modules(project['tasks'])
     for task in project['tasks']:
         module = modules[task['id']]
         builder = builders[task['id']]
@@ -1436,7 +1466,7 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]],
             '    """Run this task directly from a notebook or Python caller."""\n'
             '    from application.main import DEFAULT_ENVIRONMENT, RUNTIME, prepare\n'
             '    if project is None:\n'
-            '        project = prepare(os.environ.get("MINA_ENVIRONMENT", DEFAULT_ENVIRONMENT))\n'
+            '        project = prepare(os.environ.get("MINA_ENVIRONMENT") or DEFAULT_ENVIRONMENT)\n'
             '    if resources is None:\n'
             '        resources = {r.id: r for r in project.resources}\n'
             '    if properties is None:\n'
@@ -1447,6 +1477,9 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]],
                       if key not in {'tasks', 'resources', 'schemas', 'properties', 'custom_functions', 'process'}}
     default_environment = next(iter(profiles), 'local')
     project_fields['active_environment'] = default_environment
+    # The version is ${context.applicationVersion} and part of every log entry's identity. The other packaging choices stay in Studio.
+    version = str((project.get('packaging') or {}).get('version') or '')
+    project_fields['packaging'] = {'version': version}
     event_ids = {task['id']: event['id'] for task in project['tasks']
                  if (event := _starter_event(task)) is not None}
     resources = ',\n        '.join(_python_call('SharedResource', value, ('id', 'type', 'name', 'config')) for value in project.get('resources', []))
@@ -1456,7 +1489,7 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]],
     profile_lines = ',\n        '.join(
         f'{name!r}: [{", ".join(_python_call("EnvironmentProperty", value, ("key", "value", "data_type")) for value in values)}]'
         for name, values in profiles.items())
-    project_header = _python_call('Project', project_fields, ('id', 'name', 'description', 'active_environment', 'active_task_id', 'shared_variables', 'lookup_tables'), 4).rsplit('\n', 1)[0] + '\n'
+    project_header = _python_call('Project', project_fields, ('id', 'name', 'description', 'packaging', 'active_environment', 'active_task_id', 'shared_variables', 'lookup_tables'), 4).rsplit('\n', 1)[0] + '\n'
     files['application/project.py'] = (
         '"""Typed Python application assembly; no Mina descriptor is loaded."""\n'
         'from .engine.models import CustomFunction, EnvironmentProperty, Project, SchemaAsset, SharedResource\n'

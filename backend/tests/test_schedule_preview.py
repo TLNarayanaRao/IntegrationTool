@@ -51,8 +51,10 @@ class SchedulePreviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(impossible['occurrences'], [])
         self.assertFalse(impossible['complete'])
         sparse = (await self.preview('0 0 29 2 *', '2027-12-31T00:00:00Z')).json()
-        self.assertEqual(sparse['occurrences'], ['2028-02-29T00:00:00Z'])
-        self.assertFalse(sparse['complete'])
+        self.assertEqual(sparse['occurrences'][:2], ['2028-02-29T00:00:00Z', '2032-02-29T00:00:00Z'])
+        self.assertTrue(sparse['complete'])  # all three requested occurrences were found
+        # 2100 is not a leap year: the next one is eight years away.
+        self.assertEqual((await self.preview('0 0 29 2 *', '2097-01-01T00:00:00Z', 1)).json()['occurrences'], ['2104-02-29T00:00:00Z'])
 
     async def test_invalid_tokens_naive_dates_and_request_bounds_are_reported(self):
         for expression in ('0 9 * *', '*,60 9 * * *', '*/0 9 * * *', '0 9 * * Mon'):

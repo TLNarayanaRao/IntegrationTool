@@ -183,7 +183,7 @@ class PythonMapperParityTests(unittest.TestCase):
         compiler = engine_python_files
         result = self.exported_result(compiler, project, {'xmlString':'<orders/>'},
                                       profiles={'local':profile}, test_zip=True)
-        self.assertEqual(result, {'first':'us-east', 'second':['us-east']})
+        self.assertEqual(result, {'first':'us-east', 'second':'us-east'})
 
     def exported_result(self, compiler, project, payload, *, error=None, test_zip=True, profiles=None, raw_output=False):
         files = compiler(project, profiles or {'local': []})

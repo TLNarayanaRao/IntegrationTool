@@ -3,6 +3,7 @@
 import { locationTask, projectReferences, type ReferenceTarget, type SearchLocation, type SearchProject } from "./projectSearch";
 import { variableUsages, type RefactorLocation, type RefactorProject, type VariableTarget } from "./studioRefactor";
 import { pruneGroupMembers } from "./groupEditing";
+import { loopVariableNames } from "./loopVariables";
 import { planActivityRename } from "./activityRename";
 
 export type DeleteReference = { key: string; name: string; kind: string; detail: string; location?: RefactorLocation };
@@ -99,17 +100,7 @@ export function transitionDeleteReferences(project: SearchProject, taskId: strin
   return rows;
 }
 
-/** The names a loop declares for the activities inside it. */
-export function loopVariableNames(group: Group): string[] {
-  const config = group.config || {}, type = String(group.type || ""), text = (value: unknown) => typeof value === "string" ? value.trim() : "";
-  const collection = ["iterate", "for_each", "parallel_for_each"].includes(type);
-  return [...new Set([
-    ...(collection || ["while", "repeat", "repeat_on_error"].includes(type) ? [text(config.indexVariable) || "index", "currentIndex"] : []),
-    ...(collection ? [text(config.currentElementName) || text(config.itemVariable) || "currentElement", "currentElement"] : []),
-    ...(config.accumulateOutput ? [text(config.accumulatorVariable) || `${group.id}Results`] : []),
-    ...(Array.isArray(config.localVariables) ? config.localVariables.map(item => text(item?.name)).filter(Boolean) : []),
-  ])];
-}
+export { loopVariableNames };
 
 /** The task's activities, loops and transitions that use a variable of this loop. */
 export function loopDeleteReferences(project: SearchProject, taskId: string, groupId: string): DeleteReference[] {
@@ -123,12 +114,12 @@ export function loopDeleteReferences(project: SearchProject, taskId: string, gro
     parent = groups.find(item => item.id === next);
   }
   // From the innermost loop around something outwards. A loop's own settings are read outside it.
-  const depth = (item: Group): number => { const next = groups.find(other => other.id === item.parent_group_id); return next && next !== item ? 1 + depth(next) : 0; };
   const around = (inner?: Group) => {
     const chain: Group[] = [];
     for (let item = inner; item && !chain.includes(item); item = groups.find(other => other.id === item!.parent_group_id)) chain.push(item);
     return chain;
   };
+  const depth = (item: Group) => around(item).length;
   const loopsOf = (activityId?: string) => around(groups.filter(item => activityId && item.member_activity_ids.includes(activityId)).sort((a, b) => depth(b) - depth(a))[0]);
   const ownedElsewhere = (location: RefactorLocation, name: string) => {
     const edge = location.kind === "transition" ? (task.transitions || []).find(item => item.id === location.id) : undefined;

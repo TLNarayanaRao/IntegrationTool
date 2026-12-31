@@ -56,7 +56,9 @@ def shared_cache_request(cfg, request, network):
     scope = _http_cache_scope(cfg, request)
     with _LOCK:
         generation = _HTTP_CACHE_GENERATION.get(scope, '')
-    headers = [(key, value) for key, value in request.headers.multi_items() if key != 'cache-control']
+    # A new trace id on every call would make each request a different one.
+    headers = [(key, value) for key, value in request.headers.multi_items()
+               if key not in ('cache-control', 'traceparent', 'tracestate')]
     headers.sort(key=lambda pair: pair[0])
     fingerprint = json.dumps([scope, str(generation), str(request.url), network, headers])
     return hashlib.sha256(fingerprint.encode()).hexdigest()
@@ -112,7 +114,7 @@ def store_http_response(cache, response, content):
     vary = {name.strip().lower() for name in response.headers.get('vary', '').split(',')}
     if (('public' not in directives and 's-maxage' not in directives)
             or {'private', 'no-cache', 'no-store'} & directives.keys()
-            or {'*', 'cache-control'} & vary or 'set-cookie' in response.headers
+            or {'*', 'cache-control', 'traceparent', 'tracestate'} & vary or 'set-cookie' in response.headers
             or response.headers.get('content-encoding', 'identity').lower() != 'identity'):
         return
     freshness = _cache_seconds(directives.get('s-maxage', directives.get('max-age')))
@@ -286,11 +288,8 @@ def redis_client(cfg):
     from .http_transport import number
     try:
         with _LOCK:
-            if url not in _REDIS:
-                if len(_REDIS)>=32:raise fault('Redis policy connection limit reached')
-                import redis
-                _REDIS[url]=redis.Redis.from_url(url,socket_connect_timeout=number(cfg,'policyTimeoutSeconds',3,1,30),socket_timeout=number(cfg,'policyTimeoutSeconds',3,1,30),max_connections=32)
-            return _REDIS[url]
+            from .retry_policy import reconnecting_redis
+            return reconnecting_redis(url,number(cfg,'policyTimeoutSeconds',3,1,30),_REDIS,url)
     except Exception:raise fault('Distributed HTTP policy unavailable','HTTP_SECURITY',503) from None
 
 def claim_nonce(cfg, nonce, ttl):
@@ -429,12 +428,16 @@ def jwks_key(cfg,token):
                     if size>1024**2:raise ValueError()
                     chunks.append(chunk)
             document=json.loads(b''.join(chunks));keys={}
+            # RFC 7517: keys of another type or curve are ignored; they never stop the usable ones.
+            kind='EC' if algorithm.startswith('ES') else 'RSA';curve={'ES256':'P-256','ES384':'P-384','ES512':'P-521'}.get(algorithm)
             if len(document.get('keys',[]))>128:raise ValueError()
             for definition in document.get('keys',[]):
-                if definition.get('use','sig')!='sig' or definition.get('alg',algorithm)!=algorithm or definition.get('kty') not in ('RSA','EC'):continue
+                if definition.get('use','sig')!='sig' or definition.get('alg',algorithm)!=algorithm or definition.get('kty')!=kind or not isinstance(definition.get('kid'),str):continue
+                if curve and definition.get('crv')!=curve:continue
                 if 'key_ops' in definition and 'verify' not in definition['key_ops']:continue
                 if definition.get('kid') in keys:raise ValueError()
-                keys[definition.get('kid')]=jwt.PyJWK.from_dict(definition,algorithm=algorithm).key
+                try:keys[definition['kid']]=jwt.PyJWK.from_dict(definition,algorithm=algorithm).key
+                except (jwt.PyJWTError,ValueError,TypeError,KeyError):continue
         except Exception:raise fault('JWT key discovery unavailable','HTTP_SECURITY',503) from None
         with _LOCK:_JWKS[key]={'keys':keys,'until':now+number(cfg,'jwtJwksCacheSeconds',300,1,86400),'fetched':now}
         if kid not in keys:raise fault('JWT signing key not found','HTTP_SECURITY',401)

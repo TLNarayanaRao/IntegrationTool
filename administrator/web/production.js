@@ -52,6 +52,8 @@ function formNumber(form,name){const value=formValue(form,name);return value==='
 function formChecked(form,name){return Boolean(form.elements[name]?.checked)}
 function formList(form,name){return [...form.querySelectorAll(`input[name="${CSS.escape(name)}"]:checked`)].map(x=>x.value)}
 
+function prodSloForm(s={},deployment=''){return `<div class="form-grid">${field('Name',input('name',s.name||'','text','required maxlength="160"'))}${deployment}${field('Task (optional)',input('taskId',s.taskId||'','text','maxlength="250" placeholder="All flows"'))}${field('Objective %',input('objectivePercent',s.objectivePercent??'99.5','number','min="50" max="99.999" step="0.001" required'))}${field('Latency threshold (ms)',input('latencyThresholdMs',s.latencyThresholdMs??'','number','min="0.001" step="any" placeholder="Success only"'))}${field('Window (days)',input('windowDays',s.windowDays??30,'number','min="1" max="90"'))}</div>`}
+function prodSloPayload(form){return {name:formValue(form,'name'),taskId:formValue(form,'taskId')||null,objectivePercent:formNumber(form,'objectivePercent'),latencyThresholdMs:formNumber(form,'latencyThresholdMs'),windowDays:formNumber(form,'windowDays')||30}}
 function prodExpiryManaged(item){return ['team-token','service-account'].includes(item?.source)||/^(token|service-account):/.test(String(item?.id||''))}
 function prodExpiryForm(item={}){
   const kinds=[['certificate','Certificate'],['secret','Secret'],['api-key','API key'],['password','Password'],['license','License'],['other','Other']];
@@ -59,11 +61,20 @@ function prodExpiryForm(item={}){
 }
 function prodExpiryPayload(form){return {name:formValue(form,'name'),kind:formValue(form,'kind'),expiresAt:prodIso(formValue(form,'expiresAt'))||null,certificatePem:formValue(form,'certificatePem')||null,warningDays:formNumber(form,'warningDays')||30,owner:formValue(form,'owner'),notes:formValue(form,'notes')}}
 
+// True while a filter above a list holds a choice that was not applied yet: a refresh would throw it away.
+function prodFilterEdited(){
+  return [...document.querySelectorAll('#content form.prod-filter')].some(form=>[...form.elements].some(x=>{
+    if(x===document.activeElement&&x.tagName!=='BUTTON')return true;
+    if(x.tagName==='SELECT'){const chosen=[...x.options].findIndex(o=>o.defaultSelected);return x.selectedIndex!==(chosen<0?0:chosen)}
+    if(x.type==='checkbox'||x.type==='radio')return x.checked!==x.defaultChecked;
+    return ['INPUT','TEXTAREA'].includes(x.tagName)&&x.value!==x.defaultValue}));
+}
 async function prodDownload(url,fallbackName){
-  const headers={};if(controlPlaneKey)headers['X-Admin-Key']=controlPlaneKey;
-  const response=await fetch(url,{headers});if(!response.ok)throw Error(await responseErrorText(response,response.statusText||`HTTP ${response.status}`))
+  const headers={};if(controlPlaneKey)headers['X-Admin-Key']=controlPlaneKey;if(state.activeTeam)headers['X-Mina-Team']=state.activeTeam;
+  const response=await request(url,{headers});if(!response.ok)throw Error(await responseErrorText(response,httpErrorText(response)))
   const disposition=response.headers.get('content-disposition')||'';const match=/filename="?([^";]+)"?/.exec(disposition);
-  const link=document.createElement('a');link.href=URL.createObjectURL(await response.blob());link.download=match?.[1]||fallbackName;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  const name=match?.[1]||fallbackName;
+  const link=document.createElement('a');link.href=URL.createObjectURL(await spreadsheetBlob(await response.blob(),name));link.download=name;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
 }
 
 // ------------------------------------------------------------------- render
@@ -89,7 +100,7 @@ const PROD_RENDER={
       ['tracking','Transaction tracking','Find a job by correlation id across machines and see its activity timeline.'],['maintenance','Maintenance windows','Silence alerts and freeze changes during planned work.'],
       ['drift','Configuration drift','Compare desired state with what the runtime reports, then reconcile.'],['ledger','Audit ledger','Tamper-evident, hash-chained record of every operator action.'],
       ['backups','State backups','Back up and restore the Control Plane state for disaster recovery.']].filter(([id])=>prodTabs().some(([tab])=>tab===id));
-    return `${o.maintenance.freezeActive?'<p class="notice failure">A change freeze is active. Deployment changes are refused unless a Technology Team operator overrides the freeze.</p>':''}<div class="prod-tiles">${tiles.map(([id,title,text])=>`<button type="button" class="prod-tile" data-prod="tab" data-id="${esc(id)}"><b>${esc(title)}</b><small>${esc(text)}</small></button>`).join('')}</div>`;
+    return `${o.maintenance.freezeActive?'<p class="notice failure">A change freeze is active. Deployment changes are refused unless a Technology Team operator overrides the freeze.</p>':''}${o.notificationsWaiting?`<p class="notice failure">${esc(o.notificationsWaiting)} notification(s) wait because a channel is not reachable. ${prodButton('Show channels','tab','channels')}</p>`:''}<div class="prod-tiles">${tiles.map(([id,title,text])=>`<button type="button" class="prod-tile" data-prod="tab" data-id="${esc(id)}"><b>${esc(title)}</b><small>${esc(text)}</small></button>`).join('')}</div>`;
   },
 
   async rollouts(){
@@ -111,32 +122,34 @@ const PROD_RENDER={
     Object.assign(prod.cache,{rules,incidents,metrics,channels});
     const sorted=[...incidents].sort((a,b)=>(a.status==='FIRING'?0:1)-(b.status==='FIRING'?0:1));
     const incidentRows=sorted.slice(0,100).map(i=>`<tr><td><b>${esc(i.ruleName)}</b><small>${esc(i.targetName)}</small></td><td>${status(i.status)}${i.silenced?' <em class="prod-tag">silenced</em>':''}${i.acknowledgedAt?` <em class="prod-tag">ack ${esc(i.acknowledgedBy)}</em>`:''}</td><td>${esc(i.severity)}</td><td>${esc(prodNumber(i.lastValue,2))} <small>${esc(i.operator)} ${esc(i.threshold)}</small></td><td>${fmt(i.startedAt)}${i.resolvedAt?`<small>resolved ${fmt(i.resolvedAt)}</small>`:''}</td><td class="prod-row-actions">${i.status==='FIRING'&&!i.acknowledgedAt?prodButton('Acknowledge','incident-ack',i.id):''}</td></tr>`);
-    const ruleRows=rules.map(r=>`<tr><td><b>${esc(r.name)}</b><small>${esc(r.metric)} ${esc(r.operator)} ${esc(r.threshold)}${r.forSeconds?` for ${esc(r.forSeconds)} s`:''}</small></td><td>${esc(r.severity)}</td><td>${esc(r.deploymentId?prodDeploymentName(r.deploymentId):r.dataPlaneId||r.environment||'All targets')}</td><td>${esc((r.channelIds||[]).length)} channel(s)${r.escalateAfterSeconds?`<small>escalates after ${esc(r.escalateAfterSeconds)} s</small>`:''}</td><td>${esc(r.firing)} firing · ${esc(r.pending)} pending</td><td class="prod-row-actions">${prodButton('Delete','rule-delete',r.id,'','danger')}</td></tr>`);
+    const ruleRows=rules.map(r=>`<tr><td><b>${esc(r.name)}</b><small>${esc(r.metric)} ${esc(r.operator)} ${esc(r.threshold)}${r.forSeconds?` for ${esc(r.forSeconds)} s`:''}</small></td><td>${esc(r.severity)}</td><td>${esc(r.deploymentId?prodDeploymentName(r.deploymentId):r.dataPlaneId||r.environment||'All targets')}</td><td>${(r.channelIds||[]).length?`${esc(r.channelIds.length)} channel(s)`:'Nobody. Edit the rule to choose a channel'}${r.escalateAfterSeconds?`<small>escalates after ${esc(r.escalateAfterSeconds)} s</small>`:''}</td><td>${r.enabled===false?status('OFF'):`${esc(r.firing)} firing · ${esc(r.pending)} pending`}</td><td class="prod-row-actions">${prodButton('Edit','rule-edit',r.id)}${prodButton(r.enabled===false?'Switch on':'Switch off','rule-switch',r.id)}${prodButton('Delete','rule-delete',r.id,'','danger')}</td></tr>`);
     return panel('Incidents','Firing incidents first; notifications are sent once per transition',prodTable(['Rule','Status','Severity','Value','Started','Actions'],incidentRows,'No incidents.'),prodButton('Evaluate now','rules-evaluate'))
       +panel('Alert rules',`${metrics.length} metrics: ${metrics.map(m=>m.metric).join(', ')}`,prodTable(['Rule','Severity','Scope','Notify','State','Actions'],ruleRows,'No alert rules. Add one to watch error rate, latency, traffic, agents or expiring certificates.'),prodButton('New rule','rule-new','','','primary'));
   },
 
   async channels(){
     const [channels,deliveries]=await Promise.all([api('/api/production/notification-channels'),api('/api/production/notification-deliveries?limit=50')]);prod.cache.channels=channels;
-    const rows=channels.map(c=>`<tr><td><b>${esc(c.name)}</b><small>${esc(c.target)}</small></td><td>${esc(c.type)}${c.config?.signed?' <em class="prod-tag">signed</em>':''}</td><td>${esc((c.events||[]).join(', '))}<small>min ${esc(c.minSeverity)}</small></td><td>${c.enabled?status('ENABLED'):status('DISABLED')}</td><td class="prod-row-actions">${prodButton('Send test','channel-test',c.id)}${prodButton('Events','channel-events',c.id)}${prodButton('Delete','channel-delete',c.id,'','danger')}</td></tr>`);
-    const deliveryRows=deliveries.map(d=>`<tr><td>${esc(d.channelName)}<small>${esc(d.channelType)}</small></td><td>${esc(d.title)}<small>${esc(d.eventKind)} · ${esc(d.severity)}</small></td><td>${status(d.status)}</td><td>${esc(d.attempts)}</td><td>${esc(d.error||d.responseCode||'')}</td><td>${fmt(d.queuedAt)}</td></tr>`);
-    return panel('Notification channels','Webhook URLs, signing secrets and SMTP passwords are encrypted and never shown again',prodTable(['Channel','Type','Events','State','Actions'],rows,'No channels. Add a webhook, Slack, Teams, PagerDuty, Opsgenie or email channel.'),prodButton('New channel','channel-new','','','primary'))
-      +panel('Recent deliveries','Retried with backoff; bounded to the latest 500',prodTable(['Channel','Notification','Status','Attempts','Result','Queued'],deliveryRows,'No deliveries yet.'),prodButton('Refresh','refresh'));
+    const rows=channels.map(c=>`<tr><td><b>${esc(c.name)}</b><small>${esc(c.target)}</small></td><td>${esc(c.type)}${c.config?.signed?' <em class="prod-tag">signed</em>':''}</td><td>${esc((c.events||[]).join(', '))}<small>min ${esc(c.minSeverity)}</small></td><td>${c.enabled?status(c.delivery?.waiting?'NOT REACHABLE':'ENABLED'):status('DISABLED')}${c.delivery?.waiting?`<small>${esc(c.delivery.waiting)} waiting since ${fmt(c.delivery.waitingSince)}${c.delivery.nextAttemptAt?` · next try ${fmt(c.delivery.nextAttemptAt)}`:''}</small>`:c.delivery?.lastDeliveredAt?`<small>last sent ${fmt(c.delivery.lastDeliveredAt)}</small>`:''}</td><td class="prod-row-actions">${c.delivery?.waiting?prodButton('Try now','channel-retry',c.id,'','primary'):''}${prodButton('Send test','channel-test',c.id)}${prodButton('Edit','channel-edit',c.id)}${prodButton('Events','channel-events',c.id)}${prodButton('Delete','channel-delete',c.id,'','danger')}</td></tr>`);
+    const deliveryRows=deliveries.map(d=>`<tr><td>${esc(d.channelName)}<small>${esc(d.channelType)}</small></td><td>${esc(d.title)}<small>${esc(d.eventKind)} · ${esc(d.severity)}</small></td><td>${status(d.status)}</td><td>${esc(d.attempts)}</td><td>${esc(d.error||(d.summary?'Sent in a summary':d.responseCode)||'')}</td><td>${fmt(d.queuedAt)}</td><td class="prod-row-actions">${d.canResend?prodButton('Send again','delivery-resend',d.id):''}</td></tr>`);
+    const lost=channels.filter(c=>c.delivery?.waiting);
+    const banner=lost.length?`<p class="notice failure">${lost.map(c=>`${esc(c.name)} is not reachable (${esc(c.delivery.error||'no answer')}).`).join(' ')} Nothing is lost: the messages wait here and are sent when the channel answers again, for up to 3 days.</p>`:'';
+    return banner+panel('Notification channels','Webhook URLs, signing secrets and SMTP passwords are encrypted and never shown again',prodTable(['Channel','Type','Events','State','Actions'],rows,'No channels. Add a webhook, Slack, Teams, PagerDuty, Opsgenie or email channel.'),prodButton('New channel','channel-new','','','primary'))
+      +panel('Recent deliveries','The latest 50. A message whose channel does not answer waits and is sent later',prodTable(['Channel','Notification','Status','Attempts','Result','Queued',''],deliveryRows,'No deliveries yet.'),prodButton('Refresh','refresh'));
   },
 
   async maintenance(){
-    const values=await api('/api/production/maintenance-windows?includeExpired=true');
-    const rows=values.slice().reverse().map(w=>`<tr><td><b>${esc(w.name)}</b><small>${esc(w.comment||'')}</small></td><td>${status(w.status)}</td><td>${fmt(w.startsAt)}<small>until ${fmt(w.endsAt)}</small></td><td>${w.suppressAlerts?'<em class="prod-tag">silence alerts</em>':''}${w.freezeChanges?'<em class="prod-tag danger">change freeze</em>':''}</td><td>${esc([...(w.dataPlaneIds||[]),...(w.deploymentIds||[]).map(prodDeploymentName)].join(', ')||'Everything')}</td><td class="prod-row-actions">${prodTech()&&['ACTIVE','SCHEDULED'].includes(w.status)?prodButton('Cancel','window-cancel',w.id,'','danger'):''}</td></tr>`);
+    const values=await api('/api/production/maintenance-windows?includeExpired=true');prod.cache.windows=values;
+    const rows=values.slice().reverse().map(w=>`<tr><td><b>${esc(w.name)}</b><small>${esc(w.comment||'')}</small></td><td>${status(w.status)}</td><td>${fmt(w.startsAt)}<small>until ${fmt(w.endsAt)}</small></td><td>${w.suppressAlerts?'<em class="prod-tag">silence alerts</em>':''}${w.freezeChanges?'<em class="prod-tag danger">change freeze</em>':''}</td><td>${esc([...(w.dataPlaneIds||[]),...(w.deploymentIds||[]).map(prodDeploymentName)].join(', ')||'Everything')}</td><td class="prod-row-actions">${prodTech()&&['ACTIVE','SCHEDULED'].includes(w.status)?prodButton('Change','window-edit',w.id)+prodButton('Cancel','window-cancel',w.id,'','danger'):''}</td></tr>`);
     return panel('Maintenance windows','Silence alert notifications and freeze changes during planned work; stop and kill stay allowed',prodTable(['Window','Status','When','Effect','Scope','Actions'],rows,'No maintenance windows.'),prodTech()?prodButton('Schedule window','window-new','','','primary'):'');
   },
 
   async slos(){
-    const values=await api('/api/production/slos');
+    const values=await api('/api/production/slos');prod.cache.slos=values;
     const cards=values.map(s=>{const budget=s.errorBudget;const remaining=budget?Math.max(0,Math.min(100,budget.remainingPercent)):null;
       return `<article class="card prod-slo"><div class="card-head"><div><small>${esc(s.application||s.deploymentId)} · ${esc(s.environment||'')}${s.taskId?` · ${esc(s.taskId)}`:''}</small><b>${esc(s.name)}</b><small>Objective ${esc(s.objectivePercent)}%${s.latencyThresholdMs?` within ${esc(s.latencyThresholdMs)} ms`:''}</small></div>${status(s.status)}</div>
       ${budget?`<div class="prod-budget" title="Error budget remaining"><i style="--value:${remaining}%"></i><span>${esc(prodNumber(budget.remainingPercent,1))}% error budget left (${esc(budget.window)})</span></div>`:`<p class="notice">${s.metricsEnabled?'No jobs recorded in the window yet.':'Enable Activity timing on this deployment to measure jobs.'}</p>`}
       ${prodTable(['Window','Jobs','Success','p50','p95','p99','Burn','Availability'],s.windows.map(w=>`<tr><td>${esc(w.window)}</td><td>${esc(w.jobs)}</td><td>${esc(prodNumber(w.successPercent,3))}%</td><td>${esc(prodNumber(w.p50Ms))}</td><td>${esc(prodNumber(w.p95Ms))}</td><td>${esc(prodNumber(w.p99Ms))}</td><td>${esc(prodNumber(w.burnRate,2))}</td><td>${w.availabilityPercent==null?'—':`${esc(prodNumber(w.availabilityPercent,2))}%`}</td></tr>`),'')}
-      <div class="actions">${prodCanManage()?prodButton('Delete','slo-delete',s.id,'','danger'):''}</div></article>`});
+      <div class="actions">${prodCanManage()?prodButton('Edit','slo-edit',s.id)+prodButton('Delete','slo-delete',s.id,'','danger'):''}</div></article>`});
     return panel('Service level objectives','Jobs are grouped by correlation id from Activity timing; latency in milliseconds',`<div class="cards prod-slo-grid">${cards.join('')||'<div class="empty">No SLOs defined.</div>'}</div>`,prodCanManage()?prodButton('New SLO','slo-new','','','primary'):'');
   },
 
@@ -180,6 +193,39 @@ const PROD_RENDER={
 function prodPackageOptions(){return (state.applications||[]).map(p=>[p.packageId,`${p.applicationName} · ${p.packageId}${prodTech()?` · ${teamName(p.teamId)}`:''}`])}
 function prodDetail(rows){return `<dl class="prod-detail">${rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${v}</dd>`).join('')}</dl>`}
 async function prodAfter(message){toast(message);await prodLoad()}
+
+// One form for a new and an existing alert rule; what the form does not show is kept.
+function prodRuleFields(rule){return Object.fromEntries(['name','metric','operator','threshold','windowSeconds','minEvents','forSeconds','severity','dataPlaneId','deploymentId','teamId','environment','channelIds','repeatSeconds','escalateAfterSeconds','escalationChannelIds','notifyResolved','enabled'].filter(key=>key in rule).map(key=>[key,rule[key]]))}
+function prodRuleForm(rule={}){
+  const metrics=prod.cache.metrics||[],channels=(prod.cache.channels||[]).map(c=>[c.id,`${c.name} (${c.type})`]);
+  const deployments=(state.deployments||[]).filter(x=>x.state!=='UNDEPLOYED'||x.id===rule.deploymentId);
+  return `<div class="form-grid">${field('Name',input('name',rule.name||'','text','required maxlength="160"'))}${field('Metric',select('metric',metrics.map(m=>[m.metric,`${m.metric} — ${m.description}`]),rule.metric||metrics[0]?.metric))}${field('Operator',select('operator',[['','Default'],['>=','≥'],['>','>'],['<=','≤'],['<','<']],rule.operator||''))}${field('Threshold',input('threshold',rule.threshold??'','number','step="any" placeholder="Metric default"'))}${field('Window (s)',input('windowSeconds',rule.windowSeconds??300,'number','min="60" max="86400"'),'Error rate, latency and traffic metrics')}${field('Min events',input('minEvents',rule.minEvents??10,'number','min="1"'))}${field('Pending for (s)',input('forSeconds',rule.forSeconds??0,'number','min="0" max="86400"'),'Breach must last this long before firing')}${field('Severity',select('severity',[['info','Info'],['warning','Warning'],['critical','Critical']],rule.severity||'warning'))}${field('Machine',select('dataPlaneId',[['','All'],...(state.dataPlanes||[]).map(p=>[p.id,p.name])],rule.dataPlaneId||''))}${field('Deployment',select('deploymentId',[['','All'],...deployments.map(d=>[d.id,`${d.application} · ${d.environment}`])],rule.deploymentId||''))}${field('Repeat every (s)',input('repeatSeconds',rule.repeatSeconds??0,'number','min="0"'),'0 = notify once')}${field('Escalate after (s)',input('escalateAfterSeconds',rule.escalateAfterSeconds??0,'number','min="0"'),'0 = no escalation')}</div>`
+    +`<div class="prod-row-actions">${prodButton('Check against now','rule-preview')}</div><div data-rule-preview role="status"></div>`
+    +`<fieldset class="prod-fieldset"><legend>Notify</legend>${checklist('channelIds',channels,rule.channelIds||[])}</fieldset><fieldset class="prod-fieldset"><legend>Escalate to</legend>${checklist('escalationChannelIds',channels,rule.escalationChannelIds||[])}</fieldset>${checkbox('notifyResolved','Notify when resolved',rule.notifyResolved!==false)}${checkbox('enabled','Rule is on',rule.enabled!==false)}`;
+}
+function prodRulePayload(form,rule={}){return {...prodRuleFields(rule),name:formValue(form,'name'),metric:formValue(form,'metric'),operator:formValue(form,'operator')||null,threshold:formNumber(form,'threshold'),windowSeconds:formNumber(form,'windowSeconds')||300,minEvents:formNumber(form,'minEvents')||1,forSeconds:formNumber(form,'forSeconds')||0,severity:formValue(form,'severity'),dataPlaneId:formValue(form,'dataPlaneId')||null,deploymentId:formValue(form,'deploymentId')||null,repeatSeconds:formNumber(form,'repeatSeconds')||0,escalateAfterSeconds:formNumber(form,'escalateAfterSeconds')||0,channelIds:formList(form,'channelIds'),escalationChannelIds:formList(form,'escalationChannelIds'),notifyResolved:formChecked(form,'notifyResolved'),enabled:formChecked(form,'enabled')}}
+function prodRulePreview(r){
+  const value=x=>x.value==null?'No data':`${prodNumber(x.value,2)}${r.unit==='%'||r.unit==='x'?r.unit:r.unit?` ${r.unit}`:''}`;
+  const rows=(r.items||[]).slice(0,20).map(x=>`<tr><td>${esc(x.name)}</td><td>${esc(value(x))}</td><td>${x.breach?status('ALERT'):x.value==null?status('NO DATA'):status('OK')}</td></tr>`);
+  return `<p class="notice ${r.breaches?'failure':'success'}">${r.breaches?`${esc(r.breaches)} of ${esc(r.targets)} would raise an alert now`:r.targets?`None of ${esc(r.targets)} would raise an alert now`:'This rule watches nothing at the moment'}${r.noData?` · ${esc(r.noData)} without data`:''}. Limit: ${esc(r.operator)} ${esc(r.threshold)} ${esc(r.unit||'')}</p>${rows.length?prodTable(['Target','Now','Result'],rows,''):''}${r.targets>20?`<p class="prod-muted">The first 20 of ${esc(r.targets)}, alerts first.</p>`:''}`;
+}
+// The same form for a new and an existing channel. Secrets are never shown: an empty field keeps them.
+function prodChannelForm(c=null){
+  const config=c?.config||{},keep=c?' Leave empty to keep the stored one.':'',type=c?.type||'webhook';
+  return `<div class="form-grid">${field('Name',input('name',c?.name||'','text','required maxlength="120"'))}${field('Type',select('type',[['webhook','Webhook (HMAC signed)'],['slack','Slack incoming webhook'],['teams','Microsoft Teams incoming webhook'],['pagerduty','PagerDuty (Events API v2)'],['opsgenie','Opsgenie (Alert API)'],['email','Email (SMTP)']],type,`data-prod-channel-type ${c?'disabled':''}`))}${field('Minimum severity',select('minSeverity',[['info','Info'],['warning','Warning'],['critical','Critical']],c?.minSeverity||'info'))}</div>`
+    +(c?checkbox('enabled','Enabled',c.enabled!==false):'')
+    +`<fieldset class="prod-fieldset"><legend>Events</legend>${checklist('events',PROD_EVENT_KINDS,c?c.events||[]:PROD_DEFAULT_EVENTS)}</fieldset>`
+    +`<div data-channel-kind="http">${field('Webhook URL',input('url','','url','maxlength="2048" autocomplete="off" placeholder="https://hooks.example.com/…"'),`Stored encrypted and never shown again.${keep}`)}${field('Signing secret (webhook only)',input('signingSecret','','password','autocomplete="new-password" maxlength="512"'),`Receivers verify X-MINA-Signature = sha256=HMAC(secret, timestamp + "." + body).${keep}`)}</div>`
+    +`<div data-channel-kind="incident" hidden><div class="form-grid">${field('Integration key',input('integrationKey','','password','autocomplete="off" maxlength="256"'),`PagerDuty routing key or Opsgenie API key; stored encrypted and never shown again.${keep}`)}${field('Region',select('region',[['us','US'],['eu','EU']],config.region||'us'))}</div><p class="notice">Firing alerts open an incident; the resolve event closes the same incident (deduplicated per rule and target).</p></div>`
+    +`<div data-channel-kind="email" hidden><div class="form-grid">${field('SMTP host',input('smtpHost',config.smtpHost||'','text','maxlength="255"'))}${field('Port',input('smtpPort',config.smtpPort??'','number','min="1" max="65535" placeholder="587"'))}${field('Security',select('smtpSecurity',[['starttls','STARTTLS'],['ssl','TLS (SMTPS)'],['none','None (trusted relay only)']],config.smtpSecurity||'starttls'))}${field('Username',input('smtpUsername',config.smtpUsername||'','text','autocomplete="off"'))}${field('Password',input('smtpPassword','','password','autocomplete="new-password"'),keep.trim())}${field('From',input('fromAddress',config.fromAddress||'','email'))}</div>${field('To (comma separated)',input('toAddresses',(config.toAddresses||[]).join(', '),'text'))}${field('Subject starts with',input('subjectPrefix',config.subjectPrefix??'[MINA]','text','maxlength="60"'))}</div>`;
+}
+function prodChannelSync(){setTimeout(()=>{const form=document.querySelector('.prod-dialog form');if(!form?.elements.type)return;const sync=()=>{const type=form.elements.type.value,kind=type==='email'?'email':['pagerduty','opsgenie'].includes(type)?'incident':'http';form.querySelectorAll('[data-channel-kind]').forEach(section=>section.hidden=section.dataset.channelKind!==kind)};form.elements.type.addEventListener('change',sync);sync()},0)}
+function prodChannelPayload(form,c=null){
+  const type=c?.type||formValue(form,'type'),payload={name:formValue(form,'name'),type,events:formList(form,'events'),minSeverity:formValue(form,'minSeverity'),enabled:c?formChecked(form,'enabled'):true};
+  if(type==='email')return Object.assign(payload,{smtpHost:formValue(form,'smtpHost'),smtpPort:formNumber(form,'smtpPort'),smtpSecurity:formValue(form,'smtpSecurity'),smtpUsername:formValue(form,'smtpUsername'),smtpPassword:form.elements.smtpPassword.value||null,fromAddress:formValue(form,'fromAddress'),toAddresses:formValue(form,'toAddresses').split(',').map(x=>x.trim()).filter(Boolean),subjectPrefix:formValue(form,'subjectPrefix')});
+  if(['pagerduty','opsgenie'].includes(type))return Object.assign(payload,{integrationKey:form.elements.integrationKey.value||null,region:formValue(form,'region')});
+  return Object.assign(payload,{url:formValue(form,'url')||null,signingSecret:type==='webhook'?(form.elements.signingSecret.value||null):null});
+}
 
 const PROD_ACTIONS={
   tab(id){prod.tab=id;renderProduction()},
@@ -237,30 +283,46 @@ const PROD_ACTIONS={
   },
 
   async 'rule-new'(){
-    const metrics=prod.cache.metrics||[],channels=(prod.cache.channels||[]).map(c=>[c.id,`${c.name} (${c.type})`]);
-    const deployments=(state.deployments||[]).filter(x=>x.state!=='UNDEPLOYED');
-    const body=`<div class="form-grid">${field('Name',input('name','','text','required maxlength="160"'))}${field('Metric',select('metric',metrics.map(m=>[m.metric,`${m.metric} — ${m.description}`]),metrics[0]?.metric))}${field('Operator',select('operator',[['','Default'],['>=','≥'],['>','>'],['<=','≤'],['<','<']],''))}${field('Threshold',input('threshold','','number','step="any" placeholder="Metric default"'))}${field('Window (s)',input('windowSeconds','300','number','min="60" max="86400"'),'Error rate, latency and traffic metrics')}${field('Min events',input('minEvents','10','number','min="1"'))}${field('Pending for (s)',input('forSeconds','0','number','min="0" max="86400"'),'Breach must last this long before firing')}${field('Severity',select('severity',[['info','Info'],['warning','Warning'],['critical','Critical']],'warning'))}${field('Machine',select('dataPlaneId',[['','All'],...(state.dataPlanes||[]).map(p=>[p.id,p.name])],''))}${field('Deployment',select('deploymentId',[['','All'],...deployments.map(d=>[d.id,`${d.application} · ${d.environment}`])],''))}${field('Repeat every (s)',input('repeatSeconds','0','number','min="0"'),'0 = notify once')}${field('Escalate after (s)',input('escalateAfterSeconds','0','number','min="0"'),'0 = no escalation')}</div>`
-      +`<fieldset class="prod-fieldset"><legend>Notify</legend>${checklist('channelIds',channels)}</fieldset><fieldset class="prod-fieldset"><legend>Escalate to</legend>${checklist('escalationChannelIds',channels)}</fieldset>${checkbox('notifyResolved','Notify when resolved',true)}`;
-    const result=await prodDialog('New alert rule',body,{submit:'Create rule',wide:true,onSubmit:form=>prodJson('/api/production/alert-rules',{name:formValue(form,'name'),metric:formValue(form,'metric'),operator:formValue(form,'operator')||null,threshold:formNumber(form,'threshold'),windowSeconds:formNumber(form,'windowSeconds')||300,minEvents:formNumber(form,'minEvents')||1,forSeconds:formNumber(form,'forSeconds')||0,severity:formValue(form,'severity'),dataPlaneId:formValue(form,'dataPlaneId')||null,deploymentId:formValue(form,'deploymentId')||null,repeatSeconds:formNumber(form,'repeatSeconds')||0,escalateAfterSeconds:formNumber(form,'escalateAfterSeconds')||0,channelIds:formList(form,'channelIds'),escalationChannelIds:formList(form,'escalationChannelIds'),notifyResolved:formChecked(form,'notifyResolved')})});
+    const result=await prodDialog('New alert rule',prodRuleForm(),{submit:'Create rule',wide:true,onSubmit:form=>prodJson('/api/production/alert-rules',prodRulePayload(form))});
     if(result)await prodAfter('Alert rule created');
+  },
+  async 'rule-edit'(id){
+    const rule=(prod.cache.rules||[]).find(x=>x.id===id);if(!rule)return;
+    const result=await prodDialog(`Edit ${rule.name}`,prodRuleForm(rule),{submit:'Save',wide:true,onSubmit:form=>prodJson(`/api/production/alert-rules/${encodeURIComponent(id)}`,prodRulePayload(form,rule),'PUT')});
+    if(result)await prodAfter('Alert rule saved');
+  },
+  async 'rule-switch'(id){
+    const rule=(prod.cache.rules||[]).find(x=>x.id===id);if(!rule)return;const on=rule.enabled===false;
+    if(!on&&rule.firing&&!confirm('Switch this alert rule off? Its firing incidents are resolved.'))return;
+    try{await prodJson(`/api/production/alert-rules/${encodeURIComponent(id)}`,{...prodRuleFields(rule),enabled:on},'PUT');await prodAfter(on?'Alert rule switched on':'Alert rule switched off')}catch(error){toast(error.message,true)}
+  },
+  async 'rule-preview'(id,button){
+    const form=button.closest('form'),box=form.querySelector('[data-rule-preview]');button.disabled=true;box.textContent='Checking…';
+    try{const r=await prodJson('/api/production/alert-rules/preview',{...prodRulePayload(form),name:formValue(form,'name')||'Preview'});box.innerHTML=prodRulePreview(r)}
+    catch(error){box.innerHTML=`<p class="notice failure">${esc(error.message)}</p>`}
+    finally{button.disabled=false}
   },
   async 'rule-delete'(id){if(!confirm('Delete this alert rule? Its firing incidents are resolved.'))return;try{await api(`/api/production/alert-rules/${encodeURIComponent(id)}`,{method:'DELETE'});await prodAfter('Alert rule deleted')}catch(error){toast(error.message,true)}},
   async 'rules-evaluate'(){try{const r=await prodJson('/api/production/alert-rules/evaluate',{});await prodAfter(`Evaluated ${r.rules} rule(s): ${r.firing} firing, ${r.pending} pending`)}catch(error){toast(error.message,true)}},
   async 'incident-ack'(id){await prodComment('Acknowledge incident','Comment',c=>prodJson(`/api/production/alert-incidents/${encodeURIComponent(id)}/acknowledge`,{comment:c}),'Acknowledge');},
 
   async 'channel-new'(){
-    const body=`<div class="form-grid">${field('Name',input('name','','text','required maxlength="120"'))}${field('Type',select('type',[['webhook','Webhook (HMAC signed)'],['slack','Slack incoming webhook'],['teams','Microsoft Teams incoming webhook'],['pagerduty','PagerDuty (Events API v2)'],['opsgenie','Opsgenie (Alert API)'],['email','Email (SMTP)']],'webhook','data-prod-channel-type'))}${field('Minimum severity',select('minSeverity',[['info','Info'],['warning','Warning'],['critical','Critical']],'info'))}</div>`
-      +`<fieldset class="prod-fieldset"><legend>Events</legend>${checklist('events',PROD_EVENT_KINDS,PROD_DEFAULT_EVENTS)}</fieldset>`
-      +`<div data-channel-kind="http">${field('Webhook URL',input('url','','url','maxlength="2048" autocomplete="off" placeholder="https://hooks.example.com/…"'),'Stored encrypted and never shown again')}${field('Signing secret (webhook only)',input('signingSecret','','password','autocomplete="new-password" maxlength="512"'),'Receivers verify X-MINA-Signature = sha256=HMAC(secret, timestamp + "." + body)')}</div>`
-      +`<div data-channel-kind="incident" hidden><div class="form-grid">${field('Integration key',input('integrationKey','','password','autocomplete="off" maxlength="256"'),'PagerDuty routing key or Opsgenie API key; stored encrypted and never shown again')}${field('Region',select('region',[['us','US'],['eu','EU']],'us'))}</div><p class="notice">Firing alerts open an incident; the resolve event closes the same incident (deduplicated per rule and target).</p></div>`
-      +`<div data-channel-kind="email" hidden><div class="form-grid">${field('SMTP host',input('smtpHost','','text','maxlength="255"'))}${field('Port',input('smtpPort','','number','min="1" max="65535" placeholder="587"'))}${field('Security',select('smtpSecurity',[['starttls','STARTTLS'],['ssl','TLS (SMTPS)'],['none','None (trusted relay only)']],'starttls'))}${field('Username',input('smtpUsername','','text','autocomplete="off"'))}${field('Password',input('smtpPassword','','password','autocomplete="new-password"'))}${field('From',input('fromAddress','','email'))}</div>${field('To (comma separated)',input('toAddresses','','text'))}</div>`;
-    setTimeout(()=>{const form=document.querySelector('.prod-dialog form');if(!form)return;const sync=()=>{const type=form.elements.type.value,kind=type==='email'?'email':['pagerduty','opsgenie'].includes(type)?'incident':'http';form.querySelectorAll('[data-channel-kind]').forEach(section=>section.hidden=section.dataset.channelKind!==kind)};form.elements.type.addEventListener('change',sync);sync()},0);
-    const result=await prodDialog('New notification channel',body,{submit:'Create channel',wide:true,onSubmit:form=>{const type=formValue(form,'type');const payload={name:formValue(form,'name'),type,events:formList(form,'events'),minSeverity:formValue(form,'minSeverity')};
-      if(type==='email')Object.assign(payload,{smtpHost:formValue(form,'smtpHost'),smtpPort:formNumber(form,'smtpPort'),smtpSecurity:formValue(form,'smtpSecurity'),smtpUsername:formValue(form,'smtpUsername'),smtpPassword:form.elements.smtpPassword.value||null,fromAddress:formValue(form,'fromAddress'),toAddresses:formValue(form,'toAddresses').split(',').map(x=>x.trim()).filter(Boolean)});
-      else if(['pagerduty','opsgenie'].includes(type))Object.assign(payload,{integrationKey:form.elements.integrationKey.value||null,region:formValue(form,'region')});
-      else Object.assign(payload,{url:formValue(form,'url'),signingSecret:type==='webhook'?(form.elements.signingSecret.value||null):null});
-      return prodJson('/api/production/notification-channels',payload)}});
+    prodChannelSync();
+    const result=await prodDialog('New notification channel',prodChannelForm(),{submit:'Create channel',wide:true,onSubmit:form=>prodJson('/api/production/notification-channels',prodChannelPayload(form))});
     if(result)await prodAfter('Channel created');
+  },
+  async 'channel-edit'(id){
+    const c=(prod.cache.channels||[]).find(x=>x.id===id);if(!c)return;prodChannelSync();
+    const result=await prodDialog(`Edit ${c.name}`,prodChannelForm(c),{submit:'Save',wide:true,onSubmit:form=>prodJson(`/api/production/notification-channels/${encodeURIComponent(id)}`,prodChannelPayload(form,c),'PUT')});
+    if(result)await prodAfter('Channel saved');
+  },
+  async 'channel-retry'(id){
+    const r=await prodJson(`/api/production/notification-channels/${encodeURIComponent(id)}/retry`,{});
+    await prodLoad();toast(r.waiting?`Still not reachable: ${r.waiting} message(s) wait`:'All waiting messages were sent',Boolean(r.waiting));
+  },
+  async 'delivery-resend'(id){
+    const r=await prodJson(`/api/production/notification-deliveries/${encodeURIComponent(id)}/resend`,{});
+    await prodLoad();toast(r.status==='DELIVERED'?'Sent':`Not sent: ${r.error||r.status}`,r.status!=='DELIVERED');
   },
   async 'channel-events'(id){
     const c=(prod.cache.channels||[]).find(x=>x.id===id);if(!c)return;
@@ -278,13 +340,24 @@ const PROD_ACTIONS={
     const result=await prodDialog('Schedule maintenance window',body,{submit:'Schedule',wide:true,onSubmit:form=>prodJson('/api/production/maintenance-windows',{name:formValue(form,'name'),startsAt:prodIso(formValue(form,'startsAt')),endsAt:prodIso(formValue(form,'endsAt')),suppressAlerts:formChecked(form,'suppressAlerts'),freezeChanges:formChecked(form,'freezeChanges'),dataPlaneIds:formList(form,'dataPlaneIds'),deploymentIds:formList(form,'deploymentIds'),comment:formValue(form,'comment')})});
     if(result)await prodAfter('Maintenance window scheduled');
   },
+  async 'window-edit'(id){
+    const w=(prod.cache.windows||[]).find(x=>x.id===id);if(!w)return;const started=w.status==='ACTIVE';
+    const body=`<div class="form-grid">${field('Name',input('name',w.name,'text','required maxlength="120"'))}${field('Starts',input('startsAt',prodLocal(new Date(w.startsAt)),'datetime-local',started?'disabled':'required'),started?'Already started':'')}${field('Ends',input('endsAt',prodLocal(new Date(w.endsAt)),'datetime-local','required'))}</div>${checkbox('suppressAlerts','Silence alert notifications',w.suppressAlerts)}${checkbox('freezeChanges','Freeze changes (deploy, start, restart, configure, rollouts, promotions)',w.freezeChanges)}${field('Comment',`<textarea name="comment" rows="2" maxlength="1000">${esc(w.comment||'')}</textarea>`)}<p class="prod-muted">Machines and deployments stay as they are. Schedule another window for a different scope.</p>`;
+    const result=await prodDialog(`Change ${w.name}`,body,{submit:'Save',onSubmit:form=>prodJson(`/api/production/maintenance-windows/${encodeURIComponent(id)}`,{name:formValue(form,'name'),startsAt:started?w.startsAt:prodIso(formValue(form,'startsAt')),endsAt:prodIso(formValue(form,'endsAt')),suppressAlerts:formChecked(form,'suppressAlerts'),freezeChanges:formChecked(form,'freezeChanges'),comment:formValue(form,'comment')},'PUT')});
+    if(result)await prodAfter('Maintenance window changed');
+  },
   async 'window-cancel'(id){if(!confirm('Cancel this maintenance window now?'))return;try{await prodJson(`/api/production/maintenance-windows/${encodeURIComponent(id)}/cancel`,{});await prodAfter('Window cancelled')}catch(error){toast(error.message,true)}},
 
   async 'slo-new'(){
     const deployments=(state.deployments||[]).filter(x=>x.state!=='UNDEPLOYED');if(!deployments.length){toast('Deploy an application first',true);return}
-    const body=`<div class="form-grid">${field('Name',input('name','','text','required maxlength="160"'))}${field('Deployment',select('deploymentId',deployments.map(d=>[d.id,`${d.application} · ${d.environment}`]),deployments[0].id))}${field('Task (optional)',input('taskId','','text','maxlength="250" placeholder="All flows"'))}${field('Objective %',input('objectivePercent','99.5','number','min="50" max="99.999" step="0.001" required'))}${field('Latency threshold (ms)',input('latencyThresholdMs','','number','min="1" placeholder="Success only"'))}${field('Window (days)',input('windowDays','30','number','min="1" max="90"'))}</div>`;
-    const result=await prodDialog('New service level objective',body,{submit:'Create SLO',onSubmit:form=>prodJson('/api/production/slos',{name:formValue(form,'name'),deploymentId:formValue(form,'deploymentId'),taskId:formValue(form,'taskId')||null,objectivePercent:formNumber(form,'objectivePercent'),latencyThresholdMs:formNumber(form,'latencyThresholdMs'),windowDays:formNumber(form,'windowDays')||30})});
+    const body=prodSloForm({},field('Deployment',select('deploymentId',deployments.map(d=>[d.id,`${d.application} · ${d.environment}`]),deployments[0].id)));
+    const result=await prodDialog('New service level objective',body,{submit:'Create SLO',onSubmit:form=>prodJson('/api/production/slos',{...prodSloPayload(form),deploymentId:formValue(form,'deploymentId')})});
     if(result)await prodAfter('SLO created');
+  },
+  async 'slo-edit'(id){
+    const s=(prod.cache.slos||[]).find(x=>x.id===id);if(!s)return;
+    const result=await prodDialog(`Edit ${s.name}`,`<p class="prod-muted">${esc(s.application||s.deploymentId)} · ${esc(s.environment||'')}. The recorded jobs are measured again with the new target.</p>`+prodSloForm(s),{submit:'Save',onSubmit:form=>prodJson(`/api/production/slos/${encodeURIComponent(id)}`,prodSloPayload(form),'PUT')});
+    if(result)await prodAfter('SLO saved');
   },
   async 'slo-delete'(id){if(!confirm('Delete this SLO?'))return;try{await api(`/api/production/slos/${encodeURIComponent(id)}`,{method:'DELETE'});await prodAfter('SLO deleted')}catch(error){toast(error.message,true)}},
 
@@ -323,21 +396,23 @@ const PROD_ACTIONS={
   },
   async 'backup-download'(name){try{await prodDownload(`/api/production/backups/${encodeURIComponent(name)}`,name)}catch(error){toast(error.message,true)}},
   async 'backup-restore'(){
-    const upload=async(form,dry)=>{const file=form.elements.backup.files[0];if(!file)throw Error('Choose a backup file');const data=new FormData();data.append('file',file);const headers={};if(controlPlaneKey)headers['X-Admin-Key']=controlPlaneKey;const response=await fetch('/api/production/backups/restore'+prodQuery({dryRun:dry?'true':'false'}),{method:'POST',headers,body:data});const body=await response.json().catch(()=>({}));if(!response.ok)throw Error(apiErrorText(body.detail,response.statusText||`HTTP ${response.status}`));return body};
+    const upload=async(form,dry)=>{const file=form.elements.backup.files[0];if(!file)throw Error('Choose a backup file');const data=new FormData();data.append('file',file);const headers={};if(controlPlaneKey)headers['X-Admin-Key']=controlPlaneKey;const response=await request('/api/production/backups/restore'+prodQuery({dryRun:dry?'true':'false'}),{method:'POST',headers,body:data});const body=await response.json().catch(()=>({}));if(!response.ok)throw Error(apiErrorText(body.detail,response.statusText||`HTTP ${response.status}`));return body};
     const checked=await prodDialog('Restore Control Plane state',field('Backup archive',`<input type="file" name="backup" accept=".zip" required>`)+'<p class="notice">Step 1 validates the archive (checksums, safe paths) without changing anything.</p>',{submit:'Validate',onSubmit:form=>upload(form,true).then(r=>({...r,form}))});
     if(!checked)return;
     const file=checked.form.elements.backup.files[0];
     const confirmBody=prodDetail([['Created',fmt(checked.createdAt)],['Control Plane version',esc(checked.controlPlaneVersion)],['Files',esc(checked.files)],['Replaces',esc((checked.replaces||[]).slice(0,20).join(', '))],['Adds',esc((checked.adds||[]).slice(0,20).join(', ')||'—')]])+'<p class="notice failure">Restoring replaces the current state files. A safety snapshot is taken first. Restart the Control Plane afterwards.</p>';
-    const done=await prodDialog('Confirm restore',confirmBody,{submit:'Restore now',onSubmit:async()=>{const data=new FormData();data.append('file',file);const headers={};if(controlPlaneKey)headers['X-Admin-Key']=controlPlaneKey;const response=await fetch('/api/production/backups/restore?dryRun=false',{method:'POST',headers,body:data});const body=await response.json().catch(()=>({}));if(!response.ok)throw Error(apiErrorText(body.detail,response.statusText||`HTTP ${response.status}`));return body}});
+    const done=await prodDialog('Confirm restore',confirmBody,{submit:'Restore now',onSubmit:async()=>{const data=new FormData();data.append('file',file);const headers={};if(controlPlaneKey)headers['X-Admin-Key']=controlPlaneKey;const response=await request('/api/production/backups/restore?dryRun=false',{method:'POST',headers,body:data});const body=await response.json().catch(()=>({}));if(!response.ok)throw Error(apiErrorText(body.detail,response.statusText||`HTTP ${response.status}`));return body}});
     if(done)await prodAfter(`Restored ${done.restored} files. Safety snapshot: ${done.safetySnapshot}. Restart the Control Plane.`);
   },
 };
 async function prodComment(title,label,send,submit){const result=await prodDialog(title,field(label,`<textarea name="comment" rows="3" maxlength="2000"></textarea>`),{submit,onSubmit:form=>send(formValue(form,'comment'))});if(result)await prodAfter(`${submit} recorded`)}
 
+const prodBusy=new WeakSet();
 document.addEventListener('click',event=>{
   const button=event.target.closest('[data-prod]');if(!button||button.closest('dialog.prod-dialog')&&!button.closest('.prod-body'))return;
   const handler=PROD_ACTIONS[button.dataset.prod];if(!handler)return;event.preventDefault();
-  Promise.resolve(handler(button.dataset.id,button)).catch(error=>toast(error.message,true));
+  if(prodBusy.has(button))return;prodBusy.add(button); // a double click does not send an action twice
+  Promise.resolve(handler(button.dataset.id,button)).catch(error=>toast(error.message,true)).finally(()=>prodBusy.delete(button));
 });
 document.addEventListener('submit',event=>{
   const form=event.target.closest('[data-prod-form]');if(!form)return;event.preventDefault();
@@ -346,7 +421,7 @@ document.addEventListener('submit',event=>{
   prodLoad();
 });
 // Live tabs refresh while visible; never while a dialog is open.
-prod.timer=setInterval(()=>{if(state.view==='production'&&['overview','rollouts','promotions','alerts','drift'].includes(prod.tab)&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]'))prodLoad()},10000);
+prod.timer=setInterval(()=>{if(state.view==='production'&&['overview','rollouts','promotions','alerts','channels','drift'].includes(prod.tab)&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]'))prodLoad()},10000);
 
 pageMeta.production=['RUN & DELIVER','Rollouts & alerting','Staged rollouts, promotions, alerting, SLOs, tracking, maintenance and recovery for integration flows.'];
 const previousProductionRender=render;

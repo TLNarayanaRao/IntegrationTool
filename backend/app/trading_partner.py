@@ -15,9 +15,10 @@ from urllib.parse import urlsplit
 import uuid
 import zlib
 
-from .edi import MAX_BYTES as MAX_EDI_BYTES, decode_values, parse as parse_edi, render as render_edi, split as split_edi
+from .edi import MAX_BYTES as MAX_EDI_BYTES, decode as decode_edi, decode_values, encode as encode_edi, parse as parse_edi, render as render_edi, split as split_edi
 from .edi_ack import generate as generate_ack, read as read_ack
 from .as2_ledger import record
+from .text_safety import utf8_bytes
 
 
 MAX_WIRE = 2 * MAX_EDI_BYTES + 65536
@@ -649,7 +650,7 @@ def _exchange(operation, profile_id, profile, config, payload):
                     'mic': mic, 'receiptMode': mode, 'receipt': _transport_ack() if callback else receipt,
                     **({'callbackStatus': 'pending'} if callback else {})}
         delivery = ({'contentType': media, 'binaryContent': _base64(content)} if expected_media else
-                    {'interchange': interchange, 'text': content.decode('latin-1')})
+                    {'interchange': interchange, 'text': decode_edi(content)})
         return {'messageId': message_id, **state, **delivery, 'mic': mic, 'receiptMode': mode,
                 **({'receipt': _transport_ack()} if callback else {})}
     if operation == 'as2_receipt':
@@ -693,7 +694,7 @@ def _exchange(operation, profile_id, profile, config, payload):
         raise ValueError('Unknown trading-partner operation')
     media = _partner_media_type(profile)
     content = _unbase64(config['contentBase64'], MAX_EDI_BYTES) if config.get('contentBase64') is not None else (
-        payload.encode('utf-8' if media else 'latin-1') if isinstance(payload, str) else payload)
+        (utf8_bytes(payload, 'The AS2 payload') if media else encode_edi(payload)) if isinstance(payload, str) else payload)
     control_number = ''
     if media:
         if not isinstance(content, bytes) or not 0 < len(content) <= MAX_EDI_BYTES:

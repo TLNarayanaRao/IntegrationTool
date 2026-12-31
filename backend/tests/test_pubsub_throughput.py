@@ -136,7 +136,7 @@ class PubsubThroughputTests(unittest.TestCase):
         with patch('google.cloud.pubsub_v1.SubscriberClient', __name__='SubscriberClient', return_value=client):
             result = asyncio.run(EngineMessaging().call('pubsub', 'pull', {'projectId': 'qa'},
                                                    {'subscription': 'projects/qa/subscriptions/test'}, None))
-        self.assertEqual(result['messages'][0], {'id': 'id-1', 'messageId': 'id-1', 'data': 'body',
+        self.assertEqual(result['messages'][0], {'orderingKey': '', 'deliveryAttempt': None, 'id': 'id-1', 'messageId': 'id-1', 'data': 'body',
                          'attributes': {'category': 'orders'}, 'publishTime': published.isoformat()})
         self.assertEqual(result['MessageID'], 'id-1')
         self.assertEqual(result['Attributes'], {'category': 'orders'})

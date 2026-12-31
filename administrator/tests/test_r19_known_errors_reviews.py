@@ -102,7 +102,7 @@ class KnownErrorTests(DeskTestCase):
         value = self.ok(self.entry())
         body = {"title": "New title", "messageContains": "refused", "fix": "Call the DBA"}
         self.assertEqual(self.ok(self.client.put(f"{URL}/known-errors/{value['id']}", json=body))["title"], "New title")
-        found = self.ok(self.client.get(f"{URL}/search?q=DBA"))["results"]
+        found = self.ok(self.client.get(f"{URL}/search?q=Call the DBA"))["results"]
         self.assertEqual([row["kind"] for row in found], ["known-error"])
         self.ok(self.client.delete(f"{URL}/known-errors/{value['id']}"))
         actions = {row["action"] for row in main.read_json(main.AUDIT_FILE, [])}

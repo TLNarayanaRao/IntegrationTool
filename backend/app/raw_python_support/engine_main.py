@@ -6,7 +6,6 @@ no Mina JSON descriptor or source DSL is read at runtime.
 """
 from __future__ import annotations
 
-import argparse
 from copy import deepcopy
 import asyncio
 import json
@@ -15,11 +14,14 @@ import os
 import sys
 from typing import Any
 
-from .engine.models import effective_event_activities
+from .engine.models import RunResult, effective_event_activities
 from .engine.flow_intake import event_available as _event_available, timer_repeat
 from .engine.runtime import WorkflowRuntime
+from .engine.time_utils import log_timestamp
 from .engine.json_exact import dumps_exact
+from .engine.retry_policy import ListenerLink
 from .engine.sap import sap_adapter
+from .command_line import build_parser, job_seconds
 from .diagnostics import deployment_overrides, typed_override
 from .deployment_values import environment_overrides
 from .project import DEFAULT_ENVIRONMENT, EVENT_IDS, PACKAGED_ENVIRONMENTS, build_project
@@ -32,6 +34,7 @@ TIMING_LOG.setLevel(logging.INFO)
 RUNTIME = WorkflowRuntime()
 OPS = RuntimeOps.from_environment()  # Data Plane intake controls and failed-job capture; inert when unset
 _MISSING = object()
+_SETTINGS: dict[str, str] = {}  # --set
 
 
 # Graceful shutdown. SIGTERM (containers), SIGINT (Ctrl+C) and SIGBREAK
@@ -39,16 +42,23 @@ _MISSING = object()
 # MINA_SHUTDOWN_GRACE_SECONDS (default 30) before anything is cancelled.
 _STOP: asyncio.Event | None = None
 _IN_FLIGHT: set = set()
-# Read by the optional health port: starters running, HTTP listeners bound, receivers retrying.
+# Read by the optional health port: starters running and HTTP listeners bound.
 _STARTED = False
 _HTTP_READY: asyncio.Event | None = None
-_RETRYING: set = set()
 
 
 def _health() -> dict[str, Any]:
     ready = _STARTED and not _stopping() and (_HTTP_READY is None or _HTTP_READY.is_set())
     return {'status': 'ready' if ready else 'stopping' if _stopping() else 'starting',
-            'jobsInFlight': len(_IN_FLIGHT), 'startersRetrying': len(_RETRYING)}
+            'jobsInFlight': len(_IN_FLIGHT), 'startersRetrying': OPS.links_down()}
+
+
+def _metrics() -> str:
+    return OPS.metrics(_health())
+
+
+def _jobs() -> dict[str, Any]:
+    return {'total': len(RUNTIME._active_execution), 'jobs': RUNTIME.jobs_in_work()}
 
 
 def _stopping() -> bool:
@@ -110,6 +120,12 @@ def _exit_past_blocked_threads(code: int, wait_seconds: float = 2.0) -> None:
     os._exit(code)
 
 
+def _running_jobs() -> set:
+    """Jobs a stop waits for: those in flight and the Tasks and loops they started in the background."""
+    loop = asyncio.get_running_loop()
+    return _IN_FLIGHT | {job for job in RUNTIME._detached_runs if not job.done() and job.get_loop() is loop}
+
+
 def _grace_seconds() -> float:
     try:
         return max(0.0, float(os.environ.get('MINA_SHUTDOWN_GRACE_SECONDS') or 30))
@@ -126,8 +142,9 @@ async def _until_stopped(work):
 
     def request_stop():
         if stop.is_set():  # a second signal does not wait for the grace period
-            LOG.warning('Second stop signal: cancelling %d in-flight job(s)', len(_IN_FLIGHT))
-            for job in list(_IN_FLIGHT):
+            running = _running_jobs()
+            LOG.warning('Second stop signal: cancelling %d in-flight job(s)', len(running))
+            for job in running:
                 job.cancel()
         stop.set()
 
@@ -152,14 +169,18 @@ async def _until_stopped(work):
         if main.done():
             return main.result()
         grace = _grace_seconds()
-        LOG.info('Shutdown requested: intake stopped; waiting up to %gs for %d in-flight job(s)', grace, len(_IN_FLIGHT))
-        if _IN_FLIGHT:
-            _done, pending = await asyncio.wait(set(_IN_FLIGHT), timeout=grace)
+        LOG.info('Shutdown requested: intake stopped; waiting up to %gs for %d in-flight job(s)', grace, len(_running_jobs()))
+        deadline = loop.time() + grace
+        while pending := _running_jobs():  # a job that ends may have started another in the background
+            remaining = deadline - loop.time()
+            if remaining > 0:
+                await asyncio.wait(pending, timeout=remaining)
+                continue
             for job in pending:
                 job.cancel()
-            if pending:
-                LOG.warning('Cancelled %d job(s) still running after the %gs shutdown grace period', len(pending), grace)
-                await asyncio.gather(*pending, return_exceptions=True)
+            LOG.warning('Cancelled %d job(s) still running after the %gs shutdown grace period', len(pending), grace)
+            await asyncio.gather(*pending, return_exceptions=True)
+            break
         main.cancel()
         await asyncio.gather(main, return_exceptions=True)
         _release_blocked_workers(loop)
@@ -194,15 +215,18 @@ class _FoldedOverrides(dict):
 
 
 class _MergedOverrides:
-    """Secrets win over environment values (``MINA_SECRET_*`` > ``MINA_PROP_*``)."""
+    """The command line wins over secrets and secrets win over environment
+    values (``--set`` > ``MINA_SECRET_*`` > ``MINA_PROP_*``)."""
 
-    def __init__(self, env, secrets):
-        self.env, self.secrets = env, secrets
+    def __init__(self, env, secrets, command=None):
+        self.env, self.secrets, self.command = env, secrets, command or {}
 
     def __contains__(self, key):
-        return key in self.secrets or key in self.env
+        return key in self.command or key in self.secrets or key in self.env
 
     def __getitem__(self, key):
+        if key in self.command:
+            return self.command[key]
         return self.secrets[key] if key in self.secrets else self.env[key]
 
 
@@ -218,13 +242,7 @@ def _resource_overrides(value, path, overrides):
     return value
 
 
-def prepare(environment: str | None = None):
-    if environment is None:
-        environment = os.environ.get('MINA_ENVIRONMENT', DEFAULT_ENVIRONMENT)
-    project = build_project()
-    if environment not in PACKAGED_ENVIRONMENTS:
-        raise ValueError(f'Unknown packaged environment {environment!r}')
-    project.active_environment = environment
+def _overrides():
     secrets = _secrets()
     env = environment_overrides()
     # Windows upper-cases environment variable names (MINA_PROP_app.limit is
@@ -233,7 +251,17 @@ def prepare(environment: str | None = None):
     if os.name == 'nt':
         folded = {name.casefold(): value for name, value in env.items()}
         env = _FoldedOverrides(env, folded)
-    overrides = _MergedOverrides(env, secrets)
+    return _MergedOverrides(env, secrets, _SETTINGS)
+
+
+def prepare(environment: str | None = None):
+    if environment is None:
+        environment = os.environ.get('MINA_ENVIRONMENT') or DEFAULT_ENVIRONMENT  # set but empty means not set
+    project = build_project()
+    if environment not in PACKAGED_ENVIRONMENTS:
+        raise ValueError(f'Unknown packaged environment {environment!r} (packaged: {", ".join(PACKAGED_ENVIRONMENTS)})')
+    project.active_environment = environment
+    overrides = _overrides()
     for prop in project.properties[environment]:
         if prop.key in overrides:
             value = overrides[prop.key]
@@ -245,26 +273,88 @@ def prepare(environment: str | None = None):
         for field, value in resource.config.items():
             key = f'resources.{resource.id}.config.{field}'
             resource.config[field] = _resource_overrides(value, key, overrides)
+    if _SETTINGS:
+        from .connection_probe import _paths
+        known = {prop.key for prop in project.properties[environment]}
+        for resource in project.resources:
+            for field, value in resource.config.items():
+                known.update(_paths(value, f'resources.{resource.id}.config.{field}'))
+        if unknown := sorted(set(_SETTINGS) - known):
+            raise ValueError(f'--set names unknown properties of environment {environment!r}: {", ".join(unknown)}. --show-config lists them')
     project.bind_memory_connections()
     return project
+
+
+def _find_task(project, task_id):
+    task = next((item for item in project.tasks if item.id == task_id), None)
+    if task is None:
+        names = [item.id for item in project.tasks]
+        more = f' and {len(names) - 20} more, see --list-tasks' if len(names) > 20 else ''
+        raise ValueError(f'Unknown task: {task_id} (packaged: {", ".join(names[:20])}{more})')
+    return task
 
 
 def _properties(project, environment: str) -> dict:
     return {value.key: value.value for value in project.properties[environment]}
 
 
+class _Timings:
+    """--timings: how often each step ran and how long it took, over every job of this command."""
+
+    def __init__(self):
+        self.steps: dict = {}
+
+    def add(self, entry: dict) -> None:
+        row = self.steps.setdefault((entry.get('taskId'), entry.get('runtimeActivityId')),
+                                    [entry.get('activityName'), entry.get('activityType'), 0, 0, 0.0, 0.0])
+        row[2] += 1
+        row[3] += entry.get('level') == 'ERROR'
+        row[4] += entry['durationMs']
+        row[5] = max(row[5], entry['durationMs'])
+
+    def report(self, tasks, limit=20) -> str:
+        # The steps of a library Task are private, as in the job log.
+        names = {task.id: task.name for task in tasks if not task.library_origin}
+        rows = sorted(((f'{names[task]} / {row[0]}', *row[1:]) for (task, _), row in self.steps.items() if task in names),
+                      key=lambda row: -row[4])
+        lines = [f'Steps that took the most time ({min(limit, len(rows))} of {len(rows)}; a step that calls a Sub Task includes the time of that Sub Task)',
+                 f'{"total ms":>12} {"runs":>8} {"failed":>7} {"average ms":>11} {"longest ms":>11}  step']
+        lines += [f'{total:12.1f} {runs:8d} {failed:7d} {total / runs:11.2f} {longest:11.2f}  {name} ({kind})'
+                  for name, kind, runs, failed, total, longest in rows[:limit]]
+        return '\n'.join(lines)
+
+
+_TIMINGS: _Timings | None = None
+
+
 def _stream_log_entry(entry: dict) -> None:
     """Write Log activity entries as they happen, so a job that hangs, is
     cancelled or runs long still shows its log output. Timing and lifecycle
     entries are completed later and stay with _record."""
-    if 'activityName' not in entry or entry.get('kind') not in (None, 'library_log'):
+    if _TIMINGS is not None and entry.get('kind') == 'activity' and entry.get('durationMs') is not None:
+        _TIMINGS.add(entry)
+    if 'activityName' not in entry or entry.get('kind') not in (None, 'library_log', 'slowStep'):
         return
-    LOG.log(getattr(logging, str(entry.get('level', 'INFO')).upper(), logging.INFO),
-            json.dumps(entry, ensure_ascii=False, default=str))
+    LOG.log(getattr(logging, str(entry.get('level', 'INFO')).upper(), logging.INFO), _entry_text(entry))
     entry['_streamed'] = True
 
 
 RUNTIME.log_sink = _stream_log_entry
+
+
+def _entry_text(entry: dict) -> str:
+    """One log entry as JSON. A value JSON cannot hold never fails the job that logged it."""
+    try:
+        return json.dumps(entry, ensure_ascii=False, default=str)
+    except (TypeError, ValueError, RecursionError):
+        def text(value):
+            if value is None or isinstance(value, (str, int, float, bool)):
+                return value
+            try:
+                return repr(value)[:4000]
+            except Exception:
+                return f'<{type(value).__name__}>'
+        return json.dumps({str(key): text(value) for key, value in entry.items()}, ensure_ascii=False)
 
 
 def _record(result) -> None:
@@ -277,22 +367,107 @@ def _record(result) -> None:
         timed = managed and (entry.get('kind') in ('activity', 'event') and entry.get('durationMs') is not None
                              or entry.get('kind') == 'lifecycle' and bool(entry.get('trackedFields')))
         logger = TIMING_LOG if timed else LOG
-        logger.log(getattr(logging, str(entry.get('level', 'INFO')).upper(), logging.INFO),
-                   json.dumps(entry, ensure_ascii=False, default=str))
+        level = getattr(logging, str(entry.get('level', 'INFO')).upper(), logging.INFO)
+        if logger.isEnabledFor(level):  # building the text is most of the work
+            logger.log(level, _entry_text(entry))
 
 
-async def run_task(task_id: str, payload: Any = _MISSING, environment_name: str | None = None, *, raw_output: bool = False) -> Any:
+async def _record_background(_project, _task, _environment, result) -> None:
+    """A Sub Task or loop started in the background reports its own result: no job waits for it."""
+    _record(result)
+
+
+RUNTIME.on_detached_result = _record_background
+
+
+def _worker_threads() -> int:
+    text = (os.environ.get('MINA_WORKER_THREADS') or '').strip()
+    if not text:
+        return max(32, (os.cpu_count() or 1) + 4)
+    if not (text.isascii() and text.isdigit() and 1 <= int(text[:6]) <= 1024):
+        raise ValueError(f'MINA_WORKER_THREADS must be a whole number between 1 and 1024, not {text!r}')
+    return int(text)
+
+
+def _run_async(work):
+    """``asyncio.run`` with enough threads for blocking calls. Python itself allows only five of
+    them on a machine or container with one CPU, whatever they wait for."""
+    from concurrent.futures import ThreadPoolExecutor
+    try:
+        threads = _worker_threads()
+    except ValueError:
+        work.close()
+        raise
+
+    async def with_threads():
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(threads, thread_name_prefix='asyncio'))
+        return await work
+    return asyncio.run(with_threads())
+
+
+def _job_timeout() -> float:
+    """MINA_JOB_TIMEOUT_SECONDS (--job-timeout sets it too); 0 means no limit."""
+    import argparse
+    try:
+        return job_seconds(os.environ.get('MINA_JOB_TIMEOUT_SECONDS') or '0')
+    except argparse.ArgumentTypeError as error:
+        raise ValueError(f'MINA_JOB_TIMEOUT_SECONDS: {error}') from None
+
+
+def _timed_out(result) -> bool:
+    return any(entry.get('kind') == 'timeout' for entry in result.logs[-2:])
+
+
+async def _run_job(task, payload, *args, **options) -> RunResult:
+    """``RUNTIME.run`` within the job time limit. A job over the limit is cancelled the way a
+    stop cancels it (open transactions roll back) and ends as an ordinary failed job."""
+    limit = _job_timeout()
+    if not limit:
+        return await RUNTIME.run(task, payload, *args, **options)
+    capture = options.get('execution_capture')
+    if capture is None:
+        capture = options['execution_capture'] = {}
+    job = asyncio.ensure_future(RUNTIME.run(task, payload, *args, **options))
+    started = asyncio.get_running_loop().time()
+    try:
+        await asyncio.wait({job}, timeout=limit)
+    finally:
+        in_time = job.done()
+        if not in_time:
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+    if in_time or not job.cancelled():
+        return job.result()
+    logs, run_id = capture.get('logs', []), str(capture.get('run_id') or '')
+    correlation_id = str(next((entry['correlationId'] for entry in logs if entry.get('correlationId')), run_id))
+    # The last step that started is the one that was still running.
+    step = next((entry for entry in reversed(logs) if entry.get('kind') == 'activity'), {})
+    running = f' in {step["activityName"]}' if step.get('activityName') and 'durationMs' not in step else ''
+    details = {key: step[key] for key in ('activityName', 'activityType') if running and step.get(key)}
+    RUNTIME.log(logs, 'ERROR', f'Task {task.name} was stopped{running}: it took longer than {limit:g} seconds (MINA_JOB_TIMEOUT_SECONDS)',
+                step.get('runtimeActivityId') if running else None, kind='timeout', faultType='JOB_TIMEOUT', taskId=task.id, **details)
+    duration, ended = round((asyncio.get_running_loop().time() - started) * 1000, 3), log_timestamp()
+    RUNTIME.log(logs, 'ERROR', f'Job failed: {task.name} in {duration:.3f} ms', kind='lifecycle', endedAt=ended, durationMs=duration)
+    for entry in logs:
+        entry.setdefault('correlationId', correlation_id); entry.setdefault('runId', run_id)
+    return RunResult(run_id=run_id, correlation_id=correlation_id, started_at=str(capture.get('started_at') or ''), ended_at=ended,
+                     duration_ms=duration, status='failed', output={}, logs=logs)
+
+
+async def run_task(task_id: str, payload: Any = _MISSING, environment_name: str | None = None, *, raw_output: bool = False,
+                   correlation_id: str | None = None) -> Any:
     """Callable directly from a notebook or other Python host."""
-    return await _run_prepared(prepare(environment_name), task_id, {} if payload is _MISSING else payload, raw_output)
+    return await _run_prepared(prepare(environment_name), task_id, {} if payload is _MISSING else payload, raw_output,
+                               correlation_id=correlation_id)
 
 
-async def _run_prepared(project, task_id, payload, raw_output=False, capture_failed=False):
+async def _run_prepared(project, task_id, payload, raw_output=False, capture_failed=False, correlation_id=None):
     environment_name = project.active_environment
-    task = next((item for item in project.tasks if item.id == task_id), None)
-    if task is None: raise ValueError(f'Unknown task: {task_id}')
+    task = _find_task(project, task_id)
     capture = {} if raw_output else None
-    result = await RUNTIME.run(task, payload, {item.id: item for item in project.resources},
-                               _properties(project, environment_name), project=project, branch_output=capture)
+    result = await _run_job(task, payload, {item.id: item for item in project.resources},
+                            _properties(project, environment_name), project=project, branch_output=capture,
+                            parent_correlation_id=correlation_id)
     _record(result)
     if result.status != 'completed':
         if capture_failed:
@@ -314,9 +489,10 @@ def _warn_missing_secrets(environment: str | None) -> None:
     """Name (never show) secrets removed from the archive that were not supplied."""
     from .diagnostics import missing_secrets
     try:
-        absent = missing_secrets(environment or os.environ.get('MINA_ENVIRONMENT', DEFAULT_ENVIRONMENT))
+        absent = missing_secrets(environment or os.environ.get('MINA_ENVIRONMENT') or DEFAULT_ENVIRONMENT)
     except ValueError:
         return  # an unreadable MINA_SECRET_FILE / MINA_SECRET_VALUES is reported by prepare()
+    absent = [key for key in absent if key not in _SETTINGS]
     if absent:
         LOG.warning('Secret values not supplied for environment %r: %s. Supply them in MINA_SECRET_VALUES or '
                     'MINA_SECRET_FILE, or as MINA_PROP_<key>; activities that use them will fail.',
@@ -340,10 +516,10 @@ def _enabled_starters(value: str, project) -> set | None:
     return set(selected)
 
 
-async def _run_cli_task(task_id, payload, environment, raw_output=False):
+async def _run_cli_task(task_id, payload, environment, raw_output=False, correlation_id=None):
     _warn_missing_secrets(environment)
     try:
-        result = await run_task(task_id, payload, environment, raw_output=raw_output)
+        result = await run_task(task_id, payload, environment, raw_output=raw_output, correlation_id=correlation_id)
     except BaseException:
         await _drain_background(cancel=True)
         raise
@@ -354,12 +530,11 @@ async def _run_cli_task(task_id, payload, environment, raw_output=False):
 async def _run_cli_batch(args):
     from .batch_file import run_batch
     project = prepare(args.environment)
-    if not any(task.id == args.task for task in project.tasks):
-        raise ValueError(f'Unknown task: {args.task}')
+    _find_task(project, args.task)
     _warn_missing_secrets(args.environment)
     try:
         counts = await run_batch(lambda payload: _run_prepared(project, args.task, payload, args.raw_output),
-                                 args.batch_file, args.output_file, args.concurrency)
+                                 args.batch_file, args.output_file, args.concurrency, args.resume, console=args.results)
     except BaseException:
         await _drain_background(cancel=True)
         raise
@@ -375,8 +550,13 @@ def _release_intake(task_id, admitted, ok):
 
 async def _replay_job(path, environment):
     """Run one failed (or manually triggered) job again, started the way its intake started it."""
-    with open(path, encoding='utf-8-sig') as stream:
-        job = json.load(stream)
+    try:
+        with open(path, encoding='utf-8-sig') as stream:
+            job = json.load(stream)
+    except OSError as error:
+        raise ValueError(f'Cannot read --replay-file {path}: {error.strerror or error}') from None
+    except (ValueError, RecursionError):  # the content can hold business data; do not repeat it
+        raise ValueError(f'{path} is not a MINA failed-job record (not valid JSON)') from None
     if not isinstance(job, dict):
         raise ValueError(f'{path} is not a MINA failed-job record (expected a JSON object)')
     project = prepare(environment)
@@ -392,13 +572,11 @@ async def _replay_job(path, environment):
         except integration_stores.StoreFault as error:
             return {'status': 'failed', 'fault': {'message': str(error), 'faultCode': error.fault_type}}
         return {'status': 'completed', 'output': output}
-    task = next((item for item in project.tasks if item.id == job.get('taskId')), None)
-    if task is None:
-        raise ValueError(f'Unknown task: {job.get("taskId")}')
+    task = _find_task(project, job.get('taskId'))
     payload, entry, extra = replay_arguments(job, task)
     try:
-        result = await RUNTIME.run(task, payload, {item.id: item for item in project.resources},
-                                   _properties(project, project.active_environment), entry, project, **extra)
+        result = await _run_job(task, payload, {item.id: item for item in project.resources},
+                                _properties(project, project.active_environment), entry, project, **extra)
     except BaseException:
         await _drain_background(cancel=True)
         raise
@@ -438,8 +616,7 @@ async def _qualify_task(args):
     from .qualification import qualify
     payload = _task_input(args)
     project = prepare(args.environment)
-    if not any(task.id == args.qualify_task for task in project.tasks):
-        raise ValueError(f'Unknown task: {args.qualify_task}')
+    _find_task(project, args.qualify_task)
     try:
         return await qualify(
             lambda: _run_prepared(project, args.qualify_task, deepcopy(payload)),
@@ -469,18 +646,41 @@ async def _receive_forever(project, task, event, environment: str) -> None:
     source = str(sap_cfg.get('messagingSource') or '').strip().lower().replace(' ', '')
     native_sap = sap and (cfg.get('operation') != 'idoc_listener' or source in
                           ('', 'nomessaging', 'direct', 'sapjcorfc/idoc_inbound_asynchronous'))
-    parallel_idocs = native_sap and cfg.get('operation') == 'idoc_listener'
     try:
-        workers = max(1, min(64, int(sap_cfg.get('maxConcurrentIdocs') or sap_cfg.get('maximumConnections') or sap_cfg.get('connectionCount') or 8))) if parallel_idocs else 1
+        workers = max(1, min(64, int(sap_cfg.get('maxConcurrentIdocs') or sap_cfg.get('maximumConnections') or sap_cfg.get('connectionCount') or 8))) if native_sap else 1  # as in Studio Run, RFC callers do not wait for each other
     except (TypeError, ValueError):
         workers = 8
+    mllp = event.type == 'basic' and cfg.get('operation') == 'mllp_receive'
+    if event.type in ('kafka', 'pubsub', 'ems', 'jms') or mllp:
+        workers = RUNTIME.listener_worker_count(event.type, cfg)
     receive_lock = asyncio.Lock()
+    from uuid import uuid4
+    owners = [uuid4().hex for _ in range(workers)]
+
+    link = ListenerLink(event.name)
+    if event.type != 'timer':
+        OPS.watch_link(task.id, event.type, link)
+
+    def note_gateway(output):
+        """JCo registers again at the SAP gateway by itself; make that visible."""
+        state = output.pop('gatewayState', None)
+        for detail in output.get('jcoDiagnostics') or ():
+            if detail.get('level') in ('WARNING', 'ERROR'):
+                LOG.log(getattr(logging, detail['level']), '%s: %s%s', event.name, detail.get('message'), f": {detail['error']}" if detail.get('error') else '')
+        message = None
+        if state == 'lost':
+            failure = link.failed('gateway', ConnectionError(output.get('gatewayMessage') or 'the SAP gateway connection was lost'))
+            if failure.message: LOG.log(getattr(logging, failure.level), '%s', failure.message)
+        elif state == 'connected' and (message := link.working('gateway')):
+            LOG.info('%s', message)
+        if state: OPS.write_status()
 
     async def worker(index: int):
-        retry_delay = receive_delay = 1.0
+        retry_delay = 1.0
         seen_files = None
         while not _stopping():
             context = _listener_context(project, task, resources, properties, environment)
+            context['_listenerLoop'] = owners[index]  # keeps one broker connection for this worker
             delivery_id = listener_key = None
             transport: dict[str, Any] = {}
             admitted = False
@@ -492,14 +692,25 @@ async def _receive_forever(project, task, event, environment: str) -> None:
                         output = await RUNTIME.execute_with_policy(event, context)
                 else:
                     output = await RUNTIME.execute_with_policy(event, context)
-                _RETRYING.discard(task.id)
-                receive_delay = 1.0
+                if event.type == 'timer':
+                    # The wait for the scheduled time can take days: apply the intake controls again now.
+                    admitted = _release_intake(task.id, admitted, None)
+                    if isinstance(output, dict) and output.get('triggerMode') == 'cron' and OPS.settings(task.id).get('paused') is True:
+                        LOG.info('%s: the run of %s is skipped because the Starter Task is paused', event.name, output.get('scheduledTime'))
+                        continue
+                    await OPS.admit(task.id, event.type)
+                    admitted = True
+                if restored := link.working(index):
+                    LOG.info('%s', restored)
+                    OPS.write_status()
+                if native_sap and isinstance(output, dict):
+                    note_gateway(output)
                 if event.type == 'file':
                     from .engine.file_operations import file_poll_events
                     output, seen_files = file_poll_events(output, cfg, seen_files)
                 if not _event_available(output):
                     admitted = _release_intake(task.id, admitted, None)
-                    await asyncio.sleep(max(.1, float(cfg.get('pollInterval') or 1)) if event.type in ('file', 'basic') else .1)
+                    await asyncio.sleep(max(.1, float(cfg.get('pollInterval') or 1)) if event.type in ('file', 'basic') and not mllp else .1)
                     continue
                 if native_sap and isinstance(output, dict):
                     delivery_id = output.pop('_sapDeliveryId', None)
@@ -510,9 +721,9 @@ async def _receive_forever(project, task, event, environment: str) -> None:
                 if _stopping():
                     return  # received while shutting down: released (redelivered) below
                 try:
-                    result = await _job(RUNTIME.run(task, output, resources, properties, event.id, project,
-                                                    event_output=output, transport=transport,
-                                                    delivery_scope=context['_deliveryScope']))
+                    result = await _job(_run_job(task, output, resources, properties, event.id, project,
+                                                 event_output=output, transport=transport,
+                                                 delivery_scope=context['_deliveryScope']))
                 finally:
                     await RUNTIME.release_delivery_scope(context['_deliveryScope'])
                 if delivery_id and listener_key and not transport.get('completed'):
@@ -534,8 +745,9 @@ async def _receive_forever(project, task, event, environment: str) -> None:
                     from .engine.file_operations import file_poll_finish
                     for problem in await asyncio.to_thread(file_poll_finish, output, cfg, result.status == 'completed'):
                         LOG.warning('%s: %s', event.name, problem)
-                if result.status != 'completed' and event.type not in ('timer', 'file'):
+                if result.status != 'completed' and event.type not in ('timer', 'file') and not delivery_id and not mllp:
                     # A poisoned message can be redelivered immediately after recovery.
+                    # SAP and HL7 senders already have their answer and resend on their own schedule, so others go on.
                     await asyncio.sleep(retry_delay)
                     retry_delay = min(30.0, retry_delay * 2)
                     continue
@@ -543,7 +755,7 @@ async def _receive_forever(project, task, event, environment: str) -> None:
                 if native_sap and isinstance(output, dict) and output.get('mock'):
                     await asyncio.sleep(.1)
                 if event.type == 'timer':
-                    repeat, delay = timer_repeat(cfg)
+                    repeat, delay = timer_repeat(cfg, output)
                     if not repeat: return
                     OPS.note_next_run(task.id, delay)
                     if delay: await asyncio.sleep(delay)
@@ -553,15 +765,21 @@ async def _receive_forever(project, task, event, environment: str) -> None:
                 if delivery_id and listener_key and not transport.get('completed'):
                     sap_adapter.acknowledge_idoc(listener_key, delivery_id, False)
                 raise
-            except Exception:
+            except Exception as error:
                 await RUNTIME.release_delivery_scope(context['_deliveryScope'])
                 if delivery_id and listener_key and not transport.get('completed'):
                     try: sap_adapter.acknowledge_idoc(listener_key, delivery_id, False)
                     except Exception: LOG.exception('SAP rollback failed')
-                _RETRYING.add(task.id)
-                LOG.exception('%s listener failed; retrying in %s seconds', event.name, receive_delay)
-                await asyncio.sleep(receive_delay)
-                receive_delay = min(30.0, receive_delay * 2)
+                failure = link.failed(index, error)
+                if failure.message:
+                    # The stack of a broken connection says nothing; that of a defect does.
+                    LOG.log(getattr(logging, failure.level), '%s', failure.message,
+                            exc_info=isinstance(error, (TypeError, AttributeError, LookupError, NameError, AssertionError)))
+                else:
+                    LOG.debug('%s listener is still failing', event.name, exc_info=True)
+                admitted = _release_intake(task.id, admitted, None)  # nothing is in work while it waits
+                OPS.write_status()
+                await asyncio.sleep(failure.delay)
             finally:
                 _release_intake(task.id, admitted, None)
                 if context['_deliveryScope']:
@@ -570,6 +788,8 @@ async def _receive_forever(project, task, event, environment: str) -> None:
     try:
         await _run_starter_jobs(worker(index) for index in range(workers))
     finally:
+        for owner in owners:
+            await asyncio.shield(asyncio.to_thread(RUNTIME.close_listener_clients, owner=owner))
         if native_sap:
             try: sap_adapter.stop_listener(sap_cfg)
             except Exception: LOG.exception('SAP listener shutdown failed')
@@ -577,6 +797,7 @@ async def _receive_forever(project, task, event, environment: str) -> None:
 
 async def _serve_http(project, listeners, environment: str) -> None:
     from .engine.http_server import serve
+    from .runtime_heartbeat import mark_ready
     resources = {item.id: item for item in project.resources}; properties = _properties(project, environment)
     context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}}
     routes=[]
@@ -586,6 +807,8 @@ async def _serve_http(project, listeners, environment: str) -> None:
     for task,event in listeners:
         config=RUNTIME.resolve(event.config,context)
         resource=resources.get(str(config.get('resourceId') or ''))
+        if config.get('resourceId') and resource is None:  # every request would fail
+            raise ValueError(f'HTTP listener {event.name} of Task {task.name} uses the shared connection {config["resourceId"]!r}, which is not in this project')
         connection=RUNTIME.resolve(resource.config,context) if resource else {}
         if os.environ.get('MINA_HTTP_HOST'):config['host']=os.environ['MINA_HTTP_HOST']
         if port:config['port']=int(port)
@@ -605,21 +828,33 @@ async def _serve_http(project, listeners, environment: str) -> None:
             raise error
         capture = {} if os.environ.get('MINA_FORWARD_HTTP_STATUS') == '1' else None
         try:
-            result = await _job(RUNTIME.run(task, payload, resources, properties, event.id, project, execution_capture=capture))
+            result = await _job(_run_job(task, payload, resources, properties, event.id, project, execution_capture=capture))
         except BaseException as error:
             OPS.release(task.id, None if isinstance(error, asyncio.CancelledError) else False)
             raise
-        _record(result)
+        try:
+            _record(result)
+            if result.status != 'completed':
+                OPS.capture_failure(task, event, payload, result, 'entry')
+        finally:
+            OPS.release(task.id, result.status == 'completed')
         if result.status != 'completed':
-            OPS.capture_failure(task, event, payload, result, 'entry')
-        OPS.release(task.id, result.status == 'completed')
-        if result.status != 'completed':
+            if _timed_out(result):
+                from .engine.http_transport import HTTPFault
+                raise HTTPFault('The request took too long', 'HTTP_TIMEOUT', 504)
             if capture and 'httpStatus' in capture:
                 from .engine.http_transport import http_status_fault
                 raise http_status_fault(capture['httpStatus'], {})
             raise RuntimeError('HTTP integration failed')
         return result.output
-    await serve(routes,handle,_HTTP_READY)
+    async def announce():
+        await _HTTP_READY.wait()
+        mark_ready()
+    announcement = asyncio.create_task(announce())
+    try:
+        await serve(routes,handle,_HTTP_READY)
+    finally:
+        announcement.cancel()
 
 
 def _starter_event(task):
@@ -632,8 +867,11 @@ def _starter_event(task):
 
 async def run_application(environment_name: str | None = None) -> None:
     global _STARTED, _HTTP_READY
+    from .runtime_heartbeat import mark_ready
     project = prepare(environment_name)
     environment_name = project.active_environment
+    _job_timeout()  # refuse a bad value before the first job
+    RUNTIME.slow_step_seconds()
     _warn_missing_secrets(environment_name)
     OPS.watch(project)
     enabled = os.environ.get('MINA_ENABLED_STARTERS')
@@ -644,6 +882,7 @@ async def run_application(environment_name: str | None = None) -> None:
             raise ValueError('No Starter Tasks are enabled')
         LOG.info('All Starter Tasks are stopped; Python application remains idle')
         _STARTED = True
+        mark_ready()
         await asyncio.Event().wait()
     jobs = []
     failures: list = []
@@ -656,8 +895,11 @@ async def run_application(environment_name: str | None = None) -> None:
             http_listeners.append((task, event))
         else:
             jobs.append(_receive_forever(project, task, event, environment_name))
+        if event is not None:
+            OPS.metric_starters[task.id] = event.type
     _HTTP_READY = asyncio.Event() if http_listeners else None
     if http_listeners: jobs.append(_serve_http(project, http_listeners, environment_name))
+    else: mark_ready()
     _STARTED = True
     status_reporter = asyncio.create_task(OPS.status_loop())  # returns at once unless a Data Plane asked for status
     try:
@@ -678,6 +920,11 @@ def _task_input(args):
             return json.loads(args.input)
         except ValueError as error:
             raise ValueError(f'--input is not valid JSON: {error}') from None
+    if args.input_file == '-':
+        try:  # UTF-8 whatever the console code page is, as for a file
+            return json.loads(sys.stdin.buffer.read().decode('utf-8-sig'))
+        except ValueError as error:
+            raise ValueError(f'The standard input is not valid JSON: {error}') from None
     try:
         with open(args.input_file, encoding='utf-8-sig') as stream:
             return json.load(stream)
@@ -685,47 +932,6 @@ def _task_input(args):
         raise ValueError(f'Cannot read --input-file {args.input_file}: {error.strerror or error}') from None
     except ValueError as error:
         raise ValueError(f'--input-file {args.input_file} is not valid JSON: {error}') from None
-
-
-_HELP_EPILOG = '''\
-Without --task, --qualify-task, --check, --list-tasks or --replay-file the application runs
-its Starter Tasks (listeners, timers and one-shot tasks) until they finish or
-a stop signal (Ctrl+C, Ctrl+Break, SIGTERM) arrives. Jobs in flight get
-MINA_SHUTDOWN_GRACE_SECONDS to finish; a second signal cancels them at once.
-
-Environment variables:
-  MINA_ENVIRONMENT              packaged environment profile (default: --environment)
-  MINA_PROP_<key>               override property <key>, for example MINA_PROP_api.port=9090
-  MINA_SECRET_VALUES            JSON object of property and connection secret values
-  MINA_SECRET_FILE              UTF-8 JSON file with the same object (MINA_SECRET_VALUES wins)
-  MINA_HTTP_HOST, MINA_HTTP_PORT
-                                bind address and port of every HTTP listener
-  MINA_ENABLED_STARTERS         JSON list of Starter Task IDs to run (default: all)
-  MINA_SHUTDOWN_GRACE_SECONDS   time jobs in flight get to finish on stop (default 30)
-  MINA_LOG_LEVEL                DEBUG, INFO (default), WARNING, ERROR; DEBUG adds tracebacks
-  MINA_LOG_FORMAT               text (default) or json: one JSON object per line
-  MINA_LOG_FILE                 also write the log to this file, rotated by size
-  MINA_LOG_MAX_BYTES            size at which MINA_LOG_FILE rotates (default 10485760)
-  MINA_LOG_BACKUP_COUNT         rotated files kept (default 5)
-  MINA_LOG_MAX_FILES            files kept in all, the active one included (1-100);
-                                overrides MINA_LOG_BACKUP_COUNT; a busy file
-                                (open in a viewer) delays rotation, never logging
-  MINA_LOG_CONSOLE              0 writes the log to MINA_LOG_FILE only, not also to
-                                the console (default 1)
-  MINA_HEALTH_PORT              answer GET /live and /ready on this port (default: off)
-  MINA_HEALTH_HOST              address of the health port (default 127.0.0.1;
-                                use 0.0.0.0 for container probes)
-  MINA_DATA_DIR                local state (message receipts, watermarks; default ~/.mina)
-
-Exit codes:
-  0  completed, or stopped by a signal
-  1  a task failed, or at least one line of --batch-file failed
-  2  configuration error: unknown environment or task, invalid property
-     override, unreadable input, listener settings; --check found a problem
-  3  --qualify-task thresholds were not met
-  4  --replay-file job failed
-  130 interrupted while running --task, --qualify-task or --replay-file
-'''
 
 
 class _JsonLogFormatter(logging.Formatter):
@@ -737,15 +943,43 @@ class _JsonLogFormatter(logging.Formatter):
         entry = None
         if message.startswith('{'):
             try:
-                entry = json.loads(message)
-            except ValueError:
+                entry = json.loads(message, parse_constant=str)  # NaN and Infinity are not JSON
+            except (ValueError, RecursionError):
                 entry = None
         if not isinstance(entry, dict):
             entry = {'time': self.formatTime(record), 'level': record.levelname, 'message': message}
+        # A JSON object logged by a Python Invoke or a library has no time or level of its own.
+        entry.setdefault('time', self.formatTime(record))
+        entry.setdefault('level', record.levelname)
         entry.setdefault('logger', record.name)
         if record.exc_info:
             entry['stackTrace'] = self.formatException(record.exc_info)
         return json.dumps(entry, ensure_ascii=False, default=str)
+
+
+def _hide_url_secrets(record: logging.LogRecord) -> bool:
+    """httpx logs the whole URL of every request at INFO. API keys and signatures
+    travel in the query string: keep the parameter names, drop the values."""
+    if isinstance(record.args, tuple):
+        record.args = tuple(_without_url_secrets(value) if type(value).__name__ == 'URL' else value for value in record.args)
+    return True
+
+
+def _without_url_secrets(url) -> str:
+    import re
+    base, mark, query = str(url).partition('?')
+    base = re.sub(r'(?<=://)[^/]*@', '********@', base)
+    return base + mark + re.sub(r'=[^&]*', '=********', query)
+
+
+def _protect_library_logs() -> None:
+    http = logging.getLogger('httpx')
+    if _hide_url_secrets not in http.filters:
+        http.addFilter(_hide_url_secrets)
+    for name in ('hpack', 'websockets'):  # their DEBUG output lists Authorization headers
+        logger = logging.getLogger(name)
+        if logger.level == logging.NOTSET:
+            logger.setLevel(logging.INFO if logging.getLogger().level < logging.INFO else logging.NOTSET)
 
 
 def _log_setting(name: str, default: int, minimum: int, problems: list) -> int:
@@ -778,7 +1012,7 @@ def _log_files_handler(path, max_bytes: int, files: int) -> logging.Handler:
         retry_seconds = 1.0
 
         def __init__(self):
-            super().__init__(path, maxBytes=max_bytes, backupCount=files - 1, encoding='utf-8')
+            super().__init__(path, maxBytes=max_bytes, backupCount=files - 1, encoding='utf-8', errors='backslashreplace')
             self.retry_at = 0.0
             self.reported = False
 
@@ -878,8 +1112,9 @@ def _configure_logging() -> None:
         target = Path(path).expanduser()
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            handlers.append(_log_files_handler(target, max_bytes, files) if files else
-                            RotatingFileHandler(target, maxBytes=max_bytes, backupCount=backups, encoding='utf-8'))
+            # MINA_LOG_BACKUP_COUNT=0 keeps one file that is never rotated.
+            handlers.append(_log_files_handler(target, max_bytes, files or backups + 1) if files or backups else
+                            RotatingFileHandler(target, maxBytes=max_bytes, backupCount=0, encoding='utf-8', errors='backslashreplace'))
         except OSError as error:
             problems.append(f'Cannot write MINA_LOG_FILE {path}: {error.strerror or error}; logging to the console only')
         else:
@@ -890,8 +1125,16 @@ def _configure_logging() -> None:
     for handler in handlers:
         handler.setFormatter(formatter)
     logging.basicConfig(level=level, handlers=handlers)
+    _protect_library_logs()
     for problem in problems:
         LOG.warning(problem)
+
+
+def _result_text(result) -> str:
+    try:
+        return dumps_exact(result, default=str)
+    except (TypeError, ValueError, RecursionError) as error:
+        raise RuntimeError(f'The Task completed, but its result cannot be written as JSON: {str(error).splitlines()[0]}') from error
 
 
 def _report_failure(error: BaseException) -> int:
@@ -911,35 +1154,22 @@ def _report_failure(error: BaseException) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description='Run an exported Python integration application',
-                                     epilog=_HELP_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--environment', default=os.environ.get('MINA_ENVIRONMENT', DEFAULT_ENVIRONMENT),
-                        help=f'Packaged environment profile: {", ".join(PACKAGED_ENVIRONMENTS)} (default %(default)s)')
-    action = parser.add_mutually_exclusive_group()
-    action.add_argument('--task', help='Run an individual task')
-    action.add_argument('--qualify-task', help='Exercise a task repeatedly using its configured connections')
-    parser.add_argument('--raw-output', action='store_true', help='Return the original value of a task, including arrays and scalars')
-    parser.add_argument('--iterations', type=int, default=100)
-    parser.add_argument('--concurrency', type=int, default=1)
-    parser.add_argument('--duration-seconds', type=float, default=0)
-    parser.add_argument('--max-error-rate', type=float, default=0)
-    parser.add_argument('--max-p95-ms', type=float, default=0)
-    parser.add_argument('--max-memory-growth-mb', type=float, default=0)
-    inputs = parser.add_mutually_exclusive_group()
-    inputs.add_argument('--input', default='{}', help='Task input as JSON (default {})')
-    inputs.add_argument('--input-file', help='Read task input from a UTF-8 JSON file instead of a command-line argument')
-    inputs.add_argument('--batch-file', help='Run --task once per line of a JSON Lines file, --concurrency lines at a time')
-    parser.add_argument('--output-file', help='Write --batch-file results here as JSON Lines instead of to the console')
-    action.add_argument('--list-tasks', action='store_true', help='List the tasks of this application as JSON')
-    action.add_argument('--check', action='store_true', help='Validate target runtime dependencies without starting the application')
-    action.add_argument('--replay-file', help='Run one job described by a MINA failed-job JSON file (Data Plane replay and run-now)')
+    parser = build_parser(PACKAGED_ENVIRONMENTS, os.environ.get('MINA_ENVIRONMENT') or DEFAULT_ENVIRONMENT)
     args = parser.parse_args()
     if args.input_file is not None and not (args.task or args.qualify_task):
         parser.error('--input-file requires --task or --qualify-task')
     if args.batch_file is not None and not args.task:
         parser.error('--batch-file requires --task')
+    if args.correlation_id is not None and (not args.task or args.batch_file is not None):
+        parser.error('--correlation-id requires --task and one input')
+    if not 0 < args.timeout_seconds <= 300:
+        parser.error('--timeout-seconds must be above 0 and at most 300')
     if args.output_file is not None and args.batch_file is None:
         parser.error('--output-file requires --batch-file')
+    if args.resume and args.output_file is None:
+        parser.error('--resume requires --batch-file and --output-file')
+    if args.timings and not (args.task or args.qualify_task or args.replay_file):
+        parser.error('--timings requires --task, --qualify-task or --replay-file')
     # Logs and results are UTF-8 whatever the OS locale: on Windows the ANSI code
     # page cannot encode every logged value, and Data Plane agents read UTF-8.
     for stream in (sys.stdout, sys.stderr):
@@ -948,39 +1178,70 @@ def main() -> int:
         except (AttributeError, ValueError, OSError):
             pass
     _configure_logging()
+    _SETTINGS.clear()
+    _SETTINGS.update(args.settings)
+    if args.job_timeout is not None:
+        os.environ['MINA_JOB_TIMEOUT_SECONDS'] = str(args.job_timeout)
     code = 0
+    global _TIMINGS
+    _TIMINGS = _Timings() if args.timings else None
+    # What a custom Python step prints must not mix with the JSON result of a command.
+    args.results = sys.stdout
+    if args.task or args.qualify_task or args.replay_file:
+        sys.stdout = sys.stderr
     try:
         if args.check:
             from .diagnostics import check_runtime
-            report = check_runtime(args.environment)
+            report = check_runtime(args.environment, _SETTINGS)
             print(json.dumps(report, indent=2))
             return 0 if report['ready'] else 2
+        if args.version:
+            project = build_project()
+            print(f'{project.name} {project.packaging.get("version") or ""}'.strip(), f'({project.id}, Python {sys.version.split()[0]})')
+            return 0
         if args.list_tasks:
             from .batch_file import task_list
             print(json.dumps(task_list(prepare(args.environment), _starter_event), indent=2))
             return 0
+        if args.show_config:
+            from .connection_probe import as_text, show_config
+            print(as_text(show_config(prepare(args.environment), build_project(), _overrides(), os.environ)))
+            return 0
+        if args.check_connections:
+            from .connection_probe import as_text, check_connections
+            project = prepare(args.environment)
+            report = check_connections(project, _properties(project, args.environment), _starter_event, timeout=args.timeout_seconds)
+            print(as_text(report))
+            return 0 if report['ready'] else 2
         if args.qualify_task:
-            report = asyncio.run(_qualify_task(args))
-            print(json.dumps(report, indent=2, default=str))
+            report = _run_async(_qualify_task(args))
+            print(json.dumps(report, indent=2, default=str), file=args.results)
             return 0 if report['passed'] else 3
         if args.replay_file:
-            report = asyncio.run(_replay_job(args.replay_file, args.environment))
-            print(dumps_exact(report, default=str))
+            report = _run_async(_replay_job(args.replay_file, args.environment))
+            print(_result_text(report), file=args.results)
             return 0 if report['status'] == 'completed' else 4
         if args.batch_file is not None:
-            return 1 if asyncio.run(_run_cli_batch(args))['failed'] else 0
+            return 1 if _run_async(_run_cli_batch(args))['failed'] else 0
         if args.task:
-            print(dumps_exact(asyncio.run(_run_cli_task(args.task, _task_input(args), args.environment, args.raw_output)), default=str))
+            print(_result_text(_run_async(_run_cli_task(args.task, _task_input(args), args.environment, args.raw_output,
+                                                         args.correlation_id))), file=args.results)
         else:
             from .runtime_heartbeat import with_runtime_heartbeat
             from .health_port import with_health_port
-            asyncio.run(_until_stopped(with_health_port(with_runtime_heartbeat(run_application(args.environment)), _health)))
+
+            async def application():  # built only when it starts: a refused health port leaves nothing behind
+                await with_runtime_heartbeat(run_application(args.environment))
+            _run_async(_until_stopped(with_health_port(application(), _health, _metrics, _jobs)))
     except KeyboardInterrupt:
         # Ctrl+C ends a running application cleanly; it interrupts a single job.
         code = 130 if (args.task or args.qualify_task or args.replay_file) else 0
     except Exception as error:
         code = _report_failure(error)
     finally:
+        sys.stdout = args.results
+        if _TIMINGS is not None and _TIMINGS.steps:
+            print(_TIMINGS.report(build_project().tasks), file=sys.stderr)
         RUNTIME.close_publishers()
         # Outbound SAP JCo pools, Dynamic Connection sessions and any listener
         # still registered are JVM child processes: stop them with the

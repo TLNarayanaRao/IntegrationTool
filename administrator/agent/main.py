@@ -9,6 +9,7 @@ import ipaddress
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -103,14 +104,14 @@ class PythonAgent:
         self.settings = settings
         self.settings.state_dir.mkdir(parents=True, exist_ok=True)
         # A private CA (MINA_AGENT_CA_BUNDLE) is verified, never disabled.
-        self.client = httpx.AsyncClient(base_url=settings.control_plane_url, timeout=httpx.Timeout(120.0, connect=15.0),
-                                        headers={'x-control-plane-key': settings.key},
-                                        verify=env_value('MINA_AGENT_CA_BUNDLE', '').strip() or True)
+        self._ca_stamp = self._ca_file_stamp()
+        self.client = self._new_client()
         # Last desired state received from the Control Plane. While it is
         # unreachable the agent keeps supervising (restarting crashed workers
         # from the installed package) without changing anything else.
         self.desired: dict[str, dict] = {}
         self._offline = False
+        self._operations_logged_at: float | None = None
         self.processes: dict[str, list[subprocess.Popen]] = {}
         self.local_revisions: dict[str, str] = {}
         self.crashes: dict[str, int] = {}
@@ -120,6 +121,24 @@ class PythonAgent:
         self._clock = time.monotonic
         self._k8s = None
         self.ops = AgentRuntimeOps(self)
+
+    @staticmethod
+    def _ca_file_stamp():
+        try: return os.stat(env_value('MINA_AGENT_CA_BUNDLE', '').strip()).st_mtime_ns
+        except (OSError, ValueError): return None
+
+    def _new_client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(base_url=self.settings.control_plane_url, timeout=httpx.Timeout(120.0, connect=15.0),
+                                 headers={'x-control-plane-key': self.settings.key},
+                                 verify=env_value('MINA_AGENT_CA_BUNDLE', '').strip() or True)
+
+    async def _reload_ca(self):
+        """A renewed CA file is used without restarting the agent."""
+        stamp = self._ca_file_stamp()
+        if stamp is None or stamp == self._ca_stamp: return
+        client = self._new_client()  # a half-written file raises here and is read again next time
+        previous, self.client, self._ca_stamp = self.client, client, stamp
+        await previous.aclose()
 
     async def close(self):
         # Running replay jobs would keep the agent alive (asyncio.to_thread)
@@ -144,7 +163,13 @@ class PythonAgent:
         return f'/api/data-planes/{self.settings.plane_id}{suffix}'
 
     async def _request(self, method: str, path: str, **kwargs):
-        response = await self.client.request(method, path, **kwargs)
+        try:
+            response = await self.client.request(method, path, **kwargs)
+        except UnicodeEncodeError:
+            if 'json' not in kwargs: raise
+            # Half of an emoji in a log line or a job input has no UTF-8 form: send it as its JSON escape.
+            body = json.dumps(kwargs.pop('json')).encode('ascii')
+            response = await self.client.request(method, path, content=body, headers={**(kwargs.pop('headers', None) or {}), 'Content-Type': 'application/json'}, **kwargs)
         response.raise_for_status()
         return response
 
@@ -678,7 +703,7 @@ class PythonAgent:
             'import os,time; from pathlib import Path; '
             'marker=Path(os.environ["MINA_WORKER_HEARTBEAT_FILE"]); '
             'raise SystemExit(int(Path("application/runtime_heartbeat.py").is_file() and '
-            '(not marker.is_file() or time.time()-marker.stat().st_mtime>=30)))'
+            '(not marker.is_file() or time.time()-marker.stat().st_mtime>=30 or marker.read_text()=="starting")))'
         )
         pod = {'metadata': {'labels': labels}, 'spec': {
             'securityContext': {'runAsNonRoot': True, 'runAsUser': 10001, 'fsGroup': 10001},
@@ -801,6 +826,12 @@ class PythonAgent:
                 LOG.exception('Kubernetes workload cleanup failed')
         try:
             await self.ops.sync(deployments)  # runtime operations: commands, intake controls, failed jobs, status
+        except httpx.HTTPError as error:
+            # The connection was lost during this call: no stack trace, and not one line in every cycle.
+            now = self._clock()
+            if self._operations_logged_at is None or now - self._operations_logged_at >= 300:
+                self._operations_logged_at = now
+                LOG.warning('Runtime operations sync failed: %s: %s', type(error).__name__, error)
         except Exception:
             LOG.exception('Runtime operations sync failed')
 
@@ -827,15 +858,28 @@ class PythonAgent:
             self._offline = False
 
     async def run(self):
-        failures = 0
+        failures, lost_at, logged_at, untrusted = 0, 0.0, 0.0, False
         while True:
             try:
                 await self.once()
+                if failures: LOG.info('The Control Plane is reachable again after %.0f seconds (%s failed attempts)', self._clock() - lost_at, failures)
                 failures = 0
             except asyncio.CancelledError: raise
-            except Exception:
+            except Exception as error:
                 failures += 1
-                LOG.exception('Data-plane reconciliation failed (attempt %s)', failures)
+                now = self._clock()
+                if failures == 1: lost_at, untrusted = now, False
+                # A restart often starts as 'connection refused'. A certificate that is then refused does not
+                # go away by itself, so it is written at once, not only with the next line after 5 minutes.
+                refused = 'CERTIFICATE_VERIFY_FAILED' in str(error)
+                if failures == 1 or now - logged_at >= 300 or refused and not untrusted:
+                    untrusted = untrusted or refused
+                    # An unreachable or refusing Control Plane needs no stack trace; anything else does.
+                    logged_at = now
+                    LOG.error('Data-plane reconciliation failed (attempt %s, for %.0f seconds): %s: %s', failures, now - lost_at,
+                              type(error).__name__, error, exc_info=not isinstance(error, httpx.HTTPError))
+                try: await self._reload_ca()
+                except Exception as problem: LOG.warning('MINA_AGENT_CA_BUNDLE cannot be read: %s', problem)
                 try:
                     await self._supervise_offline()
                 except asyncio.CancelledError: raise
@@ -843,7 +887,7 @@ class PythonAgent:
                     LOG.exception('Offline worker supervision failed')
             # While the Control Plane is down (restart, upgrade) back off instead
             # of retrying at the poll rate; workers keep running meanwhile.
-            delay = self.settings.poll_seconds if not failures else min(MAX_RECONNECT_SECONDS, self.settings.poll_seconds * 2 ** min(failures, 6))
+            delay = self.settings.poll_seconds if not failures else min(MAX_RECONNECT_SECONDS, self.settings.poll_seconds * 2 ** min(failures, 6)) * random.uniform(.75, 1)
             await asyncio.sleep(delay)
 
 

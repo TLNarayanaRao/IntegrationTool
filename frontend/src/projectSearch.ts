@@ -21,7 +21,7 @@ export type SearchLocation = StudioLocation | { kind: "property"; key: string; e
 export const locationTask = (location: { kind: string; id?: string; taskId?: string }) => location.kind === "task" ? location.id : location.taskId;
 type SearchAsset = NamedPackageObject & { type?: string; config?: object; content?: string; source_path?: string; library_origin?: {alias: string; public: boolean} | null };
 type Activity = { id: string; name: string; type: string; config: Record<string, unknown> };
-type SearchTask = SearchAsset & { kind: string; activities: Activity[]; task_variables?: {name: string; schema_id?: string}[]; groups?: {id?: string; name: string; config: object}[];
+type SearchTask = SearchAsset & { kind: string; activities: Activity[]; task_variables?: {name: string; schema_id?: string}[]; groups?: {id?: string; name: string; config: object}[]; notes?: {id: string; text: string}[];
   transitions?: {id: string; source: string; target?: string; condition?: unknown}[] };
 export type SearchProject = {
   tasks: SearchTask[];
@@ -44,7 +44,7 @@ export type ProjectSearchRow = {
 };
 
 const assetKinds = { tasks: "task", resources: "resource", schemas: "schema" } as const;
-export const projectSearchKinds = ["Task", "Activity", "Folder", "Connection", "Schema", "Property", "Lookup Table", "Shared Variable", "Library"];
+export const projectSearchKinds = ["Task", "Activity", "Folder", "Connection", "Schema", "Property", "Lookup Table", "Shared Variable", "Library", "Note"];
 const visible = (item: SearchAsset) => !item.library_origin || item.library_origin.public;
 const assetLabel = (kind: AssetReferenceTarget["kind"]) => kind === "resource" ? "Connection" : kind === "schema" ? "Schema" : "Task";
 const assetPath = (asset: SearchAsset) => `${asset.package_path || "Default"}/${asset.name}`;
@@ -72,6 +72,10 @@ export function projectSearchIndex(project: SearchProject, packages: Partial<Rec
       kind: "Activity", detail: [assetPath(task), activity.type, activity.config.operation].filter(Boolean).join(" · "),
       location: {kind: "task", id: task.id, activityId: activity.id},
       target: {kind: "activity", taskId: task.id, id: activity.id},
+    });
+    for (const note of task.notes || []) if (note.text.trim()) results.push({
+      key: JSON.stringify(["note", task.id, note.id]), name: note.text.trim().replace(/\s+/g, " ").slice(0, 200), kind: "Note",
+      detail: assetPath(task), location: {kind: "task", id: task.id},
     });
   }
   for (const [environment, properties] of Object.entries(project.properties)) {
@@ -162,7 +166,15 @@ function activityReferences(project: SearchProject, target: ActivityReferenceTar
   return rows;
 }
 
-export function projectReferences(project: SearchProject, target: ReferenceTarget): ProjectSearchRow[] {
+/** Every text in the settings with its place. Kept per settings object while many targets are looked up in one project. */
+export type SettingTexts = WeakMap<object, (readonly [path: string, text: string])[]>;
+function settingTexts(config: unknown, path: string): (readonly [string, string])[] {
+  if (typeof config === "string") return config ? [[path, config]] : [];
+  if (Array.isArray(config)) return config.flatMap(child => settingTexts(child, path));
+  return config && typeof config === "object" ? Object.entries(config).flatMap(([field, child]) => settingTexts(child, path ? `${path}.${field}` : field)) : [];
+}
+
+export function projectReferences(project: SearchProject, target: ReferenceTarget, texts: SettingTexts = new WeakMap()): ProjectSearchRow[] {
   if (target.kind === "activity") return activityReferences(project, target);
   if (target.kind === "lookup") return lookupUsages(project as unknown as LookupProject, target.id);
   if (target.kind === "sharedVariable") return sharedVariableUsages(project.tasks, project.shared_variables || [], target.id);
@@ -182,39 +194,40 @@ export function projectReferences(project: SearchProject, target: ReferenceTarge
       !assets.some(item => item.id === value && item.id !== target.id) &&
       assets.filter(item => item.name === value).length === 1;
   };
-  const scan = (config: unknown, path: string, matches: Set<string>) => {
-    if (typeof config === "string") {
-      if (target.kind === "property") {
-        if (usesProperty(config)) matches.add(path);
-        return;
-      }
-      const field = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
-      if (target.kind === "task" && field === "mcptools") {
-        if (config.split("\n").some(line => matchesSelector(line.split("|")[0]))) matches.add(path);
-        return;
-      }
-      const selector = target.kind === "task" ? /^(?:dynamic)?taskid$/ :
-        target.kind === "resource" ? /(?:resourceid|connectionid|managerid)$/ :
-        /(?:schemaid|formatassetid|dataformatid)$/;
-      if (!selector.test(field)) return;
-      if (matchesSelector(config)) matches.add(path);
-      if (/^\$\{[^{}]+\}$/.test(config)) {
-        const environments = profiles.filter(([, values]) => {
-          const value = fillProperties(config, values);
-          return typeof value === "string" && matchesSelector(value);
-        }).map(([environment]) => environment);
-        if (environments.length) matches.add(`${path} (${environments.join(", ")})`);
-      }
-    } else if (Array.isArray(config)) {
-      for (const child of config) scan(child, path, matches);
-    } else if (config && typeof config === "object") {
-      for (const [field, child] of Object.entries(config)) scan(child, path ? `${path}.${field}` : field, matches);
+  const selector = target.kind === "task" ? /^(?:dynamic)?taskid$/ :
+    target.kind === "resource" ? /(?:resourceid|connectionid|managerid)$/ :
+    /(?:schemaid|formatassetid|dataformatid)$/;
+  const scan = (config: string, path: string, matches: Set<string>) => {
+    if (target.kind === "property") {
+      // A use always spells the whole name; most texts do not, and reading each reference is slow.
+      if (config.includes(target.id) && usesProperty(config)) matches.add(path);
+      return;
+    }
+    const field = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+    if (target.kind === "task" && field === "mcptools") {
+      if (config.split("\n").some(line => matchesSelector(line.split("|")[0]))) matches.add(path);
+      return;
+    }
+    if (!selector.test(field)) return;
+    if (matchesSelector(config)) matches.add(path);
+    if (/^\$\{[^{}]+\}$/.test(config)) {
+      const environments = profiles.filter(([, values]) => {
+        const value = fillProperties(config, values);
+        return typeof value === "string" && matchesSelector(value);
+      }).map(([environment]) => environment);
+      if (environments.length) matches.add(`${path} (${environments.join(", ")})`);
     }
   };
 
   const add = (row: Omit<ProjectSearchRow, "detail">, config: unknown, path: string, context: string) => {
     const matches = new Set<string>();
-    scan(config, path, matches);
+    const cache = config && typeof config === "object" && !path ? config : undefined;
+    let entries = cache && texts.get(cache);
+    if (!entries) {
+      entries = settingTexts(config, path);
+      if (cache) texts.set(cache, entries);
+    }
+    for (const [place, text] of entries) scan(text, place, matches);
     if (matches.size) results.push({...row, detail: [context, ...matches].filter(Boolean).join(" · ")});
   };
   for (const task of project.tasks.filter(item => !item.library_origin)) {

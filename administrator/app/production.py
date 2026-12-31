@@ -25,8 +25,8 @@ TICK_HOOKS: list = []
 def overview(request: Request) -> dict[str, Any]:
     identity = pc.caller(request)
     technology = pc.is_technology(identity)
-    visible_rollouts = [value for value in rollouts.rollouts() if technology or value.get("teamId") == identity.get("teamId")]
-    visible_promotions = [value for value in promotions.promotions() if technology or value.get("teamId") == identity.get("teamId")]
+    visible_rollouts = [value for value in rollouts.rollouts() if pc.reads_team(identity, value.get("teamId"))]
+    visible_promotions = [value for value in promotions.promotions() if pc.reads_team(identity, value.get("teamId"))]
     output: dict[str, Any] = {
         "time": pc.stamp(),
         "rollouts": {"active": sum(value.get("status") in rollouts.ACTIVE for value in visible_rollouts),
@@ -46,6 +46,7 @@ def overview(request: Request) -> dict[str, Any]:
         output["expiry"] = {"expiring": sum(item["status"] == "EXPIRING" for item in expiry.inventory()),
                             "expired": sum(item["status"] == "EXPIRED" for item in expiry.inventory())}
         output["notificationChannels"] = len(notifications.channels())
+        output["notificationsWaiting"] = notifications.waiting_count()
     return output
 
 
@@ -109,6 +110,7 @@ def install(app: FastAPI, core: Any) -> None:
     async def start() -> None:
         if not SETTINGS["loops"]:
             return
+        await asyncio.to_thread(notifications.start)
         app.state.production_tasks = [asyncio.create_task(runner_loop()), asyncio.create_task(alert_rules.loop()),
                                       asyncio.create_task(cp_backup.loop())]
 
@@ -118,6 +120,7 @@ def install(app: FastAPI, core: Any) -> None:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         app.state.production_tasks = []
+        await asyncio.to_thread(notifications.stop)
         await asyncio.to_thread(notifications.drain, 5.0)
 
     app.router.on_startup.append(start)

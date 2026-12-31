@@ -1,13 +1,23 @@
-import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import { errorText } from "./apiError";
+import { useContext, useEffect, useId, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { CircleHelp, Filter, FunctionSquare, GitBranch, Layers, Link2, Repeat, Type, X } from "lucide-react";
 import MappingExpressionInput from "./MappingExpressionInput";
 import FunctionHelpDialog from "./FunctionHelpDialog";
+import { functionSuggestions } from "./functionSuggestions";
 import { mapperFunctionCatalog, mapperFunctionCategories } from "./mapper-functions";
 import {
   chooseRule, conditionExpression, conditionOperators, describeMapping, functionCall, functionDefaults, functionParameters, ifRule,
   loopRule, missingArguments, parseCondition, previewRule, relativeKey, slotExpression,
   type ConditionPart, type FunctionParameter, type GuidedCondition,
 } from "./mappingAssistBuilders";
+import { lastRunText, openPlaceholder, previewProperties, previewText, sourceReferences, tryDocument } from "./mappingPreview";
+import { validateMapping } from "./mappingValidation";
+import { PropertyContext } from "./PropertyField";
+
+// Values typed to try a mapping stay while the Studio is open, so the next field that reads the same source has them.
+const triedValues = new Map<string, string>();
+// A larger sample is only run on request: the result is calculated while typing.
+const AUTOMATIC_SAMPLE = 200_000;
 
 // Reads the current loop item (focus paths and loop functions).
 const loopFocusPattern = /(?:^|[^\w.$])(?:\.\.?\/|current\(\)|current-group\(\)|current-grouping-key\(\)|current-element\(\)|parent-item\(\)|position\(\))/;
@@ -24,6 +34,8 @@ type Action = "map" | "fixed" | "if" | "choose" | "repeat" | "group" | "function
 export type MappingAssistProps = {
   label: string; type?: string; repeating?: boolean; structural?: boolean; required?: boolean; duplicateRoot?: boolean;
   value: any; paths: string[]; sources: AssistSource[]; customFunctions?: Array<{ name: string; parameters: string[]; description?: string }>;
+  /** Names the task input is read by, to start its values from the last run. */
+  inputRoots?: string[];
   sample?: string; autoMapsChildren?: boolean; apply: (change: AssistChange) => void; onClose: () => void;
 };
 
@@ -65,13 +77,13 @@ function Slot({ label, value, onChange, paths, placeholder }: { label: string; v
 }
 
 function ConditionEditor({ value, onChange, paths, label }: { value: string; onChange: (value: string) => void; paths: string[]; label: string }) {
-  const parsed = useMemo(() => parseCondition(value), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const parsed = useMemo(() => parseCondition(value, paths), []); // eslint-disable-line react-hooks/exhaustive-deps
   const [guided, setGuided] = useState<GuidedCondition | null>(parsed);
   const [raw, setRaw] = useState(!parsed);
   const update = (next: GuidedCondition) => { setGuided(next); onChange(conditionExpression(next, paths)); };
   const patch = (index: number, change: Partial<ConditionPart>) => guided && update({ ...guided, parts: guided.parts.map((part, current) => current === index ? { ...part, ...change } : part) });
   const toGuided = () => {
-    const next = parseCondition(value);
+    const next = parseCondition(value, paths);
     if (next) { setGuided(next); setRaw(false); }
   };
   if (raw || !guided) return <div className="mapping-assist-condition">
@@ -230,11 +242,12 @@ export default function MappingAssist(props: MappingAssistProps) {
   const [sortBy, setSortBy] = useState(statement === "for-each" || statement === "for-each-group" ? value.sortBy || "" : "");
   const [sortOrder, setSortOrder] = useState(value?.sortOrder || "ascending");
   const [fn, setFn] = useState<{ expression: string; missing: string[] }>({ expression: "", missing: ["function"] });
-  const [preview, setPreview] = useState<{ busy?: boolean; text?: string; error?: string } | null>(null);
+  const [preview, setPreview] = useState<{ key: string; text?: string; kind?: string; error?: string } | null>(null);
+  const [tried, setTried] = useState<Record<string, string>>({});
+  const project = useContext(PropertyContext);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => { root.current?.scrollIntoView({ block: "nearest" }); root.current?.querySelector<HTMLElement>("[role=tab][aria-selected=true]")?.focus({ preventScroll: true }); }, []);
-  useEffect(() => { request.current?.abort(); setPreview(null); }, [action, mapValue, fixed, condition, ifValue, branches, otherwise, loopSource, groupBy, sortBy, sortOrder, fn.expression, structureSource]);
 
   const constantValue = () => {
     const text = String(fixed);
@@ -288,34 +301,63 @@ export default function MappingAssist(props: MappingAssistProps) {
   };
   const outcome = result();
   const commit = () => { if (outcome.change) { apply(outcome.change); onClose(); } };
-  const test = async () => {
-    if (!outcome.change || !sample || outcome.change.kind === "structure" || outcome.change.kind === "clear") return;
-    // A value that reads the current loop item has no item outside its loop: say so rather than show an empty result.
-    if (action !== "repeat" && action !== "group" && loopFocusPattern.test(outcome.expression || "")) {
-      setPreview({ text: "This value reads the current loop item, so it only has a value inside its loop. Use Map & Test to see it for each item." });
-      return;
+  const loop = action === "repeat" || action === "group";
+  const sampled = sample !== undefined && sample.trim() !== "";
+  const rule = outcome.change && (outcome.change.kind === "expression" || outcome.change.kind === "rule") ? previewRule(outcome.change as any, sampled ? type : "any") : undefined;
+  const reads = rule && !sampled && !loop ? sourceReferences(rule).slice(0, 12) : [];
+  const typeOf = (path: string) => sources.find(source => source.expression === "${" + path + "}")?.type;
+  const triedText = (path: string) => tried[path] ?? triedValues.get(path) ?? lastRunText(path, project.lastInput, props.inputRoots || []);
+  // Either the reason there is no result yet, or the request that calculates it.
+  const plan = (): { hint?: string; literal?: string; url?: string; body?: string } => {
+    if (!rule || loop && !sampled) return {};
+    const expression = outcome.change!.kind === "expression" ? String(outcome.change!.value) : "";
+    if (!loop && loopFocusPattern.test(outcome.expression || "")) return { hint: "This value reads the current loop item, so it only has a value inside its loop. Use Map & Test or Debug to see it for each item." };
+    if (/^"(?:[^"\\]|\\.)*"$/.test(expression)) {
+      const typedText = mapValue.trim();
+      const named = action === "map" && /^[\w:-]+$/.test(typedText) && functionSuggestions(typedText, { functions: project.functions }).length > 0;
+      return { literal: JSON.parse(expression), hint: named ? "This is saved as text. To use a function, pick it from the list." : undefined };
     }
+    const placeholder = openPlaceholder(expression);
+    if (placeholder) return { hint: `Replace ${placeholder} with a field or a value.` };
+    const problem = expression && validateMapping(expression, "any", paths);
+    if (problem) return { hint: problem };
+    const needed = previewProperties(rule, project.properties);
+    if (needed.secret.length) return { hint: `Reads the password property ${needed.secret.join(", ")}, so the result is not shown.` };
+    if (needed.missing.length) return { hint: `No property named ${needed.missing.join(", ")} in ${project.environment ? `the ${project.environment} environment` : "this environment"}.` };
+    if (sampled) return { url: "/api/mapper/test", body: JSON.stringify({ ...(sample!.trimStart().startsWith("<") ? { input: sample!.trimStart() } : { inputJson: sample }), properties: needed.used,
+      mappings: [rule], options: { onMappingError: "fail", customFunctions: props.customFunctions || [] } }) };
+    const filled = reads.map(path => ({ path, type: typeOf(path), text: triedText(path) })).filter(item => item.text !== "");
+    if (reads.length && !filled.length) return { hint: `Enter a value for ${reads.join(", ")} under Try with to see the result.` };
+    return { url: "/api/mapper/evaluate", body: JSON.stringify({ rule, document: tryDocument(filled), properties: needed.used, customFunctions: props.customFunctions || [] }) };
+  };
+  const planned = plan();
+  const evaluationKey = planned.body || "";
+  const evaluate = async (url: string, body: string) => {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    setPreview({ busy: true });
     try {
-      const text = sample.trimStart();
-      const input = text.startsWith("<") ? { input: text } : { inputJson: sample };
-      const response = await fetch("/api/mapper/test", { method: "POST", signal: controller.signal, headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...input, mappings: [previewRule(outcome.change as any, type)], options: { onMappingError: "fail" } }) });
-      const output = await response.json();
-      if (!response.ok) throw new Error(output.detail || "The test failed.");
+      const response = await fetch(url, { method: "POST", signal: controller.signal, headers: { "content-type": "application/json" }, body });
+      const output = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(errorText(output, "The value could not be calculated.").replace(/^Mapping failed: (?:value: )?/, ""));
       if (controller.signal.aborted) return;
-      const mapped = output.output && typeof output.output === "object" && "value" in output.output ? output.output.value : undefined;
-      const loop = action === "repeat" || action === "group";
-      setPreview({ text: mapped === undefined ? (loop ? "No items for this sample." : "No value: the field is left out for this sample.")
-        : loop && Array.isArray(mapped) ? `${mapped.length} ${action === "group" ? "group" : "item"}${mapped.length === 1 ? "" : "s"}${action === "group" ? `: ${mapped.map(key => JSON.stringify(key)).join(", ")}` : ""}`
-        : JSON.stringify(mapped, null, 2) });
+      const present = sampled ? !!output.output && typeof output.output === "object" && "value" in output.output : output.present;
+      const mapped = sampled ? output.output?.value : output.value;
+      setPreview({ key: body, ...(!present ? { text: loop ? "No items for this sample." : "No value: the field is left out." }
+        : loop && Array.isArray(mapped) ? { text: `${mapped.length} ${action === "group" ? "group" : "item"}${mapped.length === 1 ? "" : "s"}${action === "group" ? `: ${mapped.map(key => JSON.stringify(key)).join(", ")}` : ""}` }
+        : previewText(mapped)) });
     } catch (error) {
-      if (!controller.signal.aborted) setPreview({ error: error instanceof Error ? error.message : String(error) });
+      if (!controller.signal.aborted) setPreview({ key: body, error: error instanceof Error ? error.message : String(error) });
     }
   };
+  const automatic = !!planned.url && (!sampled || sample!.length <= AUTOMATIC_SAMPLE);
+  useEffect(() => {
+    request.current?.abort();
+    if (!automatic || !planned.url || !evaluationKey) return;
+    const url = planned.url, timer = setTimeout(() => void evaluate(url, evaluationKey), 300);
+    return () => clearTimeout(timer);
+  }, [evaluationKey, automatic]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shown = preview && preview.key === evaluationKey ? preview : null;
   const actions = Object.keys(actionInfo) as Action[];
   const tabKey = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
@@ -402,17 +444,25 @@ export default function MappingAssist(props: MappingAssistProps) {
       </>}
       {action === "function" && <FunctionPicker initial={current} paths={paths} customFunctions={props.customFunctions}
         setResult={(expression, missing) => setFn(previous => previous.expression === expression && previous.missing.join() === missing.join() ? previous : { expression, missing })}/>}
+      {reads.length > 0 && <fieldset className="mapping-assist-try"><legend>Try with</legend>
+        {reads.map(path => <label key={path}><span title={path}>{path === "last" ? "Previous output (XML)" : path}</span>
+          <input aria-label={`Value of ${path} to try`} value={triedText(path)} placeholder={typeOf(path) || "Value"} spellCheck={false}
+            onChange={event => { const text = event.target.value; triedValues.set(path, text); setTried(values => ({ ...values, [path]: text })); }}/></label>)}
+        <small>Only used to show the result here. The mapping is not changed.</small></fieldset>}
     </div>
     <footer>
       <div className="mapping-assist-preview" aria-live="polite">
-        {outcome.expression && <><small>Result</small><code>{outcome.expression}</code></>}
-        {outcome.error && <small className="mapping-assist-hint">{outcome.error}</small>}
-        {preview && <div className={`mapping-assist-test ${preview.error ? "error" : ""}`} role="status">
-          {preview.busy ? "Testing…" : preview.error ? preview.error : <><small>Sample output</small><pre>{preview.text}</pre></>}</div>}
+        {(planned.literal !== undefined || planned.url) && <div className={`mapping-assist-test ${shown?.error ? "error" : ""}`} role="status">
+          <small>Result{planned.literal !== undefined ? " · text" : shown?.kind ? ` · ${shown.kind}` : ""}</small>
+          {planned.literal !== undefined ? <pre>{planned.literal || "(empty)"}</pre>
+            : shown ? shown.error ? <p>{shown.error}</p> : <pre>{shown.text}</pre>
+            : <p>{automatic ? "Calculating…" : "Select Test with sample data to calculate it."}</p>}</div>}
+        {outcome.expression && <><small>Mapping</small><code>{outcome.expression}</code></>}
+        {(outcome.error || planned.hint) && <small className="mapping-assist-hint">{outcome.error || planned.hint}</small>}
       </div>
       <div className="mapping-assist-actions">
         <button type="button" className="danger" disabled={value === undefined || value === null || value === ""} title="Remove this mapping" onClick={() => { apply({ kind: "clear" }); onClose(); }}>Clear</button>
-        {sample !== undefined && sample.trim() !== "" && <button type="button" disabled={!outcome.change || outcome.change.kind === "structure" || preview?.busy} onClick={() => void test()}
+        {sampled && <button type="button" disabled={!planned.url} onClick={() => { setPreview(null); void evaluate(planned.url!, evaluationKey); }}
           title="Run only this field against the DataCompose test data">Test with sample data</button>}
         <button type="button" onClick={onClose}>Cancel</button>
         <button type="button" className="primary" disabled={!outcome.change} title="Apply (Ctrl+Enter)" onClick={commit}>Apply</button>

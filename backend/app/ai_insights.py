@@ -25,7 +25,7 @@ MAX_ACTIVITIES = 2000
 STARTERS = {
     ('kafka', 'receive'), ('pubsub', 'subscribe'), ('ems', 'queue_receiver'), ('ems', 'topic_subscriber'),
     ('jms', 'receive_message'), ('amqp', 'receive'), ('basic', 'sqs_receive'), ('basic', 's3_event'),
-    ('basic', 'cdc_receive'), ('basic', 'email_receive'), ('basic', 'as2_receive'), ('sap', 'idoc_listener'),
+    ('basic', 'cdc_receive'), ('basic', 'mllp_receive'), ('basic', 'email_receive'), ('basic', 'as2_receive'), ('sap', 'idoc_listener'),
     ('sap', 'rfc_bapi_listener'), ('http_listener', 'listen'), ('rest', 'receiver'), ('soap', 'service'), ('file', 'poll'),
     ('timer', 'schedule'),
 }

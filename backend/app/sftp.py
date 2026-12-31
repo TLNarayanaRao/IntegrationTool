@@ -150,6 +150,8 @@ def open_connection(config):
                        timeout=timeout, banner_timeout=timeout, auth_timeout=timeout, channel_timeout=timeout,
                        allow_agent=_boolean(config.get('useSshAgent')), look_for_keys=_boolean(config.get('useSshAgent')),
                        **({'transport_factory': _windows_transport_type()} if os.name == 'nt' else {}))
+        if transport := client.get_transport():
+            transport.set_keepalive(30)  # a long transfer on the server side must not look idle to a firewall
         # Channel-open timeout does not bound the subsequent subsystem/version handshake.
         import threading
         from contextlib import suppress

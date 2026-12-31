@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -34,18 +34,22 @@ BULK_PATH = re.compile(r"/api/deployments/bulk/?")
 
 
 def bulk_exempt(body: Any) -> bool:
-    return isinstance(body, dict) and body.get("action") in BULK_EXEMPT_ACTIONS
+    action = body.get("action") if isinstance(body, dict) else None
+    return isinstance(action, str) and action in BULK_EXEMPT_ACTIONS
 
 
-class WindowRequest(BaseModel):
+class WindowUpdate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     startsAt: str
     endsAt: str
-    dataPlaneIds: list[str] = Field(default_factory=list, max_length=200)
-    deploymentIds: list[str] = Field(default_factory=list, max_length=500)
     suppressAlerts: bool = True
     freezeChanges: bool = False
     comment: str = Field(default="", max_length=1000)
+
+
+class WindowRequest(WindowUpdate):
+    dataPlaneIds: list[str] = Field(default_factory=list, max_length=200)
+    deploymentIds: list[str] = Field(default_factory=list, max_length=500)
 
 
 def windows() -> list[dict[str, Any]]:
@@ -86,6 +90,9 @@ def freezing(*, deployment_id: str | None = None, plane_id: str | None = None, g
     return None
 
 
+ROTATE_PATH = re.compile(r"/api/governance/secrets/rotate/?")
+
+
 def freeze_target(method: str, path: str, body: Any = None, *,
                   exempt: set[str] | frozenset[str] = frozenset(FREEZE_EXEMPT_ACTIONS)) -> dict[str, Any] | None:
     """Return the scope a mutating request touches, or None when it is not guarded.
@@ -97,7 +104,9 @@ def freeze_target(method: str, path: str, body: Any = None, *,
 
     A bulk request is guarded unless ``body`` shows an exempt action (a bulk
     stop, like a single stop); callers that have not read the body get
-    ``{"global": True, "bulk": True}`` and decide after reading it."""
+    ``{"global": True, "bulk": True}`` and decide after reading it. A secret
+    rotation changes each listed deployment directly, so with a body its
+    ``deploymentIds`` are checked against scoped freezes too."""
     if method not in MUTATING:
         return None
     if re.fullmatch(r"/api/deployments/?", path):
@@ -126,8 +135,10 @@ def freeze_target(method: str, path: str, body: Any = None, *,
         return {"deploymentId": match[1]}
     # Secret rotation and rollback change (and may restart) running deployments,
     # like PUT /api/deployments/{id}/secrets; restarting leftover workers starts them.
-    if re.fullmatch(r"/api/governance/secrets/rotate/?", path):
-        return {"global": True}
+    if ROTATE_PATH.fullmatch(path):
+        ids = body.get("deploymentIds") if isinstance(body, dict) else None
+        ids = [value for value in ids if isinstance(value, str)] if isinstance(ids, list) else []
+        return {"global": True, "deploymentIds": ids} if ids else {"global": True}
     match = re.fullmatch(r"/api/governance/secrets/([^/]+)/[^/]+/rollback", path)
     if match:
         return {"deploymentId": match[1]}
@@ -141,17 +152,22 @@ def blocking_window(target: dict[str, Any]) -> dict[str, Any] | None:
     if target.get("deploymentId"):
         item = pc.deployment(target["deploymentId"])
         return freezing(deployment_id=target["deploymentId"], plane_id=pc.plane_of(item) if item else None)
+    if target.get("deploymentIds"):
+        planes = {item.get("id"): pc.plane_of(item) for item in pc.deployments()}
+        found = (freezing(deployment_id=key, plane_id=planes.get(key)) for key in dict.fromkeys(target["deploymentIds"]))
+        return next((window for window in found if window is not None), None)
     return freezing(global_only=True)
 
 
 async def freeze_middleware(request: Request, call_next):
     target = freeze_target(request.method, request.url.path)
-    if target is not None and target.get("bulk"):
+    if target is not None and (target.get("bulk") or ROTATE_PATH.fullmatch(request.url.path)):
         try:
-            if bulk_exempt(await pc.read_json_body(request)):
-                target = None
-        except pc.UninspectableBody:
-            pass  # fail closed: an unreadable bulk body is treated as a change
+            target = freeze_target(request.method, request.url.path, await pc.read_json_body(request))
+        except pc.UninspectableBody as error:
+            if not target.get("bulk"):  # which deployments a rotation touches is unknown
+                return JSONResponse(status_code=error.status, content={"detail": error.detail})
+            # fail closed: an unreadable bulk body is treated as a change
     if target is not None:
         window = await asyncio.to_thread(blocking_window, target)
         if window is not None:
@@ -168,6 +184,19 @@ async def freeze_middleware(request: Request, call_next):
                               "Technology Team operators can override with the X-MINA-Freeze-Override header.",
                     "maintenanceWindowId": window.get("id")})
     return await call_next(request)
+
+
+def checked_times(payload: WindowUpdate, starts: datetime) -> tuple[datetime, datetime]:
+    if not pc.text(payload.name, 120):
+        raise HTTPException(422, "A name is required")
+    ends = pc.require_date(payload.endsAt, "endsAt")
+    if ends <= starts:
+        raise HTTPException(422, "endsAt must be after startsAt")
+    if ends - starts > timedelta(days=31):
+        raise HTTPException(422, "A maintenance window can last at most 31 days")
+    if not payload.suppressAlerts and not payload.freezeChanges:
+        raise HTTPException(422, "Choose alert suppression, a change freeze, or both")
+    return starts, ends
 
 
 def register(router: APIRouter) -> None:
@@ -199,13 +228,7 @@ def register(router: APIRouter) -> None:
     @router.post("/maintenance-windows")
     def create_window(payload: WindowRequest, request: Request):
         identity = pc.require_technology(request)
-        starts, ends = pc.require_time(payload.startsAt, "startsAt"), pc.require_time(payload.endsAt, "endsAt")
-        if ends <= starts:
-            raise HTTPException(422, "endsAt must be after startsAt")
-        if ends - starts > timedelta(days=31):
-            raise HTTPException(422, "A maintenance window can last at most 31 days")
-        if not payload.suppressAlerts and not payload.freezeChanges:
-            raise HTTPException(422, "Choose alert suppression, a change freeze, or both")
+        starts, ends = checked_times(payload, pc.require_date(payload.startsAt, "startsAt"))
         known_planes = {plane["id"] for plane in pc.core().data_plane_inventory()}
         unknown = [value for value in payload.dataPlaneIds if value not in known_planes]
         if unknown:
@@ -227,6 +250,29 @@ def register(router: APIRouter) -> None:
                  f"suppress={item['suppressAlerts']} freeze={item['freezeChanges']}", identity=identity)
         return item
 
+    @router.put("/maintenance-windows/{window_id}")
+    def update_window(window_id: str, payload: WindowUpdate, request: Request):
+        """Extend, shorten or reschedule a window that has not ended. Its scope stays as it is,
+        and a window that has started keeps its start."""
+        identity = pc.require_technology(request)
+        with pc.core().STATE_LOCK:
+            values, now = windows(), pc.utcnow()
+            item = next((value for value in values if value.get("id") == window_id), None)
+            if item is None:
+                raise HTTPException(404, "Maintenance window not found")
+            previous, stored = pc.parse_time(item.get("endsAt")), pc.parse_time(item.get("startsAt"))
+            if item.get("cancelledAt") or previous is None or stored is None or previous <= now:
+                raise HTTPException(409, "The maintenance window has ended; schedule a new one")
+            starts, ends = checked_times(payload, stored if stored <= now else pc.require_date(payload.startsAt, "startsAt"))
+            if ends <= now:
+                raise HTTPException(422, "endsAt has passed. Cancel the window to end it now")
+            item.update(payload.model_dump(exclude_unset=True), startsAt=starts.isoformat(), endsAt=ends.isoformat(),
+                        updatedBy=identity.get("name"), updatedAt=pc.stamp())
+            pc.save(WINDOWS_FILE, values)
+        pc.audit("maintenance.update", window_id, f"{item['name']} {item['startsAt']} - {item['endsAt']} (ended {previous.isoformat()} before) "
+                 f"suppress={item['suppressAlerts']} freeze={item['freezeChanges']}", identity=identity)
+        return item
+
     @router.post("/maintenance-windows/{window_id}/cancel")
     def cancel_window(window_id: str, request: Request):
         identity = pc.require_technology(request)
@@ -235,6 +281,8 @@ def register(router: APIRouter) -> None:
             item = next((value for value in values if value.get("id") == window_id), None)
             if item is None:
                 raise HTTPException(404, "Maintenance window not found")
+            if item.get("cancelledAt"):
+                raise HTTPException(409, "The maintenance window is already cancelled")
             item.update(cancelledAt=pc.stamp(), cancelledBy=identity.get("name"))
             pc.save(WINDOWS_FILE, values)
         pc.audit("maintenance.cancel", window_id, item.get("name", ""), identity=identity)

@@ -82,7 +82,7 @@ def database():
 
 def _encode(document) -> tuple[bytes, str]:
     def encode(value):
-        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), default=str).encode('utf-8')
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), default=str).encode('utf-8', 'backslashreplace')
     content = {key: value for key, value in document.items() if key not in VIEW_KEYS}
     return zlib.compress(encode(document), 6), hashlib.sha256(encode(content)).hexdigest()
 

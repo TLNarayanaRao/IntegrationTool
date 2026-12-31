@@ -49,6 +49,7 @@ public class FakeJmsFactory {
         public void setTimeToLive(long value) { ttl = value; }
         public void send(Message message) {
             if (message.body.equals("FAIL")) throw new IllegalStateException("simulated provider failure");
+            if (message.body.startsWith("SLOW")) try { Thread.sleep(300); } catch (InterruptedException stopped) { throw new IllegalStateException(stopped); }
             message.id = connections + ":" + producers + ":" + (++sends) + ":" + mode + ":" + priority + ":" + ttl + ":" + message.body;
         }
         public void close() {}

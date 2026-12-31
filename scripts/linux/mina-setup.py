@@ -76,6 +76,7 @@ def bundle(output):
     excluded = {'node_modules', '__pycache__', 'dist', 'build', 'release', 'data', 'logs', 'agent-state'}
     source_suffixes = {'.py', '.sh', '.ps1', '.cmd', '.cjs', '.ini', '.txt', '.md',
                        '.java', '.nsi', '.html', '.js', '.css'}
+    web_assets = {'.ico', '.png', '.svg', '.woff2'}  # pictures of the Control Plane pages
     files = []
     for folder in ('administrator', 'backend', 'scripts', 'java-bridge', 'drivers'):
         base = SOFTWARE / folder
@@ -88,6 +89,7 @@ def bundle(output):
                     continue
                 relative = path.relative_to(SOFTWARE).as_posix()
                 if (path.suffix in source_suffixes or relative in BUNDLED_RUNTIME_DATA
+                        or path.suffix in web_assets and relative.startswith('administrator/web/')
                         or relative == 'administrator/bin/minaadmin'):
                     files.append(path)
     files.extend(SOFTWARE / 'docs' / name for name in

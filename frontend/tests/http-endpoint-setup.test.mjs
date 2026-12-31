@@ -11,7 +11,7 @@ for (const [file, names] of [
   ["HttpContentTypePicker.tsx", ["savedContentTypes"]],
   ["HttpRequestParameters.tsx", ["validateRequestParameters"]],
   ["HttpEndpointSetup.tsx", ["isHttpEndpoint", "newEndpointDraft", "endpointConfig"]],
-  ["main.tsx", ["uniqueActivityName", "isTaskTerminal", "withHttpResponse", "ensureTaskEnd"]],
+  ["main.tsx", ["uniqueActivityName", "isTaskTerminal", "withHttpResponse", "lacksTaskEnd", "ensureTaskEnd"]],
 ]) {
   const source = await readFile(new URL(`../src/${file}`, import.meta.url), "utf8");
   const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

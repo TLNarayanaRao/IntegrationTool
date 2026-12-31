@@ -3,7 +3,7 @@
 // reported when Find References finds no configured reference AND its id (or
 // property key) is not mentioned anywhere else in the project, so dynamic or
 // expression-built references are not reported as unused.
-import { locationTask, projectReferences, type ProjectSearchRow, type SearchProject } from "./projectSearch";
+import { locationTask, projectReferences, type ProjectSearchRow, type SearchProject, type SettingTexts } from "./projectSearch";
 
 export const RUNTIME_SETTINGS = /^(runtime|advanced)\./;
 
@@ -14,7 +14,7 @@ const quoted = (value: string) => JSON.stringify(value);
 const path = (item: { package_path?: string; name: string }) => `${item.package_path || "Default"}/${item.name}`;
 
 export function unusedItems(project: SearchProject): UnusedRow[] {
-  const rows: UnusedRow[] = [];
+  const rows: UnusedRow[] = [], settings: SettingTexts = new WeakMap();
   const tasks = project.tasks as unknown as Owned[];
   const resources = project.resources as unknown as Owned[];
   const schemas = project.schemas as unknown as Owned[];
@@ -31,13 +31,13 @@ export function unusedItems(project: SearchProject): UnusedRow[] {
 
   for (const resource of resources.filter(item => !item.library_origin)) {
     const owner = `resource:${resource.id}`;
-    if (projectReferences(project, { kind: "resource", id: resource.id }).length || mentioned(quoted(resource.id), owner)) continue;
+    if (projectReferences(project, { kind: "resource", id: resource.id }, settings).length || mentioned(quoted(resource.id), owner)) continue;
     rows.push({ key: owner, name: resource.name, kind: "Connection", detail: resource.package_path || "Default",
       location: { kind: "resource", id: resource.id }, target: { kind: "resource", id: resource.id }, reason: "No activity, loop, connection or property refers to it." });
   }
   for (const schema of schemas.filter(item => !item.library_origin)) {
     const owner = `schema:${schema.id}`;
-    if (projectReferences(project, { kind: "schema", id: schema.id }).length || mentioned(quoted(schema.id), owner)) continue;
+    if (projectReferences(project, { kind: "schema", id: schema.id }, settings).length || mentioned(quoted(schema.id), owner)) continue;
     // Schemas can import each other by name (XSD include/import, $ref).
     if (texts.some(entry => entry.owner !== owner && entry.owner.startsWith("schema:") && entry.text.includes(schema.name))) continue;
     rows.push({ key: owner, name: schema.name, kind: "Schema", detail: schema.package_path || "Default",
@@ -45,7 +45,7 @@ export function unusedItems(project: SearchProject): UnusedRow[] {
   }
   for (const task of tasks.filter(item => !item.library_origin && item.kind === "subtask")) {
     const owner = `task:${task.id}`;
-    const external = projectReferences(project, { kind: "task", id: task.id }).filter(row =>
+    const external = projectReferences(project, { kind: "task", id: task.id }, settings).filter(row =>
       locationTask(row.location) !== task.id);
     if (external.length || mentioned(quoted(task.id), owner) || mentioned(quoted(path(task)), owner)) continue;
     rows.push({ key: owner, name: task.name, kind: "Task", detail: `${task.package_path || "Default"} · Subtask`,
@@ -58,7 +58,7 @@ export function unusedItems(project: SearchProject): UnusedRow[] {
   for (const [key, environments] of [...keys].sort(([a], [b]) => a.localeCompare(b))) {
     // runtime.* and advanced.* are environment settings the runtime reads itself (log folder, retry and group defaults).
     if (RUNTIME_SETTINGS.test(key)) continue;
-    if (projectReferences(project, { kind: "property", id: key }).length) continue;
+    if (projectReferences(project, { kind: "property", id: key }, settings).length) continue;
     // Any mention outside the properties files (getMinaProperty('key'), scripts, built expressions) counts as used.
     if (texts.some(entry => entry.owner !== "properties" && entry.text.includes(key))) continue;
     rows.push({ key: `property:${key}`, name: key, kind: "Property", detail: environments.map(name => `${name}.properties`).join(", "),

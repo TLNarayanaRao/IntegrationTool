@@ -74,6 +74,13 @@ def jobs(deployment_id: str) -> list[dict[str, Any]]:
     return oc.load(store_name(deployment_id), [])
 
 
+def recorded(deployment_ids: Any) -> set[str]:
+    """The deployments that have a failed-job store, from one directory listing."""
+    directory = pc.data_path(oc.name("failed-jobs"))
+    stored = {path.name for path in directory.glob("*.json")} if directory.is_dir() else set()
+    return {value for value in deployment_ids if f"{pc.core().safe(value)}.json" in stored}
+
+
 def save_jobs(deployment_id: str, values: list[dict[str, Any]]) -> None:
     cutoff = pc.utcnow() - timedelta(days=retention_days())
     values = [value for value in values if (pc.parse_time(value.get("receivedAt")) or cutoff) > cutoff
@@ -101,19 +108,32 @@ def _clean_fault(value: Any) -> dict[str, str]:
             if key in {"message", "activityId", "activityName", "activityType", "faultType", "faultCode", "code", "errorType"}}
 
 
+def _input_types(value: Any) -> list[dict[str, Any]]:
+    """Where the input holds amounts, dates or bytes that were written as text (the engine restores them on replay)."""
+    output = []
+    for item in value[:2000] if isinstance(value, list) else []:
+        path = item.get("path") if isinstance(item, dict) else None
+        if (isinstance(path, list) and len(path) <= 100 and item.get("type") in {"decimal", "bytes", "datetime", "date", "time", "uuid"}
+                and all(isinstance(step, str) and len(step) <= 500 or type(step) is int for step in path)):
+            output.append({"path": path, "type": item["type"]})
+    return output
+
+
 def normalize(raw: dict[str, Any], item: dict[str, Any], starter_kinds: dict[str, str]) -> dict[str, Any] | None:
     """Agents are untrusted: keep only known fields, bounded and typed."""
     if not isinstance(raw, dict) or not isinstance(raw.get("id"), str) or not JOB_ID.fullmatch(raw["id"]):
         return None
-    try:  # half of a surrogate pair, NaN and Infinity could be stored but never sent to a browser again
-        raw = json.loads(json.dumps(raw, ensure_ascii=False).encode("utf-8", "replace"), parse_constant=str)
+    try:  # half of an emoji, NaN and Infinity could be stored but never sent to a browser again
+        text = json.dumps(raw)
+        job_input = json.loads(text, parse_constant=str).get("input")  # exactly what the job received: it is replayed
+        # Names and messages show half of an emoji as the text \ud83d.
+        raw = json.loads(re.sub("[\ud800-\udfff]", lambda half: f"\\\\u{ord(half[0]):04x}", json.dumps(raw, ensure_ascii=False)), parse_constant=str)
     except (TypeError, ValueError, RecursionError):
         return None
     task_id = pc.text(raw.get("taskId"), 160)
     if not task_id:
         return None
     encoding = raw.get("inputEncoding") if raw.get("inputEncoding") in {"json", "base64"} else None
-    job_input = raw.get("input")
     truncated = bool(raw.get("inputTruncated")) or encoding is None
     if encoding is not None:
         try:
@@ -136,6 +156,7 @@ def normalize(raw: dict[str, Any], item: dict[str, Any], starter_kinds: dict[str
             "fault": _clean_fault(raw.get("fault")), "inputEncoding": encoding, "inputTruncated": truncated,
             "inputBytes": pc.core().reported_number(raw.get("inputBytes")),
             "inputLossy": [pc.text(value, 40) for value in raw.get("inputLossy") or []][:10] if isinstance(raw.get("inputLossy"), list) else [],
+            **({"inputTypes": types} if encoding == "json" and (types := _input_types(raw.get("inputTypes"))) else {}),
             "sealedInput": oc.seal(job_input) if encoding else None,
             "status": "NEW", "replays": [],
             **({"trackedFields": fields} if (fields := clean_fields(raw.get("trackedFields"))) else {})}
@@ -236,7 +257,7 @@ def replay(payload: ReplayRequest, request: Request) -> dict[str, Any]:
                     continue
                 job_input, encoding, edited = oc.unseal(job["sealedInput"]), job.get("inputEncoding") or "json", False
             spec = {"taskId": job["taskId"], "entryActivityId": job.get("entryActivityId"), "mode": job.get("mode"),
-                    "inputEncoding": encoding}
+                    "inputEncoding": encoding, **({"inputTypes": job["inputTypes"]} if job.get("inputTypes") else {})}
             try:
                 command = runtime_commands.enqueue(item, spec, job_input, identity=identity, reason=reason,
                                                    origin={"kind": "failed-job", "id": job["id"]},
@@ -290,8 +311,9 @@ def search(request: Request, *, deployment_id: str | None, status: str | None, t
     needle = (text or "").strip().lower()[:200]
     rows: list[dict[str, Any]] = []
     counts: dict[str, int] = {}
+    stored = recorded([item["id"] for item in deployments])  # one directory listing instead of one file check per deployment
     for item in deployments:
-        for job in jobs(item["id"]):
+        for job in jobs(item["id"]) if item["id"] in stored else ():
             counts[job["status"]] = counts.get(job["status"], 0) + 1
             if status == "OPEN" and job["status"] not in OPEN:
                 continue
@@ -334,7 +356,7 @@ def register(router: APIRouter, agent_router: APIRouter) -> None:
         output["canReplay"] = oc.can_manage(pc.caller(request))
         from . import known_errors  # imports this module
         output["knownError"] = known_errors.for_job(request, job)
-        return output
+        return oc.json_answer(output)
 
     @router.post("/failed-jobs/replay")
     def replay_failed_jobs(payload: ReplayRequest, request: Request):

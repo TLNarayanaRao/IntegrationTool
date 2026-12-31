@@ -7,9 +7,11 @@ import json
 import logging
 import os
 import re
+from functools import lru_cache
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from threading import RLock
+from time import monotonic
 
 from .store import DATA_DIR, safe_component
 from .studio_diagnostics import diagnostics
@@ -71,8 +73,13 @@ def _base_path(project_id: str, project_name: str = "", configured_directory: st
     root = Path(configured or os.getenv("MINA_RUNTIME_LOG_DIR", DATA_DIR / "logs")).expanduser()
     if not root.is_absolute():
         root = DATA_DIR / root
+    # Every job writes logs; look the folder up on disk again after 30 seconds, not each time.
+    return _resolved_path(root, _log_component(project_id, project_name), int(monotonic() // 30))
+
+
+@lru_cache(maxsize=256)
+def _resolved_path(root: Path, safe: str, _period: int) -> Path:
     root = root.resolve()
-    safe = _log_component(project_id, project_name)
     target = (root / safe / f"{safe}.log").resolve()
     if target.parent.parent != root:
         raise ValueError("Invalid project log path")
@@ -216,7 +223,7 @@ def read_project_logs(project_id: str, project_name: str = "", limit: int = 1000
                     for raw in _reverse_lines(stream):
                         if not raw:
                             continue
-                        line = raw.rstrip(b'\r').decode("utf-8", errors="replace")
+                        line = raw.rstrip(b'\r').decode("utf-8", errors="backslashreplace")
                         try:
                             row = json.loads(line)
                         except json.JSONDecodeError:

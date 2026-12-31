@@ -11,7 +11,7 @@ async function topology(metrics){
   const stats=[],elements={'#pageActions':{},'#content':{}};
   const replies={'/api/operator/runtime-tree':{dataPlanes:[{name:'linux-01',status:'ONLINE',capabilities:[{name:'Integration Runtime',namespace:'orders',version:'1.0.0',applications:[{application:'Orders',environment:'dev',state:'RUNNING',instances:[]}]}]},{name:'spare',status:'ONLINE',capabilities:[]}]},
     '/api/operator/metrics':metrics,'/api/operator/commands?limit=30':[],'/api/alerts':[]};
-  const c=vm.createContext({api:async url=>replies[url],q:id=>elements[id],esc:x=>String(x??''),status:x=>x,fmt:x=>x,noAction(){},setStats:x=>stats.push(x),
+  const c=vm.createContext({state:{view:'operations'},api:async url=>replies[url],q:id=>elements[id],esc:x=>String(x??''),status:x=>x,fmt:x=>x,noAction(){},setStats:x=>stats.push(x),
     metric:(value,label)=>`${value} ${label}`,panel:(title,subtitle,body)=>`[${title}|${subtitle}]${body}`});
   vm.runInContext(line('async function renderOperations()'),c);
   await vm.runInContext('renderOperations()',c);

@@ -1,3 +1,4 @@
+import { errorText } from "./apiError";
 import {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState} from "react";
 import ModalLayer from "./ModalLayer";
 import {Entries} from "./LookupTableEditor";
@@ -74,7 +75,7 @@ export default function LookupResources({project,initialTable,save,close:onClose
     setBusy(true);notify("");
     try{
       const response=await fetch("/api/lookups/"+(file?"import":"export?fmt="+fmt),{method:"POST",body:data});
-      if(!response.ok)throw Error((await response.json()).detail || "Lookup transfer failed");
+      if(!response.ok)throw Error(errorText(await response.json().catch(()=>null),"Lookup transfer failed"));
       if(!file){
         const url=URL.createObjectURL(await response.blob()),link=document.createElement("a");
         link.href=url;link.download=active+"." +fmt;link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);return;

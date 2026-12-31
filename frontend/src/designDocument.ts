@@ -1,11 +1,12 @@
 // A self-contained HTML design document: task diagrams, steps, transitions,
 // connections and properties. Property and connection values are never included.
 import { secretProperty } from "./environmentCompare";
+import { receivedPropertyNames } from "./callProperties";
 
 type Activity = { id: string; name: string; type: string; position: { x: number; y: number }; config?: Record<string, any> };
 type Transition = { source: string; target: string; label?: string; type?: string; condition?: string };
 type Group = { id: string; name: string; type: string; member_activity_ids: string[]; parent_group_id?: string | null };
-type DocumentTask = { id: string; name: string; kind: string; description?: string; activities: Activity[]; transitions: Transition[]; groups?: Group[] };
+type DocumentTask = { id: string; name: string; kind: string; description?: string; activities: Activity[]; transitions: Transition[]; groups?: Group[]; notes?: { text: string }[] };
 type DocumentProject = {
   name: string; description?: string; tasks: DocumentTask[]; resources?: { id: string; name: string; type: string }[]; schemas?: { name: string }[];
   properties?: Record<string, { key: string; data_type: string }[]>; packaging?: Record<string, any>;
@@ -65,16 +66,19 @@ export function designDocument(project: DocumentProject, created = new Date()) {
   }
   const tasks = project.tasks.map((task, index) => {
     const names = new Map(task.activities.map(item => [item.id, item.name]));
+    const sent = task.kind === "subtask" ? receivedPropertyNames(task as any, project.tasks as any) : [];
     return `<section id="task-${index}"><h2>${esc(task.name)}</h2><p>${task.kind === "starter" ? "Starter task" : "Subtask"}${task.description ? ` · ${esc(task.description)}` : ""}</p>`
+      + (sent.length ? `<p>Properties from callers: ${esc(sent.join(", "))}</p>` : "")
       + `<div class="scroll">${taskDiagram(task)}</div><h3>Activities</h3>`
       + table(["Name", "Type", "Operation", "Connection"], task.activities.map(item => [item.name, words(item.type), words(item.config?.operation), resources.get(item.config?.resourceId) || ""]))
       + "<h3>Transitions</h3>" + table(["From", "To", "When", "Condition"], task.transitions.map(edge => [names.get(edge.source) || edge.source, names.get(edge.target) || edge.target, kinds[edge.type || "success"] || edge.type, edge.condition || ""]))
       + (task.groups?.length ? "<h3>Loops</h3>" + table(["Name", "Type", "Activities"], task.groups.map(group => [group.name, words(group.type), group.member_activity_ids.map(id => names.get(id) || id).join(", ")])) : "")
+      + (task.notes?.some(note => note.text.trim()) ? `<h3>Notes</h3><ul>${task.notes.filter(note => note.text.trim()).map(note => `<li class="note">${esc(note.text.trim())}</li>`).join("")}</ul>` : "")
       + "</section>";
   }).join("");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(project.name)} design</title><style>
 body{font:15px/1.5 system-ui,sans-serif;color:#172b3a;background:#fff;max-width:1100px;margin:0 auto;padding:24px}h1,h2,h3{line-height:1.25}section{border-top:1px solid #c9d6df;margin-top:28px}
-.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #c9d6df;padding:6px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{background:#eef4f8}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #c9d6df;padding:6px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{background:#eef4f8}.note{white-space:pre-wrap;overflow-wrap:anywhere}
 svg{max-width:none;height:auto}svg text{font:11px system-ui,sans-serif;text-anchor:middle;fill:#172b3a}svg .name{font-weight:600}svg .group-name{text-anchor:start;font-weight:600;fill:#5b4a00}
 .step{fill:#eef7fd;stroke:#2c7da6}.edge{fill:#e9f7ee;stroke:#2f8a55}.group{fill:#fffaf0;stroke:#c29a2b;stroke-dasharray:5 4}path{fill:none;stroke:#54748a;stroke-width:1.5}path.error{stroke:#c0392b}path.condition{stroke:#b7791f}marker path{fill:#54748a;stroke:none}
 @media print{section{break-before:page}.scroll{overflow:visible}svg{max-width:100%}}</style></head><body>

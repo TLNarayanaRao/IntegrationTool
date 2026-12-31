@@ -1,7 +1,7 @@
 """Shared XML, JSON and delimited/fixed data activities for every runtime."""
-import base64, codecs, csv, io, json, re, math, asyncio
+import base64, codecs, csv, io, json, re, math, asyncio, unicodedata
 from decimal import Decimal, InvalidOperation
-from .json_exact import dumps_exact, exact_float
+from .json_exact import dumps_exact, exact_float, scalar_text
 from itertools import islice, takewhile
 import threading
 from functools import lru_cache
@@ -9,6 +9,8 @@ from pathlib import Path
 from lxml import etree
 from .faults import MinaFault
 from .xml_names import XML_ORDER, has_xml_order, legacy_name, ordered_xml_children, xml_mapping_field
+from .text_safety import (decode_received, escape_xml_value, named_xml_errors, reference_illegal, stand_in_value, tolerant_xml,
+                          unescape_xml_value, xml_problem)
 
 @lru_cache(maxsize=8)
 def compiled_xsd(schema, bundle=()):
@@ -80,12 +82,22 @@ def format_xml(content, pretty, default_namespace, cdata_paths):
         root = clone(root, is_root=True)
     def cdata(node, parent=''):
         path = parent + etree.QName(node).localname
-        if (path in paths or node.tag in names) and node.text is not None:
+        # CDATA cannot carry a carriage return: it would be read back as a line feed.
+        if (path in paths or node.tag in names) and node.text is not None and '\r' not in node.text:
             node.text = etree.CDATA(node.text)
         for child in node:
             if isinstance(child.tag, str): cdata(child, path + '.')
     if paths or names: cdata(root)
     return etree.tostring(root, encoding='unicode', pretty_print=pretty).rstrip('\n') if pretty else etree.tostring(root, encoding='unicode')
+
+
+def reading_encoding(name):
+    """The codec that reads a text file: UTF-8, however it is written, also accepts a byte order mark."""
+    name = str(name or '').strip() or 'utf-8'
+    try:
+        return 'utf-8-sig' if codecs.lookup(name).name == 'utf-8' else name
+    except LookupError:
+        return name  # opening the file words the error
 
 
 def encode_xml(content, encoding):
@@ -114,10 +126,21 @@ FORMAT_INPUT_OPTIONS = FORMAT_FIELDS - {'schemaId'} | frozenset(
     'forceEncoding encoding cdataElements validateInput validateOutput suppressXmlDeclaration prettyPrint disablePrettyPrint '
     'formatUsingDefaultNamespacePrefix jsonStyle rootStyle badgerfish useNullForEmptyValues useEmptyValuesForNull '
     'emptyToNull inferPrimitiveTypes ignoreAdditionalJsonFields duplicateKeyPolicy omitNulls indent asciiOnly '
-    'manualStartRecord continueOnError nestedRecords fieldPaths streaming streamBatchSize streamMaxBatchBytes '
+    'invalidCharacters manualStartRecord continueOnError nestedRecords fieldPaths streaming streamBatchSize streamMaxBatchBytes '
     'streamMaxRecordBytes maxRecordLines quoteRecovery groupRecords recordLayouts wholeFileValidation wholeFileXsd wholeFileRules'.split())
 
 
+def xml_text(value):
+    """XML text of one value: xs:boolean, xs:decimal, xs:dateTime and xs:base64Binary spelling."""
+    if isinstance(value, str): return value
+    if isinstance(value, bool): return 'true' if value else 'false'
+    if isinstance(value, Decimal) and value.is_finite(): return format(value, 'f')
+    if isinstance(value, float) and 1e-20 < abs(value) < 1e21: return format(Decimal(str(value)), 'f')  # xs:decimal has no 1e-05
+    text = scalar_text(value)
+    return str(value) if text is None else text
+
+
+@named_xml_errors
 def xml_from_value(name, value, shape=None, *, badger=False, ignore=False, namespaces=None, tree_input=False, generic=False, nil_for_null=True):
     namespaces = dict(namespaces or {})
     declarations = (value.get('@xmlns') or {}) if badger and isinstance(value, dict) else {}
@@ -149,15 +172,15 @@ def xml_from_value(name, value, shape=None, *, badger=False, ignore=False, names
             if key == XML_ORDER or key == '@xmlns' and badger: continue
             if key in ('#text', '$') and (tree_input or badger or key == '$'):
                 if item is not None and not ordered_content:
-                    element.text = str(item).lower() if isinstance(item, bool) else str(item)
+                    element.text = xml_text(item)
                 continue
             if key == '#content' and ordered_content:
                 last = None
                 for part in item:
                     for child, text in part.items():
                         if child == '#text':
-                            if last is None: element.text = (element.text or '') + str(text)
-                            else: last.tail = (last.tail or '') + str(text)
+                            if last is None: element.text = (element.text or '') + xml_text(text)
+                            else: last.tail = (last.tail or '') + xml_text(text)
                         else:
                             field = (xml_mapping_field(fields, child)[1] if child.startswith('{') else fields.get(child)) or None
                             if field and field.get('type') == 'array':
@@ -180,7 +203,7 @@ def xml_from_value(name, value, shape=None, *, badger=False, ignore=False, names
             attr = attr or bool((field or {}).get('xml', {}).get('attribute'))
             if attr:
                 if item is not None:
-                    element.set(tag(key.removeprefix('@'), field.get('xml') if field else None, attribute=True), str(item).lower() if isinstance(item, bool) else str(item))
+                    element.set(tag(key.removeprefix('@'), field.get('xml') if field else None, attribute=True), xml_text(item))
                 continue
             order_key = key if key in fields else field_key if field_key in fields else key
             rank = ranks.get(order_key, len(fields))
@@ -207,8 +230,7 @@ def xml_from_value(name, value, shape=None, *, badger=False, ignore=False, names
         element.set(JSON_KIND, 'array')
         for item in value: element.append(xml_from_value('item', item, badger=badger, namespaces=namespaces, generic=True, nil_for_null=nil_for_null))
     else:
-        element.text = (str(value).lower() if isinstance(value, bool)
-                        else format(value, 'f') if isinstance(value, Decimal) and value.is_finite() else str(value))
+        element.text = xml_text(value)
     return element
 
 
@@ -256,12 +278,14 @@ def typed_value(value, kind):
 
 def _finite_text(value):
     if not math.isfinite(value): raise ValueError('Render Data cannot write a non-finite number')
-    return str(value)
+    text = str(value)
+    # Other systems read 1e-05 in a data file as text: write the digits.
+    return format(Decimal(text), 'f') if 'e' in text else text
 
 
 def _decimal_text(value):
     if not value.is_finite(): raise ValueError('Render Data cannot write a non-finite number')
-    return str(value)
+    return format(value, 'f')
 
 
 _FIELD_TEXT = {str: str, int: str, float: _finite_text, Decimal: _decimal_text, type(None): lambda value: '',
@@ -276,6 +300,7 @@ def render_field_text(value):
     if isinstance(value, bool): return 'true' if value else 'false'
     if isinstance(value, (dict, list, tuple)):
         return dumps_exact(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    if isinstance(value, (bytes, bytearray, memoryview)): return scalar_text(value)
     finite = value.is_finite() if isinstance(value, Decimal) else math.isfinite(value) if isinstance(value, float) else True
     if not finite: raise ValueError('Render Data cannot write a non-finite number')
     return str(value)
@@ -283,7 +308,7 @@ def render_field_text(value):
 
 _XML_NAME_START_CHARS = ':A-Z_a-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0370-\u037D\u037F-\u1FFF\u200C-\u200D\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD\U00010000-\U000EFFFF'
 _XML_NAME = re.compile('(?:\\{[^{}]*\\})?[' + _XML_NAME_START_CHARS + '][' + _XML_NAME_START_CHARS + '\\-.0-9\u00B7\u0300-\u036F\u203F-\u2040]*')
-_XML_INVALID_CHARS = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')
+_FIELD_SPACE = ' \t\r\n'  # Trim values keeps a no-break space or another Unicode space: it is part of the text.
 
 
 @lru_cache(maxsize=4096)
@@ -296,9 +321,34 @@ def xml_element_name(name, kind='element'):
 
 
 _NO_FIELD = {}  # Read-only "no schema field" marker shared by XML converters.
-_XML_NAME_UNSAFE = re.compile(r'[^A-Za-z0-9_.-]+')
-_XML_NAME_START = re.compile(r'[A-Za-z_]')
-_XML_TEXT_ESCAPES = str.maketrans({'&': '&amp;', '<': '&lt;', '>': '&gt;'})
+# Characters an XML name cannot have. Letters of every script and emojis past U+FFFF are allowed.
+_XML_NAME_UNSAFE = re.compile('[^' + _XML_NAME_START_CHARS.replace(':', '', 1) + '\\-.0-9\u00B7\u0300-\u036F\u203F-\u2040]+')
+_XML_NAME_START = re.compile('[' + _XML_NAME_START_CHARS.replace(':', '', 1) + ']')
+
+
+def _joins_previous(text, index):
+    # True when the character at index belongs to the one before it: an accent, a skin tone,
+    # the parts of a family, or the second letter of a flag.
+    char, before = text[index], text[index - 1]
+    if before == '\u200d' or char == '\u200d' or unicodedata.category(char) in ('Mn', 'Me', 'Mc') or '\U0001f3fb' <= char <= '\U0001f3ff' or '\U000e0020' <= char <= '\U000e007f':
+        return True
+    if '\U0001f1e6' <= char <= '\U0001f1ff':
+        start = index
+        while start and '\U0001f1e6' <= text[start - 1] <= '\U0001f1ff': start -= 1
+        return (index - start) % 2 == 1
+    return False
+
+
+def cut_text(text, width):
+    # The first ``width`` characters without cutting an emoji or an accented letter in half.
+    if len(text) <= width: return text
+    end = width
+    while end and _joins_previous(text, end): end -= 1
+    return text[:end] if end else text[:width]
+
+
+# A raw carriage return is read back as a line feed.
+_XML_TEXT_ESCAPES = str.maketrans({'&': '&amp;', '<': '&lt;', '>': '&gt;', '\r': '&#13;'})
 
 
 def simple_records_xml(root_name, record_name, records, field_name):
@@ -316,11 +366,10 @@ def simple_records_xml(root_name, record_name, records, field_name):
             tag = tags.get(key)
             if tag is None: tag = tags[key] = field_name(key)
             if value is None: append(f'<{tag} />'); continue
-            text = (('true' if value else 'false') if isinstance(value, bool)
-                    else dumps_exact(value, ensure_ascii=False, separators=(',', ':')) if isinstance(value, (dict, list))
-                    else str(value))
+            text = (dumps_exact(value, ensure_ascii=False, separators=(',', ':')) if isinstance(value, (dict, list))
+                    else xml_text(value))
             if not text: append(f'<{tag} />'); continue
-            if '&' in text or '<' in text or '>' in text: text = text.translate(_XML_TEXT_ESCAPES)
+            if '&' in text or '<' in text or '>' in text or '\r' in text: text = text.translate(_XML_TEXT_ESCAPES)
             append(f'<{tag}>{text}</{tag}>')
         append(f'</{record_name}>')
     append(f'</{root_name}>')
@@ -480,6 +529,12 @@ class DataFormats:
             return document
         except (ValueError,etree.Error) as error:raise MinaFault('XSD validation failed: '+str(error),fault_type='ValidationException') from error
     @staticmethod
+    def escapes_characters(cfg):
+        choice = str(cfg.get('invalidCharacters') or 'Error').strip().lower()
+        if choice not in ('error', 'escape'): raise ValueError('Characters not allowed in XML must be Error or Escape')
+        return choice == 'escape'
+
+    @staticmethod
     def as_bool(value,default=False):
         return default if value is None else str(value).lower() in ('true','1','yes','on')
 
@@ -614,6 +669,8 @@ class DataFormats:
             document = self.validate_xml_document(source,schema,bundle)
         result = self.parse_xml(source, schema=schema, bundle=bundle, nil_as_null=self.as_bool(cfg.get('nilAsNull')),
                                 include_document=include_document, validated_document=document)
+        if self.escapes_characters(cfg):
+            result = {key: item if key in ('xml', 'xmlString') else unescape_xml_value(item) for key, item in result.items()}
         if cfg.get('rootElement') and result['root'] != cfg['rootElement']:
             raise MinaFault(f'Expected XML root {cfg["rootElement"]}; found {result["root"]}', fault_type='ValidationException')
         return result
@@ -637,6 +694,7 @@ class DataFormats:
             source = source[root_field]
         if self.as_bool(cfg.get('validateInput', False)):
             if not schema: raise MinaFault('Validate Input requires a project or inline XSD in Input Editor', fault_type='ValidationException')
+        if self.escapes_characters(cfg): source = escape_xml_value(source)
         style = str(cfg.get('outputStyle', 'Text')).lower()
         if style not in ('text', 'binary'): raise ValueError('Unknown XML output style')
         binary = style == 'binary'
@@ -726,14 +784,20 @@ class DataFormats:
     def parse_xml(self, source, *, schema=None, bundle=(), nil_as_null=False, include_document=False, validated_document=None):
         from xml.etree import ElementTree
         if isinstance(source, dict): source = source.get('content') or source.get('body') or ''
-        if include_document:
-            from lxml import etree
-
-            root = validated_document if validated_document is not None else xml_document(source)
-            xml = etree.tostring(root, encoding='unicode')
-        else:
-            root = ElementTree.fromstring(self.safe_xml(source))
-            xml = ElementTree.tostring(root, encoding='unicode')
+        raw, tolerant = self.safe_xml(source), None
+        try:
+            if include_document:
+                root = validated_document if validated_document is not None else xml_document(source)
+                xml = etree.tostring(root, encoding='unicode')
+            else:
+                root = ElementTree.fromstring(raw)
+                xml = ElementTree.tostring(root, encoding='unicode').replace('\r', '&#13;')
+        except (ElementTree.ParseError, etree.XMLSyntaxError, ValueError):
+            # Control characters or Windows-1252 bytes that the sender should not have put in XML.
+            tolerant = tolerant_xml(source)
+            if tolerant is None: raise
+            root = xml_document(tolerant.text) if include_document else ElementTree.fromstring(self.safe_xml(tolerant.text))
+            xml = (etree if include_document else ElementTree).tostring(root, encoding='unicode').replace('\r', '&#13;')
         shape = xsd_shape(schema, root.tag, bundle) if schema else None
         value = self.xml_element_value(root, shape=shape, nil_as_null=nil_as_null)
         result = {
@@ -748,15 +812,16 @@ class DataFormats:
             result[alias] = self.xml_element_value(root, local_names=True, shape=shape, nil_as_null=nil_as_null) if schema else value
         if include_document:
             result['structuredDocument'] = {alias: json_from_xml(root, shape, tree_input=True)}
+        if tolerant is not None:
+            result = {key: tolerant.xml(item) if key in ('xml', 'xmlString') else tolerant.value(item) for key, item in result.items()}
         return result
 
     def render_xml(self, source, root_name='root', encoding='unicode', pretty=False, verify=True):
         from xml.etree import ElementTree
         if isinstance(source, dict) and 'root' in source and 'value' in source: root_name, source = source['root'], source['value']
         def text(value, owner):
-            value = str(value).lower() if isinstance(value, bool) else str(value)
-            bad = _XML_INVALID_CHARS.search(value)
-            if bad: raise ValueError(f'XML {owner} contains character U+{ord(bad.group()):04X}, which XML 1.0 does not allow')
+            value = xml_text(value)
+            if problem := xml_problem(value, owner): raise ValueError(problem)
             return value
         def build(name, value):
             name = xml_element_name(name)
@@ -790,7 +855,8 @@ class DataFormats:
         # that re-parse the result anyway skip it.
         if verify: ElementTree.fromstring(ElementTree.tostring(root,encoding='utf-8'))
         if pretty: ElementTree.indent(root, space='  ')
-        return ElementTree.tostring(root, encoding=encoding).decode(encoding) if encoding != 'unicode' else ElementTree.tostring(root, encoding='unicode')
+        content = ElementTree.tostring(root, encoding=encoding).decode(encoding) if encoding != 'unicode' else ElementTree.tostring(root, encoding='unicode')
+        return content.replace('\r', '&#13;')  # a raw carriage return is read back as a line feed
 
     def json_activity(self, cfg, ctx):
         operation = cfg.get('operation', 'parse')
@@ -816,7 +882,9 @@ class DataFormats:
                     # Keep decimals a float would round (12345678901234567.89).
                     return exact_float(value, number) if math.isfinite(number) else invalid_number(value)
                 if isinstance(source, str): source = source.removeprefix('\ufeff')
-                value = json.loads(source, object_pairs_hook=pairs,parse_constant=invalid_number,parse_float=finite_float)
+                try: value = json.loads(source, object_pairs_hook=pairs,parse_constant=invalid_number,parse_float=finite_float)
+                except UnicodeDecodeError:  # an old program that sends Windows-1252
+                    value = json.loads(decode_received(source), object_pairs_hook=pairs,parse_constant=invalid_number,parse_float=finite_float)
             if mode != 'native json': return self.parse_bw_json(value, cfg, ctx, mode)
             self.validate_json_if_requested(value, cfg, ctx, 'validateOutput')
             return value
@@ -873,6 +941,8 @@ class DataFormats:
         if mode == 'xsd' and not schema: raise MinaFault('XSD mode requires an output XSD', fault_type='ValidationException')
         style = self.json_root_style(cfg)
         root_name = cfg.get('rootElement') or self.schema_root_name(schema, bundle) or 'root'
+        escapes = self.escapes_characters(cfg)
+        if escapes: value = escape_xml_value(value)
         if style in ('with root','json with root'):
             if not isinstance(value, dict) or len(value) != 1: raise ValueError('JSON with Root requires a single root property')
             incoming, value = next(iter(value.items()))
@@ -904,8 +974,9 @@ class DataFormats:
         xml = etree.tostring(root, encoding='unicode')
         if validate: self.validate_xml_document(xml, schema, bundle)
         if mode == 'generic':
-            return {'xmlString': xml, 'xml': xml, 'root': root.tag, 'value': value}
+            return {'xmlString': xml, 'xml': xml, 'root': root.tag, 'value': unescape_xml_value(value) if escapes else value}
         tree = json_from_xml(root, shape, tree_input=tree_output)
+        if escapes: tree = unescape_xml_value(tree)
         result = self.parse_xml(xml)
         result['value'] = tree
         alias = etree.QName(root).localname
@@ -938,6 +1009,7 @@ class DataFormats:
         badger = self.as_bool(cfg.get('badgerfish'))
         empty = '' if self.as_bool(cfg.get('useEmptyValuesForNull')) else None
         value = json_from_xml(root, shape, badger=badger, infer=not schema and self.as_bool(cfg.get('inferPrimitiveTypes')), empty=empty)
+        if self.escapes_characters(cfg): value = unescape_xml_value(value)
         if self.as_bool(cfg.get('emptyToNull')):
             def empty_to_null(item):
                 if item == '' or item == {}: return None
@@ -977,6 +1049,8 @@ class DataFormats:
                 raise MinaFault('Select a Data Format JSON asset with a dataFormat object', fault_type='BadDataFormatException') from error
             cfg = {**{key: value for key, value in shared.items() if key in FORMAT_FIELDS}, **cfg}
         from .data_stream import execute_stream, paths_for, nest_record, flatten_record, logical_rows, integer, json_value, schema_columns
+        if cfg.get('delimiter') in ('\\t', 'Tab', 'TAB', 'tab'):  # a tab cannot be typed in the Studio field
+            cfg = {**cfg, 'delimiter': '\t'}
         if not self.as_bool(cfg.get('streaming')) and not cfg.get('_inStream') and any(self.as_bool(cfg.get(key)) for key in ('groupRecords','wholeFileValidation','wholeFileXsd')):
             raise ValueError('Grouping and whole-file validation require streaming mode')
         if self.as_bool(cfg.get('streaming')): return execute_stream(self,cfg,ctx)
@@ -1014,13 +1088,13 @@ class DataFormats:
         trim_values = self.as_bool(cfg.get('trimValues', True))
         kind_cache = {}  # column index -> type; names are fixed for one parse
         def typed(value, index, name=None):
-            if trim_values: value = value.strip()
+            if trim_values: value = value.strip(_FIELD_SPACE)
             kind = kind_cache.get(index)
             if kind is None:
                 type_index = field_type_indexes.get(name, index)
                 kind = kind_cache[index] = types[type_index] if type_index < len(types) else 'string'
             if kind == 'string': return value
-            if value == '': return '' if kind == 'text' else None
+            if value == '' or kind in TYPED_KINDS and not value.strip(): return '' if kind == 'text' else None
             if kind not in TYPED_KINDS: return value
             try:
                 return typed_value(value, kind)
@@ -1029,13 +1103,18 @@ class DataFormats:
         def parsed_xml_result(records, names, errors, done, next_record):
             if cfg.get('_streamRecordsOnly') and not self.as_bool(cfg.get('validateOutput' if parsing else 'validateInput')):
                 return {'records':records,'ErrorRows':{'error':errors},'done':done,'nextRecord':next_record,'fields':names}
-            xml_names = {}
+            xml_names, used_names = {}, set()
             def xml_name(value, fallback):
                 text = str(value or fallback)
                 name = xml_names.get(text)
                 if name is None:
                     normalized = _XML_NAME_UNSAFE.sub('_', text)
-                    name = xml_names[text] = normalized if _XML_NAME_START.match(normalized) else f'_{normalized}'
+                    name = normalized if _XML_NAME_START.match(normalized) else f'_{normalized}'
+                    if not nested:  # Two columns such as a+b and a*b stay two elements.
+                        base, number = name, 2
+                        while name in used_names: name, number = f'{base}_{number}', number + 1
+                        used_names.add(name)
+                    xml_names[text] = name
                 return name
             root_name = xml_name(cfg.get('rootElement') or self.schema_root_name(schema, bundle), 'records')
             schema_record_name = None
@@ -1047,7 +1126,8 @@ class DataFormats:
                                                if field.get('type') == 'array'), None)
             record_name = xml_name(cfg.get('recordElement') or schema_record_name, 'record')
             if shape and schema_record_name == record_name and shape.get('xml', {}).get('name') == root_name:
-                xml = etree.tostring(xml_from_value(root_name, {record_name: records}, shape, tree_input=True), encoding='unicode')
+                content, masked = stand_in_value({record_name: records})
+                xml = masked.xml(etree.tostring(xml_from_value(root_name, content, shape, tree_input=True), encoding='unicode'))
             else:
                 if nested:
                     def xml_safe(value):
@@ -1060,9 +1140,10 @@ class DataFormats:
                             return mapped
                         if isinstance(value,list): return [xml_safe(child) for child in value]
                         return value
-                    xml = etree.tostring(xml_from_value(root_name,{record_name:xml_safe(records)},tree_input=True),encoding='unicode')
+                    content, masked = stand_in_value({record_name:xml_safe(records)})
+                    xml = masked.xml(etree.tostring(xml_from_value(root_name,content,tree_input=True),encoding='unicode'))
                 else:
-                    xml = simple_records_xml(root_name, record_name, records, lambda key: xml_name(key, 'field'))
+                    xml = reference_illegal(simple_records_xml(root_name, record_name, records, lambda key: xml_name(key, 'field')))
             flag = 'validateOutput' if parsing else 'validateInput'
             if self.as_bool(cfg.get(flag)):
                 if not isinstance(schema, str) or not schema.lstrip().startswith('<'):
@@ -1104,7 +1185,7 @@ class DataFormats:
             file_mode = str(cfg.get('inputSource', 'String')).lower() in ('file', 'file path', 'filepath')
             inputs = source if isinstance(source, dict) else {}
             file_path = cfg.get('fileName') or cfg.get('filePath') or inputs.get('fileName') or inputs.get('filePath') or inputs.get('path') or (source if isinstance(source, str) else '')
-            file_encoding = str(cfg.get('fileEncoding') or cfg.get('encoding') or 'utf-8-sig')
+            file_encoding = reading_encoding(cfg.get('fileEncoding') or cfg.get('encoding'))
             content = inputs.get('text', inputs.get('Text', inputs.get('content', source))) if isinstance(source, dict) else source
             header_chars = int(cfg.get('skipHeaderCharacters') or cfg.get('SkipHeaderCharacters') or 0)
             limit = int(cfg.get('noOfRecords') if cfg.get('noOfRecords') not in (None,'') else -1)
@@ -1112,7 +1193,7 @@ class DataFormats:
             if file_mode and not file_path: raise MinaFault('Parse Data requires a file name', fault_type='FileNotFoundException')
             if not file_mode and isinstance(content, (bytes, bytearray)):
                 # Binary payloads (HTTP bodies, message bytes) decode like a file would.
-                content = bytes(content).decode(file_encoding)
+                content = bytes(content).decode(file_encoding) if cfg.get('fileEncoding') or cfg.get('encoding') else decode_received(content)
             if not file_mode and not isinstance(content, str):
                 raise ValueError('Parse Data requires text input; received ' + ('nothing' if content is None else type(content).__name__))
             state = ctx.get('formatCursors')
@@ -1273,18 +1354,21 @@ class DataFormats:
         if fixed:
             fill = str(cfg.get('fillCharacter', ' ') or ' ')[0]
             strict_width = self.as_bool(cfg.get('strictColumns',False))
-            def fixed_field(value, name, width, index):
+            def fixed_field(value, name, width, index, source):
                 if '\r' in value or '\n' in value: raise ValueError('Fixed-width fields cannot contain line breaks')
-                if strict_width and len(value)>width:raise ValueError('Value exceeds fixed field width: '+name)
-                value = value[:width]
-                if index < len(types) and types[index] in ('integer','int','long','decimal','number','float','double'):
+                numeric = index < len(types) and types[index] in ('integer','int','long','decimal','number','float','double')
+                number = numeric or isinstance(source, (int, float, Decimal)) and not isinstance(source, bool)
+                # Text may be cut to the field. A number may not: 12345 would become 1234.
+                if len(value)>width and (strict_width or number):raise ValueError('Value exceeds fixed field width: '+name)
+                value = cut_text(value, width)
+                if numeric:
                     return value.zfill(width) if fill == '0' and value else value.rjust(width, fill)
                 return value.ljust(width, fill)
             def fixed_line(number, values):
                 line = [fill] * width_total
                 try:
                     for index, (name, (begin, end)) in enumerate(zip(fields, offsets)):
-                        line[begin:end] = fixed_field(values[index], name, end - begin, index)
+                        line[begin:end] = fixed_field(values[index], name, end - begin, index, records[number - 1].get(name))
                 except ValueError as error:
                     raise ValueError(f'Record {number}: {error}') from None
                 return ''.join(line)

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
 
@@ -57,9 +57,16 @@ test('options the runtime turns on by default are shown as enabled', async () =>
   // Each listed option must really default to on in the runtime.
   const source = await read('fieldDefaults.ts');
   const listed = [...source.slice(source.indexOf('['), source.indexOf(']')).matchAll(/"(\w+)"/g)].map(match => match[1]);
-  const backend = (await Promise.all(['runtime', 'security_activities', 'integration_toolkit', 'data_formats', 'sap', 'file_operations']
-    .map(name => readFile(new URL(`../../backend/app/${name}.py`, import.meta.url), 'utf8')))).join('\n');
-  for (const key of listed) assert.match(backend, new RegExp(`get\\('${key}'(?:, True\\)|\\),? True)`), key);
+  const folder = new URL('../../backend/app/', import.meta.url);
+  const backend = (await Promise.all((await readdir(folder)).filter(name => name.endsWith('.py'))
+    .map(name => readFile(new URL(name, folder), 'utf8')))).join('\n');
+  for (const key of listed) assert.match(backend, new RegExp(`get\\('${key}'(?:, ?True\\)|\\), ?True)`), key);
+  // And every checkbox of the editor whose option the runtime always turns on must be listed.
+  const editor = await read('ActivityEditor.tsx');
+  for (const key of new Set([...editor.matchAll(/f\("(\w+)", "[^"]*", "boolean"/g)].map(match => match[1]))) {
+    const reads = [...backend.matchAll(new RegExp(`\\b(?:cfg|config)\\.get\\('${key}'(, ?True)?\\)(, ?True)?`, 'g'))];
+    if (reads.length && reads.every(match => match[1] || match[2])) assert.ok(listed.includes(key), `${key} is on by default in the runtime`);
+  }
 });
 
 test('Run and Debug start from the input used last time', async () => {
@@ -91,6 +98,21 @@ test('the step that failed is marked, until a retry succeeds', async () => {
   assert.equal(failedActivities([...entries, log('p', 'Activity completed: Orders / Parse in 1.0 ms')], 'main').size, 0);
   assert.equal(failedActivities([failure], 'main').size, 1);
   assert.match(await read('execution-dock.css'), /\.run-state\[data-status="failed"\] > span/);
+});
+
+test('a run marks the steps of its own task, also inside parallel routes', async () => {
+  const { executedActivities, executedTransitions } = await import(await url('runFailures.ts'));
+  const step = (taskId, id) => ({ kind: 'activity', taskId, runtimeActivityId: id, message: `Activity completed: T / ${id} in 1.0 ms` });
+  const move = (taskId, id) => ({ kind: 'trace', taskId, transitionId: id, message: 'Transition selected' });
+  const entries = [step('a', 's'), move('a', 's-m'), step('a', 'm'), step('a', 'e'), step('b', 'x')];
+  assert.deepEqual([...executedActivities(entries, 'a')], ['s', 'm', 'e']);
+  assert.deepEqual([...executedActivities(entries, 'b')], ['x']);
+  const flow = (id, type) => ({ id, groups: [{ type, member_activity_ids: ['m'] }],
+    transitions: [{ id: 's-m', source: 's', target: 'm' }, { id: 'm-e', source: 'm', target: 'e', type: 'success' }, { id: 'm-x', source: 'm', target: 'x' }] });
+  const followed = (id, type) => [...executedTransitions(entries, flow(id, type), executedActivities(entries, id))];
+  assert.deepEqual(followed('a', 'parallel_for_each'), ['s-m', 'm-e']);
+  assert.deepEqual(followed('a', 'for_each'), ['s-m']);
+  assert.deepEqual(followed('b', 'parallel_for_each'), []);
 });
 
 test('the execution panel stays open when closing it would hide the only result', async () => {

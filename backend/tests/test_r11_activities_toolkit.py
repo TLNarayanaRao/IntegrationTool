@@ -188,7 +188,9 @@ class HashTests(FaultAssertions):
         first = run('hash_payload', {'payload': {'b': Decimal('1.10'), 'a': [1, 2]}})
         second = run('hash_payload', {'payload': {'a': [1, 2], 'b': Decimal('1.10')}})
         self.assertEqual(first['digest'], second['digest'])
-        self.assertNotEqual(first['digest'], run('hash_payload', {'payload': {'a': [1, 2], 'b': Decimal('1.1')}})['digest'])
+        # 1.10 and the 1.1 a partner parsed from it are the same number; 1.11 is not.
+        self.assertEqual(first['digest'], run('hash_payload', {'payload': {'a': [1, 2], 'b': Decimal('1.1')}})['digest'])
+        self.assertNotEqual(first['digest'], run('hash_payload', {'payload': {'a': [1, 2], 'b': Decimal('1.11')}})['digest'])
 
     def test_key_fields_make_an_idempotency_key(self):
         one = run('hash_payload', {'keyFields': 'orderId, customer.id', 'payload': {'orderId': 'A', 'customer': {'id': 7}, 'x': 1}})

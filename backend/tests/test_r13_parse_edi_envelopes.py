@@ -79,7 +79,7 @@ class EdiErrorPositions(unittest.TestCase):
 
     def test_invalid_character_reports_offset(self):
         self.assertFault(x12(1).replace('PO0', 'P\tO'), 'U+0009', 'line 1')
-        self.assertFault(x12(1).replace('PO0', 'P\u20acO'), 'U+20AC')
+        self.assertIn('P\u20acO', str(edi.parse(x12(1).replace('PO0', 'P\u20acO'))['segments']))
 
     def test_missing_input_and_render_errors_are_specific(self):
         self.assertFault(None, 'not an empty value')

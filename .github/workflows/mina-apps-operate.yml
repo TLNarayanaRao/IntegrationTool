@@ -1,0 +1,183 @@
+# Operate deployed MINA applications in one environment: start, stop, restart, scale, roll back,
+# logs, undeploy and the other operations of the Control Plane.
+#
+#   Run workflow -> environment, operation, apps, options
+#
+# The target is the one the environment deploys to (CICD/environments/<env>.yaml or the variable
+# MINA_DEPLOY_TARGET). A Control Plane has every operation; Linux hosts and Kubernetes have status,
+# logs, history, start, stop, restart, rollback and undeploy, and Kubernetes also has scale.
+# The job runs in the GitHub Environment, so its approvals and secrets apply. Roles, change freezes,
+# protected environments and the audit log of the Control Plane apply too; nothing here overrides them.
+# Another workflow can call this one, for example to stop DEV at night (see CICD/README.md).
+name: MINA apps operate
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment
+        type: choice
+        options: [dev, qa, pre, prod]
+        default: dev
+      operation:
+        description: Operation
+        type: choice
+        options:
+          - status
+          - health
+          - logs
+          - history
+          - preview
+          - compare
+          - start
+          - stop
+          - restart
+          - redeploy
+          - scale
+          - configure
+          - deploy
+          - promote
+          - rollback
+          - cancel-release
+          - pause
+          - resume
+          - throttle
+          - pause-schedule
+          - resume-schedule
+          - run-now
+          - start-task
+          - stop-task
+          - replay-failed
+          - update-secrets
+          - move
+          - kill
+          - undeploy
+          - delete
+        default: status
+      apps:
+        description: App (artifact) names separated by spaces, or all
+        type: string
+        required: true
+      options:
+        description: name=value pairs, e.g. instances=3 | version=1.4.0 | from=qa | task=orders-main lines=500
+        type: string
+        default: ''
+      confirm:
+        description: Type the environment name again (kill, move, undeploy and delete)
+        type: string
+        default: ''
+      reason:
+        description: Reason, recorded in the Control Plane audit log
+        type: string
+        default: ''
+      delivery_team:
+        description: Delivery team ID (blank = the team set for the app or environment)
+        type: string
+        default: ''
+      all_matches:
+        description: Act on every matching deployment when an app has several stopped ones
+        type: boolean
+        default: false
+      wait_minutes:
+        description: Most minutes to wait for one app
+        type: string
+        default: '10'
+      dry_run:
+        description: Show what would happen; change nothing
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      environment: {type: string, required: true}
+      operation: {type: string, required: true}
+      apps: {type: string, required: true}
+      options: {type: string, default: ''}
+      confirm: {type: string, default: ''}
+      reason: {type: string, default: ''}
+      delivery_team: {type: string, default: ''}
+      all_matches: {type: boolean, default: false}
+      wait_minutes: {type: string, default: '10'}
+      dry_run: {type: boolean, default: false}
+
+permissions:
+  contents: read
+
+jobs:
+  operate:
+    name: ${{ inputs.operation }} in ${{ inputs.environment }}
+    runs-on: ${{ fromJSON(vars.MINA_RUNS_ON || '"ubuntu-24.04"') }}
+    timeout-minutes: 360
+    environment:
+      name: ${{ inputs.environment }}
+    # Changes wait for a running deployment of the environment. Reading, and everything an operator
+    # needs to limit damage, does not wait: a deployment can hold the queue for a long time.
+    concurrency:
+      group: >-
+        ${{ contains(fromJSON('["status","health","logs","history","preview","compare","stop","kill","pause","pause-schedule","cancel-release"]'), inputs.operation)
+        && format('mina-apps-operate-{0}', github.run_id) || format('mina-apps-deploy-{0}', inputs.environment) }}
+      cancel-in-progress: false
+    env:
+      MINA_ENV: ${{ inputs.environment }}
+      MINA_OPERATION: ${{ inputs.operation }}
+      MINA_OPERATE_APPS: ${{ inputs.apps }}
+      MINA_OPERATE_OPTIONS: ${{ inputs.options }}
+      MINA_OPERATE_CONFIRM: ${{ inputs.confirm }}
+      MINA_OPERATE_REASON: ${{ inputs.reason }}
+      MINA_OPERATE_ALL: ${{ inputs.all_matches }}
+      MINA_DELIVERY_TEAM: ${{ inputs.delivery_team }}
+      MINA_DRY_RUN: ${{ inputs.dry_run }}
+      MINA_DEPLOY_TARGET: ${{ vars.MINA_DEPLOY_TARGET }}
+      WAIT_MINUTES: ${{ inputs.wait_minutes }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install tooling
+        run: python -m pip install --disable-pip-version-check 'PyYAML>=6.0.2,<7'
+
+      - name: Run the operation
+        env:
+          # Control Plane target
+          MINA_CONTROL_PLANE_URL: ${{ vars.MINA_CONTROL_PLANE_URL }}
+          MINA_DEPLOY_USERNAME: ${{ secrets.MINA_DEPLOY_USERNAME || vars.MINA_DEPLOY_USERNAME }}
+          MINA_DEPLOY_PASSWORD: ${{ secrets.MINA_DEPLOY_PASSWORD }}
+          MINA_CONTROL_PLANE_KEY: ${{ secrets.MINA_CONTROL_PLANE_KEY }}
+          MINA_ALLOW_HTTP: ${{ vars.MINA_ALLOW_HTTP }}
+          MINA_TEAM_ID: ${{ vars.MINA_TEAM_ID }}
+          MINA_SECRETS_JSON: ${{ inputs.operation == 'update-secrets' && secrets.MINA_SECRETS_JSON || '' }}
+          # Linux target
+          SSH_PRIVATE_KEY: ${{ secrets.MINA_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.MINA_SSH_KNOWN_HOSTS }}
+          MINA_LINUX_HOSTS: ${{ vars.MINA_LINUX_HOSTS }}
+          MINA_SSH_USER: ${{ vars.MINA_SSH_USER || 'mina-deploy' }}
+          MINA_SSH_PORT: ${{ vars.MINA_SSH_PORT || '22' }}
+          # Kubernetes target
+          KUBECONFIG_B64: ${{ secrets.MINA_KUBECONFIG }}
+          MINA_KUBE_CONTEXT: ${{ vars.MINA_KUBE_CONTEXT }}
+        run: |
+          umask 077
+          [[ "$WAIT_MINUTES" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "::error::wait_minutes must be a number from 1 to 999"; exit 2; }
+          export MINA_OPERATE_TIMEOUT=$((WAIT_MINUTES * 60)) MINA_ROLLOUT_TIMEOUT="$((WAIT_MINUTES * 60))s"
+          export MINA_HEALTH_TIMEOUT="$MINA_OPERATE_TIMEOUT"
+          if ((MINA_HEALTH_TIMEOUT > 9999)); then MINA_HEALTH_TIMEOUT=9999; fi
+          mkdir -p "$RUNNER_TEMP/ssh"
+          if [[ -n "$SSH_PRIVATE_KEY" ]]; then
+            printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/ssh/id_deploy"
+            printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/ssh/known_hosts"
+            export MINA_SSH_KEY_FILE="$RUNNER_TEMP/ssh/id_deploy" MINA_SSH_KNOWN_HOSTS_FILE="$RUNNER_TEMP/ssh/known_hosts"
+          fi
+          if [[ -n "$KUBECONFIG_B64" ]]; then
+            printf '%s' "$KUBECONFIG_B64" | base64 --decode > "$RUNNER_TEMP/kubeconfig"
+            export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          fi
+          unset SSH_PRIVATE_KEY KUBECONFIG_B64
+          bash CICD/scripts/operate.sh
+
+      - name: Remove credentials from the runner
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ssh" "$RUNNER_TEMP/kubeconfig"

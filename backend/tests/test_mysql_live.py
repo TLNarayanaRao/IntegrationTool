@@ -71,6 +71,26 @@ class MySQLLiveTests(unittest.TestCase):
             helper.assert_studio(project,{}, {'rows':[{'id':1,'name':'Updated'}]});helper.assert_exports(project,{}, {'rows':[{'id':1,'name':'Updated'}]})
         finally:execute(self.config,{'operation':'dynamic','sql':f'DROP TABLE {table}'})
 
+    def test_live_row_becomes_json_yaml_and_csv(self):
+        """Every column type of a row reaches the document formats, in Run, Debug and the exported engine."""
+        from tests.test_python_mapper_parity import PythonMapperParityTests
+        helper=PythonMapperParityTests();table='types_'+uuid.uuid4().hex
+        execute(self.config,{'operation':'dynamic','sql':f'CREATE TABLE {table}(id INT,at DATETIME,day DATE,clock TIME,amount DECIMAL(12,2),raw_data BLOB,note VARCHAR(20))'})
+        try:
+            execute(self.config,{'operation':'dynamic','sql':f"INSERT INTO {table} VALUES (7,'2026-01-02 03:04:05','2026-01-02','03:04:05',1100.50,X'00FF',NULL)"})
+            project=helper.project();project['resources']=[{'id':'db','type':'jdbc','name':'db','config':self.config}]
+            task=project['tasks'][0]
+            nodes=[task['activities'][0],{'id':'Query','type':'jdbc','name':'Query','config':{'resourceId':'db','operation':'query','sql':f'SELECT * FROM {table}'}},
+                   {'id':'Json','type':'json','name':'Json','config':{'operation':'render','inputMappings':{'value':'${Query.rows}'}}},
+                   {'id':'Yaml','type':'basic','name':'Yaml','config':{'operation':'yaml_render','inputMappings':{'payload':'${Query.rows[0]}'}}},
+                   {'id':'Csv','type':'flat','name':'Csv','config':{'operation':'render','fields':'id,at,day,clock,amount,raw_data,note','inputMappings':{'records':'${Query.rows}'}}},task['activities'][-1]]
+            nodes[-1]['config']['inputMappings']={'json':'${Json.content}','csv':'${Csv.text}'}
+            task['activities']=nodes;task['transitions']=[{'id':str(i),'source':a['id'],'target':b['id']} for i,(a,b) in enumerate(zip(nodes,nodes[1:]))]
+            expected={'json':'[\n  {\n    "id": 7,\n    "at": "2026-01-02T03:04:05",\n    "day": "2026-01-02",\n    "clock": "03:04:05",\n    "amount": 1100.50,\n    "raw_data": "AP8=",\n    "note": null\n  }\n]',
+                      'csv':'id,at,day,clock,amount,raw_data,note\n7,2026-01-02 03:04:05,2026-01-02,03:04:05,1100.50,AP8=,\n'}
+            helper.assert_studio(project,{},expected);helper.assert_exports(project,{},expected)
+        finally:execute(self.config,{'operation':'dynamic','sql':f'DROP TABLE {table}'})
+
     def test_live_batch_rollback_paging_and_typed_procedure_out(self):
         table='batch_'+uuid.uuid4().hex;procedure='total_'+uuid.uuid4().hex
         execute(self.config,{'operation':'dynamic','sql':f'CREATE TABLE {table}(id INT PRIMARY KEY,amount INT)'})

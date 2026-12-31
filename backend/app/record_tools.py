@@ -1,9 +1,12 @@
 """Stateless keyed batch operations shared by Studio previews and Engine Python."""
 import json
 import math
-from decimal import Decimal
+from decimal import Context, Decimal
 
 from .faults import MinaFault
+from .json_exact import jsonable
+
+_EXACT = Context(prec=4000)
 
 
 def invalid(message):
@@ -20,6 +23,7 @@ def keyed(rows, path, label):
         value = row
         for part in parts:
             value = value.get(part) if isinstance(value, dict) else None
+        value = jsonable(value)  # a database date or UUID matches the same key in a file
         if (type(value) not in (str, int, float, Decimal) or
                 isinstance(value, str) and not value.strip() or
                 isinstance(value, float) and not math.isfinite(value) or
@@ -34,7 +38,7 @@ def _number_key(value):
     if isinstance(value, float):
         value = Decimal(repr(value))
     if isinstance(value, Decimal):
-        return int(value) if value == value.to_integral_value() else value.normalize()
+        return int(value) if value == value.to_integral_value() else value.normalize(_EXACT)
     return value
 
 
@@ -55,7 +59,8 @@ def same(a, b):
             # Compare a float by its written value: Decimal('10.50') equals 10.5.
             exact = [Decimal(repr(x)) if isinstance(x, float) and math.isfinite(x) else x for x in (a, b)]
             return exact[0] == exact[1]
-        return False
+        left, right = jsonable(a), jsonable(b)  # a database date against its ISO text
+        return (left is not a or right is not b) and same(left, right)
     if isinstance(a, dict):
         return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
     if isinstance(a, list):

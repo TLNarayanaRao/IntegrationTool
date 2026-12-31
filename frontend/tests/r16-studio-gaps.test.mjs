@@ -12,7 +12,7 @@ test("Project Explorer Refresh reports a failed reload and does not autosave the
   const body = main.slice(start, main.indexOf("const explorerPackagePaths", start));
   assert.match(body, /if \(!response\.ok \|\| !stored\) throw new Error/);
   assert.match(body, /level: "ERROR", message: `Project Explorer could not refresh/);
-  assert.match(body, /lastRuntimeWrite\.current = \{ id: refreshed\.id, body: JSON\.stringify\(refreshed\) \}/);
+  assert.match(body, /writer\.stored = \{ id: refreshed\.id, body: JSON\.stringify\(refreshed\) \}/);
   assert.match(body, /encodeURIComponent\(project\.id\)/);
 });
 

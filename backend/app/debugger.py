@@ -11,7 +11,7 @@ from .group_execution import ROUTED_GROUPS
 from time import perf_counter
 from uuid import uuid4
 from .models import CONTINUOUS_EVENT_OPERATIONS, DebugBreakpointRule, Project, find_subtask, is_event_activity
-from .mapping_literals import mapped_boundary
+from .mapping_literals import call_properties, mapped_boundary
 from .faults import MinaFault
 from .mypyunit import Probes, mock_fault, mock_outcome
 from .retry_policy import CircuitPlan, RetryPlan, resolve_advanced_settings
@@ -200,7 +200,7 @@ class DebugManager:
         frame['activityId'] = target
 
     def start(self, project: Project, task_id: str, initial: dict, resources: dict, properties: dict, breakpoints: list[str], environment: str = 'local', breakpoint_conditions: dict[str, str] | None = None, watches: list[str] | None = None, pause_on_error: bool = True, capture_trace: bool = True, *, breakpoint_rules=None, test_mode=False,
-              mocks=None, mock_only=False, mock_label='', pause_error_types=None):
+              mocks=None, mock_only=False, mock_label='', pause_error_types=None, task_properties=None):
         task = next((item for item in project.tasks if item.id == task_id), None)
         if not task: raise ValueError('Task not found')
         if task.library_origin: raise ValueError('Debug a project task that calls this library subtask.')
@@ -216,6 +216,8 @@ class DebugManager:
         group_plans = self.runtime.compile_groups(task)
         deliveries = set()
         context = {'input': initial, 'vars': initial_task_variables(task, project.schemas), 'last': initial, 'resources': resources, 'properties': properties, 'project': project, 'runtime': self.runtime, 'logs': logs, 'activities': execution_state['activities'], 'tasks': execution_state['tasks'], 'context': {'taskId': task.id, 'activityId': starters[0].id, 'correlationId': correlation_for(initial, session_id), 'environment': environment, 'debugSessionId': session_id, 'executionId': session_id, 'runId': session_id, **application_identity(project)}, '_process': task, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': deliveries, '_jobVariables': {}}
+        if task.kind == 'subtask':
+            context['context']['properties'] = dict(task_properties or {})
         context['_applicationVariables'] = self.runtime.shared_variables.bind_application(project.id, project.shared_variables)
         context['_variableEnvironment'] = environment or 'local'
         operation = starters[0].config.get('operation')
@@ -295,7 +297,7 @@ class DebugManager:
         row = table.get(key)
         label = state.get('mockLabel') or 'MYPYUnit mocks'
         if row is None:
-            if state.get('mockOnly') and not Probes.isolated_activity(activity.type, activity.config):
+            if state.get('mockOnly') and not Probes.in_memory(activity.type, activity.config):
                 return {'error': ValueError(f'Debug with mocks blocked {activity.name}: add a mock for it to {label} '
                                             'or turn off "Block unmocked connector activities"'), 'source': label}
             return None
@@ -587,7 +589,7 @@ class DebugManager:
             # Errors during intake (including transition evaluation) happen
             # before the normal execution driver can clean up the delivery.
             if state.get('status') == 'listening':
-                await self.runtime.release_delivery_scope(state['deliveryScope'])
+                await self._settle_event(state, False)
                 transport = frame['context'].get('transport')
                 if transport is not None:
                     transport['eventFailed'] = True
@@ -598,6 +600,18 @@ class DebugManager:
                     state['status'] = 'failed'
                 self.rearm_listener(state, complete_request=False)
             raise
+
+    async def _settle_event(self, state, succeeded):
+        scope = state['deliveryScope']
+        self.runtime.mark_deliveries_ended(scope)
+        if succeeded:
+            try:
+                await self.runtime.confirm_auto_deliveries(scope)
+            except Exception as error:
+                state['logs'].append({'time': log_timestamp(), 'level': 'ERROR', 'kind': 'connector',
+                                      'message': f'Message confirmation failed; the message may be redelivered: {error}',
+                                      'taskId': state.get('listenerTaskId')})
+        await self.runtime.release_delivery_scope(scope)
 
     async def _dispatch_event(self, state, frame, task, activity, output):
         intake_started = perf_counter()
@@ -660,7 +674,7 @@ class DebugManager:
                 return self.view(state)
             return await self._drive(state, 'continue', {}, check_entry=True)
         if not chosen_edges:
-            await self.runtime.release_delivery_scope(state['deliveryScope'])
+            await self._settle_event(state, False)
             if activity.type == 'sap' and ctx.get('transport') is not None:
                 ctx['transport']['eventFailed'] = True
             message = f'{activity.name} has no matching outgoing transition'
@@ -957,7 +971,7 @@ class DebugManager:
                                       'activityId': options.get('activity_id'),
                                       'message': 'Run to Selected ended without reaching the selected activity'})
             if state['status'] in ('completed', 'failed'):
-                await self.runtime.release_delivery_scope(state['deliveryScope'])
+                await self._settle_event(state, state['status'] == 'completed')
                 trace.finish_job(state['status'])
             if state['status'] == 'failed':
                 if state['frames']:
@@ -1150,8 +1164,12 @@ class DebugManager:
                         starter = next(item for item in target.activities if item.id not in incoming)
                     values = ctx.get('_resolvedActivityInputs', {}).get(activity.id, {})
                     fallback = ctx['last'] if isinstance(ctx['last'], dict) else {'value': ctx['last']}
-                    mapped = mapped_boundary(values, 'payload', fallback, config.get('inputMappings'))
+                    task_properties, values, call_mappings, problems = call_properties(values, config.get('inputMappings'))
+                    for problem in problems:
+                        state['logs'].append({'time': log_timestamp(), 'level': 'WARN', 'kind': 'call', 'message': f'{activity.name}: {problem}', **location})
+                    mapped = mapped_boundary(values, 'payload', fallback, call_mappings)
                     child_context = {**ctx, 'input': mapped, 'last': mapped, 'vars': initial_task_variables(target, project.schemas), 'context': {'taskId': target.id, 'activityId': starter.id, 'correlationId': correlation_for(mapped, ctx['context'].get('correlationId') or state['id']), 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id'], 'runId': state['id'], **application_identity(project)}, '_process': target, 'groupStack': [], '_shadowedTaskVariables': set(), 'jdbcTransactions': ctx.setdefault('jdbcTransactions', {}), 'formatCursors': {}}
+                    child_context['context']['properties'] = task_properties
                     child_context['_iterationFocus'] = {}
                     child_context['_fileBatchCursors'] = {}
                     call_state, baseline = self.runtime.fork_call_outputs(ctx)

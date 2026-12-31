@@ -30,8 +30,10 @@ const defaults: Record<string, Record<string, unknown>> = {
   hash_payload: { hashAlgorithm: "SHA-256", digestEncoding: "hex", failOnMismatch: true },
 };
 
+const known = (operation: string) => Object.prototype.hasOwnProperty.call(defaults, operation);
+
 export function securityActivityDefaults(operation: string): Record<string, unknown> {
-  return { ...(defaults[operation] || {}) };
+  return { ...(known(operation) ? defaults[operation] : {}) };
 }
 
 const blank = (value: unknown) => value === undefined || value === null || String(value).trim() === "";
@@ -40,7 +42,7 @@ const hasValue = (config: any, key: string) => !blank(config?.[key]) || !blank(c
 export type SecurityActivityIssue = { message: string; remedy: string };
 
 export function securityActivityIssues(operation: string, config: any): SecurityActivityIssue[] {
-  if (!(operation in defaults)) return [];
+  if (!known(operation)) return [];
   const issues: SecurityActivityIssue[] = [];
   const add = (message: string, remedy: string) => issues.push({ message, remedy });
   const cfg = config || {};

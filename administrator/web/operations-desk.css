@@ -49,3 +49,6 @@ html .opd-search .opd-hits button.opd-hit[aria-selected="true"]{background:var(-
 .opl-version b,.opl-version small{display:block}
 .opl-value{overflow-wrap:anywhere;font-family:Consolas,monospace;font-size:12px}
 .opk-banner>b{flex:0 0 auto;overflow-wrap:normal;word-break:normal}
+/* Activity: a long detail must not squeeze time, person and action into broken words. */
+[data-opa-activity]~* td:nth-child(-n+3){min-width:130px;overflow-wrap:break-word;word-break:normal}
+[data-opa-activity]~* td:nth-child(n+4){min-width:180px}

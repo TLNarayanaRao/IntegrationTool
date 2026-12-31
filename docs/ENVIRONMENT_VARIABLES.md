@@ -54,6 +54,7 @@ Neither file contains property or secret values.
 
 | Variable | Default | Purpose |
 |---|---|---|
+| `MINA_SAP_SHARED_PROGRAM_ID` | `0` | `1` lets several instances of the application on one machine register the same SAP program ID. SAP then spreads IDocs and RFC calls over them. Set it in every instance and give them the same `MINA_DATA_DIR`, so that a resend to another instance is recognized. See [SAP integration](SAP_INTEGRATION.md#running-several-engine-instances-on-one-program-id). |
 | `MINA_HTTP_HOST`, `MINA_HTTP_PORT` | listener settings | Bind address and port of every HTTP listener. |
 | `MINA_ENABLED_STARTERS` | all | JSON list of Starter Task IDs to run. An invalid value is ignored with a warning, as in the deployment worker. |
 | `MINA_SHUTDOWN_GRACE_SECONDS` | `30` | Time jobs in flight get to finish after Ctrl+C, Ctrl+Break or SIGTERM. A worker thread still blocked in I/O afterwards no longer holds the process. |
@@ -62,7 +63,9 @@ Neither file contains property or secret values.
 | `MINA_LOG_FILE` | unset | Also write the log to this file, rotated by size. |
 | `MINA_LOG_MAX_BYTES`, `MINA_LOG_BACKUP_COUNT` | `10485760`, `5` | Rotation size and number of rotated files kept for `MINA_LOG_FILE`. |
 | `MINA_LOG_MAX_FILES` | unset | Number of `MINA_LOG_FILE` files kept in all, the active file included (1–100). It overrides `MINA_LOG_BACKUP_COUNT`. `1` restarts the single file when it is full. If another program holds the file open, rotation is delayed. Records are still written. |
-| `MINA_HEALTH_PORT`, `MINA_HEALTH_HOST` | off, `127.0.0.1` | Answer `GET /live` and `GET /ready` on this port. Use `0.0.0.0` for container probes. |
+| `MINA_HEALTH_PORT`, `MINA_HEALTH_HOST` | off, `127.0.0.1` | Answer `GET /live`, `GET /ready` and `GET /metrics` (Prometheus) on this port. Use `0.0.0.0` for container probes. `GET /jobs` lists the jobs in work and answers only clients on the same machine. |
+| `MINA_SLOW_STEP_SECONDS` | off | Write a warning while a step is still running after this many seconds, and again each time its running time has doubled. Also works for **Run** in Studio, not for Debug. |
+| `MINA_WORKER_THREADS` | `32`, or CPUs + 4 if that is more | Blocking calls (database, HTTP, SAP, files, custom Python) that can run at the same time, from 1 to 1024. |
 | `MINA_LOG_CONSOLE` | `1` | `0` writes records only to `MINA_LOG_FILE` and no longer copies them to stderr. Start-up errors, crash tracebacks and `print` output still go to the console. If `MINA_LOG_FILE` is not set or cannot be written, the console keeps the log. |
 
 Deployed applications get these variables from the Control Plane. Each

@@ -177,6 +177,9 @@ function CaseEditor({row, change, tasks}: {row: Row; change: Update; tasks: Test
         <button type="button" onClick={() => change({...row, input: xml ? '' : {}})}>Initialize {xml ? 'XML' : 'JSON'} input</button>}
       {!xml && !rejects && <label className="mypyunit-check"><input type="checkbox" checked={row.validateInput === true}
         onChange={event => change({...row, validateInput: event.target.checked})}/>Validate against Start schema</label>}
+      {(isObject(row.taskProperties) || row.taskProperties === undefined) && <ValueEditor label="Properties from the caller (optional)" objectOnly
+        value={isObject(row.taskProperties) ? row.taskProperties : {}} change={value =>
+          change(isObject(value) && Object.keys(value).length ? {...row, taskProperties: value} : without(row, 'taskProperties'))}/>}
     </details>
     <details className="mypyunit-section"><summary>Mocks ({rows(row.mocks).length})</summary>
       {rejects && <p>Start rejection cases must have zero mocks.</p>}
@@ -224,14 +227,13 @@ function CaseEditor({row, change, tasks}: {row: Row; change: Update; tasks: Test
               <label>Field path<input value={string(item.path)} placeholder="/order/id" title="Leave blank for the entire value. Use / between field names." onChange={event => update({...item, path: event.target.value})}/></label>
               <Choice label="Check" value={check} options={assertionChecks.map(([value, label]) => ({value, label}))}
                 change={next => update(withAssertionCheck(item, next as AssertionCheck))}/>
-              {check === 'contains' && <label>Contains (text, array item or object key)<input value={typeof item.contains === 'string' ? item.contains : JSON.stringify(item.contains)}
-                onChange={event => update({...item, contains: event.target.value})}/></label>}
               {check === 'matches' && <label>Regular expression<input value={string(item.matches)} spellCheck={false} onChange={event => update({...item, matches: event.target.value})}/></label>}
               {check === 'range' && <>{bound('min')}{bound('max')}</>}
               {check === 'type' && <Choice label="Type" value={string(item.type)} options={assertionTypes.map(value => ({value, label: value}))}
                 change={type => update({...item, type})}/>}
             </div>
             {on !== 'result' && <Target tasks={tasks} row={item} change={update} attempt/>}
+            {check === 'contains' && <ValueEditor label="Contains (text, array item or object key)" value={item.contains} change={contains => update({...item, contains})}/>}
             {check === 'equals' && <ValueEditor label="Expected value" value={item.equals} change={equals => update({...item, equals})}/>}
             {problem && <p role="alert">{problem}</p>}
           </>;
@@ -254,6 +256,8 @@ export default function MypyUnitSuiteEditor({suite, tasks, taskId, change}: {
   suite: Row & {cases: Row[]}; tasks: TestTask[]; taskId: string; change: (suite: Row) => void;
 }) {
   const [index, setIndex] = useState(0);
+  // The case after a removed one takes its place in the list, but none of its unsaved text.
+  const [removed, setRemoved] = useState(0);
   const current = Math.min(index, suite.cases.length - 1);
   const selected = suite.cases[current];
   const editable = tasks.filter(task => !task.library_origin);
@@ -272,10 +276,11 @@ export default function MypyUnitSuiteEditor({suite, tasks, taskId, change}: {
         <button type="button" disabled={suite.cases.length >= 100} onClick={() => add({...copy(selected), name: (string(selected.name, 'Case') + ' copy').slice(0, 120)})}>Duplicate case</button>
         <button type="button" onClick={() => {
           setIndex(Math.max(0, current - 1));
+          setRemoved(removed + 1);
           change({...suite, cases: suite.cases.filter((_, i) => i !== current)});
         }}>Remove case</button>
       </>}
     </div>
-    {selected && <CaseEditor key={current} row={selected} tasks={editable} change={next => change({...suite, cases: suite.cases.map((item, i) => i === current ? next : item)})}/>}
+    {selected && <CaseEditor key={`${removed}:${current}`} row={selected} tasks={editable} change={next => change({...suite, cases: suite.cases.map((item, i) => i === current ? next : item)})}/>}
   </section>;
 }

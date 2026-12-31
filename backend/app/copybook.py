@@ -23,10 +23,12 @@ import base64
 import binascii
 import re
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation
 
 from .faults import RuntimeFault
+from .text_safety import decode_received
 
+_EXACT = Context(prec=4000)  # packed fields hold more digits than the 28 of the default context
 OPERATIONS = frozenset({'copybook_parse', 'copybook_render', 'copybook_layout'})
 MAX_BYTES = 256 * 1024 * 1024
 MAX_RECORDS = 2_000_000
@@ -586,7 +588,7 @@ class _Codec:
         if len(chunk) < item.size:
             raise self._fault(record, offset, f'needs {item.size} bytes but only {len(chunk)} remain', item.name)
         if item.kind == 'text':
-            text = chunk.decode(self.encoding, errors='replace')
+            text = decode_received(chunk, self.encoding)
             return text.rstrip(' \x00') if self.trim else text
         if item.kind == 'zoned' and chunk.strip(self.space + b'\x00') == b'':
             return None  # Spaces or low-values: the number was never set.
@@ -650,7 +652,7 @@ class _Codec:
     def _number(self, number: int, item: Item):
         if item.scale <= 0:
             return number * (10 ** -item.scale) if item.scale else number
-        value = Decimal(number).scaleb(-item.scale)
+        value = Decimal(number).scaleb(-item.scale, _EXACT)
         return float(value) if self.decimals == 'number' else format(value, 'f')
 
     # --------------------------------------------------------- render side
@@ -742,7 +744,11 @@ class _Codec:
     def _encode(self, item: Item, value, record: int, path: str) -> bytes:
         if item.kind == 'text':
             text = '' if value is None else str(value)
-            data = text.encode(self.encoding, errors='strict') if text else b''
+            try:
+                data = text.encode(self.encoding)
+            except UnicodeEncodeError as exc:
+                raise CopybookFault(f'Record {record}: {path} has the character {text[exc.start]!r}, which {self.encoding} cannot store',
+                                    fault_type='COPYBOOK_RENDER') from None
             if len(data) > item.size:
                 raise CopybookFault(f'Record {record}: {path} is {len(data)} bytes; PIC allows {item.size}',
                                     fault_type='COPYBOOK_RENDER')
@@ -784,7 +790,9 @@ class _Codec:
         except InvalidOperation:
             raise CopybookFault(f'Record {record}: {path} = {str(value)[:40]!r} is not a number',
                                 fault_type='COPYBOOK_RENDER') from None
-        scaled = number.scaleb(item.scale)
+        if not number.is_finite() or abs(number.adjusted()) > 100 and number:
+            raise CopybookFault(f'Record {record}: {path} = {str(value)[:40]} does not fit the field', fault_type='COPYBOOK_RENDER')
+        scaled = number.scaleb(item.scale, _EXACT)
         if scaled != scaled.to_integral_value():
             raise CopybookFault(f'Record {record}: {path} = {value} has more than {max(item.scale, 0)} decimal places',
                                 fault_type='COPYBOOK_RENDER')

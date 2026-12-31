@@ -22,7 +22,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
-from . import alert_rules, rollouts
+from . import access, alert_rules, rollouts
 from . import prod_common as pc
 
 FAILED_ROLLOUTS = {"FAILED", "ROLLED_BACK", "ROLLBACK_FAILED"}
@@ -76,9 +76,10 @@ def change_events() -> list[dict[str, Any]]:
             continue
         if stack and stack[-1] == package_id:
             continue  # configuration change without a new version
-        if len(stack) >= 2 and stack[-2] == package_id:
-            previous = last_event.get(deployment_id)
-            if previous is not None and not previous["failed"]:
+        previous = last_event.get(deployment_id)
+        # Going back is a rollback once; after it, the other version is deployed again.
+        if len(stack) >= 2 and stack[-2] == package_id and not (previous is not None and previous["failed"]):
+            if previous is not None:
                 previous.update(failed=True, restoredAt=moment, failure="rolled back")
             stack.append(package_id)
             continue  # a rollback restores service; it is not a new change
@@ -116,12 +117,12 @@ def _mark_failed_rollouts(events: list[dict[str, Any]]) -> None:
                         event.update(failed=True, restoredAt=restored, failure=f"rollout {rollout.get('status')}")
 
 
-def _starts(team_id: str) -> dict[str, Any]:
+def _starts(teams: set[str] | None) -> dict[str, Any]:
     """Earliest known start of each package version: CI commit time, else upload time."""
     core = pc.core()
     output = {}
     for package in core.package_inventory():
-        if package.get("teamId", core.TECHNOLOGY_TEAM_ID) == team_id or team_id == "*":
+        if teams is None or package.get("teamId", core.TECHNOLOGY_TEAM_ID) in teams:
             moment = pc.parse_time(package.get("receivedAt"))
             if moment:
                 output[(package.get("teamId", core.TECHNOLOGY_TEAM_ID), package.get("packageId"))] = moment
@@ -175,16 +176,13 @@ def summarize(events: list[dict[str, Any]], days: int, starts: dict[Any, Any]) -
     return output
 
 
-def incident_summary(identity: dict[str, Any], since, team_id: str | None) -> dict[str, Any]:
+def incident_summary(since, teams: set[str] | None) -> dict[str, Any]:
     core = pc.core()
     owners = {item["id"]: item.get("teamId", core.TECHNOLOGY_TEAM_ID) for item in core.read_json(core.DEPLOYMENTS_FILE, []) if item.get("id")}
-    wanted = team_id if team_id else (None if pc.is_technology(identity) else identity.get("teamId"))
     values = []
     for incident in pc.load(alert_rules.INCIDENTS_FILE, []):
         owner = incident.get("teamId") or owners.get((incident.get("scope") or {}).get("deploymentId") or "")
-        if wanted and owner != wanted:
-            continue
-        if not wanted and not pc.is_technology(identity):
+        if teams is not None and owner not in teams:
             continue
         values.append(incident)
     resolved = []
@@ -200,15 +198,16 @@ def incident_summary(identity: dict[str, Any], since, team_id: str | None) -> di
 def report(identity: dict[str, Any], days: int = 30, environment: str | None = None, team_id: str | None = None,
            application: str | None = None) -> dict[str, Any]:
     days = max(1, min(int(days), 365))
-    if team_id and not pc.is_technology(identity) and team_id != identity.get("teamId"):
+    teams = access.caller_teams(identity)  # None: every team
+    if team_id and teams is not None and team_id not in teams:
         raise HTTPException(403, "A delivery team can read only its own delivery metrics")
-    scope_team = team_id or (None if pc.is_technology(identity) else identity.get("teamId"))
+    teams = {team_id} if team_id else teams
     since = pc.utcnow() - timedelta(days=days)
     events = [event for event in change_events() if event["time"] >= since
-              and (not scope_team or event["teamId"] == scope_team)
+              and (teams is None or event["teamId"] in teams)
               and (not environment or event["environment"] == environment)
               and (not application or event["application"] == application)]
-    starts = _starts(scope_team or "*")
+    starts = _starts(teams)
     environments = defaultdict(list)
     for event in events:
         environments[event["environment"]].append(event)
@@ -223,11 +222,11 @@ def report(identity: dict[str, Any], days: int = 30, environment: str | None = N
                "failed": event["failed"], "failure": event["failure"],
                "restoredAt": pc.stamp(event["restoredAt"]) if event.get("restoredAt") else None}
               for event in reversed(events[-100:])]
-    return {"days": days, "since": pc.stamp(since), "teamId": scope_team, "environment": environment,
+    return {"days": days, "since": pc.stamp(since), "teamId": next(iter(teams)) if teams is not None and len(teams) == 1 else None, "environment": environment,
             "overall": summarize(events, days, starts),
             "environments": {name: summarize(values, days, starts) for name, values in sorted(environments.items())},
             "weekly": list(reversed(weeks)), "recent": recent,
-            "incidents": incident_summary(identity, since, scope_team),
+            "incidents": incident_summary(since, teams),
             "method": "Version changes from the deployment revision history; lead time from the CI commit time "
                       "(release source.committedAt) or the package upload; failures are rollbacks, reverts and failed rollouts."}
 

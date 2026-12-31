@@ -161,6 +161,9 @@ test('XML parsing and JSON conversion follow the attribute and text convention',
   assert.deepEqual(plain(xmlToJson(xml)), { order: { '@id': '7', '@xmlns:x': 'urn:x', item: [{ '@sku': 'A', '#text': '2' }, { '@sku': 'B' }],
     note: '<b>&</b>', 'x:tag': 'a & b A', empty: '' } });
   assert.deepEqual(plain(xmlToJson('<a><b>1</b></a>')), { a: { b: '1' } });
+  assert.deepEqual(plain(xmlToJson('<a><constructor>1</constructor><toString>2</toString></a>')), { a: { constructor: '1', toString: '2' } });
+  assert.equal(formatJson(parseJson('{"__proto__":{"x":1},"y":2}'), 0), '{"__proto__":{"x":1},"y":2}');
+  assert.deepEqual(inferJsonSchema(parseJson('[{"a":1},{"constructor":"x"}]')).items.properties.constructor, { type: 'string' });
   assert.deepEqual(plain(xmlToJson('<a><b>1</b><b>2</b><b>3</b></a>')), { a: { b: ['1', '2', '3'] } });
   for (const [bad, message] of [['<a><b></a>', /Expected <\/b>/], ['<a x="1" x="2"/>', /Duplicate attribute/], ['<!DOCTYPE a><a/>', /Document type/],
     ['<a/><b/>', /after the root/], ['<a>', /Missing <\/a>/], ['<a x=1/>', /quoted attribute/]]) assert.throws(() => parseXml(bad), message);

@@ -73,10 +73,38 @@ export function exampleFieldValue(field: InputField) {
   return inputControl(field.type) === "json" ? JSON.stringify(field.example, null, 2) : String(field.example ?? "");
 }
 
+/** JSON input with every digit of long numbers. A number no program can hold, such as 1e999, is an error. */
+export function parseInputJson(text: string): unknown {
+  const json = JSON as typeof JSON & { rawJSON?: (text: string) => unknown };
+  let endless = "";
+  const value: unknown = (JSON.parse as any)(text, (_key: string, item: unknown, context?: { source?: string }) => {
+    if (typeof item !== "number") return item;
+    if (!Number.isFinite(item)) endless ||= context?.source || "A number";
+    const source = context?.source;
+    return source && source.length > 15 && String(item) !== source && json.rawJSON ? json.rawJSON(source) : item;
+  });
+  if (endless) throw new Error(`${endless} is too large for a number.`);
+  return value;
+}
+
+/** A typed number. .5, 5., +5 and 007 are numbers for people, although JSON does not accept them. */
+function readNumber(text: string, label: string): unknown {
+  const parts = /^([+-]?)0*(\d*)(?:\.(\d*))?(e[+-]?\d+)?$/i.exec(text.trim());
+  if (!parts || !/\d/.test(text.trim().replace(/e.*$/i, ""))) throw new Error(`${label} must be a number, for example 12.5.`);
+  const [, sign, whole, decimals, exponent = ""] = parts;
+  try { return parseInputJson(`${sign === "-" ? "-" : ""}${whole || "0"}${decimals ? "." + decimals : ""}${exponent}`); }
+  catch (problem) { throw new Error(`${label}: ${(problem as Error).message}`); }
+}
+
 export function readSubtaskInput(draft: SubtaskInputDraft, fields: InputField[]): unknown {
   const readJson = (text: string, description: string) => {
-    try { return JSON.parse(text) as unknown; }
-    catch { throw new Error(`${description} must contain valid JSON.`); }
+    try { return parseInputJson(text); }
+    catch (problem) { throw new Error(problem instanceof SyntaxError ? `${description} must contain valid JSON.` : `${description}: ${(problem as Error).message}`); }
+  };
+  // A field for a text or no value: only null and quoted text are read as JSON.
+  const readOptionalText = (text: string, label: string) => {
+    const typed = text.trim();
+    return typed === "null" ? null : typed.startsWith('"') ? readJson(typed, label) : text;
   };
   if (draft.method === "empty") return {};
   if (draft.method === "json") return draft.json.trim() ? readJson(draft.json, "JSON input") : {};
@@ -95,8 +123,8 @@ export function readSubtaskInput(draft: SubtaskInputDraft, fields: InputField[])
     const text = draft.values[field.key];
     if (text === undefined) continue;
     const control = inputControl(field.type);
-    const value = control === "text" ? text : readJson(text, field.label);
-    if (control === "number" && typeof value !== "number") throw new Error(`${field.label} must be a number.`);
+    const value = control === "text" ? text : control === "number" ? readNumber(text, field.label)
+      : /^(string\|null|null\|string)$/.test(field.type) ? readOptionalText(text, field.label) : readJson(text, field.label);
     if (!field.path.length) { payload = value; continue; }
     let parent = payload as Record<string, unknown>;
     for (const key of field.path.slice(0, -1)) {

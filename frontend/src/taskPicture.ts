@@ -1,6 +1,7 @@
 // The open task as a picture for a document, ticket or chat: the same layout,
 // icons, loops and arrows as the canvas, on a white page.
 import { activityWireGeometry } from "./canvasWires";
+import { NOTE_PAPER, noteFont, noteLineHeight, noteLines, type TaskNote } from "./taskNotes";
 
 type Point = { x: number; y: number };
 export type PictureTask = {
@@ -8,6 +9,7 @@ export type PictureTask = {
   activities: { id: string; name: string; position: Point; icon: string }[];
   transitions: { source: string; target: string; type?: string; label?: string; color?: string; lane?: number }[];
   loops: { name: string; kind: string; x: number; y: number; width: number; height: number }[];
+  notes?: TaskNote[];
 };
 
 const WIDTH = 104, HEIGHT = 76, EDGE = 28, TITLE = 34;
@@ -27,7 +29,7 @@ export function nameLines(name: string, size = 19): string[] {
 
 export function taskPictureSvg(task: PictureTask): { svg: string; width: number; height: number } {
   const byId = new Map(task.activities.map(item => [item.id, item]));
-  const boxes = [...task.activities.map(item => ({ x: item.position.x - 14, y: item.position.y, width: WIDTH + 28, height: HEIGHT + 34 })), ...task.loops];
+  const boxes = [...task.activities.map(item => ({ x: item.position.x - 14, y: item.position.y, width: WIDTH + 28, height: HEIGHT + 34 })), ...task.loops, ...(task.notes || [])];
   const left = Math.min(...boxes.map(item => item.x)) - EDGE, top = Math.min(...boxes.map(item => item.y)) - EDGE - TITLE;
   const titleWidth = task.name.length * 9 + EDGE * 2;
   const width = Math.ceil(Math.max(titleWidth, Math.max(...boxes.map(item => item.x + item.width)) + EDGE - left));
@@ -44,12 +46,14 @@ export function taskPictureSvg(task: PictureTask): { svg: string; width: number;
   }).join("");
   const loops = task.loops.map(item => `<rect x="${item.x}" y="${item.y}" width="${item.width}" height="${item.height}" rx="9" fill="#2c7da6" fill-opacity=".05" stroke="#7fa9c4" stroke-dasharray="5 4"/>`
     + text(item.x + 12, item.y + 20, `${item.name} · ${item.kind}`, 'font-weight="600"')).join("");
+  const notes = (task.notes || []).map(note => `<rect x="${note.x}" y="${note.y}" width="${note.width}" height="${note.height}" rx="6" fill="${NOTE_PAPER[note.color][0]}" stroke="${NOTE_PAPER[note.color][1]}"/>`
+    + noteLines(note).map((line, index) => text(note.x + 10, note.y + 8 + noteFont(note) + index * noteLineHeight(note), line, `style="font-size:${noteFont(note) - 1}px"`)).join("")).join("");
   const nodes = task.activities.map(({ name, position: { x, y }, icon }) => `<rect x="${x}" y="${y}" width="${WIDTH}" height="${HEIGHT}" rx="9" fill="#fff" stroke="#b9c9d6"/>`
     + (icon ? `<image x="${x + 27}" y="${y + 13}" width="50" height="50" href="${esc(icon)}"/>` : "")
     + nameLines(name).map((line, index) => text(x + WIDTH / 2, y + HEIGHT + 14 + index * 13, line, 'text-anchor="middle" font-weight="600"')).join("")).join("");
   return { width, height, svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${left} ${top} ${width} ${height}">`
     + `<rect x="${left}" y="${top}" width="${width}" height="${height}" fill="#fff"/><text x="${left + EDGE}" y="${top + 32}" ${FONT} font-size="16" font-weight="600" fill="#1d2b38">${esc(task.name)}</text>`
-    + `${loops}${wires}${nodes}</svg>` };
+    + `${loops}${notes}${wires}${nodes}</svg>` };
 }
 
 /** Twice the canvas size for sharp text, less when the task is very large. */

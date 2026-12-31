@@ -1,4 +1,5 @@
 import {useState} from "react";
+import { readTextFile } from "./textFile";
 import ModalLayer from "./ModalLayer";
 import "./integration-libraries.css";
 
@@ -61,7 +62,7 @@ export default function EventContracts({onClose, onDownload, onApply}: {
           if (!file) return;
           if (file.size > 1048576) { setError("Choose a contract of up to 1 MiB."); return; }
           setBusy(true);
-          try { change(await file.text()); }
+          try { change(await readTextFile(file)); }
           catch { setError("Unable to read the contract file."); }
           finally { setBusy(false); }
         }}/></label>

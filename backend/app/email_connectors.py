@@ -24,6 +24,7 @@ from email.utils import format_datetime, getaddresses, make_msgid
 from pathlib import Path
 
 from .faults import RuntimeFault
+from .text_safety import decode_received
 
 MiB = 1024 * 1024
 SMTP_RESOURCE, IMAP_RESOURCE = 'smtp', 'imap'
@@ -337,7 +338,7 @@ def _rejections(refused):
     result = []
     for address, response in refused.items():
         code, text = (response if isinstance(response, tuple) and len(response) == 2 else (0, response))
-        text = text.decode('utf-8', 'replace') if isinstance(text, bytes) else str(text)
+        text = decode_received(text) if isinstance(text, bytes) else str(text)
         result.append({'address': address, 'code': code, 'message': text})
     return result
 
@@ -364,11 +365,14 @@ def _header_text(message, name):
 
 def _content(part):
     try:
+        if part.get_content_maintype() == 'text':
+            # get_content would replace every byte that the declared (or absent) character set does not have.
+            return decode_received(part.get_payload(decode=True) or b'', part.get_param('charset'))
         content = part.get_content()
     except (LookupError, ValueError, AssertionError, KeyError):
         raw = part.get_payload(decode=True) or b''
-        content = raw.decode('utf-8', 'replace')
-    return content if isinstance(content, str) else content.decode('utf-8', 'replace')
+        content = decode_received(raw)
+    return content if isinstance(content, str) else decode_received(content)
 
 
 def _leaves(message, limit):
@@ -404,7 +408,7 @@ def _readable(value):
         try:
             return data.decode('utf-8')
         except UnicodeDecodeError:
-            return data.decode('cp1252', 'replace')
+            return decode_received(data, 'utf-8')
     if isinstance(value, dict):
         return {key: _readable(item) for key, item in value.items()}
     if isinstance(value, list):
@@ -661,7 +665,11 @@ def receive(cfg, resource_type, connection):
         available = len(uids)
         messages, skipped = [], []
         capabilities = _capabilities(client)
-        for uid in uids[:limit]:
+        # Messages that cannot be received stay in the mailbox. They must not use up
+        # the limit, or the same few would hide every later message for good.
+        for uid in uids:
+            if len(messages) >= limit or len(skipped) >= 1000:
+                break
             text_uid = uid.decode('ascii')
             size_data = _ok(client.uid('FETCH', text_uid, '(RFC822.SIZE)'), 'size fetch', 'FETCH')
             size_text = b' '.join(part if isinstance(part, bytes) else part[0] for part in size_data if part)
@@ -677,10 +685,25 @@ def receive(cfg, resource_type, connection):
             if len(raw) > maximum:
                 skipped.append({'uid': text_uid, 'sizeBytes': len(raw), 'reason': 'size limit'})
                 continue
-            parsed = parse_message(raw, {**cfg, 'maxMessageBytes': maximum})
+            try:
+                parsed = parse_message(raw, {**cfg, 'maxMessageBytes': maximum})
+            except RuntimeFault as error:
+                if error.code not in ('MALFORMED_MESSAGE', 'NOT_A_MESSAGE', 'EMPTY_MESSAGE', 'TOO_MANY_PARTS'):
+                    raise
+                skipped.append({'uid': text_uid, 'sizeBytes': len(raw), 'reason': str(error)})
+                continue
             parsed['uid'] = text_uid
-            parsed['postAction'] = _apply(client, text_uid, action, target, capabilities)
             messages.append(parsed)
+        # Only now change the mailbox: a failure above leaves every message there.
+        for index, parsed in enumerate(messages):
+            try:
+                parsed['postAction'] = _apply(client, parsed['uid'], action, target, capabilities)
+            except (RuntimeFault, imaplib.IMAP4.error, OSError):
+                if not index:
+                    raise
+                # Return what is already marked, moved or deleted; the rest is received next time.
+                del messages[index:]
+                break
         return {'mailbox': str(cfg.get('mailbox') or 'INBOX'), 'count': len(messages), 'available': available,
                 'messages': messages, 'skipped': skipped}
     except RuntimeFault:

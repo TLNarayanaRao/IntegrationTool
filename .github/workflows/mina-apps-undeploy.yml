@@ -19,7 +19,7 @@ on:
         options: [dev, qa, pre, prod]
         default: dev
       apps:
-        description: Space separated app (artifact) names to undeploy
+        description: App (artifact) names to undeploy, separated by spaces or commas
         type: string
         required: true
       confirm:
@@ -63,8 +63,9 @@ jobs:
           OVERRIDE: ${{ vars.MINA_DEPLOY_TARGET }}
         run: |
           [[ "$CONFIRM" == "$MINA_ENV" ]] || { echo "::error::confirm must be '$MINA_ENV'"; exit 1; }
-          [[ -n "${MINA_UNDEPLOY_APPS// /}" ]] || { echo "::error::name at least one app"; exit 1; }
-          for app in $MINA_UNDEPLOY_APPS; do
+          read -r -a apps <<< "${MINA_UNDEPLOY_APPS//,/ }"   # not a plain $MINA_UNDEPLOY_APPS: * would become file names
+          ((${#apps[@]})) || { echo "::error::name at least one app"; exit 1; }
+          for app in "${apps[@]}"; do
             [[ "$app" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || { echo "::error::invalid app name '$app'"; exit 1; }
           done
           target="$OVERRIDE"
@@ -96,7 +97,8 @@ jobs:
           fi
           unset MINA_SSH_PRIVATE_KEY
           status=0
-          for app in $MINA_UNDEPLOY_APPS; do
+          read -r -a apps <<< "${MINA_UNDEPLOY_APPS//,/ }"
+          for app in "${apps[@]}"; do
             MINA_SSH_KEY_FILE="$RUNNER_TEMP/ssh/id_deploy" MINA_SSH_KNOWN_HOSTS_FILE="$RUNNER_TEMP/ssh/known_hosts" \
               bash CICD/linux/undeploy-linux.sh "$app" $PURGE || status=1
           done
@@ -106,9 +108,10 @@ jobs:
         if: always()
         env:
           PURGE: ${{ inputs.purge_data }}
+          RESULT: ${{ job.status }}
         run: |
           {
-            echo "### MINA undeploy: $MINA_ENV$( [[ "$MINA_DRY_RUN" == true ]] && echo ' - dry run')"
+            echo "### MINA undeploy: $MINA_ENV - $RESULT$( [[ "$MINA_DRY_RUN" == true ]] && echo ' - dry run')"
             echo ""
             echo "Apps: \`$MINA_UNDEPLOY_APPS\` - data purged: $PURGE"
           } >> "$GITHUB_STEP_SUMMARY" || true

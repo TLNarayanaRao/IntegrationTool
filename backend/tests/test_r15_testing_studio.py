@@ -83,10 +83,10 @@ class VolatileFieldTests(unittest.TestCase):
                        'blocked': [], 'probeFailures': [], 'assertionResults': {}}
         self.assertTrue(check_case({**base, 'ignorePaths': ['/at']}, observation)['passed'])
         failed = check_case(base, observation)
-        self.assertEqual(failed['errors'], ['Output differs from expected'])
+        self.assertEqual(failed['errors'], ['Output differs from expected: /at'])
         changed = {**observation, 'output': {'accepted': False, 'at': 'y'}}
         self.assertEqual(check_case({**base, 'ignorePaths': ['/at']}, changed)['errors'],
-                         ['Output differs from expected (ignoring volatile fields)'])
+                         ['Output differs from expected (ignoring volatile fields): /accepted'])
 
 
 class RecordCaseTests(unittest.TestCase):

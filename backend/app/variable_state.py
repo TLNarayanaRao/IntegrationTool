@@ -155,7 +155,6 @@ class SharedVariables:
 
     def clear_application(self, project_id):
         with self.lock:
+            # A job that is still ending keeps the values it started with; new jobs get fresh ones.
             self.declarations.pop(project_id, None)
-            state = self.applications.pop(project_id, None)
-            if state is not None:
-                state.clear()
+            self.applications.pop(project_id, None)

@@ -47,9 +47,11 @@ export function planActivityRename<P extends RefactorProject>(project: P, taskId
   const old = [...new Set([id, from])].filter(name => name !== to);
   if (!old.length) return { project, changes: [], review: [] };
   const names = [...old].sort((a, b) => b.length - a.length).map(escape).join("|"), task = escape(taskId);
+  // ${input.id} is the job input, also when an imported project has an activity of that name. Only the long form names the activity.
+  const short = [...old].filter(name => !reservedReferenceNames.has(name)).sort((a, b) => b.length - a.length).map(escape).join("|") || "(?!)";
   // ${Name.field}, activities.Name.output, activities["Name"]
   const own: [RegExp, string][] = [
-    [new RegExp(`(\\$\\{\\s*)(?:${names})(?=\\s*[.}[])`, "g"), `$01${to}`],
+    [new RegExp(`(\\$\\{\\s*)(?:${short})(?=\\s*[.}[])`, "g"), `$01${to}`],
     [new RegExp(`(?<!tasks(?:\\.[^.\\s}]+|\\[[^\\]]*\\])\\.)(?<!/)(\\bactivities\\.)(?:${names})(?![\\w-])`, "g"), `$01${to}`],
     [new RegExp(`(?<!tasks(?:\\.[^.\\s}]+|\\[[^\\]]*\\])\\.?\\[?\\s*['"]?)(\\bactivities(?:['"]\\s*\\])?\\??\\.?\\[\\s*(['"]))(?:${names})(\\2\\s*\\])`, "g"), `$01${to}$03`],
   ];
@@ -60,7 +62,7 @@ export function planActivityRename<P extends RefactorProject>(project: P, taskId
     [new RegExp(`(${scope}\\[\\s*(['"]))(?:${names})(\\2\\s*\\])`, "g"), `$01${to}$03`],
   ];
   const apply = (rules: [RegExp, string][], text: string) => rules.reduce((result, [pattern, next]) => result.replace(pattern, next), text);
-  const bareSource = new RegExp(`^(\\s*)(?:${names})(?=[.[]|\\s*$)`);
+  const bareSource = new RegExp(`^(\\s*)(?:${short})(?=[.[]|\\s*$)`);
   // Text in quotes is a value. Only ${...} is a reference there, and not even that in a condition.
   const rewrite = (rules: [RegExp, string][], text: string, path: string): string => {
     if (PROGRAM.test(path)) return apply(rules, text);

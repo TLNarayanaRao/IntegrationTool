@@ -1,3 +1,4 @@
+import { errorText } from "./apiError";
 import {useState} from 'react';
 import {useLookups} from './LookupResources';
 import { studioObjectName } from './studioObjectName';
@@ -16,7 +17,7 @@ export function mappingTestSettings(config: Record<string, any>, tables: Record<
 async function post(path: string, body: any) {
   const response = await fetch(`/api/mapper/${path}`, {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(body)});
   const result = await response.json();
-  if (!response.ok) throw new Error(result.detail || 'Transformation operation failed');
+  if (!response.ok) throw new Error(errorText(result, 'Transformation operation failed'));
   return result;
 }
 

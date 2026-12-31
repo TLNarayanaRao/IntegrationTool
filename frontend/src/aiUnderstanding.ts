@@ -51,7 +51,7 @@ export type UnderstandResponse = {
 };
 export type RequirementTemplate = { id: string; category: string; title: string; requirement: string; summary: string };
 
-export const RULE_OPERATORS: RuleOp[] = ["=", "!=", ">", ">=", "<", "<=", "in", "not in", "exists", "not exists"];
+export const RULE_OPERATORS: RuleOp[] = ["=", "!=", ">", ">=", "<", "<=", "in", "not in", "contains", "not contains", "exists", "not exists"];
 export const ERROR_ACTIONS: { id: ErrorAction; label: string }[] = [
   { id: "dead_letter", label: "Dead-letter the message" }, { id: "email", label: "Email" },
   { id: "alert", label: "Alert webhook" }, { id: "log", label: "Log" }, { id: "file", label: "Write to a failure folder" },
@@ -60,12 +60,18 @@ export const TRIGGERS: { id: TriggerType; label: string }[] = [
   { id: "event", label: "Event or message arrives" }, { id: "listener", label: "Hosted endpoint is called" },
   { id: "schedule", label: "Schedule" }, { id: "file", label: "File arrives" }, { id: "manual", label: "Manual" },
 ];
-const CRON_FIELD = /^(\*|\d+(-\d+)?)(\/\d+)?(,(\*|\d+(-\d+)?)(\/\d+)?)*$/;
+const CRON_LIMITS = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 6]];
+const cronFieldIsValid = (field: string, [low, high]: number[]) => field.split(",").every(part => {
+  const match = /^(?:\*|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/.exec(part);
+  if (!match || match[3] !== undefined && Number(match[3]) < 1) return false;
+  const start = Number(match[1] ?? low), end = Number(match[2] ?? match[1] ?? high);
+  return start >= low && end <= high && start <= end;
+});
 
-/** A five-field cron expression: minute hour day-of-month month day-of-week. */
+/** A five-field cron expression with values the scheduler accepts: minute hour day-of-month month day-of-week (0-6). */
 export function cronIsValid(cron: string): boolean {
   const parts = cron.trim().split(/\s+/);
-  return parts.length === 5 && parts.every(part => CRON_FIELD.test(part));
+  return parts.length === 5 && parts.every((part, index) => cronFieldIsValid(part, CRON_LIMITS[index]));
 }
 
 export function valueText(value: unknown): string {
@@ -79,9 +85,11 @@ export function parseRuleValue(op: RuleOp, text: string): unknown {
   if (op === "exists" || op === "not exists") return null;
   const one = (raw: string): unknown => {
     const item = raw.trim();
-    if (/^-?\d+(\.\d+)?$/.test(item) && !/^-?0\d/.test(item)) return Number(item);
+    if (/^-?\d+(\.\d+)?$/.test(item) && !/^-?0\d/.test(item)
+      // An account number longer than a number can hold stays text instead of being rounded.
+      && (Number.isSafeInteger(Number(item)) || item.includes(".") && item.replace(/\D/g, "").length <= 15)) return Number(item);
     if (item === "true" || item === "false") return item === "true";
-    return item.replace(/^["']|["']$/g, "");
+    return /^(["']).*\1$/s.test(item) && item.length > 1 ? item.slice(1, -1) : item;
   };
   if (op === "in" || op === "not in") return text.split(",").map(one).filter(item => item !== "");
   return one(text);

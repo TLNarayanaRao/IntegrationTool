@@ -374,7 +374,7 @@ class SignatureTests(unittest.TestCase):
                     self.assertTrue(result['valid'])
                     self.assertEqual(result['contentDigest'], signed['contentDigest'])
                     self.assertEqual(fault_of(security.execute, 'verify_signature', check,
-                                              {**reordered, 'a': Decimal('0.1')}).fault_type, 'SIGNATURE_INVALID')
+                                              {**reordered, 'a': Decimal('0.11')}).fault_type, 'SIGNATURE_INVALID')
                     soft = security.execute('verify_signature', {**check, 'failOnInvalid': False}, 'other')
                     self.assertFalse(soft['valid'])
 

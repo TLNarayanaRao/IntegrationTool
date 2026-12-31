@@ -42,6 +42,10 @@ ERROR_CODES = {
     '206': 'Application record locked', '207': 'Application internal error',
 }
 
+# HL7 table 0211: the character set a message declares in MSH-18.
+CHARSETS = {'ASCII': 'ascii', 'UNICODE': 'utf-8', 'UNICODE UTF-8': 'utf-8', 'UTF-8': 'utf-8',
+            **{f'8859/{part}': f'iso8859-{part}' for part in (1, 2, 3, 4, 5, 6, 7, 8, 9, 15)}}
+
 
 class HL7Fault(RuntimeFault):
     def __init__(self, message, *, fault_type='HL7_PARSE', details=None, cause=None):
@@ -90,6 +94,27 @@ def _number(value, default, label, fault_type, minimum=None, maximum=None, kind=
     return number
 
 
+def _declared_charset(header):
+    """Python codec of MSH-18, or None when it is blank or not a known name."""
+    header = _SEGMENT_BREAK.split(header.lstrip('\ufeff\x0b \t\r\n'), maxsplit=1)[0]
+    if not header.startswith('MSH') or len(header) < 5:
+        return None
+    fields = header.split(header[3])
+    name = re.split(r'[~^]', fields[17])[0] if len(fields) > 17 else ''
+    return CHARSETS.get(name.strip().upper().replace('ISO-8859-', '8859/').replace('ISO ', ''))
+
+
+def _decode(data):
+    """Message bytes as text: by MSH-18, else UTF-8, else Latin-1."""
+    for codec in (_declared_charset(data[:4096].decode('latin-1')), 'utf-8'):
+        try:
+            if codec:
+                return data.decode(codec)
+        except UnicodeDecodeError:
+            pass
+    return data.decode('latin-1')
+
+
 def _to_text(value, fault_type='HL7_PARSE'):
     if isinstance(value, dict):
         value = value.get('message', value.get('hl7Message'))
@@ -99,10 +124,7 @@ def _to_text(value, fault_type='HL7_PARSE'):
             raise HL7Fault(f'HL7 message exceeds the {MAX_BYTES // (1024 * 1024)} MB limit', fault_type=fault_type)
         if data.startswith(b'\xef\xbb\xbf'):
             data = data[3:]
-        try:
-            return data.decode('utf-8')
-        except UnicodeDecodeError:
-            return data.decode('latin-1')
+        return _decode(data)
     if value is None:
         return ''
     if not isinstance(value, str):
@@ -463,6 +485,8 @@ def ack(cfg, payload):
     encoding = ''.join(original['separators'][k] for k in ('component', 'repetition', 'escape', 'subcomponent'))
     header = ['MSH', encoding, raw(5), raw(6), raw(3), raw(4), timestamp, '', message_type,
               _escape(control_id, sep), raw(11), version]
+    if raw(18):  # the answer uses, and declares, the character set of the message
+        header += ['', '', '', '', '', raw(18)]
     lines = [fs.join(header)]
     text = cfg.get('ackText')
     msa = ['MSA', code, raw(10)]
@@ -501,7 +525,14 @@ def _frame(text):
     body = _SEGMENT_BREAK.sub('\r', body)
     if not body.endswith('\r'):
         body += '\r'
-    return MLLP_START + body.encode('utf-8') + MLLP_END
+    try:
+        # ASCII is a subset of UTF-8; senders that declare it and still use other letters mean UTF-8.
+        codec = _declared_charset(body) or 'utf-8'
+        data = body.encode('utf-8' if codec == 'ascii' else codec)
+    except UnicodeEncodeError as exc:
+        raise HL7Fault(f'The character {body[exc.start]!r} does not exist in the character set that MSH-18 declares. '
+                       'Set MSH-18 to UNICODE UTF-8 or replace the character.', fault_type='MLLP_PROTOCOL') from None
+    return MLLP_START + data + MLLP_END
 
 
 def _read_frame(sock, deadline):
@@ -546,6 +577,9 @@ def _ack_fields(text):
         raise HL7Fault(f'MLLP response is not a valid HL7 message: {exc}', fault_type='MLLP_PROTOCOL') from None
     values = parsed['values']
     code = values.get('MSA-1') or None
+    if code is None:
+        raise HL7Fault('MLLP response has no acknowledgement (MSA-1), so the delivery is not confirmed',
+                       fault_type='MLLP_PROTOCOL', details={'ack': text})
     message = values.get('MSA-3') or values.get('ERR-8') or values.get('ERR-3.2') or ''
     return code, values.get('MSA-2') or None, message
 
@@ -606,11 +640,17 @@ def mllp_send(cfg, payload):
             sock.close()
         except OSError:
             pass
-    ack_text = response.decode('utf-8', errors='replace')
+    ack_text = _decode(response)
     code, acknowledged, message = _ack_fields(ack_text)
     result = {'bytesSent': len(frame), 'ack': ack_text, 'ackCode': code, 'acknowledgedControlId': acknowledged}
     if code and code.upper() in REJECT_CODES:
         raise HL7Fault(f'MLLP endpoint rejected the message with {code}' + (f': {message}' if message else ''),
                        fault_type='HL7_NACK',
                        details={'ackCode': code, 'text': message, 'acknowledgedControlId': acknowledged, 'ack': ack_text})
+    header = _SEGMENT_BREAK.split(_strip_framing(text), maxsplit=1)[0]
+    sent = header.split(header[3]) if header.startswith('MSH') and len(header) > 3 else []
+    if acknowledged and len(sent) > 9 and sent[9] and acknowledged != sent[9]:
+        raise HL7Fault(f'MLLP endpoint acknowledged message {acknowledged[:64]!r}, not {sent[9][:64]!r}',
+                       fault_type='MLLP_PROTOCOL',
+                       details={'ackCode': code, 'acknowledgedControlId': acknowledged, 'ack': ack_text})
     return result

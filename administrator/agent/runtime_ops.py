@@ -117,9 +117,8 @@ class AgentRuntimeOps:
             batch, jobs = files[start:start + UPLOAD_BATCH], []
             for path in batch:
                 try:
-                    # NaN, Infinity and half of a surrogate pair cannot be sent; one such record must not stop the others.
-                    job = json.loads(path.read_text(encoding='utf-8'), parse_constant=str)
-                    jobs.append(json.loads(json.dumps(job, ensure_ascii=False).encode('utf-8', 'replace')))
+                    # NaN and Infinity cannot be sent; one such record must not stop the others.
+                    jobs.append(json.loads(path.read_text(encoding='utf-8'), parse_constant=str))
                 except (OSError, ValueError):
                     path.unlink(missing_ok=True)  # torn write of a crashed worker: unusable
                     jobs.append(None)

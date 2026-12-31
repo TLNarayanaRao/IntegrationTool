@@ -35,6 +35,14 @@ if [[ -n "${MINA_KUBE_CONTEXT:-}" ]]; then KUBECTL+=(--context "$MINA_KUBE_CONTE
 die() { echo "ERROR: $*" >&2; exit 1; }
 command -v kubectl >/dev/null || die "kubectl is required"
 [[ -f "$DIST/releases.json" ]] || die "$DIST/releases.json not found; run the export first"
+# MINA_APPS may be separated by spaces, commas or new lines. A name that is not in this build is an
+# error: a misspelled name used to deploy nothing and still end green.
+read -r -a wanted_apps <<< "$(tr ',\n\t' '   ' <<< "${MINA_APPS:-}")"
+for name in "${wanted_apps[@]}"; do
+  [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ && -f "$DIST/$name/release.json" ]] \
+    || die "'$name' in MINA_APPS is not an application of this build; it has: $(cd "$DIST" && for item in */release.json; do printf '%s ' "${item%/*}"; done)"
+done
+MINA_APPS="${wanted_apps[*]}"
 if [[ "$DRY_RUN" != true ]]; then
   [[ -n "$REPOSITORY" ]] || die "set MINA_IMAGE_REPOSITORY (e.g. ghcr.io/<org>/mina-apps)"
   command -v docker >/dev/null || die "docker is required to build the image"
@@ -43,26 +51,31 @@ fi
 relpath() { python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]).replace(os.sep, "/"))' "$1" "$2"; }
 
 build_image() {  # build_image <app_dir> <image:tag> -> prints image@digest
+  # set -e does not apply here (the caller handles the failure), so every step is checked: a failed
+  # build used to continue and deploy a manifest without an image.
   local app_dir="$1" image="$2" context
   if docker manifest inspect "$image" >/dev/null 2>&1; then
     echo "   image $image already exists; reusing it" >&2
-    docker pull --quiet "$image" >/dev/null
+    docker pull --quiet "$image" >/dev/null || return 1
   else
-    context="$(mktemp -d)"
-    cp "$app_dir/$MINA_ARCHIVE" "$context/application.pympkg"
-    cp "$HERE/healthcheck.py" "$context/healthcheck.py"
-    docker build --pull -f "$HERE/Dockerfile" -t "$image" \
+    context="$(mktemp -d)" || return 1
+    cp "$app_dir/$MINA_ARCHIVE" "$context/application.pympkg" || return 1
+    cp "$HERE/healthcheck.py" "$context/healthcheck.py" || return 1
+    if ! docker build --pull -f "$HERE/Dockerfile" -t "$image" \
       --build-arg "MINA_APP=$MINA_APP" --build-arg "MINA_VERSION=$MINA_VERSION" \
       --build-arg "MINA_ARCHIVE_SHA256=$MINA_ARCHIVE_SHA256" \
-      --build-arg "MINA_SOURCE_COMMIT=${GITHUB_SHA:-unknown}" "$context" >&2
+      --build-arg "MINA_SOURCE_COMMIT=${GITHUB_SHA:-unknown}" "$context" >&2; then
+      rm -rf "$context"
+      return 1
+    fi
     rm -rf "$context"
-    docker push --quiet "$image" >&2
+    docker push --quiet "$image" >&2 || return 1
   fi
   docker inspect --format '{{index .RepoDigests 0}}' "$image"
 }
 
 deploy_app() {
-  local app_dir="$1" env_file overlay namespace tag image pinned work deployment timeout mode replicas
+  local app_dir="$1" env_file overlay namespace tag image pinned work deployment timeout mode replicas revision
   env_file="$app_dir/deploy-$ENVIRONMENT.env"
   [[ -f "$env_file" ]] || die "$env_file not found; was the app exported for $ENVIRONMENT?"
   # shellcheck disable=SC1090
@@ -82,13 +95,16 @@ deploy_app() {
   echo "== $MINA_APP -> namespace $namespace (overlay $(basename "$overlay"), replicas $replicas, secrets $mode)"
 
   work="$(mktemp -d)"
-  trap 'rm -rf -- "$work"' RETURN
+  # EXIT, not RETURN: this runs in a subshell, and die would leave the rendered secrets behind.
+  # shellcheck disable=SC2064
+  trap "rm -rf -- '$work'" EXIT
   chmod 700 "$work"
   cp "$app_dir/runtime-$ENVIRONMENT.env" "$work/runtime.env"
   if [[ "$DRY_RUN" == true ]]; then
     pinned="${REPOSITORY:-registry.example.invalid/mina-apps}/$MINA_APP_NAME:$tag"
   else
-    pinned="$(build_image "$app_dir" "$REPOSITORY/$MINA_APP_NAME:$tag")"
+    pinned="$(build_image "$app_dir" "$REPOSITORY/$MINA_APP_NAME:$tag")" || die "building or pushing the image of $MINA_APP failed; nothing was applied"
+    [[ "$pinned" == *@sha256:* ]] || die "the registry returned no digest for $REPOSITORY/$MINA_APP_NAME:$tag; nothing was applied"
   fi
   {
     echo "apiVersion: kustomize.config.k8s.io/v1beta1"
@@ -142,7 +158,7 @@ deploy_app() {
   case "$mode" in
     generate)
       if [[ -n "$SECRETS_DIR" && -f "$SECRETS_DIR/$MINA_APP.json" ]]; then
-        install -m 600 "$SECRETS_DIR/$MINA_APP.json" "$work/secrets.json"
+        install -m 600 "$SECRETS_DIR/$MINA_APP.json" "$work/secrets.json" || die "cannot read the secrets of $MINA_APP"
       else
         printf '{}' > "$work/secrets.json"
       fi ;;
@@ -158,10 +174,12 @@ docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
 for d in docs:
     if d.get("kind") == "Secret":
         d["data"] = {k: "<redacted>" for k in (d.get("data") or {})}
-yaml.safe_dump_all(docs, sys.stdout, sort_keys=False)' > "$MINA_RENDER_DIR/$MINA_APP-$ENVIRONMENT.yaml"
+yaml.safe_dump_all(docs, sys.stdout, sort_keys=False)' > "$MINA_RENDER_DIR/$MINA_APP-$ENVIRONMENT.yaml" \
+      || die "the manifests of $MINA_APP cannot be rendered"
   fi
   if [[ "$DRY_RUN" == true ]]; then
-    "${KUBECTL[@]}" kustomize "$work" >/dev/null && echo "   rendered OK (dry run)"
+    "${KUBECTL[@]}" kustomize "$work" >/dev/null || die "the manifests of $MINA_APP cannot be rendered"
+    echo "   rendered OK (dry run)"
     return 0
   fi
 
@@ -170,7 +188,8 @@ yaml.safe_dump_all(docs, sys.stdout, sort_keys=False)' > "$MINA_RENDER_DIR/$MINA
     "${KUBECTL[@]}" -n "$namespace" get secret "$MINA_APP_NAME-secrets" >/dev/null \
       || die "secret $namespace/$MINA_APP_NAME-secrets not found (secret_mode external)"
   fi
-  "${KUBECTL[@]}" apply -k "$work" >/dev/null
+  # Without this check a refused change waited for the old rollout, found it healthy and ended green.
+  "${KUBECTL[@]}" apply -k "$work" >/dev/null || die "the cluster refused the manifests of $MINA_APP"
   echo "   applied; waiting for rollout of deployment/$deployment (timeout $timeout)"
   if "${KUBECTL[@]}" -n "$namespace" rollout status "deployment/$deployment" --timeout "$timeout"; then
     echo "OK $MINA_APP $tag in $namespace"
@@ -179,7 +198,8 @@ yaml.safe_dump_all(docs, sys.stdout, sort_keys=False)' > "$MINA_RENDER_DIR/$MINA
   echo "ERROR: rollout of $deployment failed; recent pod state:" >&2
   "${KUBECTL[@]}" -n "$namespace" get pods -l "mina.io/app=$MINA_APP_NAME" -o wide >&2 || true
   "${KUBECTL[@]}" -n "$namespace" logs "deployment/$deployment" --all-containers --tail 40 >&2 || true
-  if [[ "$("${KUBECTL[@]}" -n "$namespace" get "deployment/$deployment" -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')" -gt 1 ]]; then
+  revision="$("${KUBECTL[@]}" -n "$namespace" get "deployment/$deployment" -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')" || revision=""
+  if [[ "$revision" =~ ^[0-9]+$ ]] && ((revision > 1)); then
     echo "   kubectl rollout undo deployment/$deployment" >&2
     "${KUBECTL[@]}" -n "$namespace" rollout undo "deployment/$deployment"
     "${KUBECTL[@]}" -n "$namespace" rollout status "deployment/$deployment" --timeout "$timeout" || echo "WARNING: previous revision is not healthy either" >&2

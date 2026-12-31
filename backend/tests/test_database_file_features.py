@@ -45,7 +45,7 @@ class SqliteSettingsTests(unittest.TestCase):
         execute(self.db, {'operation': 'insert', 'sql': 'INSERT INTO t(body) VALUES (:b)', 'parameters': {'b': 'a\x01b\tc'}})
         query = {'sql': 'SELECT body, at FROM t'}
         self.assertEqual(execute(self.db, query)['rows'], [{'body': 'a\x01b\tc', 'at': None}])
-        self.assertEqual(execute(self.db, {**query, 'interpretInvalidXmlChars': True, 'omitNullColumns': True})['rows'], [{'body': 'ab\tc'}])
+        self.assertEqual(execute(self.db, {**query, 'interpretInvalidXmlChars': True, 'omitNullColumns': True})['rows'], [{'body': 'a_x0001_b\tc'}])
 
     def test_server_time_zone(self):
         sent = {'operation': 'insert', 'sql': 'INSERT INTO t(at) VALUES (:at)', 'preparedParameters': [{'name': 'at', 'type': 'timestamp'}]}

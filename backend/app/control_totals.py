@@ -43,7 +43,7 @@ def execute(cfg):
         if total:
             try:
                 expected = number(cfg.get('expectedTotal'), 'Expected total')
-                tolerance = number(cfg.get('tolerance', 0), 'Tolerance')
+                tolerance = number(0 if cfg.get('tolerance') in (None, '') else cfg['tolerance'], 'Tolerance')
                 if tolerance < 0:
                     raise ValueError('Tolerance must be nonnegative')
                 keys = field.split('.') if field else []

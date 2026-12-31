@@ -1,12 +1,17 @@
 """Shared local file operations for Studio and both Python archives."""
 from .json_exact import dumps_exact
-import base64, codecs, errno, gzip, hashlib, io, json, os, shutil, stat, tempfile, uuid
+from .text_safety import unencodable
+import base64, codecs, errno, gzip, hashlib, io, json, os, shutil, stat, tempfile, uuid, zlib
 import fnmatch
 import hmac
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
+import threading
+from contextlib import nullcontext
+
+_APPEND_LOCKS = tuple(threading.Lock() for _ in range(64))
 
 
 class FileWaitTimeoutError(TimeoutError):
@@ -539,6 +544,7 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
                 raise ValueError('Binary file content must be bytes or base64 text')
         else:
             content = cfg.get('textContent', cfg.get('content', payload))
+            if content is None and 'textContent' in cfg: content = ''  # a mapped value that is missing, not the word null
             text = content if isinstance(content, str) else dumps_exact(content, indent=2, default=str)
             if _boolean(cfg.get('addLineSeparator')): text += os.linesep
             endings = str(cfg.get('lineEndings') or 'Platform').strip().lower()
@@ -546,15 +552,20 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
             ending = {'lf': '\n', 'crlf': '\r\n'}.get(endings, os.linesep)
             if endings in {'lf', 'crlf'} or endings == 'platform' and ending != '\n':
                 text = text.replace('\r\n', '\n').replace('\n', ending)
-            raw = encode_text(text, cfg.get('encoding'), continued=append and path.exists() and path.stat().st_size > 0)
-        if str(cfg.get('compression') or 'None').lower()=='gzip':raw=gzip.compress(raw)
+            raw = None
         check_cancel(cancel)
         if _boolean(cfg.get('createDirectories'), True): path.parent.mkdir(parents=True, exist_ok=True)
-        if append:
-            with path.open('ab') as stream:stream.write(raw)
-        else:
-            with staged_file(path,overwrite,cancel) as stage:
-                with stage.open('wb') as stream:stream.write(raw);stream.flush();os.fsync(stream.fileno())
+        # Windows appends are "seek to the end, then write": two jobs doing that at
+        # the same moment overwrite each other's lines.
+        with _APPEND_LOCKS[hash(os.path.normcase(os.path.abspath(path))) % len(_APPEND_LOCKS)] if append else nullcontext():
+            if raw is None:
+                raw = encode_text(text, cfg.get('encoding'), continued=append and path.exists() and path.stat().st_size > 0)
+            if str(cfg.get('compression') or 'None').lower()=='gzip':raw=gzip.compress(raw)
+            if append:
+                with path.open('ab') as stream:stream.write(raw)
+            else:
+                with staged_file(path,overwrite,cancel) as stage:
+                    with stage.open('wb') as stream:stream.write(raw);stream.flush();os.fsync(stream.fileno())
         return {'path': str(path), 'written': True, 'success': True, 'bytesWritten': len(raw), 'fileInfo': _file_info(path, path, include_timestamp=include_timestamp)}
     if operation in {'list', 'poll'}:
         limit=byte_limit(cfg.get('maxEntries'));matches=[]
@@ -640,7 +651,10 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
     if _boolean(cfg.get('excludeFileContent')): return {'path': str(path), 'fileInfo': info, **info}
     compressed = str(cfg.get('compression') or 'None').lower() == 'gzip'
     limit=byte_limit(cfg.get('maxReadBytes'))
-    with (gzip.open(path,'rb') if compressed else path.open('rb')) as stream: raw=_read_bytes(stream,limit,cancel)
+    try:
+        with (gzip.open(path,'rb') if compressed else path.open('rb')) as stream: raw=_read_bytes(stream,limit,cancel)
+    except (EOFError, zlib.error) as error:
+        raise gzip.BadGzipFile(f'{path.name} is not a complete gzip file: {error}') from None
     if str(cfg.get('readAs') or 'Text').lower() == 'binary':
         return {'path': str(path), 'binaryContent': base64.b64encode(raw).decode(), 'textContent': None, 'content':None, 'fileInfo': info, **info}
     text = decode_text(raw, cfg.get('encoding'))
@@ -658,12 +672,14 @@ def encode_text(text, encoding=None, *, continued=False):
         codec = {'utf-16': f'utf-16-{native}', 'utf-32': f'utf-32-{native}', 'utf-8-sig': 'utf-8'}.get(codec, codec)
     try: return text.encode(codec)
     except UnicodeEncodeError as error:
-        raise ValueError(f'The text has a character at position {error.start} that {name} cannot write; choose another encoding such as UTF-8') from None
+        raise ValueError(unencodable(text, name, error)) from None
 
 
 def decode_text(raw, encoding=None):
     """Decode file bytes exactly: keep CR/LF line endings; drop only a UTF-8 signature."""
     name = str(encoding or 'utf-8').strip() or 'utf-8'
+    if not encoding and raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+        name = 'utf-16'  # the byte order mark names the encoding when the activity does not
     try:
         codec = codecs.lookup(name).name
     except LookupError:

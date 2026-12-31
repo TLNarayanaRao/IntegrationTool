@@ -87,6 +87,8 @@ function flowActions(before: Dict, after: Dict, renamed: Map<string, string>) {
   return [...actions, ...memberActions(members(before.groups), members(after.groups), "Loop")];
 }
 
+const namedNotes = (value: unknown) => Array.isArray(value) ? (value as Dict[]).map(note => ({ ...note, name: String(note.text ?? "").trim() ? `“${short(String(note.text).trim())}”` : "(empty)" })) : [];
+
 function taskActions(before: Dict, after: Dict) {
   return changedKeys(before, after).flatMap(key => {
     if (key === "id") return [];
@@ -94,6 +96,7 @@ function taskActions(before: Dict, after: Dict) {
     if (key === "package_path") return [after.package_path ? `Moved to folder ${after.package_path}` : "Moved out of its folder"];
     if (key === "task_variables") return memberActions(before[key], after[key], "Task variable");
     if (key === "tracked_fields") return memberActions(before[key], after[key], "Tracked field");
+    if (key === "notes") return memberActions(namedNotes(before[key]), namedNotes(after[key]), "Note");
     return [key === "kind" || key === "description" ? settingAction(key, before[key], after[key]) : `${readable(key)} changed`];
   });
 }

@@ -68,6 +68,13 @@ not have, or names that are used but not defined. Password values are never
 shown. A script can still read a property by name, so check scripts before you
 delete one. **Download CSV** exports the rows you see.
 
+Right-click an empty place on the canvas and choose **Add note**, or run **Add Note**
+from the **Edit** menu, to write down why a branch exists or what is still open. Drag
+the note by its top edge, resize it at the lower right corner, and choose one of
+five colours. Notes are saved with the task, appear in the task picture, the design
+document, project search and the version history, and can be undone. Running a task
+ignores them, and an exported Python engine does not contain them.
+
 Choose **Task Picture** in the **Insights** menu to download the open task as a PNG
 picture for a document or ticket: its activities, loops, transitions and labels
 on a white background. It holds the design only, not values or test data.
@@ -113,13 +120,13 @@ project file you pick with **Choose a file…**. A file is read, not imported.
 | Mappings | Input mapping problems; a mapping that reads an activity a branch can skip |
 | Properties | See below |
 | Task flow | Conditions without an Otherwise path; Subtasks that call themselves |
-| Activities | UPDATE or DELETE without WHERE; incomplete activities |
+| Activities | UPDATE or DELETE without WHERE; incomplete activities; two listeners on one port; messages that are never confirmed or answered |
 | Failure handling | Calls with no path for a failure; errors that disappear; requests that can arrive twice |
 | Connections | Incomplete in an environment; addresses that cannot be read |
 | Security | Fixed passwords, passwords in a log, SQL built from message values, servers that are not verified |
 | Environments | Different properties or types; production sharing an address |
 | Performance | SELECT *; one call for each loop item |
-| Maintenance, Tests, Project | Unused items, duplicate connections, tasks without a test, packaging details |
+| Maintenance, Tests, Project | Unused items, duplicate connections, tasks without a test, tests that use a removed activity, packaging details |
 
 Filter by area, level or text. In the open project, **Open** goes to the place to
 correct. **Download CSV** and **Download report** save the findings you see.
