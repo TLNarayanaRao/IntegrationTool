@@ -111,6 +111,19 @@ def _records(cfg: dict, payload: Any) -> list[dict]:
     return [value if isinstance(value, dict) else {"value": value}]
 
 
+def _all_columns(records: list[dict]) -> list[str]:
+    """The fields of every record: a later one can have fields that the first one lacks."""
+    return list(dict.fromkeys(key for record in records for key in record))
+
+
+def _bind_value(value: Any) -> Any:
+    """Objects and lists as JSON text. The connector refuses objects and spreads lists over several markers."""
+    if isinstance(value, (dict, list, tuple)):
+        from .json_exact import dumps_exact
+        return dumps_exact(value, ensure_ascii=False, separators=(",", ":"), default=str)
+    return value
+
+
 def _qualified_table(connection: dict, cfg: dict) -> str:
     table = cfg.get("tableName") or cfg.get("entity")
     database = cfg.get("overrideDatabaseName") or connection.get("database")
@@ -348,7 +361,9 @@ def _create_table(cursor, table: str, cfg: dict):
 
 def execute(connection_config: dict, cfg: dict, payload: Any) -> dict:
     operation = str(cfg.get("operation") or "query")
-    records = _records(cfg, payload)
+    records = [{key: _bind_value(value) for key, value in record.items()} for record in _records(cfg, payload)]
+    if _bool(cfg.get("interpretEmptyStringAsNull")):
+        records = [{key: None if value == "" else value for key, value in record.items()} for record in records]
     if connection_config.get("mode") == "mock":
         return _mock_execute(operation, cfg, records)
     connection = connect(connection_config)
@@ -377,7 +392,8 @@ def execute(connection_config: dict, cfg: dict, payload: Any) -> dict:
         if operation == "insert":
             if not records:
                 return {"rowsAttempted": 0, "rowsAffected": 0, "batchFailures": []}
-            columns = _columns(cfg.get("valueColumns")) or list(records[0])
+            configured = _columns(cfg.get("valueColumns"))
+            columns = configured or _all_columns(records)
             merge_columns = _columns(cfg.get("mergeOnColumns"))
             affected, failures, size = 0, [], max(1, int(cfg.get("batchSize") or 100))
             if _bool(cfg.get("merge")) and (size != 1 or not merge_columns):
@@ -390,6 +406,7 @@ def execute(connection_config: dict, cfg: dict, payload: Any) -> dict:
                 try:
                     if _bool(cfg.get("merge")):
                         source = batch[0]
+                        columns = configured or list(source)  # an absent field keeps its value in the table
                         on_clause = " AND ".join(f't.{_identifier(key)}=s.{_identifier(key)}' for key in merge_columns)
                         select = ",".join(f'%s AS {_identifier(key)}' for key in columns)
                         update = ",".join(f't.{_identifier(key)}=s.{_identifier(key)}' for key in columns if key not in merge_columns)
@@ -399,7 +416,7 @@ def execute(connection_config: dict, cfg: dict, payload: Any) -> dict:
                         affected += max(cursor.rowcount, 0)
                     else:
                         statement = f"INSERT INTO {table} ({','.join(_identifier(key) for key in columns)}) VALUES ({','.join(['%s'] * len(columns))})"
-                        cursor.executemany(statement, [[None if _bool(cfg.get("interpretEmptyStringAsNull")) and row.get(key) == "" else row.get(key) for key in columns] for row in batch])
+                        cursor.executemany(statement, [[row.get(key) for key in columns] for row in batch])
                         affected += max(cursor.rowcount, 0)
                 except Exception as exc:
                     failures.append({"batch": offset // size + 1, "reason": str(exc), "failedRows": len(batch)})
@@ -418,8 +435,6 @@ def execute(connection_config: dict, cfg: dict, payload: Any) -> dict:
             inputs = records or [{}]
             affected = 0
             for record in inputs:
-                if _bool(cfg.get("interpretEmptyStringAsNull")):
-                    record = {key: None if value == "" else value for key, value in record.items()}
                 where = " AND ".join(f'{_identifier(key)}=%s' for key in parameter_columns)
                 if _bool(cfg.get("merge")):
                     merge_columns = _columns(cfg.get("mergeOnColumns")) or parameter_columns
@@ -440,10 +455,11 @@ def execute(connection_config: dict, cfg: dict, payload: Any) -> dict:
                         statement = f"MERGE INTO {table} t USING (SELECT {select}) s ON {on_clause} WHEN MATCHED THEN DELETE"
                     values = [record.get(key) for key in columns]
                 elif operation == "update":
-                    if not value_columns:
-                        value_columns = [key for key in record if key not in parameter_columns]
-                    statement = f"UPDATE {table} SET {','.join(f'{_identifier(key)}=%s' for key in value_columns)}" + (f" WHERE {where}" if where else "")
-                    values = [record.get(key) for key in value_columns + parameter_columns]
+                    changed = value_columns or [key for key in record if key not in parameter_columns]
+                    if not changed:
+                        continue  # nothing but the key
+                    statement = f"UPDATE {table} SET {','.join(f'{_identifier(key)}=%s' for key in changed)}" + (f" WHERE {where}" if where else "")
+                    values = [record.get(key) for key in changed + parameter_columns]
                 else:
                     statement = f"DELETE FROM {table}" + (f" WHERE {where}" if where else "")
                     values = [record.get(key) for key in parameter_columns]
@@ -473,8 +489,8 @@ def execute(connection_config: dict, cfg: dict, payload: Any) -> dict:
                     cleanup_stage = stage
                 if not file_path:
                     temporary = tempfile.NamedTemporaryFile("w", suffix=".csv", newline="", delete=False, encoding="utf-8")
-                    columns = _columns(cfg.get("valueColumns")) or list(records[0] if records else {})
-                    writer = csv.DictWriter(temporary, fieldnames=columns); writer.writeheader(); writer.writerows(records); temporary.close(); file_path = temporary.name
+                    columns = _columns(cfg.get("valueColumns")) or _all_columns(records)
+                    writer = csv.DictWriter(temporary, fieldnames=columns, extrasaction="ignore"); writer.writeheader(); writer.writerows(records); temporary.close(); file_path = temporary.name
                 source_uri = Path(file_path).resolve().as_posix().replace("'", "''")
                 cursor.execute(f"PUT 'file://{source_uri}' {stage} AUTO_COMPRESS={'TRUE' if _bool(cfg.get('compressData', True)) else 'FALSE'} OVERWRITE=TRUE")
                 if cursor.description:

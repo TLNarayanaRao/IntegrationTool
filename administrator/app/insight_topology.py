@@ -58,7 +58,7 @@ DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21, "ftp
                  "smtp": 25, "smtps": 465, "imap": 143, "imaps": 993, "pop3": 110, "pop3s": 995, "ldap": 389, "ldaps": 636,
                  "postgresql": 5432, "postgres": 5432, "mysql": 3306, "mariadb": 3306, "sqlserver": 1433, "mssql": 1433,
                  "oracle": 1521, "db2": 50000, "mongodb": 27017, "redis": 6379, "rediss": 6380, "amqp": 5672, "amqps": 5671,
-                 "kafka": 9092, "tcp": None, "ssl": None, "nats": 4222, "mqtt": 1883, "snowflake": 443,
+                 "kafka": 9092, "tcp": None, "ssl": None, "nats": 4222, "mqtt": 1883, "snowflake": 443, "databricks": 443,
                  "tibjmsnaming": 7222, "http-remoting": 8080, "remote+http": 8080, "https-remoting": 8443, "remote+https": 8443, "jnp": 1099, "remote": 4447}
 TYPE_PORTS = {"sftp": 22, "ftp": 21, "smtp": 25, "email_send": 25, "imap": 993, "email_receive": 993, "ldap": 389,
               "kafka": 9092, "ems": 7222, "redis": 6379, "mongodb": 27017, "rabbitmq": 5672, "amqp": 5672, "http": 443, "rest": 443,
@@ -278,21 +278,48 @@ def _valid_host(host: str | None) -> bool:
     return bool(host) and len(host) <= 253 and bool(_HOSTNAME.match(host))
 
 
+def _oracle_address(text: str) -> list[dict[str, Any]]:
+    """host:1522/service, host:1522:SID, //h1,h2:1522/service, tcps://host:2484/service or a (DESCRIPTION=...)."""
+    if text.startswith("("):
+        pairs = re.findall(r"\(\s*HOST\s*=\s*([^()\s]+)\s*\)\s*\(\s*PORT\s*=\s*(\d+)\s*\)", text, re.IGNORECASE)
+    else:
+        servers = re.split(r"[/?]", re.sub(r"^(?:\w+:)?//", "", text), maxsplit=1)[0]
+        pairs = [(part.split(":") + [""])[:2] for part in servers.split(",")]
+    return [{"scheme": "oracle", "host": host.strip().lower(), "port": int(port) if port.isdecimal() else 1521}
+            for host, port in pairs[:10] if _valid_host(host.strip())]
+
+
+def _sqlserver_address(server: str, port: str = "") -> list[dict[str, Any]]:
+    """host, host:1433, host,1433 and host\\INSTANCE. Without a port, SQL Server Browser finds the instance."""
+    match = re.fullmatch(r"(?:tcp:)?([^\\:,]+)(\\[^\\:,]+)?(?:[:,]\s*(\d+))?", server.strip(), re.IGNORECASE)
+    if not match or not _valid_host(match[1]):
+        return []
+    number = match[3] or port
+    return [{"scheme": "sqlserver", "host": match[1].lower(), "port": int(number) if number.isdecimal() else None if match[2] else 1433}]
+
+
+def _sqlserver_url(text: str) -> list[dict[str, Any]]:
+    """The part after sqlserver://, or an ODBC text such as Server=host,1433;Database=orders."""
+    address, _, rest = text.partition(";")
+    if "=" in address:
+        address, rest = "", text
+    settings = {key.strip().lower(): value.strip() for key, _, value in (item.partition("=") for item in rest.split(";"))}
+    server = address.split("/", 1)[0] or next((settings[key] for key in ("servername", "server", "data source") if settings.get(key)), "")
+    return _sqlserver_address(server, settings.get("portnumber") or settings.get("port") or "")
+
+
 def _from_url(text: str, resource_type: str) -> list[dict[str, Any]]:
     candidate = text.strip()
     if candidate.lower().startswith("jdbc:"):
         candidate = candidate[5:]
         lowered = candidate.lower()
-        if lowered.startswith("oracle:thin:@"):
-            rest = candidate.split("@", 1)[1]
-            if rest.startswith("//"):
-                candidate = "oracle:" + rest  # oracle:thin:@//host:port/service
-            else:  # oracle:thin:@host:port:sid
-                parts = rest.split(":")
-                host = parts[0]
-                port = int(parts[1]) if len(parts) > 1 and parts[1].isdecimal() else 1521
-                return [{"scheme": "oracle", "host": host.lower(), "port": port}] if _valid_host(host) else []
-        candidate = candidate.split(";", 1)[0]  # sqlserver://host:1433;databaseName=...
+        if lowered.startswith("oracle:") and "@" in candidate:
+            return _oracle_address(candidate.split("@", 1)[1].strip())
+        if lowered.startswith("sqlserver://"):
+            return _sqlserver_url(candidate[len("sqlserver://"):])
+        candidate = re.sub(r"^(mysql|mariadb):[a-z]+:(?=//)", r"\1:", candidate, flags=re.IGNORECASE)  # mysql:loadbalance://a,b
+        candidate = re.sub(r"^jtds:(?=sqlserver://)", "", candidate, flags=re.IGNORECASE)
+        candidate = candidate.split(";", 1)[0]
     if "://" not in candidate:
         return []
     try:
@@ -337,6 +364,11 @@ def endpoints_of(resource: dict[str, Any], properties: dict[str, str]) -> tuple[
     sap_gateway: list[dict[str, Any]] = []  # beside the application or message server
     deploy_time = False
     skipped = set()
+    driver = str(flat.get("driver") or "").strip().lower() if resource_type.lower() == "jdbc" else ""
+    if driver == "sqlite":
+        return [], False  # a file
+    if driver in ("mysql", "mariadb", "db2", "databricks") and (flat.get("host") or driver == "databricks" and flat.get("serverhostname")):
+        skipped = {"url"}  # as the runtime: these drivers prefer Host, the others the URL
     if resource_type.lower() in ("ems", "jms"):  # the editor keeps the values of the way that is not used
         jndi = str(flat.get("connectionfactorytype") or "").strip().lower() == "jndi" or "jboss" in str(flat.get("provider") or "").lower()
         used, other = ("jndiproviderurl", "serverurl") if jndi else ("serverurl", "jndiproviderurl")
@@ -347,8 +379,13 @@ def endpoints_of(resource: dict[str, Any], properties: dict[str, str]) -> tuple[
             text, missing = _resolve(flat[key], properties)
             deploy_time = deploy_time or missing
             if text and not missing:
-                for url in _urls(text):
-                    found.extend(_from_url(url, resource_type))
+                if driver == "oracle" and "://" not in text and not text.lower().startswith("jdbc:"):
+                    found.extend(_oracle_address(text))
+                elif driver in ("sqlserver", "mssql") and "://" not in text:
+                    found.extend(_sqlserver_url(text))
+                else:
+                    for url in _urls(text):
+                        found.extend(_from_url(url, resource_type))
     if resource_type.lower() == "pubsub":
         emulator, missing = _resolve(flat.get("emulatorhost"), properties)
         deploy_time = deploy_time or missing
@@ -363,7 +400,7 @@ def endpoints_of(resource: dict[str, Any], properties: dict[str, str]) -> tuple[
             named = re.fullmatch(r"sapgw(\d{2})", (service or "").strip().lower())  # sapgw00 is port 3300
             text = f"33{named.group(1)}" if named else service or f"33{(number or '0').zfill(2)}"
             sap_gateway = [{"scheme": "sap", "host": gateway, "port": int(text) if text.isdecimal() else None}]
-    if resource_type.lower() == "snowflake" and flat.get("account"):
+    if "snowflake" in (resource_type.lower(), driver) and flat.get("account"):
         account, missing = _resolve(flat["account"], properties)
         deploy_time = deploy_time or missing
         host = f"{account}".lower().removesuffix(".snowflakecomputing.com") + ".snowflakecomputing.com"
@@ -383,6 +420,8 @@ def endpoints_of(resource: dict[str, Any], properties: dict[str, str]) -> tuple[
         host_keys = HOST_KEYS
         if resource_type.lower() == "sap":  # as the runtime: the message server wins; the gateway is found above
             host_keys = ("messageserverhost", "applicationserverhost", "ashost", "host")
+        if driver == "databricks":
+            host_keys = ("serverhostname", "host")
         host_text = next((flat[key] for key in host_keys if flat.get(key) not in (None, "")), None)
         if host_text is not None:
             host, missing = _resolve(host_text, properties)
@@ -397,9 +436,11 @@ def endpoints_of(resource: dict[str, Any], properties: dict[str, str]) -> tuple[
                 port_text = "3600"  # the usual port of sapms<SID>
             if host and "://" in host:
                 found.extend(_from_url(host, resource_type))
+            elif driver in ("sqlserver", "mssql"):
+                found.extend(_sqlserver_address(host or "", port_text or ""))
             elif _valid_host(host):
-                port = int(port_text) if port_text and port_text.isdecimal() else TYPE_PORTS.get(resource_type.lower())
-                found.append({"scheme": resource_type.lower() or "tcp", "host": host, "port": port})
+                port = int(port_text) if port_text and port_text.isdecimal() else DEFAULT_PORTS.get(driver) or TYPE_PORTS.get(resource_type.lower())
+                found.append({"scheme": driver or resource_type.lower() or "tcp", "host": host, "port": port})
     found.extend(sap_gateway)
     unique: dict[str, dict[str, Any]] = {}
     for endpoint in found:

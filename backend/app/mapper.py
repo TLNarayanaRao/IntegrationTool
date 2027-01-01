@@ -2026,6 +2026,17 @@ _cached_function_call = lru_cache(maxsize=1024)(_function_call)
 
 _NUMBER_LITERAL = re.compile(r'[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?')
 _REFERENCE = re.compile(r'\$\{[^}]+\}')
+_FIELD_PATH = re.compile(r'\$\{[^{}]*\}?')  # one field, also without its closing bracket
+
+
+def _text_of(value):
+    """A mapped value inside other text, as "Order ${input.id}": nothing for a missing one, else as in JSON."""
+    if isinstance(value, str): return value
+    if value is None: return ''
+    from .json_exact import dumps_exact, scalar_text
+    if isinstance(value, (bool, dict, list, tuple)): return dumps_exact(value, ensure_ascii=False, separators=(',', ':'), default=str)
+    text = scalar_text(value)
+    return str(value) if text is None else text
 
 
 _ONE_TEXT = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')""", re.DOTALL)
@@ -2716,7 +2727,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         # render_loop owns its output. Avoid cloning the entire subtree at each ancestor.
         set_path(output, target, [*previous, *generated] if previous else generated, owned=True)
 
-    def resolve_value(rule: dict, scope: Any = _OMIT, scope_source: str = '', *, grouping_key=False):
+    def resolve_value(rule: dict, scope: Any = _OMIT, scope_source: str = '', *, grouping_key=False, text_around=False):
         tick()
         if 'constant' in rule: return rule['constant']
         selection = rule.get('select') or rule.get('source', '')
@@ -2801,11 +2812,12 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                 for frame in reversed(loop_contexts):
                     if name in frame[6]:
                         return get_path(frame[6][name], path)
-            if (depth == 0 and '${' in text and (options.get('inputMappingSemantics') or rule.get('inputTemplate'))
-                    and not _REFERENCE.fullmatch(text)):
+            if (depth == 0 and '${' in text and not _REFERENCE.fullmatch(text)
+                    and (options.get('inputMappingSemantics') or rule.get('inputTemplate')
+                         or text_around and not _FIELD_PATH.fullmatch(text))):
                 # Resolve each reference in the current loop frame. Single references
                 # retain their native types and quoted literals were handled above.
-                return re.sub(r'\$\{[^}]+\}', lambda match: str(evaluate_source(match[0], bindings)), expression)
+                return re.sub(r'\$\{[^}]+\}', lambda match: _text_of(evaluate_source(match[0], bindings)), expression)
             relative = _relative_path(source_path, scope_source) if scope is not _OMIT else None
             # Only a direct field can be omitted. A nested function must see a
             # normal null so default(), exists() and strings never see _OMIT.
@@ -2844,7 +2856,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         operator = str(rule.get('operator', '')).lower()
         if operator == 'choose':
             def branch_value(value: Any):
-                return resolve_value({'source': value}, scope, scope_source)
+                return resolve_value({'source': value}, scope, scope_source, text_around=True)
             branches = rule.get('whens', []) or []
             if not branches and isinstance(rule.get('source'), str):
                 try: branches = json.loads(rule['source'])
@@ -2856,8 +2868,9 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             return branch_value(otherwise), otherwise is not _OMIT
         if operator in ('if', 'when-otherwise') and not condition_passes(rule, scope, scope_source):
             if operator == 'if': return _OMIT, False
-            return resolve_value({'source': rule.get('otherwise')}, scope, scope_source), True
-        return resolve_value(rule, scope, scope_source), True
+            return resolve_value({'source': rule.get('otherwise')}, scope, scope_source, text_around=True), True
+        # Only a value can be text around fields: in a condition such text would count as true.
+        return resolve_value(rule, scope, scope_source, text_around=True), True
 
     def recover_field(error, rule, target=None, source=None, *, recoverable=True):
         nonlocal truncated, unrecovered
@@ -3058,7 +3071,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             current_group = frame[1]
             try:
                 for name, expression in bindings:
-                    frame[6][name] = resolve_value({'source': expression}, current, loop_source)
+                    frame[6][name] = resolve_value({'source': expression}, current, loop_source, text_around=True)
             except Exception as error:
                 loop_contexts.pop()
                 recover_field(error, loop, item_path, expression, recoverable=False)

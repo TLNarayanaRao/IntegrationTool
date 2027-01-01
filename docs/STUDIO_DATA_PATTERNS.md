@@ -205,6 +205,13 @@ every order: `sum(${Parse-Orders.orders.lines.price})`.
 A quoted constant can span several lines. A backslash starts an escape such as
 `\n` or `\t`; write `\\` for a backslash itself, as in `"C:\\temp"`.
 
+Text can stand around fields without quotes or `concat`, as in
+`Order ${Parse-Orders.orders.id} for ${input.customer}`. This works the same in
+DataCompose and in the **Input** tab of every activity. A missing field gives empty
+text, `true` and `false` stay as they are, and objects and lists are written as JSON.
+It is text only: `${input.count} + 1` gives `5 + 1`. Use the math functions to
+calculate. Conditions and loop sources do not accept such text.
+
 These examples are subtasks so each can be tested independently. To deploy
 one, call it from a Starter Task in your project. Use the engine-backed Python
 archive for routing examples and sequential loops.

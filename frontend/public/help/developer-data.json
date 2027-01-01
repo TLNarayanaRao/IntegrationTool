@@ -1,6 +1,6 @@
 {
   "version": "1.0.3",
-  "fingerprint": "cf4b780936d18a7c079ed66d66f8b589989f307ed3f0bf7b2ac17e195ba66300",
+  "fingerprint": "3aa8ed2551fa99bf1424a49063a4446456c8248309fc6c20a4352d6b4ba2836c",
   "counts": {
     "activities": 215,
     "groups": 15,
@@ -27461,7 +27461,7 @@
                 ],
                 [
                   "JDBC adapter; uses transaction when supplied",
-                  "backend/app/jdbc.py:538\ndef execute("
+                  "backend/app/jdbc.py:566\ndef execute("
                 ],
                 [
                   "Engine task generation",
@@ -27634,7 +27634,7 @@
         },
         {
           "file": "backend/app/jdbc.py",
-          "line": 538,
+          "line": 566,
           "symbol": "def execute(",
           "role": "JDBC adapter; uses transaction when supplied"
         },
@@ -27778,7 +27778,7 @@
                 ],
                 [
                   "JDBC adapter; uses transaction when supplied",
-                  "backend/app/jdbc.py:538\ndef execute("
+                  "backend/app/jdbc.py:566\ndef execute("
                 ],
                 [
                   "Engine task generation",
@@ -27951,7 +27951,7 @@
         },
         {
           "file": "backend/app/jdbc.py",
-          "line": 538,
+          "line": 566,
           "symbol": "def execute(",
           "role": "JDBC adapter; uses transaction when supplied"
         },
@@ -28095,7 +28095,7 @@
                 ],
                 [
                   "JDBC adapter; uses transaction when supplied",
-                  "backend/app/jdbc.py:538\ndef execute("
+                  "backend/app/jdbc.py:566\ndef execute("
                 ],
                 [
                   "Engine task generation",
@@ -28268,7 +28268,7 @@
         },
         {
           "file": "backend/app/jdbc.py",
-          "line": 538,
+          "line": 566,
           "symbol": "def execute(",
           "role": "JDBC adapter; uses transaction when supplied"
         },
@@ -28412,7 +28412,7 @@
                 ],
                 [
                   "JDBC adapter; uses transaction when supplied",
-                  "backend/app/jdbc.py:538\ndef execute("
+                  "backend/app/jdbc.py:566\ndef execute("
                 ],
                 [
                   "Engine task generation",
@@ -28585,7 +28585,7 @@
         },
         {
           "file": "backend/app/jdbc.py",
-          "line": 538,
+          "line": 566,
           "symbol": "def execute(",
           "role": "JDBC adapter; uses transaction when supplied"
         },
@@ -28729,7 +28729,7 @@
                 ],
                 [
                   "JDBC adapter; uses transaction when supplied",
-                  "backend/app/jdbc.py:538\ndef execute("
+                  "backend/app/jdbc.py:566\ndef execute("
                 ],
                 [
                   "Engine task generation",
@@ -28902,7 +28902,7 @@
         },
         {
           "file": "backend/app/jdbc.py",
-          "line": 538,
+          "line": 566,
           "symbol": "def execute(",
           "role": "JDBC adapter; uses transaction when supplied"
         },
@@ -29046,7 +29046,7 @@
                 ],
                 [
                   "JDBC adapter; uses transaction when supplied",
-                  "backend/app/jdbc.py:538\ndef execute("
+                  "backend/app/jdbc.py:566\ndef execute("
                 ],
                 [
                   "Engine task generation",
@@ -29219,7 +29219,7 @@
         },
         {
           "file": "backend/app/jdbc.py",
-          "line": 538,
+          "line": 566,
           "symbol": "def execute(",
           "role": "JDBC adapter; uses transaction when supplied"
         },
@@ -29363,7 +29363,7 @@
                 ],
                 [
                   "JDBC adapter; uses transaction when supplied",
-                  "backend/app/jdbc.py:538\ndef execute("
+                  "backend/app/jdbc.py:566\ndef execute("
                 ],
                 [
                   "Engine task generation",
@@ -29536,7 +29536,7 @@
         },
         {
           "file": "backend/app/jdbc.py",
-          "line": 538,
+          "line": 566,
           "symbol": "def execute(",
           "role": "JDBC adapter; uses transaction when supplied"
         },
@@ -29680,7 +29680,7 @@
                 ],
                 [
                   "JDBC adapter; uses transaction when supplied",
-                  "backend/app/jdbc.py:538\ndef execute("
+                  "backend/app/jdbc.py:566\ndef execute("
                 ],
                 [
                   "Engine task generation",
@@ -29853,7 +29853,7 @@
         },
         {
           "file": "backend/app/jdbc.py",
-          "line": 538,
+          "line": 566,
           "symbol": "def execute(",
           "role": "JDBC adapter; uses transaction when supplied"
         },
@@ -29997,7 +29997,7 @@
                 ],
                 [
                   "JDBC adapter; uses transaction when supplied",
-                  "backend/app/jdbc.py:538\ndef execute("
+                  "backend/app/jdbc.py:566\ndef execute("
                 ],
                 [
                   "Engine task generation",
@@ -30170,7 +30170,7 @@
         },
         {
           "file": "backend/app/jdbc.py",
-          "line": 538,
+          "line": 566,
           "symbol": "def execute(",
           "role": "JDBC adapter; uses transaction when supplied"
         },
@@ -30318,7 +30318,7 @@
                 ],
                 [
                   "Snowflake operation adapter",
-                  "backend/app/snowflake.py:349\ndef execute("
+                  "backend/app/snowflake.py:362\ndef execute("
                 ],
                 [
                   "Engine task generation",
@@ -30497,7 +30497,7 @@
         },
         {
           "file": "backend/app/snowflake.py",
-          "line": 349,
+          "line": 362,
           "symbol": "def execute(",
           "role": "Snowflake operation adapter"
         },
@@ -30645,7 +30645,7 @@
                 ],
                 [
                   "Snowflake operation adapter",
-                  "backend/app/snowflake.py:349\ndef execute("
+                  "backend/app/snowflake.py:362\ndef execute("
                 ],
                 [
                   "Engine task generation",
@@ -30824,7 +30824,7 @@
         },
         {
           "file": "backend/app/snowflake.py",
-          "line": 349,
+          "line": 362,
           "symbol": "def execute(",
           "role": "Snowflake operation adapter"
         },
@@ -30972,7 +30972,7 @@
                 ],
                 [
                   "Snowflake operation adapter",
-                  "backend/app/snowflake.py:349\ndef execute("
+                  "backend/app/snowflake.py:362\ndef execute("
                 ],
                 [
                   "Engine task generation",
@@ -31151,7 +31151,7 @@
         },
         {
           "file": "backend/app/snowflake.py",
-          "line": 349,
+          "line": 362,
           "symbol": "def execute(",
           "role": "Snowflake operation adapter"
         },
@@ -31299,7 +31299,7 @@
                 ],
                 [
                   "Snowflake operation adapter",
-                  "backend/app/snowflake.py:349\ndef execute("
+                  "backend/app/snowflake.py:362\ndef execute("
                 ],
                 [
                   "Engine task generation",
@@ -31478,7 +31478,7 @@
         },
         {
           "file": "backend/app/snowflake.py",
-          "line": 349,
+          "line": 362,
           "symbol": "def execute(",
           "role": "Snowflake operation adapter"
         },
@@ -31626,7 +31626,7 @@
                 ],
                 [
                   "Snowflake operation adapter",
-                  "backend/app/snowflake.py:349\ndef execute("
+                  "backend/app/snowflake.py:362\ndef execute("
                 ],
                 [
                   "Engine task generation",
@@ -31805,7 +31805,7 @@
         },
         {
           "file": "backend/app/snowflake.py",
-          "line": 349,
+          "line": 362,
           "symbol": "def execute(",
           "role": "Snowflake operation adapter"
         },
@@ -33931,7 +33931,7 @@
                 ],
                 [
                   "JSON parse/render and validation",
-                  "backend/app/data_formats.py:879\ndef json_activity("
+                  "backend/app/data_formats.py:882\ndef json_activity("
                 ],
                 [
                   "Engine task generation",
@@ -34104,7 +34104,7 @@
         },
         {
           "file": "backend/app/data_formats.py",
-          "line": 879,
+          "line": 882,
           "symbol": "def json_activity(",
           "role": "JSON parse/render and validation"
         },
@@ -34248,7 +34248,7 @@
                 ],
                 [
                   "JSON parse/render and validation",
-                  "backend/app/data_formats.py:879\ndef json_activity("
+                  "backend/app/data_formats.py:882\ndef json_activity("
                 ],
                 [
                   "Engine task generation",
@@ -34421,7 +34421,7 @@
         },
         {
           "file": "backend/app/data_formats.py",
-          "line": 879,
+          "line": 882,
           "symbol": "def json_activity(",
           "role": "JSON parse/render and validation"
         },
@@ -37508,7 +37508,7 @@
                 ],
                 [
                   "Flat record parse/render",
-                  "backend/app/data_formats.py:1060\ndef flat_data("
+                  "backend/app/data_formats.py:1063\ndef flat_data("
                 ],
                 [
                   "Engine task generation",
@@ -37681,7 +37681,7 @@
         },
         {
           "file": "backend/app/data_formats.py",
-          "line": 1060,
+          "line": 1063,
           "symbol": "def flat_data(",
           "role": "Flat record parse/render"
         },
@@ -37825,7 +37825,7 @@
                 ],
                 [
                   "Flat record parse/render",
-                  "backend/app/data_formats.py:1060\ndef flat_data("
+                  "backend/app/data_formats.py:1063\ndef flat_data("
                 ],
                 [
                   "Engine task generation",
@@ -37998,7 +37998,7 @@
         },
         {
           "file": "backend/app/data_formats.py",
-          "line": 1060,
+          "line": 1063,
           "symbol": "def flat_data(",
           "role": "Flat record parse/render"
         },
@@ -40431,7 +40431,7 @@
                 ],
                 [
                   "Schema mapping engine",
-                  "backend/app/mapper.py:2518\ndef execute("
+                  "backend/app/mapper.py:2529\ndef execute("
                 ],
                 [
                   "Engine task generation",
@@ -40604,7 +40604,7 @@
         },
         {
           "file": "backend/app/mapper.py",
-          "line": 2518,
+          "line": 2529,
           "symbol": "def execute(",
           "role": "Schema mapping engine"
         },
@@ -71663,7 +71663,7 @@
                 ],
                 [
                   "Transformation mapping",
-                  "backend/app/mapper.py:2518\ndef execute("
+                  "backend/app/mapper.py:2529\ndef execute("
                 ],
                 [
                   "Map & Test endpoint",
@@ -71759,7 +71759,7 @@
         },
         {
           "file": "backend/app/mapper.py",
-          "line": 2518,
+          "line": 2529,
           "symbol": "def execute(",
           "role": "Transformation mapping"
         },
@@ -72357,7 +72357,7 @@
                 ],
                 [
                   "Native transaction session",
-                  "backend/app/jdbc.py:531\nclass JavaJdbcTransaction"
+                  "backend/app/jdbc.py:559\nclass JavaJdbcTransaction"
                 ],
                 [
                   "Engine loop generation",
@@ -72459,7 +72459,7 @@
         },
         {
           "file": "backend/app/jdbc.py",
-          "line": 531,
+          "line": 559,
           "symbol": "class JavaJdbcTransaction",
           "role": "Native transaction session"
         },

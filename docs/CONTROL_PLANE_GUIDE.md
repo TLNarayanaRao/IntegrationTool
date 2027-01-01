@@ -187,7 +187,7 @@ Most tabs need activity timings. Switch them on under **Applications → Manage 
 | Executions | Find a job by correlation ID, business key, application, task, status or time. Open it to see every activity, the failed-job record and the log lines. **Resubmit** repeats a failed job |
 | Logs | Search the logs of all your applications. Limit by level, text, correlation ID, task and time. 100 to 1,000 lines. **Start live tail** follows new lines. Download as text or NDJSON |
 | Dashboards | Jobs, error rate and latency (p50, p95, p99) for 1 hour to 30 days, in total and per application |
-| Topology | Which application uses which external systems. Only protocol, host and port are shown |
+| Topology | Which application uses which external systems. Only protocol, host and port are shown. Every server of a database URL is listed. A SQL Server instance without a port is shown without one |
 | Endpoints | Checks from the Control Plane host whether an external system can be reached and when its TLS certificate ends. No credentials are sent |
 | Reports | Usage and SLA for up to 92 days, as a table or CSV. **New schedule** creates a daily or weekly report |
 

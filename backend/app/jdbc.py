@@ -149,7 +149,33 @@ def _mysql_is_encrypted(connection) -> bool:
     return isinstance(getattr(connection, '_sock', None), ssl_module.SSLSocket)
 
 
+def _mysql_hosts(address: str) -> list[tuple[str, int]]:
+    """The servers of host1:3306,host2:3307, as in Connector/J failover URLs."""
+    hosts = []
+    for part in address.rpartition("@")[2].split(","):
+        parsed = urlparse("//" + part.strip())
+        if parsed.hostname: hosts.append((parsed.hostname, parsed.port or 3306))
+    return hosts
+
+
 def _connect_mysql(config: dict):
+    """Connect to the first server of the URL that answers."""
+    value = re.sub(r"^(mysql|mariadb):[a-z]+:(?=//)", r"\1:", _connection_url(config, "jdbc:"), flags=re.IGNORECASE)  # mysql:loadbalance://
+    address = re.match(r"\w+://([^/?]*)", value)
+    hosts = _mysql_hosts(address[1]) if address and "," in address[1] else []
+    if config.get("host") or len(hosts) < 2:
+        return _connect_mysql_server({**config, "url": value, "connectionString": None})
+    login = address[1].rpartition("@")
+    import pymysql
+    for number, (host, port) in enumerate(hosts, 1):
+        url = f"{value[:address.start(1)]}{login[0]}{login[1]}{host}:{port}{value[address.end(1):]}"
+        try: return _connect_mysql_server({**config, "url": url, "port": None, "connectionString": None})
+        except pymysql.err.OperationalError as error:
+            # 2003: this server does not answer. A refused login is the same on every server.
+            if number == len(hosts) or not error.args or error.args[0] != 2003: raise
+
+
+def _connect_mysql_server(config: dict):
     import logging
     import pymysql
     parsed = _parsed_url(config, "jdbc:")
@@ -194,6 +220,8 @@ def _oracle_dsn(config: dict, oracle_module) -> str:
     if raw.startswith("//"):
         parsed = urlparse("oracle:" + raw)
         return oracle_module.makedsn(parsed.hostname, parsed.port or int(config.get("port") or 1521), service_name=parsed.path.lstrip("/") or config.get("serviceName") or config.get("database"))
+    if classic := re.fullmatch(r"([\w.-]+):(\d+):([\w$#.]+)", raw):  # jdbc:oracle:thin:@host:port:SID
+        return oracle_module.makedsn(classic[1], int(classic[2]), sid=classic[3])
     if raw and not raw.lower().startswith("jdbc:"):
         return raw
     host = config.get("host") or "localhost"
@@ -630,6 +658,8 @@ def _sqlserver_connection_string(config: dict, installed_drivers: list[str]) -> 
     if jdbc_address:
         host = jdbc_address
         # JDBC uses host:port while SQL Server ODBC convention is host,port.
+        if instance := re.fullmatch(r"([^\\:,]+)\\[^\\:,]+:(\d+)", host):  # the port decides, as in the JDBC driver
+            host = f"{instance[1]}:{instance[2]}"
         if host.count(":") == 1 and "," not in host and "\\" not in host:
             host, jdbc_port = host.rsplit(":", 1)
             port = port or jdbc_port
@@ -1004,9 +1034,11 @@ def _query_window(config):
 
 def _json_text(values, driver):
     """Bind an undeclared object as JSON text. PostgreSQL adapts lists to arrays."""
+    from datetime import time as clock_time
     from decimal import Decimal
 
     def text(value):
+        if driver == "sqlite" and isinstance(value, clock_time): return value.isoformat()
         if driver == "db2" and isinstance(value, Decimal): return format(value, "f")  # its driver binds no Decimal; Db2 converts text exactly
         if isinstance(value, dict) or isinstance(value, list) and driver not in _POSTGRES:
             return dumps_exact(value, ensure_ascii=False, separators=(",", ":"), default=str)
@@ -1286,6 +1318,8 @@ def execute(connection_config: dict, config: dict, connection=None, manage_trans
             raise JdbcAdapterError('SQLite JDBC Metadata supports the main schema', 'InvalidInputException')
         return metadata({**connection_config, 'schema': schema} if schema else connection_config)
     zone = _server_zone(config)
+    if _as_bool(config.get('batchUpdate')) and isinstance(config.get('records'), dict):
+        config = {**config, 'records': [config['records']]}  # parsed XML holds a single record as an object
     config = _zoned_parameters(connection_config, _expanded_lists(config), zone)
     if isinstance(connection,JdbcConnection):
         with connection._mina_lock:result = _execute(connection_config,config,connection,manage_transaction)

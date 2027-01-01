@@ -268,6 +268,13 @@ applies to each value. An empty list finds no rows. `NOT IN (:ids)` with an empt
 list stops with an error, because the database would also find nothing. Batch
 records do not expand lists.
 
+**One record.** With **Batch update** enabled, **records** also accepts a single
+object, as Parse XML returns it when the document holds one record.
+
+**Several MySQL or MariaDB servers.** In a URL such as
+`jdbc:mysql://db1:3306,db2:3306/orders` the servers are tried in this order until
+one answers. Leave **Host** blank to use them.
+
 **Oracle dates.** Declare a parameter as `date`, `timestamp` or `datetime` and map
 ISO text such as `2026-01-02T03:04:05`. The activity sends a date, whatever date
 format the Oracle session uses. Text is sent unchanged when the statement converts
@@ -284,6 +291,11 @@ labels before returning rows. SQLite Truncate accepts a quoted or
 schema-qualified table name and removes all rows from that table.
 Snowflake Query translates positional question-mark parameters without changing
 question marks in SQL string literals, quoted identifiers, or comments.
+
+**Snowflake records.** Without configured value columns, Insert and Bulk Load use the
+fields of all records, and a record without a field writes NULL. Update and merge
+change only the fields that each record has. Objects and lists are written as JSON text.
+**Interpret empty string as null** applies to every one of these operations.
 
 Batch writes roll back on error when the activity owns the transaction. A JDBC
 Transaction group owns commit/rollback for its member operations. Paging, row

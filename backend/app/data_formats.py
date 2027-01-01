@@ -865,6 +865,9 @@ class DataFormats:
                     elif key != XML_ORDER:
                         children.extend((key, build(key, entry)) for entry in (item if isinstance(item, list) else [item]))
                 element.extend(child for _, child in ordered_xml_children(children, value.get(XML_ORDER)))
+            elif isinstance(value, (list, tuple)):
+                raise ValueError(f'element {name!r} holds one value, but it received a list of {len(value)}. '
+                                 'Map the list to a field below it, for example order')
             elif value is not None: element.text = text(value, f'element {name!r}')
             return element
         root = build(root_name, source)
