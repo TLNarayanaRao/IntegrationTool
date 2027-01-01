@@ -80,6 +80,18 @@ class IdocParserSchemaTests(unittest.TestCase):
             with self.subTest(unmapped):
                 self.assertParsed(run(project({'schemaId': 'orders', **unmapped}, middle=[log], schemas=[ASSET])))
 
+    def test_a_whole_idoc_mapped_to_sapidoc_is_parsed_and_nothing_is_a_fault(self):
+        text = '<ORDERS05><IDOC><EDI_DC40><DOCNUM>17</DOCNUM></EDI_DC40></IDOC></ORDERS05>'
+        for operation in ('idoc_parser', 'idoc_converter'):
+            for whole in (text, {'payload': text}, {'ORDERS05': {'IDOC': {'EDI_DC40': {'DOCNUM': '17'}}}}):
+                for previous in ({}, {'orderId': 1}, None):
+                    with self.subTest(operation=operation, whole=whole, previous=previous):
+                        result = SapAdapter().execute(operation, {'SAPIDoc': whole}, previous)
+                        self.assertEqual(result['SAPIDoc']['ORDERS05']['IDOC']['EDI_DC40']['DOCNUM'], '17')
+            for nothing in ({}, None):
+                with self.assertRaisesRegex(RuntimeError, 'received no IDoc'):
+                    SapAdapter().execute(operation, {}, nothing)
+
     def test_a_mapped_input_is_never_replaced_by_the_listener(self):
         result = run(project({'schemaId': 'orders', 'IDoc': '${activities.listen.output.missing}'}, schemas=[ASSET]))
         self.assertEqual(result.status, 'failed')

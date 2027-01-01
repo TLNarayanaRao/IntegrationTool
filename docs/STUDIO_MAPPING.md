@@ -223,6 +223,36 @@ DataCompose and Transform have a **Map & Test** tab.
 
 An exported Python engine contains `run_tests.py`, which runs the saved cases, and `transform_jsonl.py`, which runs a mapping over a JSON Lines file.
 
+### When a DataCompose mapping fails
+
+DataCompose reports every field that could not be mapped, not only the first one. The
+fields that did map are checked against the target schema in the same report, marked
+`Schema:`.
+
+```text
+Mapping failed: 3 errors
+1. order.total: number: expected a number, received text 'x'
+2. order.lines[2].qty: number: expected a number, received text 'q'
+3. order.currency: Schema: required field is not mapped
+```
+
+The **Input** tab of every other activity reports in the same way. One wrong field is named, for example
+`headers.amount: number: expected a number, received text 'q'`. Several wrong fields are listed together under
+`Input mapping failed: 2 errors`, with the position inside a loop (`lines[3].qty`). The report holds at most 1,000 errors.
+
+- List positions start at 1: `order.lines[2].qty` is the second line.
+- A damaged XML source is reported once, with all of its syntax errors. A source coercion
+  lists every occurrence that does not match its schema.
+- When DataCompose streams a file, all records are checked and each error names its record. The
+  output file is not written when there are errors.
+- Fields that **Mapping error behavior** skips or sets to null are not errors in a run.
+- An XSLT stylesheet or a generated XML binding stops at its first transformation error. The
+  XSD check of its result lists every error.
+
+Run, Debug, Python exports and the Control Plane give the same report. In a **Catch**,
+`details.errors` holds the list and `details.errorCount` its length. **Map & Test** shows
+the same errors field by field.
+
 ## Where the target fields come from
 
 | Activity | Target fields on Input |

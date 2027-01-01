@@ -52,17 +52,27 @@ def validate_contract(value, config, prefix, mime=''):
                 name = shape.get('xml', {}).get('name') or 'root'
                 inner = value.get(name) if isinstance(value, dict) and name in value else value
                 value = etree.tostring(xml_from_value(name, inner, shape), encoding='unicode')
-            DataFormats.validate_xml_document(value, schema, bundle)
+            DataFormats.validate_xml_document(value, schema, bundle, complete=True)
             return
         document = _decode_payload(value, mime) if isinstance(value, (str, bytes)) and mime.split(';')[0].strip() == 'application/json' else value
         if isinstance(schema, str): schema = json.loads(schema)
         documents = ((asset.get('source_path') or asset.get('name'), asset.get('content') or '')
                      for asset in config.get('_schemaAssets') or [])
         schema, registry = project_json_schema_catalog(schema, config.get(prefix + 'SchemaPath'), documents)
-        errors = schema_errors(document, schema, registry=registry, batch=True)
-        if errors: raise ScriptTransformError('; '.join(errors[:10]))
+        from .input_report import LIMIT, value_report
+        errors = schema_errors(document, schema, registry=registry, batch=True, limit=LIMIT)
+        if len(errors) == 1: raise ScriptTransformError(errors[0])
+        if errors: raise value_report('', errors)
     except Exception as exc:
-        raise TransformContractError(prefix.capitalize() + ' schema validation failed: ' + str(exc)) from exc
+        title = prefix.capitalize() + ' schema validation failed'
+        several = getattr(exc, 'errors', None)
+        if not isinstance(several, list) or len(several) < 2:
+            raise TransformContractError(f'{title}: {exc}') from exc
+        from .input_report import value_report
+        complete = value_report(title, several)
+        failure = TransformContractError(str(complete))
+        failure.errors, failure.details = complete.errors, complete.details
+        raise failure from exc
 
 
 def execute_plan(config, payload, attributes=None, variables=None, schemas=()):
@@ -125,7 +135,7 @@ def execute_activity(config, payload, attributes=None, variables=None, schemas=(
                 if settings.get('outputs'):
                     return {'payload': plan['output'], 'attributes': plan.get('attributes', attributes or {}), 'variables': plan['variables']}
                 return plan['output']
-            from .mapper import execute
+            from .mapper import execute_reported as execute
             if not contracts:
                 # Resolve schemas once per stream, not once per record.
                 contracts.append(resolved_contracts(settings, schemas))

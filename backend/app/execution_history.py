@@ -182,7 +182,7 @@ def failure_from(logs, names, status):
         priority = (activity, bool(activity_id), bool(task_id), entry.get('time') or '')
         if rank is None or priority >= rank:
             rank = priority
-            best = {'taskId': task_id, 'activityId': activity_id, 'message': str(entry.get('message', 'Execution failed'))[:1000]}
+            best = {'taskId': task_id, 'activityId': activity_id, 'message': str(entry.get('message', 'Execution failed'))[:8000]}
     return label_event(best, names) if best else None
 
 

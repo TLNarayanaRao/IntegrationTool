@@ -259,6 +259,17 @@ def parse_xml(value, documents=None):
     return root
 
 
+def xml_source_errors(value):
+    """Every syntax error of an XML source that ``parse_xml`` refused."""
+    from .input_report import xml_reader
+    if isinstance(value, dict):
+        value = value.get('xmlString') or value.get('xml') or value.get('content') or value.get('body')
+    if isinstance(value, bytes):
+        value = value.decode('utf-8', 'replace')
+    reader = xml_reader(value)
+    return reader.errors if reader else []
+
+
 def element_value(element, *, local_names=False, shape=None):
     if element.get(XSI_NIL) in ('true', '1'):
         return None
@@ -734,13 +745,16 @@ def xml_result_shape(root, schema, documents, path='', *, validate=True):
     bundle = (path, tuple(sorted((documents or {}).items()))) if re.search(
         r'<(?:[\w.-]+:)?(?:import|include|redefine|override)\b', schema) else ()
     if validate:
+        from .input_report import refused_document_errors
+        from .mapper import _contract_failure
         try:
             validator, lock = compiled_xsd(schema, bundle)
             with lock:
-                if not validator.validate(root):
-                    raise ValueError('; '.join(error.message for error in list(validator.error_log)[:10]))
+                errors = [] if validator.validate(root) else refused_document_errors(root, validator)
         except (ValueError, etree.Error) as error:
             raise ValueError('Target schema validation failed: ' + str(error)) from error
+        if errors:
+            raise _contract_failure(errors)
     try:
         return xsd_shape(schema, root.tag, bundle)
     except MinaFault:

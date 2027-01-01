@@ -1460,7 +1460,8 @@ export function activityContract(n: any): Contract {
     return {
       configuration: [],
       input: [d("payload", "Payload", "object"), d("attributes", "Input attributes", "object"), d("variables", "Transform variables", "object"), ...streamPaths],
-      output: stream.streamEnabled ? streamOutput : [d("result", "Transformed payload", "object")],
+      // The script result is the output itself; there is no wrapper field. A target schema adds its fields below.
+      output: stream.streamEnabled ? streamOutput : [],
       errors: [
         { type: "SCRIPT_TRANSFORM_SYNTAX", description: "The transform script could not be parsed." },
         { type: "SCRIPT_TRANSFORM_EXECUTION", description: "A selector, function, coercion, or collection operation failed." },
@@ -2345,6 +2346,8 @@ function flatColumnFields(config: any, schemas: any[]): DataField[] {
 }
 function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: any[], resources: any[] = [], sharedVariables: SharedVariable[] = []): Contract {
   const contract = activityContract(node);
+  if (node.type === "script_transform" && !node.config?.streamEnabled && !node.config?.outputs?.length)
+    return {...contract, output: mapperSchemaFields(node.config || {}, schemas).map(field => ({ key: field.path, label: field.name, type: field.type, repeating: field.repeating }))};
   const shared = sharedVariables.length ? selectedSharedVariable(node, sharedVariables) : undefined;
   if (shared) {
     const {type, fields} = variableValueContract(shared, schemas);

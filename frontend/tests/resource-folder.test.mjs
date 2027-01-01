@@ -24,6 +24,9 @@ test("variable values are typed as text, and a type change keeps what still fits
   assert.equal(variableValue("a", "7", "integer"), 7);
   for (const [text, type] of [["7.5", "integer"], ["yes", "boolean"], ["[]", "object"], ["", "any"], ["1e999", "number"]])
     assert.throws(() => variableValue("total", text, type), /"total" must be/);
+  for (const [text, type] of [["12345678901234567890", "number"], ['{"id":12345678901234567890}', "object"], ["12345678901234567890", "integer"]])
+    assert.throws(() => variableValue("total", text, type), /12345678901234567890 has more digits than a number keeps; write it as text/);
+  assert.deepEqual(variableValue("a", '{"id":"12345678901234567890"}', "object"), { id: "12345678901234567890" });
   assert.equal(convertVariableText("7", "string", "integer"), "7");
   assert.equal(convertVariableText("abc", "string", "integer"), "0");
   assert.equal(convertVariableText("null", "any", "string"), "");

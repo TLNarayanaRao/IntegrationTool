@@ -628,7 +628,8 @@ export function parseYaml(text: string): JsonValue {
       return value.slice(1, -1).replace(/''/g, "'");
     }
     if (value.startsWith("[") || value.startsWith("{")) {
-      try { return parseJson(value.replace(/([{,]\s*)([A-Za-z_][\w-]*)\s*:/g, '$1"$2":')); }
+      // Quote plain keys, never text inside a quoted value such as "hi, name: Bob".
+      try { return parseJson(value.replace(/"(?:[^"\\]|\\.)*"|([{,]\s*)([A-Za-z_][\w-]*)\s*:/g, (whole, lead, key) => key ? `${lead}"${key}":` : whole)); }
       catch { return fail(line, "flow collections must be JSON compatible."); }
     }
     if (/^(?:null|~)?$/i.test(value)) return null;
@@ -669,8 +670,8 @@ export function parseYaml(text: string): JsonValue {
         const line = lines[index];
         const rest = line.text.slice(1).trim();
         index++;
-        if (rest && /^(?:"[^"]*"|'[^']*'|[^"'{[\s](?:[^:]|:(?!\s|$))*?):(?:\s|$)/.test(rest)) {
-          // "- key: value" starts a mapping indented under the dash.
+        if (rest && /^(?:-(?:\s|$)|(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^"'{[\s](?:[^:]|:(?!\s|$))*?):(?:\s|$))/.test(rest)) {
+          // "- key: value" starts a mapping, and "- - value" a list, indented under the dash.
           const offset = indent + line.text.length - line.text.slice(1).trimStart().length;
           lines.splice(index, 0, { indent: offset, text: rest, number: line.number });
           list.push(node(offset));
@@ -694,7 +695,7 @@ export function parseYaml(text: string): JsonValue {
     return map;
   };
   if (!lines.length) return null;
-  if (lines.length === 1 && !/^-(\s|$)/.test(lines[0].text) && !/:(\s|$)/.test(lines[0].text)) return scalar(lines[0].text, lines[0]);
+  if (lines.length === 1 && (/^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[[{].*)$/.test(lines[0].text) || !/^-(\s|$)|:(\s|$)/.test(lines[0].text))) return scalar(lines[0].text, lines[0]);
   const result = node(lines[0].indent);
   if (index < lines.length) fail(lines[index], "unexpected content.");
   return result;
@@ -704,7 +705,7 @@ function stripComment(line: string): string {
   let quote = "";
   for (let position = 0; position < line.length; position++) {
     const char = line[position];
-    if (quote) { if (char === quote && line[position - 1] !== "\\") quote = ""; }
+    if (quote) { if (char === "\\" && quote === '"') position++; else if (char === quote) quote = ""; }
     else if (char === '"' || char === "'") { if (position === 0 || /[\s:[{,-]/.test(line[position - 1])) quote = char; }
     else if (char === "#" && (position === 0 || /\s/.test(line[position - 1]))) return line.slice(0, position).trimEnd();
   }

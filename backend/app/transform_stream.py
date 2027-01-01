@@ -7,11 +7,13 @@ from pathlib import Path
 import tempfile
 import time
 import math
+import re
 from contextlib import contextmanager
 from xml.etree import ElementTree
 
 from .data_formats import DataFormats, xml_from_value
 from .file_batches import Source, iter_xml_records
+from .input_report import LIMIT, json_reader, value_report
 from .retry_policy import retry_boolean
 from .script_transform import csv_objects
 
@@ -68,7 +70,8 @@ def json_array_records(source, maximum):
             break
 
 
-def records(path, format, maximum, selector='', check=None):
+def records(path, format, maximum, selector='', check=None, refused=None):
+    """Yield the records. ``refused`` takes the error of a damaged JSONL line, so the lines after it are read too."""
     if format == 'xml':
         class XmlSource(Source):
             def checkpoint(self):
@@ -99,11 +102,21 @@ def records(path, format, maximum, selector='', check=None):
                 lines.size = 0
             yield from csv_objects(lines, reset_record)
         elif format == 'jsonl':
+            number = 0
             while True:
                 line = source.readline(maximum + 1)
                 if not line: break
+                number += 1
                 if len(line.encode('utf-8')) > maximum: raise ValueError('JSONL record exceeds stream record limit')
-                if line.strip(): yield json.loads(line, parse_constant=invalid_constant, parse_float=exact_float)
+                if not line.strip(): continue
+                try: value = json.loads(line, parse_constant=invalid_constant, parse_float=exact_float)
+                except ValueError as error:
+                    if refused is None: raise
+                    reader = json_reader(line)
+                    refused(error, [re.sub(r'^Line 1\b', f'Line {number}', text) for text in reader.errors] if reader and reader.errors
+                            else [f'Line {number}: {error}'])
+                    continue
+                yield value
         elif format == 'json':
             yield from json_array_records(source, maximum)
         else: raise ValueError('Streaming input supports json, jsonl, csv or xml')
@@ -154,6 +167,26 @@ def execute_file(config, transform, cancelled=None):
     def check():
         if cancelled and cancelled(): raise ValueError('Streaming transformation cancelled')
         if time.monotonic() - started > timeout: raise ValueError('Streaming transformation deadline exceeded')
+    # After the first bad record nothing more is written, but the other records are still checked.
+    problems, number = [], 0
+    def refuse(error, texts=None):
+        nonlocal number
+        from .mapper import MappingExecutionLimit
+        if isinstance(error, MappingExecutionLimit): raise ValueError(f'Stream record {number}: {error}') from error
+        problems.append(error)
+        several = getattr(error, 'errors', None)
+        if texts is not None:
+            number += 1  # a damaged line is a record as well
+        else:
+            texts = [f'Stream record {number}: {text}' for text in (several if isinstance(several, list) else [error])]
+        all_texts.extend(texts)
+        if len(all_texts) >= LIMIT: finish()
+    all_texts = []
+    def finish():
+        if len(all_texts) == 1:
+            if isinstance(problems[0], json.JSONDecodeError): raise problems[0]
+            raise ValueError(all_texts[0]) from problems[0]
+        if all_texts: raise value_report('Streaming transformation failed', all_texts) from problems[0]
     descriptor, temporary = tempfile.mkstemp(prefix='.mina-transform-', suffix='.tmp', dir=target.parent)
     try:
         with os.fdopen(descriptor, 'w', encoding='utf-8', newline='') as sink, \
@@ -161,13 +194,28 @@ def execute_file(config, transform, cancelled=None):
             writer = None
             if output_format == 'json': sink.write('[')
             if output_format == 'xml': sink.write(f'<?xml version="1.0" encoding="UTF-8"?>\n<{root}>\n')
-            for item in records(input_path, input_format, maximum, str(config.get('streamRecordElement') or '').strip(), check):
-                check()
-                if count >= record_limit: raise ValueError('Streaming record count limit exceeded')
+            def readable():
+                """The records up to the end, or up to an error that ends the file."""
+                try:
+                    yield from records(input_path, input_format, maximum, str(config.get('streamRecordElement') or '').strip(), check, refuse)
+                except (ValueError, ElementTree.ParseError) as error:
+                    if not problems or cancelled and cancelled() or len(all_texts) >= LIMIT: raise
+                    all_texts.append(str(error))
+            for item in readable():
+                try:
+                    check()
+                    if number >= record_limit: raise ValueError('Streaming record count limit exceeded')
+                except ValueError as error:
+                    if not problems or cancelled and cancelled(): raise
+                    all_texts.append(str(error))
+                    break
+                number += 1
                 try:
                     value = transform(item)
                 except (ValueError, TypeError, ArithmeticError) as exc:
-                    raise ValueError(f'Stream record {count + 1}: {exc}') from exc
+                    refuse(exc)
+                    continue
+                if problems: continue
                 rendered = (etree.tostring(xml_from_value(record_tag, value), encoding='unicode') if output_format == 'xml'
                             else dumps_exact(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')))
                 if len(rendered.encode()) > maximum: raise ValueError('Output record exceeds stream record limit')
@@ -184,6 +232,7 @@ def execute_file(config, transform, cancelled=None):
                     sink.write(rendered)
                     if output_format in ('jsonl', 'xml'): sink.write('\n')
                 count += 1
+            finish()
             if output_format == 'json': sink.write(']')
             if output_format == 'xml': sink.write(f'</{root}>\n')
             sink.flush(); os.fsync(sink.fileno())

@@ -33,6 +33,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
@@ -40,6 +41,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import access, admin_account
+from .ldap_tls import ldap_tls
 
 LOG = logging.getLogger(__name__)
 TOKEN_PREFIX = "mina-sess_"
@@ -152,14 +154,14 @@ def connection_problem(error: Exception, url: str) -> str:
 
 def default_connection(realm: dict[str, Any], url: str, user: str | None, password: str | None):
     """Open and bind a connection; raise InvalidCredentials or DirectoryUnavailable."""
-    from ldap3 import NONE, SIMPLE, Connection, Server, Tls
+    from ldap3 import NONE, SIMPLE, Connection, Server
     from ldap3.core.exceptions import LDAPException
 
     secure = url.lower().startswith("ldaps://")
     timeout = int(realm.get("timeoutSeconds") or 10)
     tls = None
     if secure or realm.get("startTls"):
-        tls = Tls(validate=ssl.CERT_REQUIRED, ca_certs_file=realm.get("caFile") or None)
+        tls = ldap_tls(urlsplit(url).hostname, validate=ssl.CERT_REQUIRED, ca_certs_file=realm.get("caFile") or None)
     server = Server(url, use_ssl=secure, tls=tls, connect_timeout=timeout, get_info=NONE)
     connection = Connection(server, user=user or None, password=password or None,
                             authentication=SIMPLE if user else None, receive_timeout=timeout,

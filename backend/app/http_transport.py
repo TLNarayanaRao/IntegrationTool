@@ -988,11 +988,12 @@ def _basic(headers):
 
 def ldap_authenticate(cfg,username,password):
     import ldap3
+    from .ldap_tls import ldap_tls
     if not username or not password:raise HTTPFault('Authentication failed')
     url=urllib.parse.urlsplit(str(cfg.get('ldapUrl') or ''))
     if url.scheme not in ('ldap','ldaps') or not url.hostname:raise HTTPFault('LDAP URL must use ldap or ldaps','HTTP_CONFIGURATION',400)
     if url.scheme=='ldap' and not boolean(cfg.get('ldapStartTls'),True):raise HTTPFault('LDAP requires LDAPS or StartTLS','HTTP_CONFIGURATION',400)
-    tls=ldap3.Tls(validate=ssl.CERT_REQUIRED,ca_certs_file=cfg.get('ldapCaFile') or None,version=ssl.PROTOCOL_TLS_CLIENT)
+    tls=ldap_tls(url.hostname,validate=ssl.CERT_REQUIRED,ca_certs_file=cfg.get('ldapCaFile') or None,version=ssl.PROTOCOL_TLS_CLIENT)
     server=ldap3.Server(url.hostname,port=url.port or (636 if url.scheme=='ldaps' else 389),use_ssl=url.scheme=='ldaps',tls=tls,connect_timeout=number(cfg,'ldapTimeoutSeconds',10,1,60))
     connections=[]
     def connect(user,pwd):

@@ -535,12 +535,15 @@ def _format_number(value, args):
     fraction = fraction.ljust(minimum_fraction, '0')
     whole = whole.lstrip('0').rjust(integer_part.count('0'), '0')
     if ',' in integer_part:
-        size = len(integer_part) - integer_part.rindex(',') - 1
+        *_, second, last = integer_part.split(',')
+        size = len(last)
         if size < 1: raise ValueError('formatNumber grouping needs digits after the last comma')
+        # "#,##,##0" groups lakh and crore: three digits, then two and two (12,34,567).
+        others = len(second) if integer_part.count(',') > 1 and second else size
         groups = []
         while len(whole) > size:
             groups.insert(0, whole[-size:])
-            whole = whole[:-size]
+            whole, size = whole[:-size], others
         whole = group_separator.join(([whole] if whole else []) + groups)
     body = whole + (decimal_separator + fraction if fraction else '')
     if not body: body = '0'

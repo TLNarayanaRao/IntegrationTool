@@ -165,7 +165,7 @@ def setup_gaps(task, item, resources):
     required = {**row['required'], **EXTRA_REQUIREMENTS.get((kind, op), {})}
     if kind == 'pubsub' and op == 'subscribe' and cfg.get('sourceTopic'):
         required['subscription'] = f"Subscription ID connected to {cfg['sourceTopic']}"
-    if kind == 'jdbc' and op not in ('metadata', 'health_check', 'truncate'):
+    if kind == 'jdbc' and op not in ('metadata', 'health_check'):
         required['sql'] = 'SQL statement'
     if kind == 'timer':
         if cfg.get('scheduleMode') == 'cron':

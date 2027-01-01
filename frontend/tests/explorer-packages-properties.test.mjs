@@ -8,7 +8,8 @@ const read = name => readFile(new URL(`../src/${name}`, import.meta.url), "utf8"
 const url = source => "data:text/javascript;base64," + Buffer.from(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText).toString("base64");
 const names = url(await read("studioObjectName.ts"));
 const { pathAfterRemoval, removePackage } = await import(url((await read("packageRemoval.ts")).replace('"./studioObjectName"', JSON.stringify(names))));
-const { pickerDateTime, propertyViewError } = await import(url(await read("propertyValues.ts")));
+const exactNumbers = url(await read("exactNumbers.ts"));
+const { pickerDateTime, propertyViewError } = await import(url((await read("propertyValues.ts")).replace('"./exactNumbers"', JSON.stringify(exactNumbers))));
 const main = await read("main.tsx");
 
 const project = () => ({

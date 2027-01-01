@@ -209,7 +209,9 @@ class NumberFunctionTests(unittest.TestCase):
                  ((0.135, '0.##'), '0.14'), ((0.125, '0.##', 'en', 'HALF_UP'), '0.13'), ((0.5, '#.##'), '.5'),
                  ((-1234.5, '#,##0.00;(#,##0.00)'), '(1,234.50)'), ((1234.5, '$#,##0.00'), '$1,234.50'),
                  (('12345678901234567.895', '#,##0.00'), '12,345,678,901,234,567.90'), ((0, '#,##0'), '0'),
-                 ((-0.001, '0.00'), '0.00'), ((1e21, '#,##0'), '1,000,000,000,000,000,000,000')]
+                 ((-0.001, '0.00'), '0.00'), ((1e21, '#,##0'), '1,000,000,000,000,000,000,000'),
+                 ((1234567.5, '#,##,##0.00'), '12,34,567.50'), ((-123456789, '#,##,##0', 'en-IN'), '-12,34,56,789'),
+                 ((999, '#,##,##0'), '999'), ((1234567, '#,###,##0'), '1,234,567'), ((1234567, '00,00,000'), '12,34,567')]
         for args, expected in cases:
             with self.subTest(args=args):
                 self.assertEqual(apply_function('formatNumber', args[0], list(args[1:])), expected)
@@ -220,6 +222,16 @@ class NumberFunctionTests(unittest.TestCase):
                 apply_function('formatNumber', 1, args)
         with self.assertRaisesRegex(ValueError, 'received boolean'):
             apply_function('formatNumber', True, ['0'])
+
+    def test_the_number_one_is_true_however_it_is_written(self):
+        for value in (1, 1.0, Decimal('1.00'), '1', True):
+            for name in ('boolean', 'strictBoolean'):
+                with self.subTest(value=value, name=name): self.assertIs(apply_function(name, value, []), True)
+        for value in (0, 0.0, Decimal('0.00')):
+            for name in ('boolean', 'strictBoolean'):
+                with self.subTest(value=value, name=name): self.assertIs(apply_function(name, value, []), False)
+        self.assertIs(apply_function('boolean', 2.5, []), False)
+        with self.assertRaisesRegex(ValueError, 'Cannot coerce'): apply_function('strictBoolean', 2.5, [])
 
     def test_parse_number_is_safe_and_exact(self):
         cases = [(('1.234,56', None, 'de-DE'), 1234.56), (('1,234.56',), 1234.56), ((' 42 ',), 42), (('(42)',), -42),

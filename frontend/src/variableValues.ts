@@ -1,5 +1,7 @@
 // Initial values of task and shared variables as text in an editor.
 // Text and XML values are typed as they are; every other type is typed as JSON.
+import { lostNumber } from "./exactNumbers";
+
 export type JSONValue = string | number | boolean | null | JSONValue[] | { [key: string]: JSONValue };
 export type VariableType = "any" | "string" | "integer" | "number" | "boolean" | "object" | "array";
 
@@ -24,13 +26,10 @@ const expected: Record<VariableType, string> = {
 export function variableValue(name: string, text: string, type: VariableType, xml = false): JSONValue {
   if (type === "string" || xml) return text;
   let value: JSONValue;
-  try {
-    value = JSON.parse(text, (_key, item) => {
-      if (typeof item === "number" && !Number.isFinite(item)) throw new Error("Not a finite number");
-      return item;
-    });
-  } catch { throw new Error(`The initial value of "${name}" must be ${expected[type]}.`); }
-  if (!matchesVariableType(value, type)) throw new Error(`The initial value of "${name}" must be ${expected[type]}.`);
+  const invalid = `The initial value of "${name}" must be ${expected[type]}.`, lost = lostNumber(text);
+  try { value = JSON.parse(text); } catch { throw new Error(invalid); }
+  if (lost) throw new Error(`${invalid} ${lost} has more digits than a number keeps; write it as text.`);
+  if (!matchesVariableType(value, type)) throw new Error(invalid);
   return value;
 }
 

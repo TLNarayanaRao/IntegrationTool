@@ -39,7 +39,7 @@ Open **Samples → Tools** for examples of the tools. Select **Try Example** to 
 | **Hash / HMAC** | A hash of a text, or an HMAC with a key. Use test keys only |
 | **Convert time** | Shows a time in UTC, as epoch seconds and in the time zones that you list |
 | **Explain schedule** | Explains a cron expression and lists the next runs. The local runtime calculates them, so they match the Scheduler activity |
-| **Convert document** | Converts between JSON, XML and YAML. XML attributes become `@name`, and text beside attributes becomes `#text` |
+| **Convert document** | Converts between JSON, XML and YAML, with nested lists, comments and quoted text. XML attributes become `@name`, and text beside attributes becomes `#text` |
 | **Generate schema** | Makes a JSON Schema (draft 2020-12) from a sample |
 | **Test pattern** | Tests a regular expression. The pattern runs in the browser. Python, which runs Script and the mapping functions, differs in some syntax |
 | **Compare** | Lists the differences between two JSON, XML or YAML documents by path |

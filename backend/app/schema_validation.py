@@ -128,11 +128,28 @@ def project_json_schema_catalog(schema, source_path, documents):
     return schema, registry
 
 
-def schema_errors(value, schema, registry=None, *, batch=False):
+_ALTERNATIVES = frozenset(('anyOf', 'oneOf', 'not', 'if', 'contains', 'enum', 'const', 'uniqueItems'))
+
+
+def _closest(error):
+    """The errors of the alternative that fits best: "not valid under any of the given schemas" does not say what to correct."""
+    branches = {}
+    for item in error.context or ():
+        branches.setdefault(item.schema_path[0] if item.schema_path else 0, []).append(item)
+    if error.validator not in ('anyOf', 'oneOf') or not branches:
+        return [error], ''
+    def distance(items):  # a wrong type of the whole value fits less than a wrong field in it
+        return any(item.validator == 'type' and item.absolute_path == error.absolute_path for item in items), len(items)
+    return min(branches.values(), key=distance), f' (closest of {len(branches)} allowed forms)' if len(branches) > 1 else ''
+
+
+def schema_errors(value, schema, registry=None, *, batch=False, limit=20, unknown=()):
     """Never retrieve schema URLs during validation; API refs are bundled first.
 
     An HTTP request has a small budget, so that a caller cannot occupy the
-    server. ``batch`` is for an activity that checks a whole file of records."""
+    server. ``batch`` is for an activity that checks a whole file of records.
+    A ``limit`` above 20 asks for the complete report: alternatives are explained.
+    ``unknown`` has the paths of values that could not be read; they are not judged."""
     if isinstance(schema, str):
         try: schema = json.loads(schema)
         except ValueError:
@@ -156,8 +173,12 @@ def schema_errors(value, schema, registry=None, *, batch=False):
         validator = validator_type(schema, registry=registry if registry is not None else Registry(retrieve=_offline_schema),format_checker=jsonschema.FormatChecker())
         errors=[]
         for error in validator.iter_errors(value):
-            errors.append(f"{'.'.join(map(str,error.absolute_path)) or '$'}: {error.message}")
-            if len(errors) >= 20: break
+            if unknown:
+                path = tuple(error.absolute_path)
+                if path in unknown or error.validator in _ALTERNATIVES and any(item[:len(path)] == path for item in unknown): continue
+            details, suffix = _closest(error) if limit > 20 else ((error,), '')
+            errors.extend(f"{'.'.join(map(str,item.absolute_path)) or '$'}: {item.message}{suffix}" for item in details)
+            if len(errors) >= limit: break
         return errors
     except ValidationBudgetExceeded:
         raise

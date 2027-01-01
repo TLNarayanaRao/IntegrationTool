@@ -1,5 +1,6 @@
 import "./studioFetch";
 import { savedArchiveFormat, archiveName } from "./archiveFormats";
+import { conditionMistake } from "./conditionSyntax";
 import { readTextFile } from "./textFile";
 import { deleteGroup, groupsWithinSelection, pasteGroups, pruneGroupMembers } from "./groupEditing";
 import { connectionInstalled, groupInstalled, installedPacks, installedPaletteGroups, missingActivityGroup, paletteGroupsUserManaged, sampleInstalled, TRANSPORT_PALETTE_GROUPS } from "./installedGroups";
@@ -1697,6 +1698,8 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
     const target = { kind: "transition", id: transition.id } as const;
     if (!ids.has(transition.source) || !ids.has(transition.target)) add("error", "Transition", "A transition references a missing activity.", "Reconnect or delete the invalid transition.", undefined, target);
     if (transition.source === transition.target) add("warning", "Transition", "A transition connects an activity to itself.", "Connect it to the intended downstream activity.", transition.source, target);
+    const mistake = transition.type === "success_condition" && !transition.bw_xpath && conditionMistake(transition.condition || "");
+    if (mistake) add("error", "Transition", `A transition condition is not valid: ${mistake}.`, "Correct the condition in the transition editor.", transition.source, target);
     if (transition.type === "success_condition" && !transition.condition?.trim()) add("error", "Transition", "A conditional transition has no executable condition.", "Enter and evaluate a boolean condition in the transition editor.", transition.source, target);
   });
   for (const [id, reason] of idleTransitions(task.transitions, task.activities)) add("warning", "Transition", reason, "Change the transition type, or delete the transition.",
@@ -1725,6 +1728,8 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
       if (memberships.has(activityId)) add("error", "Loop", `${task.activities.find((item) => item.id === activityId)?.name || activityId} belongs directly to multiple loops.`, "Keep one direct loop owner; use parent loops for nesting.", activityId);
       memberships.set(activityId, group.id);
     });
+    const mistake = conditionMistake(String((["if", "while", "repeat"].includes(group.type) ? group.config.condition : group.type === "repeat_on_error" ? group.config.stopCondition : "") || ""));
+    if (mistake) add("error", "Loop", `${group.name} condition is not valid: ${mistake}.`, "Correct the condition in the loop settings.", undefined, { kind: "group", id: group.id });
     if (["if", "while"].includes(group.type) && !String(group.config.condition || "").trim()) add("error", "Loop", `${group.name} requires a condition.`, "Configure a boolean condition expression.", undefined, { kind: "group", id: group.id });
     if (["for_each", "iterate", "parallel_for_each"].includes(group.type) && !String(group.config.source ?? group.config.collection ?? "").trim() && !Array.isArray(group.config.source ?? group.config.collection) && !(group.type === "for_each" && group.config.start !== undefined && group.config.end !== undefined)) add("error", "Loop", `${group.name} requires an iteration source.`, "Map a collection expression or configure a For Each counter range.");
     if (["for_each", "iterate", "parallel_for_each"].includes(group.type) && !/^[A-Za-z_][\w-]*$/.test(String(group.config.currentElementName || group.config.itemVariable || "currentElement").trim())) add("error", "Loop", `${group.name} has an invalid current element name.`, "Use a variable name beginning with a letter or underscore.");
@@ -1806,7 +1811,7 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
       if (item.config.aiReviewRequired) add("mapping", "Transform", `${item.name} contains an unreviewed AI-generated draft.`, "Review the script and run Map & Test before packaging.", item.id);
     }
     if (item.type === "jdbc" && operation === "call" && !String(item.config.procedure || "").trim()) add("error", "JDBC", `${item.name} has no procedure or function.`, "Select or enter a stored procedure/function.", item.id);
-    if (item.type === "jdbc" && operation !== "call" && !String(item.config.sql || "").trim() && !item.config.overrideSqlStatement) add("error", "JDBC", `${item.name} has no SQL statement.`, "Build SQL in the JDBC designer or enable a mapped SQL override.", item.id);
+    if (item.type === "jdbc" && !["call", "metadata", "health_check"].includes(operation) && !String(item.config.sql || "").trim() && !item.config.overrideSqlStatement) add("error", "JDBC", `${item.name} has no SQL statement.`, "Build SQL in the JDBC designer or enable a mapped SQL override.", item.id);
     if (item.type === "snowflake") {
       if (!item.config.resourceId) add("error", "Snowflake", `${item.name} has no Snowflake JDBC connection.`, "Select a Snowflake shared connection.", item.id);
       if (operation === "query" && !String(item.config.statement || item.config.sql || item.config.entity || "").trim()) add("error", "Snowflake", `${item.name} has no SELECT statement or entity.`, "Choose downloaded metadata or enter a Snowflake SELECT statement.", item.id);

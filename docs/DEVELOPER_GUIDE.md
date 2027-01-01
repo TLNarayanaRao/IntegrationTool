@@ -54,6 +54,26 @@ node --test scripts/documentation.test.mjs
 npm run build
 ```
 
+### Activity regression suite
+
+`backend/tests/inventory_cases.py` and `inventory_servers.py` hold at least one working flow for every activity of the palette, with the
+values it must produce. The same flows run in every area:
+
+| Test module | What it runs |
+| --- | --- |
+| `test_inventory_core` | Files, data formats, logic, security, databases and code in Run, four Debug modes and the exported application. It fails when a palette activity has no flow |
+| `test_inventory_messaging` | Kafka, Pub/Sub, EMS, JMS, AMQP, SAP and web starters in the same areas |
+| `test_inventory_network` | HTTP, FTP, SFTP, AWS, mail, LDAP, MQTT, HL7 and gRPC against local servers in the same areas |
+| `test_inventory_worker` | All flows as starters of one Control Plane worker and one exported application, with real requests, and a starter stopped and started |
+| `test_inventory_ems` | EMS and JMS with a Java bridge: message types, headers, acknowledge modes, topics, lost connections and throughput |
+| `test_inventory_recovery` | Kafka to Pub/Sub and back through a broker outage and a restart, without a lost message |
+| `test_inventory_performance` | A time budget for each flow, and no growth of threads or memory over many jobs |
+| `test_inventory_inputs` | Every activity with missing or wrong settings; a job must fail with a clear message |
+| `frontend/tests/r44-inventory.test.mjs` | The settings, defaults, choices and outputs of every palette activity in Studio |
+
+Run them from `backend` with `python -m unittest discover -s tests -p "test_inventory_*.py"`. They need no external system. SAP uses the mock
+connection, and the EMS tests are skipped without a JDK. After adding an activity, add a flow to `inventory_cases.py`.
+
 The developer-map definitions are in
 `frontend/scripts/developer-documentation.mjs`. Its references are checked during
 generation, and covered source changes invalidate `docs:check`. Add a map for any

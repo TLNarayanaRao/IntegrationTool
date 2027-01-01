@@ -4170,14 +4170,15 @@ def mapper_test(payload: dict):
         if payload.get('targetSchemaText'): options = {**options, 'targetSchemaText': payload.get('targetSchemaText')}
         if 'inputJson' in payload:
             from .data_formats import DataFormats
+            from .input_report import InputErrors
 
             sample_json = payload['inputJson']
             if not isinstance(sample_json, str):
                 raise ValueError('JSON sample input must be text.')
             try:
                 test_input = DataFormats().json_activity({'duplicateKeyPolicy': 'Error'}, {'last': sample_json.removeprefix('\ufeff')})
-            except json.JSONDecodeError as exc:
-                raise ValueError(f'Invalid JSON sample at line {exc.lineno}, column {exc.colno}: {exc.msg}') from exc
+            except InputErrors as exc:
+                raise ValueError(str(exc).replace('The input is', 'The sample is', 1)) from exc
         else:
             test_input = payload.get('input', {})
         properties = preview_properties(payload.get('properties'))

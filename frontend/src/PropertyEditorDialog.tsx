@@ -8,6 +8,7 @@ import { studioObjectName } from "./studioObjectName";
 import { planPropertyEditorSave, type RefactorProject } from "./studioRefactor";
 import { PropertiesIcon } from "./VariableIcons";
 import "./property-editor.css";
+import { lostNumber } from "./exactNumbers";
 import { pickerDateTime, propertyViewError, typedPropertyValue, type Property, type PropertyType } from "./propertyValues";
 export type { Property, PropertyType };
 type Row = Property & { original?: string };
@@ -18,7 +19,7 @@ const convertValue = (value: any, type: PropertyType) => {
   if (type === "boolean") return typeof value === "boolean" ? value : ["true", "1", "yes", "on"].includes(String(value).toLowerCase());
   // Text that is not a number stays visible, so Apply can explain it.
   if (["integer", "long", "number"].includes(type)) { try { return typedPropertyValue({ key: "", value: String(value ?? ""), data_type: type }).value; } catch { return value; } }
-  if (type === "json" && typeof value === "string") { try { return JSON.parse(value); } catch { return value; } }
+  if (type === "json" && typeof value === "string") return typedPropertyValue({ key: "", value, data_type: type }).value;
   return value == null ? "" : value;
 };
 
@@ -72,6 +73,8 @@ export default function PropertyEditorDialog({ environment, properties, project,
       let data: any;
       try { data = JSON.parse(text); }
       catch (e: any) { throw new Error(`This is not valid JSON. ${e.message}`); }
+      const lost = lostNumber(text);
+      if (lost) throw new Error(`${lost} has too many digits for this view. Put it in quotes; its type still makes it a number.`);
       if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Enter a JSON object of properties.");
       return Object.entries(data).map(([key, item]: any) => withOriginal({
         key,

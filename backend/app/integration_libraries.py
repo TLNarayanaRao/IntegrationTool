@@ -775,8 +775,28 @@ def library_files(alias: str, release: LibraryRelease) -> list[ProjectFile]:
     return [item.model_copy(update={'folder': f'Libraries/{alias}/{item.folder}', 'library_origin': alias}) for item in release.files]
 
 
+def _browser_numbers(items):
+    """Send whole numbers a browser would round, such as 9007199254740993, as text. Saving the project
+    converts a property back by its type (models.EnvironmentProperty), so every digit survives."""
+    def unsafe(value):
+        if isinstance(value, dict): return any(map(unsafe, value.values()))
+        if isinstance(value, list): return any(map(unsafe, value))
+        return type(value) is int and abs(value) >= 2 ** 53
+    for item in items:
+        if item.get('data_type') in ('integer', 'long', 'json') and unsafe(item.get('value')):
+            item['value'] = json.dumps(item['value'], ensure_ascii=False)
+
+
 def studio_project(project: Project, *, workspace=False) -> dict:
     """Expose the consuming application's assets and the library interface only."""
+    view = _studio_project(project, workspace)
+    if workspace: return view  # a project file keeps its numbers
+    for items in view['properties'].values(): _browser_numbers(items)
+    for pin in view.get('libraries') or (): _browser_numbers(pin.get('profile_defaults') or ())
+    return view
+
+
+def _studio_project(project: Project, workspace) -> dict:
     if not project.libraries and not any(asset.library_origin for asset in (*project.tasks, *project.resources, *project.schemas)):
         return project.model_dump()
     view = project.model_dump(exclude={'process', 'tasks', 'resources', 'schemas', 'libraries', 'files'})

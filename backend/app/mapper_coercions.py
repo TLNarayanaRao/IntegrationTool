@@ -57,8 +57,9 @@ def source_view(value, rule, name, check, documents=None):
         namespace, type_name = schema.get('targetNamespace'), rule.get('type')
         if type_name and not any(node.get('name') == type_name for node in schema.findall('{http://www.w3.org/2001/XMLSchema}complexType')):
             raise ValueError(f'DataCompose source coercion {name!r}: unknown XSD complex type {type_name!r}')
-    result = []
-    for item in items:
+    from .input_report import LIMIT, refused_document_errors, value_report
+    result, refused = [], []
+    for position, item in enumerate(items, start=1):
         check()
         if xml:
             root = parse_xml(item)
@@ -76,11 +77,16 @@ def source_view(value, rule, name, check, documents=None):
                 candidate.set('{http://www.w3.org/2001/XMLSchema-instance}type',
                               f'{prefix}:{type_name}' if namespace else type_name)
             errors = (['Expected selected XSD root '+selected_root] if selected_root and root.tag!=(selected_root[2:] if selected_root.startswith('{}') else selected_root)
-                      else [] if validator.validate(candidate) else [error.message for error in list(validator.error_log)[:5]])
+                      else [] if validator.validate(candidate) else refused_document_errors(candidate, validator))
             item = element_value(root, local_names=True)
         else:
             errors = validate_output(item, contract, check) if contract else []
-        if errors:
-            raise ValueError(f'DataCompose source coercion {name!r}: ' + '; '.join(errors[:5]))
+        refused += [f'occurrence {position}: {error}' if len(items) > 1 else error for error in errors]
+        if len(refused) >= LIMIT:
+            break
         result.append(item)
+    if len(refused) == 1:
+        raise ValueError(f'DataCompose source coercion {name!r}: {refused[0]}')
+    if refused:
+        raise value_report(f'DataCompose source coercion {name!r}', refused)
     return result if maximum is None else result[0] if result else None

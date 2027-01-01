@@ -1,5 +1,5 @@
 // Project-wide find and replace over configured text: activity, group and
-// connection settings, mappings, transition conditions, task variable initial
+// connection settings, mappings, transition conditions, tracked fields, task variable initial
 // text and non-production property values. Secret-looking settings, password
 // properties, mapping constants, selected connections/schemas/tasks (ids), an activity's
 // built-in operation, stored documents/samples and library objects
@@ -13,7 +13,7 @@ type Group = { id?: string; name: string; config: Config; [key: string]: unknown
 type Edge = { id: string; source: string; target?: string; condition?: unknown; [key: string]: unknown };
 type Variable = { name: string; value?: unknown; [key: string]: unknown };
 type Task = { id: string; name: string; package_path?: string; library_origin?: unknown; activities: Activity[];
-  groups?: Group[]; transitions: Edge[]; task_variables?: Variable[]; [key: string]: unknown };
+  groups?: Group[]; transitions: Edge[]; task_variables?: Variable[]; tracked_fields?: Config[]; [key: string]: unknown };
 type Asset = { id: string; name: string; package_path?: string; library_origin?: unknown; config?: Config; [key: string]: unknown };
 type Property = { key: string; value: unknown; data_type?: string; [key: string]: unknown };
 export type ReplaceProject = { tasks: Task[]; resources: Asset[]; properties: Record<string, Property[]>; [key: string]: unknown };
@@ -128,13 +128,20 @@ export function planReplace<P extends ReplaceProject>(project: P, query: string,
         location: { kind: "task", id: task.id } }), ["initial value"], variable.name);
       return value === variable.value ? variable : { ...variable, value };
     });
+    const tracked = task.tracked_fields?.map((field, index) => {
+      if (typeof field.expression !== "string") return field;
+      const expression = walk(field.expression, scan({ name: String(field.name || "Tracked field"), kind: "Tracked field", where, scope: `k:${task.id}:${index}`,
+        location: { kind: "task", id: task.id } }), ["expression"], "expression");
+      return expression === field.expression ? field : { ...field, expression };
+    });
     const same = activities.every((item, index) => item === task.activities[index])
       && (groups ?? []).every((item, index) => item === task.groups?.[index])
       && transitions.every((item, index) => item === task.transitions[index])
-      && (variables ?? []).every((item, index) => item === task.task_variables?.[index]);
+      && (variables ?? []).every((item, index) => item === task.task_variables?.[index])
+      && (tracked ?? []).every((item, index) => item === task.tracked_fields?.[index]);
     if (same) return task;
     changed = true;
-    return { ...task, activities, transitions, ...(groups ? { groups } : {}), ...(variables ? { task_variables: variables } : {}) };
+    return { ...task, activities, transitions, ...(groups ? { groups } : {}), ...(variables ? { task_variables: variables } : {}), ...(tracked ? { tracked_fields: tracked } : {}) };
   });
   const resources = project.resources.map(resource => {
     if (resource.library_origin || !resource.config) return resource;

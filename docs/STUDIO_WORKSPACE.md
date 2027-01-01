@@ -176,6 +176,13 @@ earlier records keyed by activity ID, each with an `output` member. Select
 **Apply condition** to save the edit to the transition, or **Cancel** to
 discard it.
 
+Conditions use `=`, `!=`, `>`, `>=`, `<`, `<=`, `and`, `or` and `not(...)`. Operators of other languages are an error that
+names the right one, for example "use = instead of ===". This covers `===`, `!==`, `<>`, `=>`, `=<`, `&&`, `||`, `!`, `eq`,
+`ne`, `gt`, `ge`, `lt`, `le`, `is null` and `in (...)`. Problems shows it for transitions and loops while you design. Run,
+Debug and the exported application stop with the same message, for conditions in mappings too. Text in quotation marks is
+never checked. When a condition fails, the log names the arrow (`condition to Write Order`) or the loop
+(`Orders Loop condition`).
+
 The panel of a selected arrow also has **Canvas label**, a text of up to 80 characters that is shown on the canvas, and the line colour.
 
 ## Activity editor

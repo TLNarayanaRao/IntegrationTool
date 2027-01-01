@@ -273,7 +273,7 @@ o ${"$"}{Metadata.tables.0.columns} = columns of the first table
 o ${"$"}{Health-Check.ok} = true when the database answers
 # jdbc truncate
 o ${"$"}{Truncate.rowCount} = number that the driver reports, often 0
-n It removes all rows of the table. This cannot be undone outside a transaction.
+n SQL: TRUNCATE TABLE orders_staging. It removes all rows of the table. This cannot be undone outside a transaction.
 # jdbc delete
 i ~parameters.before = ${"$"}{Start.cutoffDate}
 o ${"$"}{Delete-Orders.noOfUpdates} = number of deleted rows
@@ -382,7 +382,7 @@ i ~order.country = lookupTable(${"$"}{Parse-Order.countryCode}, "Countries", "Un
 o ${"$"}{DataCompose.order.id} = a field of the target schema
 # script_transform transform
 i payload = ${"$"}{HTTP-Listener.body}
-o ${"$"}{Transform.result} = result of the script
+o ${"$"}{Transform.orderId} = a field that the script returns; ${"$"}{Transform} is the whole result
 n Script: %mina 2.0, then output application/json, then a line with ---, then {orderId: payload.id, total: payload.net + payload.tax}
 # log write
 c level = INFO

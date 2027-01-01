@@ -33,18 +33,22 @@ class StoppableCall:
         self._stopped = False
 
     def __call__(self):
-        with self._lock:
-            if self._stopped:
-                return None
-            self._thread = threading.get_ident()
+        # The exception can arrive at any instruction once _thread is set, also before the function
+        # starts and on the way into _leave, so everything is inside the outer try.
         try:
-            if self._on_start is not None:
-                self._on_start()
-            return self._function()
+            try:
+                with self._lock:
+                    if self._stopped:
+                        return None
+                    self._thread = threading.get_ident()
+                if self._on_start is not None:
+                    self._on_start()
+                return self._function()
+            finally:
+                self._leave()
         except CodeStopped:
-            return None  # nobody waits for the result
-        finally:
             self._leave()
+            return None  # nobody waits for the result
 
     def _leave(self):
         # The worker thread goes on to other work: an exception that was sent but

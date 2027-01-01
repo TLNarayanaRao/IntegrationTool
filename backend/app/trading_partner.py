@@ -344,7 +344,10 @@ def _rules(options):
     rules = options.get('transactionRules')
     if isinstance(rules, str):
         import json
-        return json.loads(rules) if rules.strip() else None
+        try:
+            return json.loads(rules) if rules.strip() else None
+        except ValueError as error:
+            raise ValueError(f'The transaction rules must be JSON: {error}') from None
     return rules
 
 

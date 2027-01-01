@@ -6,10 +6,11 @@ import test from "node:test";
 import ts from "typescript";
 import { linkPropertyNames } from "./property-names-source.mjs";
 
+const moduleUrl = source => `data:text/javascript;base64,${Buffer.from(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText).toString("base64")}`;
+const exactNumbers = moduleUrl(await readFile(new URL("../src/exactNumbers.ts", import.meta.url), "utf8"));
 const load = async path => {
   const source = await readFile(new URL(path, import.meta.url), "utf8");
-  const code = ts.transpileModule(linkPropertyNames(source), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-  return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
+  return import(moduleUrl(linkPropertyNames(source).replace('"./exactNumbers"', JSON.stringify(exactNumbers))));
 };
 const r = await load("../src/studioRefactor.ts");
 
@@ -125,4 +126,9 @@ test("table values are stored with their declared type, and bad values are expla
   assert.throws(() => v.typedPropertyValue({ key: "flag", value: "maybe", data_type: "boolean" }), /flag must be true or false/);
   const dialog = await readFile(new URL("../src/PropertyEditorDialog.tsx", import.meta.url), "utf8");
   assert.match(dialog, /typedPropertyValue\(\{ \.\.\.item, key \}\)/);
+  // A number the browser would change is refused, or kept as text where the Studio API reads it exactly.
+  for (const value of ["1e999", "12345678901234567.89"]) assert.throws(() => v.typedPropertyValue({ key: "x", value, data_type: "number" }), /more digits than a number keeps/);
+  for (const value of ["3.14159265358979323846", "1e21", "9007199254740992", "-0.10"]) assert.equal(v.typedPropertyValue({ key: "x", value, data_type: "number" }).value, Number(value));
+  assert.equal(v.typedPropertyValue({ key: "j", value: '{"id":12345678901234567890}', data_type: "json" }).value, '{"id":12345678901234567890}');
+  assert.deepEqual(v.typedPropertyValue({ key: "j", value: '{"id":"12345678901234567890"}', data_type: "json" }).value, { id: "12345678901234567890" });
 });

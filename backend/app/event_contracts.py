@@ -193,6 +193,9 @@ def _execute(operation, config, payload):
         payload = payload.removeprefix('\ufeff') if isinstance(payload, str) else bytes(payload).decode('utf-8-sig')
         def invalid_constant(token):
             raise ValueError(f'Invalid JSON number in CloudEvent: {token}')
-        payload = json.loads(payload, parse_constant=invalid_constant, parse_float=_finite_number,
-                             object_pairs_hook=_unique_object)
+        try:
+            payload = json.loads(payload, parse_constant=invalid_constant, parse_float=_finite_number,
+                                 object_pairs_hook=_unique_object)
+        except json.JSONDecodeError as error:
+            raise ValueError(f'The CloudEvent is not JSON: {error}') from None
     return _validate_event(payload)

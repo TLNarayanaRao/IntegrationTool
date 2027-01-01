@@ -12,6 +12,7 @@ import XsdStructurePicker from "./XsdStructurePicker";
 import { selectedSchemaText } from "./xsdSelection";
 import { NextRuns, TimeZoneSelect, timerZone } from "./TimerSchedule";
 import { resolveWorkspaceSubtask } from "./studioObjectName";
+import { parseInputJson } from "./subtaskInput";
 
 const Braces = DataNodeIcon;
 
@@ -119,7 +120,7 @@ export function ScriptTransformTestEditor({ config, schemas, setConfig }: any) {
     setState("running"); setMessage("Executing transform script…");
     try {
       const mime = config.streamEnabled ? "application/json" : config.inputMimeType || "application/json";
-      const parsed = mime.split(";")[0].trim() === "application/json" ? JSON.parse(input) : input, parsedAttributes = JSON.parse(attributes || "{}"), parsedVariables = JSON.parse(variables || "{}"), response = await fetch("/api/transform-script/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ script: config.script, config:{...config,streamEnabled:false,inputMimeType:mime}, schemas, input: parsed, attributes: parsedAttributes, variables: parsedVariables, inputMimeType:mime }) }), result = await response.json();
+      const parsed = mime.split(";")[0].trim() === "application/json" ? parseInputJson(input) : input, parsedAttributes = JSON.parse(attributes || "{}"), parsedVariables = JSON.parse(variables || "{}"), response = await fetch("/api/transform-script/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ script: config.script, config:{...config,streamEnabled:false,inputMimeType:mime}, schemas, input: parsed, attributes: parseInputJson(attributes || "{}"), variables: parseInputJson(variables || "{}"), inputMimeType:mime }) }), result = await response.json();
       if (!response.ok) throw new Error(errorText(result, "Transform test failed"));
       setOutput(result.outputs?.length > 1 ? JSON.stringify({payload:result.output,outputs:result.outputs},null,2) : typeof result.output === "string" ? result.output : JSON.stringify(result.output, null, 2));
       setState("valid"); setMessage(`Valid ${result.version} transform · ${result.mimeType}`); setConfig({ sampleInput: input, sampleAttributes: parsedAttributes, sampleVariables: parsedVariables, lastTestOutput: result.output, outputMimeType: result.mimeType });

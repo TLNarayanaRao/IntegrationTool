@@ -32,7 +32,104 @@ class MappingRuleFailures(ValueError):
     def __init__(self, errors, truncated):
         self.errors = list(errors)
         self.truncated = truncated
-        super().__init__('; '.join(f'{item["target"]}: {item["message"]}' for item in self.errors))
+        texts = self.texts()
+        super().__init__(texts[0] if len(texts) == 1 else f'{"at least " if truncated else ""}{len(texts)} errors'
+                         + ''.join(f'\n{number}. {text}' for number, text in enumerate(texts, 1)))
+
+    def texts(self):
+        return [item['message'] if item['message'].startswith(item['target'] + ':') else f'{item["target"]}: {item["message"]}'
+                for item in self.errors]
+
+
+class MappingReport(dict):
+    """Asks ``execute`` to go on after a failed rule and report every failure.
+
+    ``sample`` is a Map & Test, which also lists the failures its error policy handled.
+    ``validate`` checks the rules that did work against the target schema as well."""
+
+    def __init__(self, *, sample=False, validate=True):
+        super().__init__()
+        self.sample, self.validate = sample, validate
+        self.limit = 100 if sample else 1000
+
+
+def execute_reported(document, mappings, options=None):
+    """``execute`` whose fault names every failed rule. Only a failed mapping is evaluated again."""
+    try:
+        return execute(document, mappings, options)
+    except (MappingExecutionLimit, MemoryError, RecursionError):
+        raise
+    except Exception as error:
+        complete = _complete_report(error, document, mappings, options or {})
+        if complete is None:
+            raise
+        raise complete from error
+
+
+def _complete_report(error, document, mappings, options):
+    """The report of all failures, or None when ``error`` already is the whole story."""
+    if getattr(error, '_minaComplete', False) or options.get('xmlStylesheet') or options.get('generatedXmlBinding'):
+        return None
+    try:
+        execute(document, mappings, {**options, '_mappingDiagnostics': MappingReport(
+            validate=options.get('_reportSchema', options.get('validateOutput', True)))})
+    except MappingRuleFailures as failures:
+        texts = failures.texts()
+    except Exception:  # noqa: BLE001 - the first error is reported
+        return None
+    else:
+        return None
+    if len(texts) < 2:
+        return None
+    from .input_report import ValueErrors, report
+    fault = report('Mapping failed', texts, fault_type=getattr(error, 'fault_type', None) or type(error).__name__,
+                   cause=getattr(error, 'cause', None), kind=ValueErrors)
+    fault.code = getattr(error, 'code', '') or ''
+    return fault
+
+
+def _errors_elsewhere(found, failed):
+    """Schema errors that are not just a result of the fields in ``failed`` being absent."""
+    # A failed list item leaves the list, so the positions of the others are not known.
+    failed = {re.sub(r'(?:\[\d+\])+$', '', path) for path in failed}
+    related = lambda one, other: one == other or one.startswith((other + '.', other + '['))
+    for text in found:
+        path, colon, message = text.partition(': ')
+        if colon and path != 'result' and not any(related(path, other) or related(other, path) for other in failed):
+            yield {'target': path, 'source': '', 'message': 'Schema: ' + message, 'functions': []}
+
+
+def input_mapping_fault(error, failures):
+    """The fault for the (field, error) pairs of an activity's Input mappings; None when no field is known."""
+    if not failures:
+        return None
+    if len(failures) == 1:
+        target, only = failures[0]
+        if type(only) is RuntimeError and not str(only).startswith(target + ':'):
+            return RuntimeError(f'{target}: {only}')
+        named = _field_error(only, target)
+        return None if named is only else named
+    from .input_report import ValueErrors, report
+    texts = []
+    for target, item in failures:
+        message = str(item.args[0]) if isinstance(item, KeyError) and item.args else str(item) or type(item).__name__
+        if isinstance(item, TypeError) and message.startswith(('float()', 'int()')) and 'NoneType' in message:
+            message = 'Expected a number, but a source value is missing or null.'
+        texts.append(message if message.startswith(target + ':') else f'{target}: {message}')
+    fault = report('Input mapping failed', texts, fault_type=getattr(error, 'fault_type', None) or type(error).__name__,
+                   cause=getattr(error, 'cause', None), kind=ValueErrors)
+    fault.code = getattr(error, 'code', '') or ''
+    return fault
+
+
+def _contract_failure(errors):
+    title = 'Target schema validation failed'
+    if len(errors) == 1:
+        return ValueError(f'{title}: {errors[0]}')
+    from .input_report import value_report
+    failure = value_report(title, errors)
+    failure._minaComplete = True
+    return failure
 
 
 _FIELD_ERROR_TYPES = (ValueError, TypeError, ZeroDivisionError, ArithmeticError, OverflowError, KeyError, IndexError)
@@ -96,7 +193,7 @@ async def execute_async(document, mappings, options=None):
     options = dict(options or {})
     previous = options.get('_cancelled')
     options['_cancelled'] = lambda: cancelled.is_set() or callable(previous) and previous()
-    try: return await asyncio.to_thread(execute, document, mappings, options)
+    try: return await asyncio.to_thread(execute_reported, document, mappings, options)
     except asyncio.CancelledError:
         cancelled.set()
         raise
@@ -1374,7 +1471,9 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
             return _exact_json_float(number_text)  # keeps digits a float would round
         return _finite_number(value)
     if key in ('integer','tointeger'): return _integer_value(value)
-    if key == 'boolean': return value if isinstance(value, bool) else str(value).strip().lower() in ('true','1','yes','on')
+    if key == 'boolean':
+        if _is_number(value): return value == 1  # 1, 1.0 and an exact 1.00 alike
+        return value if isinstance(value, bool) else str(value).strip().lower() in ('true','1','yes','on')
     if key == 'strictboolean': return _coerce(value, 'boolean', 'safe')
     if key == 'nonnegativeinteger':
         result = _coerce(value, 'integer', 'safe')
@@ -1566,6 +1665,7 @@ def _coerce(value: Any, target_type: str, policy: str, check=None):
     if target in ('boolean', 'bool'):
         if isinstance(value, bool): return value
         if policy == 'strict': raise ValueError(f'Expected {target_type}, received {type(value).__name__}')
+        if _is_number(value) and value in (0, 1): return value == 1  # also 1.0 of a JSON document or 1.00 of a database
         text = str(value).strip().lower()
         if text not in ('true', 'false', '1', '0', 'yes', 'no', 'on', 'off'): raise ValueError(f'Cannot coerce {value!r} to boolean')
         return text in ('true', '1', 'yes', 'on')
@@ -1837,8 +1937,9 @@ def validate_output(document: Any, schema: Any, _budget=None, *, xsd_options=Non
                 ordered_xml = False
             if ordered_xml:
                 from lxml import etree
-                from .data_formats import DataFormats, render_xsd_value, xsd_shape
+                from .data_formats import DataFormats, element_place, render_xsd_value, xsd_shape
                 from .faults import MinaFault
+                from .input_report import InputErrors
 
                 try:
                     shape = xsd_shape(schema, bundle=bundle)
@@ -1846,8 +1947,10 @@ def validate_output(document: Any, schema: Any, _budget=None, *, xsd_options=Non
                     if not isinstance(document, dict) or name not in document:
                         return [f'{name}: required field is not mapped']
                     xml = render_xsd_value(shape, document[name], nil_for_null=True)
-                    DataFormats.validate_xml_document(xml, schema, bundle)
+                    DataFormats.validate_xml_document(xml, schema, bundle, complete=True, place=element_place)
                     return []
+                except InputErrors as error:
+                    return error.errors
                 except (MinaFault, ValueError, TypeError, etree.Error) as error:
                     return [str(error)]
             if (xsd_options is not None and has_linked_xsd(schema)) or (re.search(r'\bform\s*=', schema) and
@@ -2213,6 +2316,80 @@ def _condition_type(value) -> str:
     return type(value).__name__
 
 
+_FOREIGN_COMPARISONS = {'===': '=', '!==': '!=', '<>': '!=', '=>': '>=', '=<': '<='}
+_WORD_COMPARISONS = {'eq': '=', 'ne': '!=', 'gt': '>', 'ge': '>=', 'lt': '<', 'le': '<='}
+_COMPARISON = re.compile(r'!=|>=|<=|==|=|>|<')
+
+
+@lru_cache(maxsize=4096)
+def condition_mistake(text: str) -> str:
+    """Say what to write instead of an operator this condition language does not have, or ''.
+
+    Without this check such a condition has one fixed result for every message: ``${status} === "OPEN"``
+    compares with the text ``= "OPEN"`` and ``${count} eq 5`` is non-empty text. Quoted text, references and
+    the arguments of a function are skipped. frontend/src/conditionSyntax.ts applies the same rules.
+    """
+    masked, literals, groups = [], [], []
+    index, size = 0, len(text)
+    while index < size:
+        char = text[index]
+        if char in '"\'':
+            end = index + 1
+            while end < size and text[end] != char: end += 2 if text[end] == '\\' else 1
+            if end >= size: return ''
+            literals.append(text[index + 1:end]); masked.append('\x03')
+        elif text.startswith('${', index):
+            end = text.find('}', index)
+            if end < 0: return ''
+            masked.append('\x02')
+        elif char in '([':
+            depth, quote, end = 1, '', index + 1
+            while end < size:
+                inner = text[end]
+                if quote:
+                    if inner == '\\': end += 1
+                    elif inner == quote: quote = ''
+                elif inner in '"\'': quote = inner
+                elif inner in '([': depth += 1
+                elif inner in ')]':
+                    depth -= 1
+                    if not depth: break
+                end += 1
+            if end >= size: return ''
+            call = re.search(r'[\w-]+$', text[:index])
+            if char == '(' and (not call or call[0].lower() in ('not', 'and', 'or', 'any-item')): groups.append(text[index + 1:end])
+            masked.append('(\x04)')
+        else:
+            end = index; masked.append(char)
+        index = end + 1
+    plain = ''.join(masked)
+    found = re.search(r'===|!==|<>|=>|=<(?![A-Za-z/?!])', plain)
+    if found: return f'use {_FOREIGN_COMPARISONS[found[0]]} instead of {found[0]}'
+    for part in re.split(r'\s(?:and|or)\s', plain, flags=re.I):
+        part = re.sub(r'^not\s+', '', part.strip(), flags=re.I)
+        if re.match(r'!(?!=)\s*(?:\x02|[\w-]*\()', part): return 'use not(...) instead of !'
+        compared = len(_COMPARISON.findall(part))
+        for symbol, word in (('&&', 'and'), ('||', 'or')):
+            if symbol not in part or any(symbol in literal for literal in literals): continue
+            pieces = part.split(symbol)
+            sides = _COMPARISON.split(part)
+            # One comparison of two texts built the same way, ${a}||${b} = ${c}||${d}, is a composite key.
+            if compared == 1 and sides[0].count(symbol) == sides[1].count(symbol): continue
+            spaced = re.search(r'\s' + re.escape(symbol) + r'\s.*[\x02(]', part, re.S)
+            if spaced or sum(bool(_COMPARISON.search(piece)) for piece in pieces) > 1: return f'use {word} instead of {symbol}'
+        if compared: continue
+        operand = r'(?:\x02|\x03|[\w.-]+(?:\(\x04\))?)'
+        words = re.fullmatch(operand + r'\s+(eq|ne|gt|ge|lt|le)\s+' + operand, part)
+        if words and ('\x02' in part or '(' in part): return f'use {_WORD_COMPARISONS[words[1]]} instead of {words[1]}'
+        missing = re.fullmatch(r'(?:\x02|[\w-]+\(\x04\))\s+is\s+(not\s+)?(null|empty)', part, re.I)
+        if missing:
+            value = 'null' if missing[2].lower() == 'null' else '""'
+            return f'use {"!=" if missing[1] else "="} {value} instead of is {"not " if missing[1] else ""}{missing[2].lower()}'
+        if re.fullmatch(r'(?:\x02|[\w-]+\(\x04\))\s+(?:not\s+)?in\s+\(\x04\)', part, re.I):
+            return 'compare with each value and join the comparisons with or, instead of in (...)'
+    return next(filter(None, map(condition_mistake, groups)), '')
+
+
 def evaluate_condition(expression: Any, resolve, *, _item=False) -> bool:
     """Evaluate conditions without splitting literals, references or function arguments.
 
@@ -2221,6 +2398,8 @@ def evaluate_condition(expression: Any, resolve, *, _item=False) -> bool:
     """
     text = str(expression or '').strip()
     if not text: return False
+    mistake = condition_mistake(text)
+    if mistake: raise ValueError(f'The condition {text} is not valid: {mistake}')
     tokens = []
     depth = 0
     quote = None
@@ -2393,6 +2572,10 @@ def validate_mapping_rules(mappings: Any, schema: Any = None, input_types: dict 
     functions = set(_mapper_function_names())
     functions.update(('custom:' + item['name']).lower().replace('-', '').replace('_', '') for item in custom_functions or [] if item.get('name'))
 
+    def condition(value, label):
+        if syntax(value, label) and isinstance(value, str) and (mistake := condition_mistake(value.strip())):
+            errors.append(f'{label}: {mistake}')
+
     def syntax(value, label):
         if not isinstance(value, str): return True
         stack, quote, escaped, unquoted = [], '', False, ''
@@ -2515,12 +2698,12 @@ def validate_mapping_rules(mappings: Any, schema: Any = None, input_types: dict 
                 continue
             for index, branch in enumerate(branches):
                 if not str(branch.get('condition') or '').strip(): errors.append(f'{target} When {index + 1}: condition is empty')
-                syntax(branch.get('condition'), f'{target} When {index + 1} condition')
+                condition(branch.get('condition'), f'{target} When {index + 1} condition')
                 check(branch.get('source'), kind, f'{target} When {index + 1}')
             check(rule.get('otherwise'), kind, f'{target} Otherwise')
         else:
             if operator in ('if', 'when-otherwise') and not str(rule.get('condition') or '').strip(): errors.append(f'{target}: condition is empty')
-            if operator in ('if', 'when-otherwise'): syntax(rule.get('condition'), f'{target} condition')
+            if operator in ('if', 'when-otherwise'): condition(rule.get('condition'), f'{target} condition')
             check(rule.get('select') or rule.get('source'), kind, target)
             if 'otherwise' in rule: check(rule['otherwise'], kind, f'{target} Otherwise')
     return errors
@@ -2564,7 +2747,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         raise ValueError('Source type overrides must map source paths to scalar types')
     source_types = {_clean_path(path): value.lower() for path, value in source_types.items()}
     source_coercions = options.get('sourceCoercions') or {}
-    coerced_values = {}
+    coerced_values, refused_sources = {}, {}
     if source_coercions:
         from .mapper_coercions import validate_source_coercions
         validate_source_coercions(source_coercions)
@@ -2583,8 +2766,15 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                 upstream = re.fullmatch(r'activities\.[^.]+\.output((?:\.|\[).*)?', source_path)
                 if upstream:
                     value = get_path(document.get('last'), (upstream[1] or '').lstrip('.'))
-            coerced_values[name] = source_view(value, rule, name, tick,
-                                               options.get('xmlSchemaDocuments'))
+            if name in refused_sources: raise refused_sources[name]
+            try:
+                coerced_values[name] = source_view(value, rule, name, tick,
+                                                   options.get('xmlSchemaDocuments'))
+            except Exception as error:
+                # Every rule that reads this source fails for the same reason: report it once.
+                error._minaShared = name
+                refused_sources[name] = error
+                raise
         return get_path(coerced_values[name], child[0].lstrip('.')) if child else coerced_values[name]
 
     def typed_source(path, value):
@@ -2634,9 +2824,19 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         return missing
 
     def get_xml_root():
+        if 'xml' in refused_xml: raise refused_xml['xml']
+        try: return read_xml_root()
+        except Exception as error:
+            error._minaShared = 'xml source'
+            refused_xml['xml'] = error
+            raise
+
+    refused_xml = {}
+
+    def read_xml_root():
         nonlocal xml_root
         if xml_root is None:
-            from .mapper_xml import parse_xml
+            from .mapper_xml import etree, parse_xml, xml_source_errors
             source = options.get('xmlSource')
             if isinstance(source, str) and not source.lstrip().startswith('<'):
                 source = xml_path(_clean_path(source))
@@ -2644,7 +2844,12 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             if source is None:
                 from .mapper_xml import xpath_context_source
                 source = xpath_context_source(document.get('last', document) if isinstance(document, dict) else document)
-            xml_root = parse_xml(source)
+            try: xml_root = parse_xml(source)
+            except etree.XMLSyntaxError as error:
+                errors = xml_source_errors(source)
+                if len(errors) < 2: raise
+                from .input_report import ValueErrors, report
+                raise report('The XML source is not valid', errors, fault_type='XMLSyntaxError', kind=ValueErrors) from error
         return xml_root
 
     def xml_bindings():
@@ -2692,8 +2897,11 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
     lookup_tables = options.get('lookupTables', {})
     error_behavior = str(options.get('onMappingError') or 'fail').lower()
     diagnostics = options.get('_mappingDiagnostics')
-    collect_errors = options.get('_mapperSample') is True and isinstance(diagnostics, dict)
+    complete_report = isinstance(diagnostics, MappingReport)
+    collect_errors = complete_report or options.get('_mapperSample') is True and isinstance(diagnostics, dict)
+    error_limit = diagnostics.limit if complete_report else 100
     field_errors = {}
+    failed_targets, shared_failures = set(), set()
     truncated = False
     unrecovered = False
     result: dict[str, Any] = {}
@@ -2877,21 +3085,30 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         if isinstance(error, MappingExecutionLimit):
             raise error
         if collect_errors:
-            unrecovered |= not recoverable or error_behavior not in ('skip-field', 'use-null')
-            target = target or str(rule['target'])
+            lost = not recoverable or error_behavior not in ('skip-field', 'use-null')
+            unrecovered |= lost
+            target = target or str(rule['target']).strip('.')
+            failed_targets.add(target)
+            shared = getattr(error, '_minaShared', None)
+            if shared in shared_failures or not lost and complete_report and not diagnostics.sample:
+                return None if error_behavior == 'use-null' else _OMIT
+            if shared: shared_failures.add(shared)
             source = str(source or rule.get('select') or rule.get('source') or '')[:512]
             functions = [item if isinstance(item, str) else item.get('name')
                          for item in rule.get('functions') or [] if isinstance(item, (str, dict))]
-            message = str(error)
-            if isinstance(error, TypeError) and message.startswith(('float()', 'int()')) and 'NoneType' in message:
-                message = 'Expected a number, but a source value is missing or null.'
-            message = message[:512] or 'The mapping rule could not be evaluated.'
-            key = (target, source, message)
-            if len(field_errors) < 100:
-                field_errors.setdefault(key, {'target': target, 'source': source, 'message': message,
-                                              'functions': [name for name in functions if isinstance(name, str)]})
-            elif key not in field_errors:
-                truncated = True
+            several = getattr(error, 'errors', None)
+            several = several if isinstance(several, list) and all(isinstance(item, str) for item in several) else []
+            for message in several if len(several) > 1 else [
+                    str(error.args[0]) if isinstance(error, KeyError) and error.args else str(error)]:
+                if isinstance(error, TypeError) and message.startswith(('float()', 'int()')) and 'NoneType' in message:
+                    message = 'Expected a number, but a source value is missing or null.'
+                message = message[:512] or 'The mapping rule could not be evaluated.'
+                key = (target, source, message)
+                if len(field_errors) < error_limit:
+                    field_errors.setdefault(key, {'target': target, 'source': source, 'message': message,
+                                                  'functions': [name for name in functions if isinstance(name, str)]})
+                elif key not in field_errors:
+                    truncated = True
         elif not recoverable or error_behavior not in ('skip-field', 'use-null'):
             # Name the failing field in Run, Debug and the exported engine as Map & Test does.
             raise _field_error(error, str(rule.get('target') or '').strip('.'), loops, loop_contexts)
@@ -3135,7 +3352,12 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         write_loop(result, target, loop)
     tick()
     if unrecovered:
-        raise MappingRuleFailures(field_errors.values(), truncated)
+        failures = list(field_errors.values())
+        if complete_report and diagnostics.validate and schema and not truncated:
+            partial = _clean_empty(result) if options.get('removeEmptyStructures') else result
+            try: failures += _errors_elsewhere(validate_output(partial, schema, tick, xsd_options=options), failed_targets)
+            except Exception: pass  # noqa: BLE001, S110 - the failed rules are reported in any case
+        raise MappingRuleFailures(failures[:error_limit], truncated or len(failures) > error_limit)
     if field_errors:
         diagnostics.update(mappingErrors=list(field_errors.values()), mappingErrorsTruncated=truncated)
     if options.get('removeEmptyStructures'): result = _clean_empty(result)
@@ -3151,7 +3373,16 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         name = shape['xml']['name']
         if set(result) != {name}:
             raise ValueError(f'Map the XML output under the selected XSD root {name}')
-        xml = render_xsd_value(shape, result[name], default_namespace=True, nil_for_null=options.get('copyNil', True))
+        try: xml = render_xsd_value(shape, result[name], default_namespace=True, nil_for_null=options.get('copyNil', True))
+        except Exception as error:
+            from .input_report import ValueErrors, report, xml_value_errors
+            try:
+                errors = xml_value_errors(name, result[name])[0] or [str(error)]
+                errors += ['Schema: ' + text for text in validate_output(result, schema, tick, xsd_options=options) if text not in errors]
+            except Exception: raise error from None  # noqa: BLE001
+            if len(errors) < 2: raise
+            raise report('The mapped output cannot be written as XML', errors, kind=ValueErrors,
+                         fault_type=getattr(error, 'fault_type', None) or type(error).__name__) from error
         root = parse_xml(xml)
         shape = xml_result_shape(root, schema, options.get('xmlSchemaDocuments'),
                                  options.get('xmlTargetSchemaPath', ''), validate=options.get('validateOutput', True))
@@ -3165,7 +3396,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             output['structuredDocument'] = result
         return output
     validation_errors = validate_output(result, schema, tick, xsd_options=options) if options.get('validateOutput', True) else []
-    if validation_errors: raise ValueError('Target schema validation failed: ' + '; '.join(validation_errors))
+    if validation_errors: raise _contract_failure(validation_errors)
     maximum_kb = int(options.get('maxOutputSizeKb') or 0)
     if maximum_kb:
         remaining = maximum_kb * 1024

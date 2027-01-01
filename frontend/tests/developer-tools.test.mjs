@@ -186,6 +186,16 @@ test('namespaced XML round-trips through JSON and YAML', () => {
   assert.throws(() => jsonToXml(parseJson('{"a":{"@xmlfoo":1}}')), /not a valid XML attribute name/);
 });
 
+test('YAML keeps nested lists, quoted text and comments', () => {
+  const round = text => convertDocument(convertDocument(text, 'json', 'yaml'), 'yaml', 'json', { indent: 0 });
+  for (const value of ['', ' a', 'a: b', 'a #b', '- x', 'true', '07', '~', 'x\ny', "'q'", '"q"', 'a\\', 'a\\: "b" # c', '-', '[1', '{a}', '#'])
+    for (const document of [value, [value], [[value]], [[[value], []], [1, 2]], { [value || 'e']: value }, [{ [value || 'e']: [value] }], { a: [[{ b: value, c: [value] }]] }])
+      assert.equal(round(JSON.stringify(document)), JSON.stringify(document));
+  assert.deepEqual(plain(parseYaml('- - 1\n  - 2\n-\n  - 3')), [[1, 2], [3]]);
+  assert.deepEqual(plain(parseYaml('a: {note: "hi, name: Bob", to: 1}')), { a: { note: 'hi, name: Bob', to: 1 } });
+  assert.deepEqual(plain(parseYaml('a: "C:\\\\" # drive')), { a: 'C:\\' });
+});
+
 test('YAML conversion round-trips JSON values and parses common block YAML', () => {
   const json = parseJson('{"name":"order: 7","id":12345678901234567890,"active":true,"none":null,"tags":["a","true","007"],"lines":[{"sku":"A","qty":2},{"sku":"B","nested":{"x":[]}}],"empty":{},"text":"line1\\nline2"}');
   const yaml = toYaml(json);

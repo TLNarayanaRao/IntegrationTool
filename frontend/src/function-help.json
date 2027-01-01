@@ -15494,6 +15494,14 @@
      ],
      "note": "Brackets for negative amounts.",
      "result": "(1,250.50)"
+    },
+    {
+     "args": [
+      1234567.5,
+      "#,##,##0.00"
+     ],
+     "note": "Lakh and crore groups.",
+     "result": "12,34,567.50"
     }
    ]
   },

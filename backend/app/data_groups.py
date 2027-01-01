@@ -4,11 +4,13 @@ from contextlib import ExitStack
 from decimal import Decimal, localcontext, InvalidOperation, ROUND_HALF_EVEN
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import tempfile
 
-from .data_stream import AtomicText, integer, json_value, logical_rows, paths_for
+from .data_stream import AtomicText, StreamErrors, integer, json_line_errors, json_value, logical_rows, paths_for
+from .input_report import INCOMPLETE, InputErrors, report, xsd_errors
 from .mapping_documents import pointer_parts, select, key_paths, record_key, clone
 from .faults import MinaFault
 
@@ -43,6 +45,8 @@ def put(record,parts,value):
 
 
 class FileValidator:
+    COMPLETE_XSD=32*1024**2  # bytes
+
     def __init__(self,formats,cfg,ctx,target):
         self.formats,self.cfg,self.ctx,self.target=formats,cfg,ctx,target
         self.enabled=formats.as_bool(cfg.get('wholeFileValidation'))
@@ -148,12 +152,13 @@ class FileValidator:
 
     def finish(self,errors):
         self._cancel()
+        found=StreamErrors(self.cfg,self.ctx)
         if self.enabled:
-            for name,value in [('Records',self.records),('Groups',self.groups),('Details',self.details)]:
-                if value<self.bounds.get('min'+name,0): raise ValueError('Whole-file minimum '+name.lower()+' not met')
-            if errors>self.bounds.get('maxErrors',0): raise ValueError('Whole-file rejected-record limit exceeded')
-            for name,_,expected in self.total_specs:
-                if self.totals[name]!=expected: raise ValueError('Whole-file total mismatch: '+name)
+            found.extend(f'Whole-file minimum {name.lower()} not met: {value} of {self.bounds["min"+name]}'
+                         for name,value in [('Records',self.records),('Groups',self.groups),('Details',self.details)] if value<self.bounds.get('min'+name,0))
+            if errors>self.bounds.get('maxErrors',0): found.extend([f'Whole-file rejected-record limit exceeded: {errors} records were rejected'])
+            found.extend(f'Whole-file total mismatch: {name} is {self.totals[name]:f}, {expected:f} is expected'
+                         for name,_,expected in self.total_specs if self.totals[name]!=expected)
         self.writers.close()
         if self.xsd:
             from lxml import etree
@@ -163,7 +168,15 @@ class FileValidator:
                     for _,element in etree.iterparse(self.xml,events=('end',),schema=self.validator,resolve_entities=False,load_dtd=False,no_network=True,huge_tree=False):
                         self._cancel();element.clear()
                         while element.getprevious() is not None:del element.getparent()[0]
-                except etree.XMLSyntaxError as error:raise ValueError('Whole-file XSD validation failed: '+str(error)) from error
+                except etree.XMLSyntaxError as error:
+                    texts,note=[str(error)],INCOMPLETE
+                    if self.xml.seek(0,2)<=self.COMPLETE_XSD:  # small enough to be read at once: report every error
+                        self.xml.seek(0)
+                        document=etree.parse(self.xml,etree.XMLParser(resolve_entities=False,load_dtd=False,no_network=True)).getroot()
+                        complete,whole=xsd_errors(document,self.validator,lambda path,line:path)
+                        if complete:texts,note=complete,'' if whole else INCOMPLETE
+                    raise report('Whole-file XSD validation failed',found.texts+texts,fault_type=found.fault_type,cause='ValueError',note=note) from error
+        found.refuse()
         return {'valid':True,'rulesValidated':self.enabled,'recordCount':self.records,'groupCount':self.groups,'detailCount':self.details,
                 'totals':{name:format(value,'f') for name,value in self.totals.items()},'uniqueKeyRules':len(self.keys),'xsdValidated':self.xsd}
 
@@ -291,6 +304,7 @@ def execute_grouped(formats,cfg,ctx):
         info=source.stat()
         if (info.st_size,info.st_mtime_ns)!=identity:raise ValueError('Grouped input changed during processing')
     errors=groups=0;wrote=False
+    found=StreamErrors(cfg,ctx)
     with ExitStack() as stack:
         output=stack.enter_context(AtomicText(target,'utf-8' if parsing else str(cfg.get('fileEncoding') or 'utf-8')))
         rejects=stack.enter_context(AtomicText(paths[2],'utf-8')) if reject else None
@@ -310,13 +324,15 @@ def execute_grouped(formats,cfg,ctx):
         def emit(group):
             nonlocal groups,wrote
             validator.logical(group,group=True);groups+=1
-            if parsing:output.handle.write(dumps_exact(group,ensure_ascii=False,allow_nan=False,separators=(',',':'))+'\n')
+            if parsing:
+                if not found:output.handle.write(dumps_exact(group,ensure_ascii=False,allow_nan=False,separators=(',',':'))+'\n')
             else:
                 from itertools import chain
                 for role,record in chain([('header',group['header'])],(('detail',row) for row in group['details']),[('trailer',group['trailer'])]):
                     validator.physical(record,detail=role=='detail')
                     text=layout.render(role,record)
                     if len(text.encode('utf-8'))>maximum:raise ValueError('Rendered grouped record exceeds byte limit')
+                    if found:continue  # nothing is written any more, only checked
                     if wrote:output.handle.write(ending)
                     output.handle.write(text);wrote=True
         if parsing:
@@ -324,48 +340,68 @@ def execute_grouped(formats,cfg,ctx):
             if not fixed and (not delimiter or any(char in delimiter for char in '\r\n"')):raise ValueError('Invalid grouped delimiter')
             recovery=str(cfg.get('quoteRecovery') or 'bounded').lower()
             if recovery not in ('bounded','physical-line'):raise ValueError('Unknown quote recovery')
-            continuing=formats.as_bool(cfg.get('continueOnError'));current=None;size=0
+            continuing=formats.as_bool(cfg.get('continueOnError'));current=None;size=0;broken=False
             from .data_formats import reading_encoding  # imported here: data_formats imports this module
             with source.open(encoding=reading_encoding(cfg.get('fileEncoding')),newline='') as handle:
-                for token in logical_rows(handle,delimiter,str(cfg.get('separatorRule','single')).lower()=='any-character',fixed,maximum,integer(cfg.get('maxRecordLines'),1000,10000),recovery,continuing,formats.delimited_rows):
+                for token in logical_rows(handle,delimiter,str(cfg.get('separatorRule','single')).lower()=='any-character',fixed,maximum,integer(cfg.get('maxRecordLines'),1000,10000),recovery,True,formats.delimited_rows,first_line=1):
                     check()
+                    where=f'Line {token.line}'
+                    def refused(error):  # a damaged group is not closed: its control totals would be wrong as well
+                        nonlocal broken
+                        broken=True
+                        found.add(where,ValueError(re.sub(r'(?m)^(?:Record 1(?: \(line 1\))?|Line 1): ','',str(error))) if not isinstance(error,InputErrors) else
+                                  InputErrors('',[re.sub(r'^(?:Record 1(?: \(line 1\))?|Line 1): ','',text) for text in error.errors]))
                     if token.error:
-                        rejected(token,token.error)
+                        if continuing:rejected(token,token.error)
+                        else:refused(ValueError(token.error))
                         continue
                     if not token.values:continue
                     roles=[role for role in layout.layouts if layout.matches_row(role,token)]
-                    if len(roles)!=1:raise ValueError('Grouped record matches zero or multiple roles')
+                    if len(roles)!=1:refused(ValueError('Grouped record matches zero or multiple roles'));continue
                     role=roles[0]
-                    if role=='header' and current is not None:raise ValueError('New header before previous trailer')
-                    if role!='header' and current is None:raise ValueError(role+' record without an open header')
-                    try:record=layout.parse(role,token.raw)
+                    if role=='header':
+                        if current is not None:refused(ValueError('New header before previous trailer'))
+                        broken=False
+                    elif current is None:refused(ValueError(role+' record without an open header'));continue
+                    try:
+                        parsed=False;record=layout.parse(role,token.raw);parsed=True
+                        validator.physical(record,detail=role=='detail')
                     except (ValueError,MinaFault) as error:
-                        if continuing and role=='detail':rejected(token,str(error));continue
-                        raise
-                    validator.physical(record,detail=role=='detail')
+                        if continuing and role=='detail' and not parsed:rejected(token,'; '.join(re.sub(r'^(?:Record 1(?: \(line 1\))?|Line 1): ','',text) for text in getattr(error,'errors',[str(error)])));continue
+                        refused(error)
+                        if role=='header':current={'header':{},'details':[]};size=0
+                        elif role=='trailer':current=None
+                        continue
                     if role=='header':
                         current={'header':record,'details':[]};size=len(dumps_exact(record).encode())
-                    elif current is None:raise ValueError(role+' record without an open header')
                     elif role=='detail':
                         size+=len(dumps_exact(record).encode())
                         if len(current['details'])>=layout.max_details or size>layout.maximum:raise ValueError('Group size/detail limit exceeded')
                         current['details'].append(record)
                     else:
-                        current['trailer']=record;emit(layout.close(current));current=None
-                if current is not None:raise ValueError('End of file before group trailer')
+                        current['trailer']=record
+                        if not broken:
+                            try:emit(layout.close(current))
+                            except (ValueError,MinaFault) as error:refused(error)
+                        current=None
+                if current is not None:found.extend(['End of file before group trailer'])
         else:
             with source.open(encoding='utf-8-sig',newline='') as handle:
+                line_number=0
                 while True:
-                    check();line=handle.readline(layout.maximum+1)
+                    check();line=handle.readline(layout.maximum+1);line_number+=1
                     if not line:break
                     if len(line.encode('utf-8'))>layout.maximum:raise ValueError('Grouped JSON Lines record exceeds group byte limit')
                     if not line.strip():continue
-                    group=json_value(line)
-                    if not isinstance(group,dict) or group.keys()-{'header','details','trailer'} or not isinstance(group.get('header'),dict) or not isinstance(group.get('details'),list) or any(not isinstance(row,dict) for row in group['details']):raise ValueError('Grouped JSON Lines requires header/details/trailer objects')
-                    if 'trailer' not in group and not layout.derive:raise ValueError('Missing trailer; enable deriveTrailer and configure defaults/checks to create it')
-                    emit(layout.close(group,layout.derive))
+                    try:group=json_value(line)
+                    except ValueError as error:found.extend(json_line_errors(line_number,line,error));continue
+                    try:
+                        if not isinstance(group,dict) or group.keys()-{'header','details','trailer'} or not isinstance(group.get('header'),dict) or not isinstance(group.get('details'),list) or any(not isinstance(row,dict) for row in group['details']):raise ValueError('Grouped JSON Lines requires header/details/trailer objects')
+                        if 'trailer' not in group and not layout.derive:raise ValueError('Missing trailer; enable deriveTrailer and configure defaults/checks to create it')
+                        emit(layout.close(group,layout.derive))
+                    except (ValueError,MinaFault) as error:found.add(f'Line {line_number}',error)
             if wrote and formats.as_bool(cfg.get('includeFinalLineSeparator'),True):output.handle.write(ending)
-        check();validation=validator.finish(errors);check()
+        check();found.refuse();validation=validator.finish(errors);check()
         if rejects:rejects.commit()
         output.commit()
     return {'streamed':True,'filePath':str(target),'recordCount':groups,'groupCount':groups,'detailCount':validator.details,

@@ -109,6 +109,22 @@ test("find and replace previews matches, honours the selection and never touches
   assert.equal(replace.planReplace(project, "absent", "x").project, project);
 });
 
+test("replace covers tracked fields, as search and rename do", () => {
+  const project = { tasks: [{ id: "t", name: "T", activities: [], transitions: [], tracked_fields: [{ name: "old", expression: "${input.old.id}", mask: true }, { name: "other", expression: "${input.id}" }] }], resources: [], properties: {} };
+  const plan = replace.planReplace(project, "old", "new");
+  assert.deepEqual(plan.matches.map(match => [match.kind, match.name, match.field]), [["Tracked field", "old", "expression"]]);
+  assert.deepEqual(plan.project.tasks[0].tracked_fields, [{ name: "old", expression: "${input.new.id}", mask: true }, { name: "other", expression: "${input.id}" }]);
+  assert.equal(replace.planReplace(project, "absent", "x").project, project);
+});
+
+test("values typed in Debug tools and the Transform test keep the digits of long numbers", async () => {
+  const debug = await readFile(new URL("../src/DebugToolsDialog.tsx", import.meta.url), "utf8"), panels = await readFile(new URL("../src/ActivityPanels.tsx", import.meta.url), "utf8");
+  assert.match(debug, /value = parseInputJson\(editValue\)/);
+  assert.match(debug, /testInput : parseInputJson\(testInput\), fields/);
+  assert.match(panels, /parseInputJson\(input\) : input/);
+  assert.match(panels, /attributes: parseInputJson\(attributes \|\| "\{\}"\), variables: parseInputJson/);
+});
+
 test("replace never breaks the selected connection, schema, task or operation", () => {
   const config = { operation: "publish", resourceId: "orders-kafka", schemaId: "orders-xsd", taskId: "${properties.orders.task}", topic: "orders",
     inputMappings: { $occurrences: [{ target: "id", occurrenceId: "orders-1", expression: "${input.orders}" }] } };

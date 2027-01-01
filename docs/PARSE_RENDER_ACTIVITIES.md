@@ -2,6 +2,36 @@
 
 All six Parse/Render XML, JSON and Data activities use one implementation in Studio, Engine Python archives. **Configuration** contains design selectors and checkboxes. Map documents, paths, encodings, delimiters, fixed offsets, root names, JSON formatting and other runtime values in **Input → formatOptions**. A mapped option takes precedence over the checkbox, activity default or shared Data Format value. Existing text settings appear as editable Input mappings; Studio migrates them when you edit the mappings. Attach project or inline schemas in the Input/Output Editor.
 
+## Every error of an input in one report
+
+Parse XML, Render XML, Parse JSON, Render JSON, Parse Data and Render Data check the
+complete input before they fail. The error lists every problem with its place, so the
+input can be corrected in one go:
+
+```text
+The input is not valid JSON: 3 errors
+1. Line 2, column 9: "01" is not a valid JSON number; remove the leading zero, or write it as text in double quotation marks
+2. Line 4, column 3: a comma is missing before this property
+3. Schema: qty: 0 is less than the minimum of 1
+```
+
+- **Parse JSON and Parse XML** report every syntax error with its line and column. When a
+  schema is checked, the schema errors follow in the same report, marked `Schema:`. If the
+  syntax errors leave the structure unclear, such as an element that is never closed, the
+  report says that the schema is checked after they are corrected.
+- **Render JSON and Render XML** report every value or name that cannot be written, with its
+  path, together with the schema errors of the input.
+- **Parse Data and Render Data** report every wrong field of every record, with the record
+  number, the line and the field name, and also header, quote and column-count errors. With
+  **Stream large files**, the whole file is checked and no output file is written when it has
+  errors. **Continue on record errors** still keeps the good records; the message of a
+  rejected record now names all of its wrong fields.
+
+One problem gives one line. A message shows the first 100 errors, and at most 1,000 are
+collected. In a **Catch**, `details.errors` holds the list and `details.errorCount` its
+length. Run, Debug, Python exports and the Control Plane give the same report. **Map & Test**
+also lists every syntax error of a JSON sample.
+
 ## Import project schemas and samples
 
 In Project Explorer, right-click **Schemas** and choose **Import Schema or Data Format**. JSON and XML sample files stay under their own file names. You can select them directly in the **Output** tab of Parse XML or Parse JSON, in the **Input** tab of Render XML or Render JSON, and as DataCompose source or target schemas. XSD and JSON Schema files are listed alongside the samples.

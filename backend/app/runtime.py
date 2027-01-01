@@ -23,7 +23,7 @@ from .amqp import amqp_adapter, receive_message as receive_amqp_message
 from .java_bridge import JavaBridgeError, execute_jms, close_jms_senders, start_jms_listener, settle_jms_delivery, jms_message_body
 from .mapping_literals import call_properties, mapped_boundary, merge_mapped_input, parse_literal, quoted_literal
 from .runtime_lookups import snapshot as lookup_snapshot
-from .mapper import LookupIndex, active_mapping_rules
+from .mapper import LookupIndex, active_mapping_rules, input_mapping_fault
 from .xml_names import translate_xml_order
 from .retry_policy import ActivityCircuits, CircuitPlan, RetryPlan, outbound_activity, payload_text, resolve_advanced_settings
 from .http_transport import request as http_request, merged as merge_http_config
@@ -738,7 +738,7 @@ class WorkflowRuntime(DataFormats):
 
         Blank values use the default. Text such as "3" is accepted; text that is
         not a finite number fails as a typed group fault instead of ValueError."""
-        value = self.resolve(raw, ctx) if raw not in (None, '') else default
+        value = self._named_setting(f'{group.name} {label}', lambda: self.resolve(raw, ctx)) if raw not in (None, '') else default
         if value in (None, ''):
             value = default
         try:
@@ -790,13 +790,24 @@ class WorkflowRuntime(DataFormats):
             ctx.setdefault('_iterationFocus', {})[group.id] = (item, None, None, details['iteration'], None)
         ctx['context']['group'] = details
 
+    @staticmethod
+    def _named_setting(label: str, action):
+        """Run one loop or transition expression; its failure names the setting, not only the value."""
+        try:
+            return action()
+        except Exception as error:
+            fault = input_mapping_fault(error, [(label, error)])
+            if fault is None: raise
+            raise fault from error
+
     async def _begin_group(self, plan: dict, ctx: dict) -> tuple[dict, bool]:
         # Keep condition expressions intact for the condition evaluator. Exact
         # value fields are resolved individually below.
         group, cfg = plan['group'], dict(plan['group'].config)
         state = {'id': group.id, 'iteration': 0, 'config': cfg, 'previousGroup': ctx['context'].get('group')}
         kind = group.type
-        local_values = [(variable['name'], self.resolve(variable.get('value'), ctx)) for variable in scope_variables(cfg)] if kind in ('scope', 'none', 'transaction_jdbc') else []
+        local_values = [(variable['name'], self._named_setting(f'{group.name} variable {variable["name"]}', lambda value=variable.get('value'): self.resolve(value, ctx)))
+                        for variable in scope_variables(cfg)] if kind in ('scope', 'none', 'transaction_jdbc') else []
         should_run = True
         if kind in ('if', 'while'):
             expression = str(cfg.get('condition') or '')
@@ -806,7 +817,7 @@ class WorkflowRuntime(DataFormats):
                 self._set_group_variable(state, ctx, 'currentIndex', 1)
                 self._publish_group_context(state, group, ctx)
             try:
-                should_run = self.condition(expression, ctx)
+                should_run = self._named_setting(f'{group.name} condition', lambda: self.condition(expression, ctx))
             except Exception:
                 if kind == 'while':
                     await self._finish_group(state, plan, ctx, False)
@@ -818,7 +829,7 @@ class WorkflowRuntime(DataFormats):
                 if increment == 0: raise MinaFault(f'{group.name} increment cannot be zero', fault_type='GROUP_VALIDATION')
                 source = range(start, end + (1 if increment > 0 else -1), increment)
             else:
-                source = self.resolve(source_value if source_value is not None else [], ctx)
+                source = self._named_setting(f'{group.name} collection', lambda: self.resolve(source_value if source_value is not None else [], ctx))
             try: items = iteration_items(source, self._group_number(group, 'batch size', cfg.get('batchSize', 1), ctx, 1),
                                          require_array=cfg.get('requireArray') is True)
             except (TypeError, ValueError, OverflowError) as exc: raise MinaFault(f'{group.name}: {exc}', fault_type='GROUP_VALIDATION') from exc
@@ -1153,7 +1164,7 @@ class WorkflowRuntime(DataFormats):
             return
 
         if kind == 'parallel_for_each':
-            source = self.resolve(cfg.get('collection', cfg.get('source')), ctx)
+            source = self._named_setting(f'{group.name} collection', lambda: self.resolve(cfg.get('collection', cfg.get('source')), ctx))
             try: items = iteration_items(source, self._group_number(group, 'batch size', cfg.get('batchSize', 1), ctx, 1))
             except (TypeError, ValueError, OverflowError) as exc: raise MinaFault(f'{group.name}: {exc}', fault_type='GROUP_VALIDATION') from exc
             limit = self._group_limit(group, cfg, ctx)
@@ -1241,8 +1252,8 @@ class WorkflowRuntime(DataFormats):
                     self._set_group_variable(state, ctx, str(cfg.get('indexVariable') or 'index'), next_state['iteration'] + 1)
                     self._set_group_variable(state, ctx, 'currentIndex', next_state['iteration'] + 1)
                     self._publish_group_context(next_state, group, ctx)
-                    repeat = self.condition(str(cfg.get('condition') or ''), ctx)
-                elif group.type == 'repeat': repeat = (not self.condition(str(cfg.get('condition')), ctx)) if cfg.get('condition') else state['iteration'] + 1 < state['count']
+                    repeat = self._named_setting(f'{group.name} condition', lambda: self.condition(str(cfg.get('condition') or ''), ctx))
+                elif group.type == 'repeat': repeat = (not self._named_setting(f'{group.name} condition', lambda: self.condition(str(cfg.get('condition')), ctx))) if cfg.get('condition') else state['iteration'] + 1 < state['count']
                 elif group.type in ('for_each', 'iterate'):
                     repeat = state['iteration'] + 1 < len(state['items'])
                 if repeat:
@@ -1766,12 +1777,18 @@ class WorkflowRuntime(DataFormats):
         Conditional and Otherwise edges form one branch family. Plain Success
         also runs whenever the activity succeeds.
         """
-        def matches(edge):
+        def evaluate(edge):
             if edge.bw_xpath is not None:
                 from .mapper_xml import bw_transition_condition
                 return bw_transition_condition(edge.condition, edge.bw_xpath, lambda path: get_path(context, path),
                                                context.get('properties', {}))
             return self.condition(edge.condition, context)
+
+        def matches(edge):
+            # Several conditions can leave one activity: say which arrow failed.
+            activities = getattr(context.get('_process'), 'activities', None) or ()
+            name = next((item.name for item in activities if item.id == edge.target), edge.target)
+            return self._named_setting(f'condition to {name}', lambda: evaluate(edge))
 
         conditions = [edge for edge in outgoing if edge.type == 'success_condition']
         conditional = [edge for edge in conditions if matches(edge)]
@@ -2226,6 +2243,7 @@ class WorkflowRuntime(DataFormats):
                     if not retry.elapsed_limit or perf_counter() - started < retry.elapsed_limit:
                         continue
                 fault = {'type': getattr(exc, 'fault_type', exc.__class__.__name__), 'description': self.error_text(exc), 'activityId': activity.id}
+                if isinstance(found := getattr(exc, 'details', None), dict) and found.get('errorCount'): fault['details'] = found  # every error of the input
                 if self.as_bool(policy.get('includeInput'), True): fault['input'] = ctx.get('last')
                 if fault_variable := policy.get('outputVariable'):
                     if fault_variable in declared_task_variables(ctx.get('_process')) - shadowed_task_variables(ctx):
@@ -3148,12 +3166,13 @@ class WorkflowRuntime(DataFormats):
         on_demand = not listening and not options.get('topic')
         one_shot = single and not on_demand
         # An Auto batch of a starter is acknowledged when it is complete, so that Stop loses nothing.
-        auto_batch = listening and not client_ack and not options.get('topic')
-        batch_size = max(1, min(10000, int(options.get('maxMessages') or 1))) if (client_ack and (single or listening)) or auto_batch else 1
+        auto_batch = not client_ack and (listening or bool(options.get('topic')))
+        batch_size = max(1, min(10000, int(options.get('maxMessages') or 1))) if (client_ack and (single or listening or options.get('topic'))) or auto_batch else 1
         project_key = (getattr(ctx.get('project'), 'id', '') or 'standalone', metadata.get('debugSessionId'))
         timeout = max(.001, float(options.get('receiveTimeout') or options.get('timeoutMs') or 30000) / 1000)
         if auto_batch and batch_size > 1:
-            options = {**options, 'batchRequests': True, 'batchWaitMs': int(timeout * 1000)}
+            # A subscriber inside a job takes what has arrived; only a starter waits for a full batch.
+            options = {**options, 'batchRequests': True, 'batchWaitMs': int(timeout * 1000) if listening else 0}
         if on_demand:
             # Parallel jobs use up to four warm connections; further ones connect for one receive.
             connection_key = self._publisher_key('jms-receiver', [rcfg])
@@ -4306,6 +4325,18 @@ class WorkflowRuntime(DataFormats):
         current[parts[-1]] = value
 
     def map_input_values(self, mappings: dict, ctx: dict) -> dict:
+        """The mapped Input of an activity. A failure names every field that could not be mapped."""
+        try:
+            return self._map_input_values(mappings, ctx)
+        except Exception as error:
+            failures = []
+            try: self._map_input_values(mappings, ctx, failures)
+            except Exception: pass  # noqa: BLE001, S110 - what was found until here is reported
+            fault = input_mapping_fault(error, failures)
+            if fault is None: raise
+            raise fault from error
+
+    def _map_input_values(self, mappings: dict, ctx: dict, failures: list | None = None) -> dict:
         if not mappings: return {}
         # Build the job's lookup tables once; each loop item gets a shallow copy of ctx and would
         # otherwise rebuild (and deep-copy overrides of) every table per record. The tables live
@@ -4385,7 +4416,7 @@ class WorkflowRuntime(DataFormats):
                     children[parent][path[len(parent) + 1:]] = expression
             return roots, fields
 
-        def evaluate(entries, context, prefix='', owner=None):
+        def evaluate(entries, context, prefix='', owner=None, place=''):
             result = {}
             key = (prefix, owner)
             if key not in plans:
@@ -4445,7 +4476,7 @@ class WorkflowRuntime(DataFormats):
                         if item_expression:
                             result_items.append(copy.deepcopy(self.mapping_value(item_expression, scoped)))
                         elif map_children:
-                            result_items.append(evaluate(children, scoped, full, scope))
+                            result_items.append(evaluate(children, scoped, full, scope, f'{place}{path}[{position}].'))
                         else:
                             result_items.append(copy.deepcopy({'key': str(key), 'items': group} if grouped_loop else item))
                     return True, result_items
@@ -4453,9 +4484,17 @@ class WorkflowRuntime(DataFormats):
                 include, value = self.evaluate_mapping(expression, context)
                 return include, snapshot_value(value) if isinstance(value, (dict, list, tuple)) else value
 
+            def guarded(path, action):
+                if failures is None: return action()
+                try: return action()
+                except Exception as error:
+                    if len(failures) >= 1000: raise
+                    failures.append((place + path, error))
+                    return False, None
+
             for path, expression, children in fields:
-                include, value = render(path, expression, children, owner)
-                if include: self.assign_path(result, path, value)
+                include, value = guarded(path, lambda: render(path, expression, children, owner))
+                if include: guarded(path, lambda: self.assign_path(result, path, value))
             for rule in roots_by_parent.get(owner, ()):
                 if not rule.get('enabled', True) or not rule['target'].startswith(prefix) or not (rule.get('select') or rule.get('source')): continue
                 path = rule['target'][len(prefix):]
@@ -4463,7 +4502,7 @@ class WorkflowRuntime(DataFormats):
                 full = rule['target'] + '.'
                 children = {child['target'][len(full):]: {**child, '$rule':child.get('operator') or 'direct'}
                             for child in children_by_id.get(rule['occurrenceId'], ()) if child['target'].startswith(full) and child.get('enabled', True)}
-                include, values = render(path, {**rule, '$rule':rule.get('operator') or 'for-each'}, children, rule['occurrenceId'])
+                include, values = guarded(path, lambda: render(path, {**rule, '$rule':rule.get('operator') or 'for-each'}, children, rule['occurrenceId']))
                 if not include or not values: continue
                 previous = get_path(result, path)
                 if isinstance(previous, dict) and previous and all(str(key).isdigit() for key in previous):

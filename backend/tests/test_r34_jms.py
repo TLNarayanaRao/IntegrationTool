@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'JDK required')
-class JmsTests(unittest.TestCase):
+class JmsBroker(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -75,6 +75,8 @@ class JmsTests(unittest.TestCase):
                 await asyncio.to_thread(runtime.close_publishers)
         return asyncio.run(run())
 
+
+class JmsTests(JmsBroker):
     # --- starters --------------------------------------------------------
     def test_a_request_without_a_reply_activity_runs_once(self):
         self.send(replyTo='answers')

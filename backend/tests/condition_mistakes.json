@@ -1,0 +1,30 @@
+{
+  "mistakes": {
+    "${input.s} === \"OPEN\"": "use = instead of ===",
+    "${input.s} !== \"X\"": "use != instead of !==",
+    "${input.s} <> \"X\"": "use != instead of <>",
+    "${input.n} => 5": "use >= instead of =>",
+    "${input.n} =< 5": "use <= instead of =<",
+    "${input.n} = 5 && ${input.b}": "use and instead of &&",
+    "${input.b} || ${input.n} = 5": "use or instead of ||",
+    "${input.s}=\"OPEN\"&&${input.n}=5": "use and instead of &&",
+    "!${input.b}": "use not(...) instead of !",
+    "${input.n} = 5 and !(${input.b})": "use not(...) instead of !",
+    "${input.n} eq 5": "use = instead of eq",
+    "${input.n} ne 5": "use != instead of ne",
+    "count(${input.list}) gt 0": "use > instead of gt",
+    "${input.b} and ${input.n} le 5": "use <= instead of le",
+    "${input.z} is null": "use = null instead of is null",
+    "${input.n} IS NOT NULL": "use != null instead of is not null",
+    "${input.s} is empty": "use = \"\" instead of is empty",
+    "${input.n} in (1, 5)": "compare with each value and join the comparisons with or, instead of in (...)",
+    "not(${input.s} === \"X\")": "use = instead of ===",
+    "${input.b} and (${input.n} = 1 or (${input.s} <> \"X\"))": "use != instead of <>"
+  },
+  "correct": [
+    "", "${input.s} = \"OPEN\"", "${input.s} == \"OPEN\"", "${input.s} != \"X\"", "${input.n} >= 5 and ${input.n} <= 5", "not ${input.b}", "not(${input.b}) or ${input.n} > 1",
+    "${input.n} = 5 AND ${input.b}", "${input.z} = null", "${input.text} = \"a && b\"", "${input.text} = a && b", "${input.text} = \"x === y\"", "${input.s} = 'it\\'s <> ok'",
+    "${input.s}||${input.n} = ${input.s}||5", "${input.s} || ${input.n} = \"OPEN || 5\"", "contains(${input.text}, \"!==\")", "if(${input.b}, \"=>\", \"<>\") = \"=>\"",
+    "xpath2('1 eq 1')", "yes", "garbage text", "${input.s", "(${input.n} = 5", "${input.eq} = ${input.ne}", "${input.xml} =<ok/>", "!important"
+  ]
+}

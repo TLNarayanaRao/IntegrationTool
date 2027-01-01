@@ -7,7 +7,7 @@ import json
 import math
 import time
 from itertools import islice
-from .mapper import execute, flatten_schema, validate_output
+from .mapper import MappingReport, execute_reported, flatten_schema, validate_output
 
 
 def _sample_document(config, value, sample_format=None):
@@ -87,21 +87,22 @@ def _sample_document(config, value, sample_format=None):
     if source.get('format') == 'json' and not xsd and shape:
         from .schema_validation import schema_errors
 
-        if errors := schema_errors(working, shape):
-            raise ValueError('Test input does not match the source JSON Schema: ' + '; '.join(errors))
+        from .input_report import LIMIT, value_report
+        if errors := schema_errors(working, shape, limit=LIMIT):
+            raise value_report('Test input does not match the source JSON Schema', errors)
     document = {**(working if isinstance(working, dict) else {}), 'input': input_value, 'last': working}
     if working is not value:
         document['vars'] = {'sourceRecords': value}
     return document
 
 
-def test_mapping(config, value, *, executor=execute, collect_rule_errors=False, sample_format=None):
+def test_mapping(config, value, *, executor=execute_reported, collect_rule_errors=False, sample_format=None):
     # Tests emulate the selected upstream output, without invoking connectors.
     document = _sample_document(config, value, sample_format)
     xml_binding = bool(config.get('xmlStylesheet') or config.get('generatedXmlBinding') or config.get('nativeXmlOutput'))
-    diagnostics = {}
+    diagnostics = MappingReport(sample=True, validate=config.get('validateOutput', True))
     options = {**config, '_mapperSample': True, '_mappingDiagnostics': diagnostics if collect_rule_errors else None}
-    if not xml_binding: options['validateOutput'] = False
+    if not xml_binding: options.update(validateOutput=False, _reportSchema=config.get('validateOutput', True))
     result = executor(document, config.get('mappings', []), options)
     schema = config.get('targetSchema') or config.get('targetSchemaText')
     errors = validate_output(result, schema, xsd_options=config) if not xml_binding and config.get('validateOutput', True) else []
@@ -211,7 +212,9 @@ def run_cases(config, cases=None):
         try:
             mapped = test_mapping(config, sample, sample_format='json' if 'inputJson' in case else None)
         except Exception as error:
-            passed = isinstance(error, (ValueError, ArithmeticError)) and bool(expected_error and expected_error.casefold() in str(error).casefold())
+            # The report names every failure; the first one also keeps its own words.
+            passed = isinstance(error, (ValueError, ArithmeticError)) and bool(expected_error and any(
+                expected_error.casefold() in str(item).casefold() for item in (error, error.__cause__) if item is not None))
             results.append({'name': name, 'passed': passed, 'differences': [], 'error': str(error)})
             continue
         if xml:

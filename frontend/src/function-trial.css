@@ -17,6 +17,7 @@
 .function-trial-result[aria-busy="true"] { opacity: .7; }
 .function-trial-result[data-error] { border-left-color: var(--danger, #e5534b); }
 .xpath-help-content .function-trial-result :is(p, pre) { margin: 4px 0 0; }
+.function-trial-result p { white-space: pre-line; overflow-wrap: anywhere; }
 .xpath-help-content .function-trial-result pre { padding: 0; background: none; font-size: 1.15em; max-height: 14rem; overflow: auto; }
 .function-trial-call { display: block; margin-bottom: 6px; color: var(--muted); }
 .function-trial-type::after { content: "."; }

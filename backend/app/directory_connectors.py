@@ -20,6 +20,7 @@ from ldap3.utils.conv import escape_filter_chars
 from ldap3.utils.dn import parse_dn
 
 from .faults import RuntimeFault
+from .ldap_tls import ldap_tls
 
 LDAP_RESOURCE = 'ldap'
 PAGED_RESULTS = '1.2.840.113556.1.4.319'
@@ -101,8 +102,8 @@ def _settings(resource_type, connection, cfg):
 def _server(settings):
     url = settings['_url']
     verify = _flag(settings.get('verifyTls'), True)
-    tls = ldap3.Tls(validate=ssl.CERT_REQUIRED if verify else ssl.CERT_NONE,
-                    ca_certs_file=settings.get('caFile') or None, version=ssl.PROTOCOL_TLS_CLIENT)
+    tls = ldap_tls(url.hostname, validate=ssl.CERT_REQUIRED if verify else ssl.CERT_NONE,
+                   ca_certs_file=settings.get('caFile') or None, version=ssl.PROTOCOL_TLS_CLIENT)
     return ldap3.Server(url.hostname, port=url.port or (636 if url.scheme == 'ldaps' else 389),
                         use_ssl=url.scheme == 'ldaps', tls=tls, get_info=ldap3.NONE,
                         connect_timeout=_integer(settings, 'timeoutSeconds', 10, 1, 300))

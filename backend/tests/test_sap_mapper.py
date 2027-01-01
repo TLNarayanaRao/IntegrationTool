@@ -36,11 +36,13 @@ class SapMapperTests(unittest.TestCase):
     def test_map_and_test_rejects_invalid_json_and_reports_non_finite_calculations(self):
         response = self.client.post('/api/mapper/test', json={'inputJson': '{\n  "amount":\n}'})
         self.assertEqual(response.status_code, 400, response.text)
-        self.assertIn('Invalid JSON sample at line 3, column 1', response.json()['detail'])
+        self.assertIn('The sample is not valid JSON: Line 3, column 1', response.json()['detail'])
+        response = self.client.post('/api/mapper/test', json={'inputJson': '{"a": 01, "b": tru, "a": 2}'})
+        self.assertIn('The sample is not valid JSON: 3 errors\n1. Line 1, column 7', response.json()['detail'])
         for unsafe in ('NaN', '1e400'):
             response = self.client.post('/api/mapper/test', json={'inputJson': '{"amount":' + unsafe + '}'})
             self.assertEqual(response.status_code, 400, response.text)
-            self.assertIn('Non-finite JSON numbers', response.json()['detail'])
+            self.assertRegex(response.json()['detail'], 'Non-finite JSON numbers|"1e400" is too large')
         response = self.client.post('/api/mapper/test', json={
             'inputJson': '\ufeff{"amount":"NaN"}',
             'mappings': [{'target': 'order.amount', 'source': 'number(${input.amount})'},

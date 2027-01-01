@@ -9,9 +9,11 @@ from functools import lru_cache
 from pathlib import Path
 from lxml import etree
 from .faults import MinaFault
+from .input_report import (INCOMPLETE, LIMIT, SCHEMA_LATER, InputErrors, json_reader, json_value_errors, report, xml_reader,
+                           xml_value_errors, xsd_errors)
 from .xml_names import XML_ORDER, has_xml_order, legacy_name, ordered_xml_children, xml_mapping_field
 from .text_safety import (decode_received, escape_xml_value, named_xml_errors, reference_illegal, stand_in_value, tolerant_xml,
-                          unescape_xml_value, xml_problem)
+                          unescape_xml_value, xml_problem, xml_source_text)
 
 @lru_cache(maxsize=8)
 def compiled_xsd(schema, bundle=()):
@@ -139,6 +141,11 @@ def xml_text(value):
     if isinstance(value, float) and 1e-20 < abs(value) < 1e21: return format(Decimal(str(value)), 'f')  # xs:decimal has no 1e-05
     text = scalar_text(value)
     return str(value) if text is None else text
+
+
+def element_place(path, line):
+    """Where an error is in a document that MINA wrote itself: it has no lines the sender knows."""
+    return path
 
 
 @named_xml_errors
@@ -291,6 +298,10 @@ def _decimal_text(value):
 
 _FIELD_TEXT = {str: str, int: str, float: _finite_text, Decimal: _decimal_text, type(None): lambda value: '',
                bool: lambda value: 'true' if value else 'false'}
+
+
+def _kind(value):
+    return 'empty' if value is None else 'text' if isinstance(value, str) else 'a list' if isinstance(value, (list, tuple)) else f'{value!r}'[:60]
 
 
 def render_field_text(value):
@@ -531,7 +542,8 @@ class DataFormats:
         return raw
 
     @staticmethod
-    def validate_xml_document(value,schema,bundle=(), *, expected_root=None):
+    def validate_xml_document(value,schema,bundle=(), *, expected_root=None, complete=False, place=None):
+        """``complete`` reports every error of the document, as the parse and render activities do."""
         from lxml import etree
         from .xsd_catalog import schema_selection
         try:
@@ -542,7 +554,12 @@ class DataFormats:
             if selected and document.tag!=(selected[2:] if selected.startswith('{}') else selected):
                 raise ValueError('Expected selected XSD root '+selected+'; found '+document.tag)
             with lock:
-                if not validator.validate(document):raise ValueError('; '.join(str(error.message) for error in list(validator.error_log)[:10]))
+                if not validator.validate(document):
+                    if complete:
+                        errors,whole=xsd_errors(document,validator,place)
+                        if errors:raise report('XSD validation failed',errors,fault_type='ValidationException',cause='ValueError',note='' if whole else INCOMPLETE)
+                        validator.validate(document)
+                    raise ValueError('; '.join(str(error.message) for error in list(validator.error_log)[:10]))
             return document
         except (ValueError,etree.Error) as error:raise MinaFault('XSD validation failed: '+str(error),fault_type='ValidationException') from error
     @staticmethod
@@ -683,14 +700,52 @@ class DataFormats:
         document = None
         if self.as_bool(cfg.get('validateOutput', False)):
             if not schema: raise MinaFault('Validate Output requires a project or inline XSD in Output Editor', fault_type='ValidationException')
-            document = self.validate_xml_document(source,schema,bundle)
-        result = self.parse_xml(source, schema=schema, bundle=bundle, nil_as_null=self.as_bool(cfg.get('nilAsNull')),
-                                include_document=include_document, validated_document=document)
+            try: document = self.validate_xml_document(source,schema,bundle,complete=True)
+            except MinaFault as error:
+                if isinstance(error.__cause__, SyntaxError): self.refuse_xml(source, error, 'ValidationException', schema, bundle, cfg.get('rootElement'))
+                raise
+        try:
+            result = self.parse_xml(source, schema=schema, bundle=bundle, nil_as_null=self.as_bool(cfg.get('nilAsNull')),
+                                    include_document=include_document, validated_document=document)
+        except (SyntaxError, UnicodeError) as error:
+            self.refuse_xml(source, error, 'XMLParseException', root=cfg.get('rootElement'))
+            raise
         if self.escapes_characters(cfg):
             result = {key: item if key in ('xml', 'xmlString') else unescape_xml_value(item) for key, item in result.items()}
         if cfg.get('rootElement') and result['root'] != cfg['rootElement']:
             raise MinaFault(f'Expected XML root {cfg["rootElement"]}; found {result["root"]}', fault_type='ValidationException')
         return result
+
+    def refuse_xml(self, source, error, fault_type, schema='', bundle=(), root='', strict=False):
+        """Raise the report of everything that is wrong in XML text a parser refused. Returns when there is nothing to add."""
+        try: reader = xml_reader(xml_source_text(source), strict=strict)
+        except (TypeError, UnicodeError, LookupError): return
+        if reader is None or not reader.errors: return
+        errors, note = list(reader.errors), ''
+        if root and reader.root and '{' not in root and root.rsplit(':', 1)[-1] != reader.root.rsplit(':', 1)[-1]:
+            errors.append(f'Expected XML root {root}; found {reader.root}')
+        if schema:
+            more = None if reader.repaired is None else self.more_errors(
+                lambda: self.validate_xml_document(reader.repaired, schema, bundle, complete=True))
+            if more is None: note = SCHEMA_LATER
+            else: errors.extend('Schema: ' + item for item in more)
+        raise report('The input is not valid XML', errors, fault_type=fault_type, cause=type(error).__name__, note=note) from error
+
+    @staticmethod
+    def more_errors(check):
+        """The errors ``check`` finds in an input that was already refused; None when it could not look."""
+        try: check()
+        except InputErrors as error: return error.errors
+        except (MinaFault, ValueError, TypeError, SyntaxError, LookupError, OverflowError, RecursionError, etree.Error): return None
+        return []
+
+    def refuse_value(self, name, source, error, title, fault_type, check=None, lists=True):
+        """Raise the report of everything in a mapped value that XML cannot hold, and what ``check`` finds in the rest."""
+        errors, cleaned = xml_value_errors(name, source, lists)
+        if not errors: raise error
+        more = self.more_errors(lambda: check(cleaned)) if check and cleaned is not None else [] if not check else None
+        raise report(title, errors + ['Schema: ' + item for item in more or []], fault_type=fault_type,
+                     cause=type(error).__name__, note=SCHEMA_LATER if more is None else '') from error
 
     def render_xml_activity(self, cfg, ctx):
         if cfg.get('bwRenderInput') is not None:
@@ -722,18 +777,32 @@ class DataFormats:
         except LookupError as error: raise MinaFault(str(error), fault_type='UnsupportedEncodingException') from error
         pretty = not self.as_bool(cfg.get('disablePrettyPrint')) if 'disablePrettyPrint' in cfg else self.as_bool(cfg.get('prettyPrint', False))
         if cfg.get('xmlString') is not None:
-            document = xml_document(cfg['xmlString'])
+            try: document = xml_document(cfg['xmlString'])
+            except etree.XMLSyntaxError as error:
+                self.refuse_xml(cfg['xmlString'], error, 'XMLRenderException', schema if self.as_bool(cfg.get('validateInput', False)) else '', bundle,
+                                cfg.get('rootElement'), strict=True)
+                raise
             if cfg.get('rootElement') and document.tag != cfg['rootElement']:
                 raise MinaFault(f'Expected XML root {cfg["rootElement"]}; found {document.tag}', fault_type='ValidationException')
             content = etree.tostring(document, encoding='unicode')
         elif schema and not (isinstance(source, dict) and 'root' in source and 'value' in source):
             shape = xsd_shape(schema, root_name, bundle)
-            source = xml_from_value(root_name, source, shape, tree_input=True)
-            content = etree.tostring(source, encoding='unicode')
+            def written(value): return etree.tostring(xml_from_value(root_name, value, shape, tree_input=True), encoding='unicode')
+            try: content = written(source)
+            except ValueError as error:
+                self.refuse_value(root_name, source, error, 'The input cannot be written as XML', 'XMLRenderException',
+                                  (lambda value: self.validate_xml_document(written(value), schema, bundle, complete=True, place=element_place))
+                                  if self.as_bool(cfg.get('validateInput', False)) else None)
         else:
             # format_xml below re-parses the content, so skip render_xml's own check.
-            content = self.render_xml(source, root_name, verify=False)
-        if self.as_bool(cfg.get('validateInput', False)):self.validate_xml_document(content,schema,bundle)
+            try: content = self.render_xml(source, root_name, verify=False)
+            except ValueError as error:
+                name, value = (source['root'], source['value']) if isinstance(source, dict) and 'root' in source and 'value' in source else (root_name, source)
+                self.refuse_value(name, value, error, 'The input cannot be written as XML', 'XMLRenderException', lists=False, check=(
+                    (lambda item: self.validate_xml_document(self.render_xml(item, name, verify=False), schema, bundle, complete=True, place=element_place))
+                    if schema and self.as_bool(cfg.get('validateInput', False)) else None))
+        if self.as_bool(cfg.get('validateInput', False)):
+            self.validate_xml_document(content,schema,bundle,complete=True,place=None if cfg.get('xmlString') is not None else element_place)
         content = format_xml(content, pretty, self.as_bool(cfg.get('formatUsingDefaultNamespacePrefix')), cfg.get('cdataElements'))
         if not self.as_bool(cfg.get('suppressXmlDeclaration', False)): content = f'<?xml version="1.0" encoding="{encoding}"?>\n{content}'
         if binary:
@@ -903,9 +972,11 @@ class DataFormats:
                     # Keep decimals a float would round (12345678901234567.89).
                     return exact_float(value, number) if math.isfinite(number) else invalid_number(value)
                 if isinstance(source, str): source = source.removeprefix('\ufeff')
-                try: value = json.loads(source, object_pairs_hook=pairs,parse_constant=invalid_number,parse_float=finite_float)
-                except UnicodeDecodeError:  # an old program that sends Windows-1252
-                    value = json.loads(decode_received(source), object_pairs_hook=pairs,parse_constant=invalid_number,parse_float=finite_float)
+                try:
+                    try: value = json.loads(source, object_pairs_hook=pairs,parse_constant=invalid_number,parse_float=finite_float)
+                    except UnicodeDecodeError:  # an old program that sends Windows-1252
+                        value = json.loads(decode_received(source), object_pairs_hook=pairs,parse_constant=invalid_number,parse_float=finite_float)
+                except ValueError as error: self.refuse_json(source, error, policy, mode, cfg, ctx)
             if mode != 'native json': return self.parse_bw_json(value, cfg, ctx, mode)
             self.validate_json_if_requested(value, cfg, ctx, 'validateOutput')
             return value
@@ -924,7 +995,11 @@ class DataFormats:
                 source = next(iter(source.values()))
         elif root_name and root_name in cfg:
             source = {root_name: cfg[root_name]} if str(cfg.get('rootStyle', 'With root')).lower() != 'anonymous' else cfg[root_name]
-        self.validate_json_if_requested(source, cfg, ctx, 'validateInput')
+        try: self.validate_json_if_requested(source, cfg, ctx, 'validateInput')
+        except InputErrors as error:
+            if extra := json_value_errors(source):  # a number such as NaN fits the schema but has no JSON form
+                raise report('JSON schema validation failed', error.errors + extra, fault_type='ValidationException', cause=error.cause) from error
+            raise
         if self.as_bool(cfg.get('omitNulls', False)):
             def without_nulls(value):
                 if isinstance(value, dict): return {key: without_nulls(item) for key, item in value.items() if item is not None}
@@ -933,11 +1008,35 @@ class DataFormats:
             source = without_nulls(source)
         return self.serialize_json(source, cfg)
 
+    def refuse_json(self, source, error, policy, mode, cfg, ctx):
+        """Raise the report of everything that is wrong in JSON text the parser refused."""
+        if isinstance(source, (bytes, bytearray)):
+            try: source = bytes(source).decode(json.detect_encoding(source))
+            except UnicodeDecodeError: source = decode_received(source)
+        source = source.removeprefix('\ufeff')
+        if not source.strip():
+            raise report('', ['The JSON input is empty'], fault_type='JSONParserException', cause=type(error).__name__) from error
+        reader = json_reader(source, duplicates=policy, number=exact_float)
+        errors, note = list(reader.errors) if reader else [], ''
+        if not errors: errors = [str(error)]
+        elif mode == 'native json' and self.as_bool(cfg.get('validateOutput', False)) or mode == 'xsd' and self.as_bool(cfg.get('validateOutput'), True):
+            more = None
+            if reader.certain and mode == 'native json':
+                more = self.more_errors(lambda: self.validate_json_if_requested(reader.value, cfg, ctx, 'validateOutput', unknown=reader.unknown))
+            elif reader.certain and not reader.unknown:
+                more = self.more_errors(lambda: self.parse_bw_json(reader.value, cfg, ctx, mode))
+            if more is None: note = SCHEMA_LATER
+            else: errors.extend('Schema: ' + item for item in more)
+        raise report('The input is not valid JSON', errors, fault_type='JSONParserException', cause=type(error).__name__, note=note) from error
+
     def serialize_json(self, source, cfg, pretty_default=True):
         try: indent = int(2 if cfg.get('indent') in (None, '') else cfg['indent']) if self.as_bool(cfg.get('prettyPrint'), pretty_default) else None
         except (TypeError, ValueError): raise ValueError('JSON indent must be an integer between 0 and 16') from None
         if indent is not None and not 0<=indent<=16:raise ValueError('JSON indent must be between 0 and 16')
-        content = dumps_exact(source, indent=indent, allow_nan=False,ensure_ascii=self.as_bool(cfg.get('asciiOnly', False)), separators=None if indent is not None else (',', ':'))
+        try: content = dumps_exact(source, indent=indent, allow_nan=False,ensure_ascii=self.as_bool(cfg.get('asciiOnly', False)), separators=None if indent is not None else (',', ':'))
+        except (ValueError, TypeError) as error:
+            if not (errors := json_value_errors(source)): raise
+            raise report('The input cannot be written as JSON', errors, fault_type='JSONRenderException', cause=type(error).__name__) from error
         result = {'content': content, 'jsonString': content}
         if cfg.get('bwOutputEnvelope'): result['bwXml'] = self.render_xml({'jsonString': content}, 'Output')
         return result
@@ -990,10 +1089,18 @@ class DataFormats:
         validate = bool(schema) and self.as_bool(cfg.get('validateOutput'), True)
         badger = self.as_bool(cfg.get('badgerfish'))
         tree_output = bool(schema) and self.as_bool(cfg.get('xsdTreeOutput'))
-        root = xml_from_value(root_name, value, shape, badger=badger, generic=not schema, tree_input=tree_output,
-                              ignore=validate and self.as_bool(cfg.get('ignoreAdditionalJsonFields')))
+        def build(item):
+            return xml_from_value(root_name, item, shape, badger=badger, generic=not schema, tree_input=tree_output,
+                                  ignore=validate and self.as_bool(cfg.get('ignoreAdditionalJsonFields')))
+        def check(tree):
+            self.validate_xml_document(etree.tostring(tree, encoding='unicode'), schema, bundle, complete=True, place=element_place)
+        try: root = build(value)
+        except ValueError as error:
+            if badger: raise
+            self.refuse_value(root_name, value, error, 'The JSON cannot be written as XML', 'JSONParserException',
+                              (lambda item: check(build(item))) if validate else None)
         xml = etree.tostring(root, encoding='unicode')
-        if validate: self.validate_xml_document(xml, schema, bundle)
+        if validate: check(root)
         if mode == 'generic':
             return {'xmlString': xml, 'xml': xml, 'root': root.tag, 'value': unescape_xml_value(value) if escapes else value}
         tree = json_from_xml(root, shape, tree_input=tree_output)
@@ -1014,8 +1121,13 @@ class DataFormats:
         shape = None
         if isinstance(source, dict) and any(key in source for key in ('xmlString','xml')):
             source = source.get('xmlString') or source.get('xml')
-        if isinstance(source, (str, bytes, bytearray)):
-            root = xml_document(source)
+        validate = bool(schema) and self.as_bool(cfg.get('validateInput'), True)
+        text = isinstance(source, (str, bytes, bytearray))
+        if text:
+            try: root = xml_document(source)
+            except etree.XMLSyntaxError as error:
+                self.refuse_xml(source, error, 'JSONRenderException', schema if validate else '', bundle, strict=True)
+                raise
         else:
             root_name = cfg.get('rootElement') or self.schema_root_name(schema, bundle) or 'root'
             if isinstance(source, dict) and 'root' in source and 'value' in source:
@@ -1023,10 +1135,15 @@ class DataFormats:
             elif isinstance(source, dict) and root_name in source:
                 source = source[root_name]
             shape = xsd_shape(schema, root_name, bundle) if schema else None
-            root = xml_from_value(root_name, source, shape, tree_input=True, generic=not schema)
+            def build(item): return xml_from_value(root_name, item, shape, tree_input=True, generic=not schema)
+            try: root = build(source)
+            except ValueError as error:
+                self.refuse_value(root_name, source, error, 'The input cannot be written as JSON through XML', 'JSONRenderException',
+                                  (lambda item: self.validate_xml_document(etree.tostring(build(item)), schema, bundle, complete=True, place=element_place))
+                                  if validate else None)
         if schema:
             shape = shape or xsd_shape(schema, root.tag, bundle)
-            if self.as_bool(cfg.get('validateInput'), True): self.validate_xml_document(etree.tostring(root), schema, bundle)
+            if validate: self.validate_xml_document(etree.tostring(root), schema, bundle, complete=True, place=None if text else element_place)
         badger = self.as_bool(cfg.get('badgerfish'))
         empty = '' if self.as_bool(cfg.get('useEmptyValuesForNull')) else None
         value = json_from_xml(root, shape, badger=badger, infer=not schema and self.as_bool(cfg.get('inferPrimitiveTypes')), empty=empty)
@@ -1050,15 +1167,15 @@ class DataFormats:
             return value.get(key, [])
         return value
 
-    def validate_json_if_requested(self, value, cfg, ctx, flag):
+    def validate_json_if_requested(self, value, cfg, ctx, flag, unknown=()):
         if not self.as_bool(cfg.get(flag, False)): return
         content = self.configured_schema(cfg, ctx)
         if not content: raise MinaFault(f'{flag} requires a project or inline schema in the schema editor', fault_type='ValidationException')
         from .schema_validation import schema_errors
         try:schema=json.loads(content) if isinstance(content,str) else content
         except ValueError as error:raise MinaFault('A valid JSON Schema is required',fault_type='ValidationException') from error
-        errors=schema_errors(value,schema,batch=True)
-        if errors: raise MinaFault('JSON schema validation failed: ' + '; '.join(errors), fault_type='ValidationException', details={'errors': errors})
+        errors=schema_errors(value,schema,batch=True,limit=LIMIT,unknown=unknown)
+        if errors: raise report('JSON schema validation failed', errors, fault_type='ValidationException')
 
     def flat_data(self, cfg, ctx):
         if cfg.get('dataFormatId'):
@@ -1121,7 +1238,16 @@ class DataFormats:
                 return typed_value(value, kind)
             except ValueError as error:
                 raise ValueError(f'field {name!r}: {error}') from None
-        def parsed_xml_result(records, names, errors, done, next_record):
+        def problem_count(problems):
+            return sum(map(len, problems))
+        def add_schema_errors(problems, records, names, numbers):
+            """The XSD errors of the records that could be read, next to the errors found so far."""
+            if self.as_bool(cfg.get('validateOutput' if parsing else 'validateInput')) and records and problem_count(problems) < LIMIT:
+                problems.append(self.more_errors(lambda: parsed_xml_result(records, names, [], True, 0, numbers)) or [])
+        def refuse(problems, error=None):
+            raise report('', [text for group in problems for text in group], cause='ValueError',
+                         fault_type='ParseDataException' if parsing else 'RenderDataException') from error
+        def parsed_xml_result(records, names, errors, done, next_record, numbers=None):
             if cfg.get('_streamRecordsOnly') and not self.as_bool(cfg.get('validateOutput' if parsing else 'validateInput')):
                 return {'records':records,'ErrorRows':{'error':errors},'done':done,'nextRecord':next_record,'fields':names}
             xml_names, used_names = {}, set()
@@ -1169,7 +1295,13 @@ class DataFormats:
             if self.as_bool(cfg.get(flag)):
                 if not isinstance(schema, str) or not schema.lstrip().startswith('<'):
                     raise MinaFault('Data record validation requires a selected XSD', fault_type='ValidationException')
-                self.validate_xml_document(xml, schema, bundle)
+                def place(path, line):
+                    found = re.match(r'[^/]+/' + re.escape(record_name) + r'(?:\[(\d+)\])?(?:/(.+))?$', path)
+                    if not found: return path
+                    index = int(found[1] or 1) - 1
+                    label = numbers[index] if numbers and index < len(numbers) else index + 1
+                    return f'Record {label}' + (f', field {found[2]!r}' if found[2] else '')
+                self.validate_xml_document(xml, schema, bundle, complete=True, place=place)
             return {
                 'mediaType': 'application/xml', 'xml': xml, 'xmlString': xml,
                 'root': root_name, 'value': {record_name: records},
@@ -1257,11 +1389,13 @@ class DataFormats:
                     if not chunk: break
                     remaining -= len(chunk)
                 continue_on_error = self.as_bool(cfg.get('continueOnError'))
+                # A stream that stops on errors still reads all batches and collects what is wrong.
+                collect = bool(cfg.get('_collectErrors'))
                 recovery = str(cfg.get('quoteRecovery') or 'bounded').lower()
                 if recovery not in ('bounded','physical-line'): raise ValueError('Unknown quote recovery mode')
                 maximum = integer(cfg.get('streamMaxRecordBytes'),64*1024**2,64*1024**2)
                 rows = logical_rows(handle,delimiter,str(cfg.get('separatorRule','single')).lower()=='any-character',fixed,maximum,
-                                    integer(cfg.get('maxRecordLines'),1000,10000),recovery,continue_on_error,self.delimited_rows,
+                                    integer(cfg.get('maxRecordLines'),1000,10000),recovery,True,self.delimited_rows,
                                     first_line=0 if resume or header_chars else 1, positions=bool(automatic))
                 if blank_policy == 'skip': rows = (row for row in rows if row.error or row.values)
                 elif blank_policy == 'stop': rows = takewhile(lambda row: bool(row.error or row.values), rows)
@@ -1269,7 +1403,9 @@ class DataFormats:
                 if resume: names = previous[3]
                 elif header:
                     head = next(rows,None)
-                    if head and head.error: raise ValueError('Invalid Data header: '+head.error)
+                    if head and head.error:
+                        where = f'Line {head.line}: ' if head.line and not continue_on_error else ''
+                        raise ValueError(where+head.error if where else 'Invalid Data header: '+head.error)
                     names = head.values if head else fields
                     if head: position = head.position
                 else: names = fields
@@ -1278,14 +1414,24 @@ class DataFormats:
                 if header and not resume and not self.as_bool(cfg.get('strictColumns')):
                     # Many exports end every line with a separator ("id,name,"): that is no column.
                     while len(names) > 1 and not str(names[-1]).strip(): names = names[:-1]
-                empty = next((number for number, name in enumerate(names, 1) if not str(name).strip()), None)
-                if empty: raise ValueError(f'Data header field names must not be empty (column {empty})')
-                if len(set(names)) != len(names): raise ValueError('Data field names must be unique')
+                problems = []  # one list of texts for each record with errors
+                header_errors = [f'Data header field names must not be empty (column {number})' for number, name in enumerate(names, 1) if not str(name).strip()]
+                repeated = list(dict.fromkeys(name for name in names if str(name).strip() and names.count(name) > 1)) if len(set(names)) != len(names) else []
+                header_errors += [f'Data field names must be unique: {name!r} is there {names.count(name)} times' for name in repeated]
                 if header and fields and self.as_bool(cfg.get('strictColumns')) and set(names) != set(fields):
-                    raise ValueError('Header fields do not match configured field names')
+                    missing, extra = [name for name in fields if name not in names], [name for name in dict.fromkeys(names) if name not in fields and str(name).strip()]
+                    header_errors.append('Header fields do not match configured field names' + (f'; missing: {", ".join(missing)}' if missing else '')
+                                         + (f'; not expected: {", ".join(extra)}' if extra else ''))
+                if header_errors:
+                    problems.append(header_errors)
+                    if continue_on_error or nested: refuse(problems)
+                    used = set()  # the records are still checked, so every column needs a name of its own
+                    for index, name in enumerate(names := list(names)):
+                        if not str(name).strip() or name in used: names[index] = f'column {index + 1}'
+                        used.add(names[index])
                 if not resume: rows = islice(rows, start, None)
                 paths = paths_for(names,cfg.get('fieldPaths')) if nested else None
-                records, errors, consumed, used_bytes = [], [], 0, 0
+                records, errors, consumed, used_bytes, numbers = [], [], 0, 0, []
                 strict = self.as_bool(cfg.get('strictColumns'))
                 done = False
                 max_batch = cfg.get('_maxBatchBytes')
@@ -1293,6 +1439,21 @@ class DataFormats:
                 # Upper bound of a record's JSON size beyond 6 bytes per input
                 # character: quoted names plus a widened number per field.
                 name_overhead = sum(6 * len(str(name).encode('utf-8')) + 32 for name in names) + 2
+                def record_errors(token, error):
+                    """All errors of one record: the normal path stops at its first field."""
+                    row, texts = token.values, []
+                    if token.error: return [token.error]
+                    if strict and len(row) != (width_total if fixed else len(names)): texts.append(str(error))
+                    for index, name in enumerate(fields if fixed else names):
+                        if fixed:
+                            value = row[slice(*offsets[index])]; fill = str(cfg.get('fillCharacter',' ') or ' ')[0]
+                            value = value.lstrip(fill) if index < len(types) and types[index] in ('integer','int','long','decimal','number','float','double') else value.rstrip(fill)
+                        else: value = row[index] if index < len(row) else ''
+                        try: typed(value, index, name)
+                        except ValueError as problem:
+                            reader = json_reader(value) if kind_cache.get(index) == 'json' else None
+                            texts += [f'field {name!r}: {text}' for text in reader.errors] if reader and len(reader.errors) > 1 else [str(problem)]
+                    return texts or [str(error)]
                 for token in (rows if limit == -1 else islice(rows, limit)):
                     if cancelled and cancelled(): raise ValueError('Data processing cancelled')
                     size = len(token.raw.encode('utf-8')) if max_batch else 0
@@ -1324,21 +1485,29 @@ class DataFormats:
                             used_bytes+=max(0,record_size-size)
                             if consumed>1 and max_batch and used_bytes>max_batch:
                                 consumed-=1;position=previous_position;break
-                        records.append(record)
+                        records.append(record); numbers.append(start + consumed)
                     except ValueError as error:
                         line = getattr(token, 'line', 0)
+                        texts = record_errors(token, error)
+                        if collect or not continue_on_error:
+                            where = f'Line {line}' if token.error and line else f'Record {start + consumed}' + (f' (line {line})' if line else '')
+                            located = [f'{where}: {text}' for text in texts]
                         if not continue_on_error:
-                            where = f'Record {start + consumed}' + (f' (line {line})' if line else '')
-                            message = str(error)
-                            raise ValueError(message if message.startswith(('Line ', 'Record ')) else f'{where}: {message}') from None
-                        errors.append({'recordNumber': start + consumed, 'message': str(error), 'raw': token.raw,
-                                       **({'lineNumber': line} if line else {})})
+                            problems.append(located)
+                            if problem_count(problems) >= LIMIT: break
+                            continue
+                        errors.append({'recordNumber': start + consumed, 'message': '; '.join(texts), 'raw': token.raw,
+                                       **({'lineNumber': line} if line else {}), **({'_located': located} if collect else {})})
                 else:
                     try: done = next(rows, None) is None
                     except ValueError:
                         if limit < 0 or consumed != limit: raise
                         done = False
-            result = parsed_xml_result(records, names, errors, done, start + consumed)
+            if problems:
+                add_schema_errors(problems, records, names, numbers)
+                refuse(problems)
+            result = parsed_xml_result(records, names, errors, done, start + consumed, numbers)
+            if collect: result['_numbers'] = numbers
             if automatic: state[activity] = (key, start + consumed, position, names, done)
             return result
         if isinstance(source, dict):
@@ -1350,32 +1519,55 @@ class DataFormats:
                 wrapped = next(iter(source.values()))
                 if isinstance(wrapped, list): source = wrapped
         records = source if isinstance(source, list) else [source]
-        if any(not isinstance(record, dict) for record in records): raise ValueError('Render Data requires record objects')
+        numbers = cfg.get('_recordNumbers') or list(range(1, len(records) + 1))  # a stream counts over its batches
+        strangers = {number: [f'Record {number}: Render Data requires record objects; this is {_kind(record)}'] for number, record in zip(numbers, records)
+                     if not isinstance(record, dict)}
+        if strangers:
+            numbers = [number for number, record in zip(numbers, records) if isinstance(record, dict)]
+            records = [record for record in records if isinstance(record, dict)]
         if fields: names = fields
         else:
             # Every key of every record becomes a column (first-appearance
             # order); taking only the first record's keys silently dropped data.
             names = list(dict.fromkeys(key for record in records for key in record))
-        if self.as_bool(cfg.get('validateInput')): parsed_xml_result(records, names, [], True, len(records))
-        if nested:
-            paths = paths_for(names,cfg.get('fieldPaths'))
-            records = [flatten_record(record,paths,self.as_bool(cfg.get('strictColumns'))) for record in records]
-        if self.as_bool(cfg.get('strictColumns')) and any(set(record) != set(names) for record in records):
-            raise ValueError('Rendered record fields do not match configured field names')
+        paths = paths_for(names,cfg.get('fieldPaths')) if nested else None
+        strict = self.as_bool(cfg.get('strictColumns'))
+        mapped = records
+        def check_all(error=None):
+            """Report everything that is wrong in all records: the normal path stops at the first error."""
+            found = dict(strangers)
+            for number, record in zip(numbers, mapped):
+                texts = []
+                if nested:
+                    try: record = flatten_record(record, paths, strict)
+                    except ValueError as problem:
+                        texts += str(problem).split('; ')
+                        record = flatten_record(record, paths)
+                if strict and set(record) != set(names):
+                    missing, extra = [name for name in names if name not in record], [str(name) for name in record if name not in names]
+                    texts.append('Rendered record fields do not match configured field names' + (f'; missing: {", ".join(missing)}' if missing else '')
+                                 + (f'; not expected: {", ".join(extra)}' if extra else ''))
+                for index, name in enumerate(columns):
+                    try:
+                        value = cell(name, record)
+                        if fixed: fixed_field(value, name, offsets[index][1] - offsets[index][0], index, record.get(name))
+                    except (ValueError, TypeError) as problem:
+                        text = str(problem)
+                        texts.append(text if text.startswith('Value exceeds') else f'field {name!r}: {text}')
+                if texts: found[number] = [f'Record {number}: {text}' for text in texts]
+                if problem_count(found.values()) >= LIMIT: break
+            if not found: raise error
+            problems = [found[number] for number in sorted(found)]
+            add_schema_errors(problems, mapped, names, numbers)
+            refuse(problems, error)
         # Text cells per record, aligned with the output columns. Booleans
         # render as true/false and objects/arrays as JSON (not Python repr);
         # fields absent from a record are empty.
         columns = fields if fixed else names
         json_fields = {name for name, index in field_type_indexes.items() if index < len(types) and types[index] == 'json'}
-        def cells(number, record):
-            try:
-                if json_fields:
-                    return [dumps_exact(record.get(name),ensure_ascii=False,allow_nan=False,separators=(',',':')) if name in json_fields
-                            else render_field_text(record.get(name)) for name in columns]
-                return [render_field_text(record.get(name)) for name in columns]
-            except (ValueError, TypeError) as error:
-                raise ValueError(f'Record {number}: {error}') from None
-        rows_text = [cells(number, record) for number, record in enumerate(records, 1)]
+        def cell(name, record):
+            if name in json_fields: return dumps_exact(record.get(name),ensure_ascii=False,allow_nan=False,separators=(',',':'))
+            return render_field_text(record.get(name))
         if fixed:
             fill = str(cfg.get('fillCharacter', ' ') or ' ')[0]
             strict_width = self.as_bool(cfg.get('strictColumns',False))
@@ -1384,20 +1576,27 @@ class DataFormats:
                 numeric = index < len(types) and types[index] in ('integer','int','long','decimal','number','float','double')
                 number = numeric or isinstance(source, (int, float, Decimal)) and not isinstance(source, bool)
                 # Text may be cut to the field. A number may not: 12345 would become 1234.
-                if len(value)>width and (strict_width or number):raise ValueError('Value exceeds fixed field width: '+name)
+                if len(value)>width and (strict_width or number):raise ValueError(f'Value exceeds fixed field width: {name} has {len(value)} characters, {width} fit')
                 value = cut_text(value, width)
                 if numeric:
                     return value.zfill(width) if fill == '0' and value else value.rjust(width, fill)
                 return value.ljust(width, fill)
-            def fixed_line(number, values):
+            def fixed_line(record, values):
                 line = [fill] * width_total
-                try:
-                    for index, (name, (begin, end)) in enumerate(zip(fields, offsets)):
-                        line[begin:end] = fixed_field(values[index], name, end - begin, index, records[number - 1].get(name))
-                except ValueError as error:
-                    raise ValueError(f'Record {number}: {error}') from None
+                for index, (name, (begin, end)) in enumerate(zip(fields, offsets)):
+                    line[begin:end] = fixed_field(values[index], name, end - begin, index, record.get(name))
                 return ''.join(line)
-            content = line_ending.join(fixed_line(number, values) for number, values in enumerate(rows_text, 1))
+        if strangers: check_all()
+        try:
+            if nested: records = [flatten_record(record,paths,strict) for record in records]
+            if strict and any(set(record) != set(names) for record in records):
+                raise ValueError('Rendered record fields do not match configured field names')
+            if json_fields: rows_text = [[cell(name, record) for name in columns] for record in records]
+            else: rows_text = [[render_field_text(record.get(name)) for name in columns] for record in records]
+            if fixed: content = line_ending.join(map(fixed_line, records, rows_text))
+        except (ValueError, TypeError) as error: check_all(error)
+        if self.as_bool(cfg.get('validateInput')): parsed_xml_result(mapped, names, [], True, len(mapped), numbers)
+        if fixed:
             if self.as_bool(cfg.get('includeFinalLineSeparator', False)): content += line_ending
             return {'content': content, 'text':content, 'Text':content, 'recordCount': len(records)}
         if len(delimiter) == 1:

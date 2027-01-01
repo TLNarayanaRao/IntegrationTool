@@ -2198,15 +2198,17 @@ class SapAdapter:
             # while retaining the normal listener -> parser previous-output
             # shortcut for existing projects.
             mapped_raw = next((cfg[key] for key in ('IDoc', 'RawIDoc', 'rawIDoc') if cfg.get(key) is not None), None)
-            raw = mapped_raw if mapped_raw is not None else (payload.get('payload', payload.get('IDocXML', payload.get('SAPIDoc', payload.get('rawIDoc', payload.get('IDoc', payload))))) if isinstance(payload,dict) else payload)
             mapped_control = cfg.get('SAPIDoc')
+            if mapped_raw is None and _carries_idoc(mapped_control):
+                payload, mapped_control = mapped_control, None  # a whole IDoc was mapped there, not only its control record
+            raw = mapped_raw if mapped_raw is not None else (payload.get('payload', payload.get('IDocXML', payload.get('SAPIDoc', payload.get('rawIDoc', payload.get('IDoc', payload))))) if isinstance(payload,dict) else payload)
             if mapped_control is not None and isinstance(raw, dict) and 'control' not in raw and isinstance(mapped_control, dict):
                 raw = {**raw, 'control': mapped_control}
             mode = str(cfg.get('idocOutputMode') or cfg.get('outputFormat') or 'JSON').strip().upper()
             if mode not in ('JSON', 'XML', 'RAW'): mode = 'JSON'
             encoding = str(cfg.get('idocEncoding') or cfg.get('encoding') or 'utf-8').strip() or 'utf-8'
             invalid_policy = 'replace' if str(cfg.get('invalidCharacterPolicy') or 'strict').lower() == 'replace' else 'strict'
-            if raw is None:
+            if raw is None or mapped_raw is None and isinstance(raw, dict) and not raw:
                 raise SapFault('IDoc Parser received no IDoc; map the IDoc XML, flat records or JSON to the IDoc input',
                                fault_type='SAP_IDOC_PARSE', code='MISSING_IDOC', cause='ValueError')
             xml_text = raw.decode(encoding, errors=invalid_policy) if isinstance(raw, bytes) else str(raw or '') if isinstance(raw, str) else ''

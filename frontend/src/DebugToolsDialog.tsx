@@ -7,6 +7,7 @@ import DebugActivityTree from "./DebugActivityTree";
 import DebugInputCases from "./DebugInputCases";
 import DebugPayloadEditor from "./DebugPayloadEditor";
 import ModalLayer from "./ModalLayer";
+import { parseInputJson } from "./subtaskInput";
 import type { Task } from "./main";
 
 type Node = Task["activities"][number];
@@ -46,7 +47,9 @@ export default function DebugToolsDialog({ state, tasks, activities, rules, watc
   };
   const setRuntimeValue = async () => {
     let value: any = editValue;
-    try { value = JSON.parse(editValue); } catch {}
+    // Text that is not JSON is the value itself. Long numbers keep every digit.
+    try { JSON.parse(editValue); value = null; } catch {}
+    if (value === null) try { value = parseInputJson(editValue); } catch (error: any) { setToolError(error.message); return; }
     await runTool("set_value", { path: editPath, value });
   };
   const [testActivity, setTestActivity] = useState(state.currentActivityId || activities[0]?.id || "");
@@ -85,12 +88,12 @@ export default function DebugToolsDialog({ state, tasks, activities, rules, watc
   };
   const test = (action: string) => {
     try {
-      const fields = JSON.parse(testFields);
+      const fields = parseInputJson(testFields);
       if (!fields || Array.isArray(fields) || typeof fields !== "object") throw new Error("Field overrides must be a JSON object.");
       if (!selectedTestActivity) throw new Error("Select an activity in this process before testing.");
       const timeout = Number(testTimeout);
       if (action === "test_activity" && (timeout < 0.1 || timeout > 60 || !Number.isFinite(timeout))) throw new Error("Choose a timeout between 0.1 and 60 seconds.");
-      void runTool(action, { task_id: testTask, activity_id: selectedTestActivity.id, value: payloadFormat === "text" ? testInput : JSON.parse(testInput), fields, assertion,
+      void runTool(action, { task_id: testTask, activity_id: selectedTestActivity.id, value: payloadFormat === "text" ? testInput : parseInputJson(testInput), fields, assertion,
         ...(action === "test_activity" ? { timeout_seconds: timeout } : {}) });
     } catch (error: any) { setToolError(error.message || "Check the activity test inputs."); }
   };

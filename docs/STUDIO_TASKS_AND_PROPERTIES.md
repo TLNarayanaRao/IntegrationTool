@@ -196,6 +196,13 @@ in **local** with built-in inputs. Each job calls **Inspect-Batches** twice in
 parallel. Check each job's End output for the caller's Job code, the other
 job's Application status, and the positions of lines inside their batches.
 
+### Long numbers
+
+An environment property of type `long`, `integer` or `json` keeps every digit, also above 9007199254740991.
+A `number` property is a decimal number of about 16 digits. Studio refuses a longer whole part, such as
+`12345678901234567.89`, instead of rounding it; use the `string` type for such a value. The same
+applies to the initial value of a task or shared variable.
+
 ## Tracked fields
 
 Click **Tracked fields** (tag symbol) on the task toolbar to record business

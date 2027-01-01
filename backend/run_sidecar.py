@@ -158,6 +158,34 @@ def _child_pids(parent_pid):
     return parents
 
 
+def _created(pid):
+    """Creation time of a Windows process, or None when it ended or belongs to someone else."""
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not kernel32.GetProcessTimes(ctypes.c_void_p(handle), *map(ctypes.byref, times)):
+            return None
+        return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
+def _is_child(pid, parent):
+    """Windows keeps the ID of an ended parent and gives that ID to new processes.
+
+    A process older than its recorded parent was started by an earlier owner of the ID, not by this runtime."""
+    if os.name != 'nt':
+        return True
+    child, owner = _created(pid), _created(parent)
+    return child is not None and owner is not None and child >= owner
+
+
 def kill_descendants(root=None):
     """Kill every descendant of this runtime (JVM bridges, XSLT workers)."""
     root = root or os.getpid()
@@ -166,7 +194,7 @@ def kill_descendants(root=None):
     while frontier:
         current = frontier.pop()
         for pid, parent in parents.items():
-            if parent == current and pid not in descendants and pid != root:
+            if parent == current and pid not in descendants and pid != root and _is_child(pid, current):
                 descendants.append(pid)
                 frontier.append(pid)
     for pid in reversed(descendants):

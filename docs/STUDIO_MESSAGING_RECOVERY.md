@@ -15,7 +15,7 @@ This guide explains when a message counts as processed, and what happens when a 
 
 **Requests.** An EMS or JMS request that waits for a reply is held until **Reply** answers it. A job without a **Reply** activity acknowledges the request when it succeeds.
 
-**EMS and JMS batches.** With **Maximum messages** above 1, a receiver in **Auto** acknowledges the messages when the batch is complete. Messages of an unfinished batch go back to the queue when the application stops.
+**EMS and JMS batches.** With **Maximum messages** above 1, a receiver in **Auto** acknowledges the messages when the batch is complete. Messages of an unfinished batch go back to the queue when the application stops. A topic subscriber collects batches the same way; only a durable subscription gets the messages of an unfinished batch again.
 
 MQTT Receive also offers **Client**, which waits for **Confirm Message**. Both later modes need **Quality of service** 1, a **Client ID** and **Clean session** off, because the broker otherwise forgets the message when the connection closes. **MINA Review** reports a receiver without them.
 

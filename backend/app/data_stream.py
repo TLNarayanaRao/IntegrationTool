@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import tempfile
 
+from .input_report import LIMIT, InputErrors, json_reader, report
 from .mapping_documents import pointer_parts, select, MissingPointer
 
 # Set once under Python's import lock. Individual readers enforce their own
@@ -113,11 +114,11 @@ def nest_record(record, paths):
 
 
 def flatten_record(record, paths, strict=False):
-    result = {}
+    result = {}; problems = []
     for name, parts in paths.items():
         try: result[name] = select(record, parts)
         except MissingPointer:
-            if strict: raise ValueError('Missing nested field: ' + name) from None
+            if strict: problems.append('Missing nested field: ' + name)
             result[name] = None
     if strict:
         tree={}
@@ -125,17 +126,15 @@ def flatten_record(record, paths, strict=False):
             current=tree
             for part in parts: current=current.setdefault(part,{})
             current[None]=True
-        def check(value, branch):
+        def check(value, branch, path=''):
             if None in branch: return
-            if isinstance(value, dict):
-                for key, child in value.items():
-                    if key not in branch: raise ValueError('Undeclared nested field')
-                    check(child,branch[key])
-            elif isinstance(value, list):
-                for i, child in enumerate(value):
-                    if str(i) not in branch: raise ValueError('Undeclared nested field')
-                    check(child,branch[str(i)])
+            for key, child in value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ():
+                here = f'{path}.{key}' if path else str(key)
+                if isinstance(value, list): key = str(key)
+                if key not in branch: problems.append('Undeclared nested field: ' + here)
+                else: check(child,branch[key],here)
         check(record, tree)
+    if problems: raise ValueError('; '.join(problems))
     return result
 
 
@@ -213,6 +212,37 @@ def logical_rows(handle, delimiter, any_character, fixed, maximum, max_lines, re
             yield Row(None, first[0].rstrip('\r\n'), message, first[1], first[3])
 
 
+def json_line_errors(number, text, error):
+    """Everything wrong in line ``number`` of a JSON Lines file."""
+    reader = json_reader(text, duplicates='error', number=exact_float)
+    return [f'Line {number}' + item.removeprefix('Line 1') for item in reader.errors] if reader and reader.errors else [f'Line {number}: {error}']
+
+
+class StreamErrors:
+    """The errors of a file stream that stops on errors. It still reads the whole file to report all of them."""
+
+    def __init__(self, cfg, ctx):
+        self.texts, self.ctx = [], ctx
+        self.fault_type = 'ParseDataException' if cfg.get('operation') == 'parse' else 'RenderDataException'
+
+    def __bool__(self):
+        return bool(self.texts)
+
+    def add(self, where, error):
+        """Keep the error, or raise it again when it ends the stream."""
+        if callable(self.ctx.get('_formatCancelled')) and self.ctx['_formatCancelled'](): raise error
+        texts = error.errors if isinstance(error, InputErrors) else [str(error)]
+        if len(texts) == 1 and 'maximum' in texts[0] and texts[0] in self.texts: return  # once, not for every later record
+        self.extend(f'{where}: {text}' if where and not text.startswith(('Record ', 'Line ', 'Whole-file maximum')) else text for text in texts)
+
+    def extend(self, texts):
+        self.texts.extend(texts)
+        if len(self.texts) >= LIMIT: self.refuse()
+
+    def refuse(self):
+        if self.texts: raise report('', self.texts, fault_type=self.fault_type, cause='ValueError')
+
+
 class AtomicText:
     def __init__(self, path, encoding):
         codecs.lookup(encoding)
@@ -254,6 +284,7 @@ def execute_stream(formats, cfg, ctx):
         info = source.stat()
         if (info.st_size,info.st_mtime_ns) != identity: raise ValueError('Streaming input file changed during processing')
     count = errors = batches = 0; wrote = False
+    found = StreamErrors(cfg,ctx)
     with ExitStack() as stack:
         output = stack.enter_context(AtomicText(target,'utf-8' if parsing else str(cfg.get('fileEncoding') or 'utf-8')))
         rejects = stack.enter_context(AtomicText(paths[2],'utf-8')) if reject else None
@@ -270,12 +301,20 @@ def execute_stream(formats, cfg, ctx):
                 options['validateOutput']=False
                 options['_recordShape']=validator.shape['properties'][validator.record_name]['items']
             options.pop('startRecord',None)
+            stops = not formats.as_bool(cfg.get('continueOnError'))
+            if stops: options.update(continueOnError=True,_collectErrors=True)
             while True:
                 unchanged(); result = formats.flat_data(options,local); batches += 1
-                for record in result['records']:
-                    validator.physical(record);validator.logical(record)
-                    write_record(record,output); count += 1
+                for number, record in zip(result.get('_numbers') or range(count+1,count+1+len(result['records'])), result['records']):
+                    try:
+                        validator.physical(record);validator.logical(record)
+                        if not found: write_record(record,output)
+                    except ValueError as error:
+                        if not stops: raise
+                        found.add(f'Record {number}',error)
+                    count += 1
                 for error in result['ErrorRows']['error']:
+                    if stops: found.extend(error['_located']);continue
                     errors += 1
                     if rejects:
                         safe = dict(error)
@@ -289,37 +328,49 @@ def execute_stream(formats, cfg, ctx):
             fixed = str(cfg.get('format','delimited')).lower() in ('fixed','fixed width')
             ending = {'auto':'\n','lf':'\n','cr':'\r','crlf':'\r\n'}.get(str(cfg.get('lineSeparator',cfg.get('lineEnding','Auto'))).lower(),cfg.get('lineEnding','\n'))
             final = formats.as_bool(cfg.get('includeFinalLineSeparator'),not fixed and len(str(cfg.get('delimiter',',')))==1)
-            batch = []; size = 0
+            batch = []; size = 0; skipped = 0; numbers = []
             def flush():
-                nonlocal count,batches,wrote,batch,size
+                nonlocal count,batches,wrote,batch,size,numbers
                 unchanged()
-                for record in batch:validator.physical(record);validator.logical(record)
+                for number,record in zip(numbers,batch):
+                    try:validator.physical(record);validator.logical(record)
+                    except ValueError as error:found.add(f'Record {number}',error)
                 options={**cfg,'streaming':False,'records':batch,'header':formats.as_bool(cfg.get('header'),True) and batches==0,
-                         'includeFinalLineSeparator':False,'_inStream':True}
+                         'includeFinalLineSeparator':False,'_inStream':True,'_recordNumbers':numbers}
                 if validator.xsd:
                     options['validateInput']=False
                     options['_recordShape']=validator.shape['properties'][validator.record_name]['items']
-                result = formats.flat_data(options, {**ctx,'last':batch})
-                text = result['text']
+                try: result = formats.flat_data(options, {**ctx,'last':batch})
+                except InputErrors as error:
+                    found.add('',error); result = {'text':''}
+                text = '' if found else result['text']
                 if len(text.encode('utf-8')) > 8*batch_bytes: raise ValueError('Rendered stream batch exceeds expansion limit')
                 if wrote and text: output.handle.write(ending)
                 output.handle.write(text); wrote = wrote or bool(text)
-                count += len(batch); batches += 1; batch=[];size=0
+                count += len(batch); batches += 1; batch=[];size=0;numbers=[]
             with source.open(encoding='utf-8-sig',newline='') as handle:
+                line_number = 0
                 while True:
                     if callable(ctx.get('_formatCancelled')) and ctx['_formatCancelled'](): raise ValueError('Data streaming cancelled')
                     line = handle.readline(maximum+1)
                     if not line: break
+                    line_number += 1
                     length = len(line.encode('utf-8'))
                     if length > maximum: raise ValueError('JSON Lines input record exceeds byte limit')
                     if not line.strip(): continue
-                    value = json_value(line)
-                    if not isinstance(value,dict): raise ValueError('Render Data stream requires JSON Lines record objects')
+                    try:
+                        try: value = json_value(line)
+                        except ValueError as error:
+                            found.extend(json_line_errors(line_number,line,error)); skipped += 1; continue
+                        if not isinstance(value,dict): raise ValueError('Render Data stream requires JSON Lines record objects')
+                    except ValueError as error:
+                        found.add(f'Line {line_number}',error); skipped += 1; continue
                     if batch and (len(batch)>=batch_size or size+length>batch_bytes): flush()
-                    batch.append(value);size+=length
+                    batch.append(value);size+=length;numbers.append(count+len(batch)+skipped)
                 if batch or not batches: flush()
             if wrote and final: output.handle.write(ending)
         unchanged()
+        found.refuse()
         validation=validator.finish(errors)
         unchanged()
         if rejects: rejects.commit()

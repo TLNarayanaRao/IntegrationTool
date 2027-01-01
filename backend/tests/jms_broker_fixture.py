@@ -3,6 +3,7 @@
 It keeps queues, shared and durable subscriptions, exclusive client IDs, unacknowledged
 messages per session and redelivery, which is what the MINA listener depends on.
 """
+import socket
 import socketserver
 import threading
 from collections import deque
@@ -12,19 +13,25 @@ class Broker(socketserver.ThreadingTCPServer):
     daemon_threads, allow_reuse_address, request_queue_size = True, False, 128
     def __init__(self):
         self.lock, self.queues, self.subs, self.clients, self.acked, self.connections = threading.RLock(), {}, {}, set(), [], 0
-        self.unacked, self.deliveries = {}, 0
+        self.unacked, self.deliveries, self.sockets = {}, 0, set()
         super().__init__(('127.0.0.1', 0), Handler)
         threading.Thread(target=self.serve_forever, daemon=True).start()
         self.url = f'tcp://127.0.0.1:{self.server_address[1]}'
     def depth(self, q):
         with self.lock: return len(self.queues.get(q, ()))
+    def drop(self):
+        """End every connection, as a restart of the broker does."""
+        with self.lock: links = list(self.sockets)
+        for link in links:
+            try: link.shutdown(socket.SHUT_RDWR)
+            except OSError: pass
     def requeue(self, key):
         for q, corr, blob, _ in reversed(self.unacked.pop(key, [])): self.queues.setdefault(q, deque()).appendleft((corr, blob, 1))
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         b, me, client, keys = self.server, id(self), None, set()
-        with b.lock: b.connections += 1
+        with b.lock: b.connections += 1; b.sockets.add(self.connection)
         try:
             while line := self.rfile.readline():
                 p = line.decode().rstrip('\n').split(' '); reply = 'OK'
@@ -48,5 +55,5 @@ class Handler(socketserver.StreamRequestHandler):
         except OSError: pass
         finally:
             with b.lock:
-                b.connections -= 1; b.clients.discard(client)
+                b.connections -= 1; b.sockets.discard(self.connection); b.clients.discard(client)
                 for key in keys: b.requeue(key)
