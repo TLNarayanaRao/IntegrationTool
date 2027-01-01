@@ -379,7 +379,7 @@ def read_file_batch(operation, config, cursors, activity_id, *, cancel=None):
     raw_path = config.get('path') or config.get('filePath')
     if not raw_path:
         raise ValueError('File path is required')
-    path = Path(raw_path).expanduser().absolute()
+    path = Path(str(raw_path).strip()).expanduser().absolute()
     count = _limit(config.get('batchSize'), 500, 10000)
     budget = _limit(config.get('maxBatchBytes'), DEFAULT_BATCH_BYTES, 64 * 1024**2)
     maximum = _limit(config.get('maxRecordBytes'), min(1024**2, budget), min(MAX_RECORD_BYTES, budget))

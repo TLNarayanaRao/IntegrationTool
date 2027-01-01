@@ -242,6 +242,15 @@ class _LongValues:
             warnings.append(f'A value was cut, because it is longer than its SAP field. {text}')
 
 
+_LISTENER_OVERRIDES = {'programId', 'gatewayHost', 'gatewayService', 'maximumConnections', 'maxPendingEvents', 'ackTimeoutSeconds'}
+
+
+def sap_settings(connection: dict, activity: dict) -> dict:
+    """The activity's settings on top of its connection; a blank listener override keeps the connection's value."""
+    return {**connection, **{key: value for key, value in activity.items()
+                             if key not in _LISTENER_OVERRIDES or value not in (None, '')}}
+
+
 def sap_listener_owner(project_id: Any, task_id: Any, activity_id: Any) -> str:
     """The starter that receives the events of a listener; two starters must not share one."""
     return f'{project_id}/{task_id}/{activity_id}'

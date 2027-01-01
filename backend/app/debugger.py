@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio,os,re
+import asyncio,hashlib,os,re
 from reprlib import repr as short_repr
 from collections import defaultdict, deque
 from contextvars import ContextVar
@@ -17,6 +17,7 @@ from .mypyunit import Probes, mock_fault, mock_outcome
 from .retry_policy import CircuitPlan, RetryPlan, resolve_advanced_settings
 from .runtime import ParallelBranchFault, WorkflowRuntime, application_identity, check_nested_calls, correlation_for
 from .runtime_lookups import snapshot as lookup_snapshot
+from .debug_details import attach, changed_variables, configuration, step_input, transition_text
 from .observability import instrument, messaging_carrier
 from .sap import idoc_delivery_details
 from .time_utils import log_timestamp
@@ -670,6 +671,7 @@ class DebugManager:
                        durationMs=round(duration, 3), timingScope=timing_scope)
         trace.activity(frame, activity, 'received', duration)
         state['logs'].append(arrival)
+        attach(state, event=output, configuration=configuration(activity, state['project']))
         outgoing = [edge for edge in task.transitions if edge.source == activity.id]
         try:
             chosen_edges = self.runtime.select_group_transitions(self.runtime.eligible_success_transitions(outgoing, ctx), ctx, state.get('groupPlans', {}).get(task.id, {}))
@@ -696,6 +698,7 @@ class DebugManager:
             await self._settle_event(state, False)
             if activity.type == 'sap' and ctx.get('transport') is not None:
                 ctx['transport']['eventFailed'] = True
+            self._log_transition(state, frame, task, activity, outgoing, [])
             message = f'{activity.name} has no matching outgoing transition'
             state['logs'].append({'time': now, 'level': 'ERROR', 'kind': 'event', 'message': message, **location})
             trace.finish_job('failed')
@@ -1124,7 +1127,7 @@ class DebugManager:
             entered = await self.runtime.enter_group_boundaries(activity_id, ctx, plans)
         except Exception as error:
             activity = next(item for item in task.activities if item.id == activity_id)
-            await self._propagate_fault(state, frame, task, activity, error, 0)
+            await self._propagate_fault(state, frame, task, activity, error, 0, entering=True)
             return True
         if entered is None:
             await self._complete_frame(state, frame, task)
@@ -1167,6 +1170,7 @@ class DebugManager:
         trace = state['trace']
         trace.event(frame, 'activity_start', activityId=activity.id, activityName=activity.name)
         activity_input = ctx['last']
+        variables_before = dict(ctx['vars'])
         suite_mock = None if '_mockOutput' in state else self._suite_mock(state, frame['taskId'], activity)
         mocked = '_mockOutput' in state or suite_mock is not None
         try:
@@ -1202,6 +1206,7 @@ class DebugManager:
                     for problem in problems:
                         state['logs'].append({'time': log_timestamp(), 'level': 'WARN', 'kind': 'call', 'message': f'{activity.name}: {problem}', **location})
                     mapped = mapped_boundary(values, 'payload', fallback, call_mappings)
+                    ctx.pop('_passedPayload', None)  # the Sub Task may receive the payload itself
                     child_context = {**ctx, 'input': mapped, 'last': mapped, 'vars': initial_task_variables(target, project.schemas), 'context': {'taskId': target.id, 'activityId': starter.id, 'correlationId': correlation_for(mapped, ctx['context'].get('correlationId') or state['id']), 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id'], 'runId': state['id'], **application_identity(project)}, '_process': target, 'groupStack': [], '_shadowedTaskVariables': set(), 'jdbcTransactions': ctx.setdefault('jdbcTransactions', {}), 'formatCursors': {}}
                     child_context['context']['properties'] = task_properties
                     child_context['_iterationFocus'] = {}
@@ -1212,6 +1217,7 @@ class DebugManager:
                     child_context['_resolvedActivityInputs'] = {}
                     child_context.pop('_activityMetadata', None)
                     state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'call', 'message': f'Entering Sub Task: {target.name}', **location, 'calledTaskId': target.id})
+                    attach(state, input=mapped)
                     child_thread = trace.new_thread('subtask', target, starter.id, frame.get('threadId'))
                     trace.event(frame, 'call', activityId=activity.id, targetTaskId=target.id,
                                 targetActivityId=starter.id, targetThreadId=child_thread)
@@ -1255,6 +1261,8 @@ class DebugManager:
                 state['logs'][-1]['publishTiming'] = timing
                 breakdown = ', '.join(f'{PUBLISH_PHASES[key]} {value:.3f} ms' for key, value in timing.items() if key != 'totalMs')
                 state['logs'][-1]['message'] += f' ({breakdown})'
+        attach(state, input=step_input(activity, ctx, activity_input), configuration=configuration(activity, project), output=ctx['last'],
+               variables=changed_variables(variables_before, ctx['vars']))
         self.runtime.record_activity_output(activity, ctx['last'], ctx, activity_input)
         await self._after_success(state, frame, task, activity)
 
@@ -1320,17 +1328,18 @@ class DebugManager:
                          cause=fault.get('cause'))
 
     async def _propagate_fault(self, state, frame, task, activity, error, duration, timing_scope=None, *, fork_fault=None,
-                               boundary=False, final=False):
+                               boundary=False, entering=False, final=False):
         """Route a fault in the current frame, then unwind Sub Task frames until handled.
 
         ``final`` faults end the branch or task they happen in; only its caller may handle them.
+        ``entering`` faults come from a loop that starts at the activity, not from the activity.
         """
         trace = state['trace']
         project = state['project']
         while not await self._handle_fault(state, frame, task, activity, error, duration, timing_scope, fork_fault=fork_fault,
-                                           boundary=boundary, final=final):
+                                           boundary=boundary, entering=entering, final=final):
             fork_fault = None
-            boundary = final = False
+            boundary = entering = final = False
             if len(state['frames']) == 1:
                 if (state.get('pauseOnError') and state.get('pauseOnUnhandled') and not state.get('_ignoreBreakpoints')
                         and self._error_type_selected(state, WorkflowRuntime.fault_payload(error, activity.id))):
@@ -1373,7 +1382,7 @@ class DebugManager:
             stack.extend(inner)
 
     async def _handle_fault(self, state, frame, task, activity, error, duration, timing_scope=None, *, fork_fault=None,
-                            boundary=False, final=False):
+                            boundary=False, entering=False, final=False):
         trace = state['trace']
         ctx = frame['context']
         plans = state['groupPlans'][task.id]
@@ -1393,9 +1402,13 @@ class DebugManager:
         elif fork_fault is None:
             trace.activity(frame, activity, 'failed', duration)
             state['logs'].append({'time': log_timestamp(), 'level': 'ERROR', 'kind': 'activity', 'message': f'Activity failed: {task.name} / {activity.name} in {duration:.3f} ms: {WorkflowRuntime.error_text(error)}', **self._log_location(state, frame, activity), 'activityType': activity.type, 'durationMs': round(duration, 3), **({'timingScope': timing_scope} if timing_scope else {})})
+            given = step_input(activity, ctx, ctx.get('last'))
             self.runtime.forget_activity_output(activity.id, ctx)
             fault = self.runtime.fault_payload(error, activity.id)
-            edge = next((edge for edge in task.transitions if edge.source == activity.id and edge.type == 'error'), None)
+            attach(state, input=given, configuration=configuration(activity, state['project']),
+                   error={key: value for key, value in fault.items() if key not in ('stackTrace', 'activityId') and value not in (None, '', {})})
+            edge = next((edge for edge in task.transitions if edge.source == activity.id and edge.type == 'error'
+                         and (not entering or self.runtime.leads_out_of_failed_group(edge, ctx, plans))), None)
         else:
             # Run routes a failed fork once: group recovery, then the process Catch.
             fault, edge = fork_fault, None
@@ -1462,6 +1475,8 @@ class DebugManager:
             # to the enclosing group handlers, then the task Catch.
             await self._propagate_fault(state, frame, task, activity, error, 0, boundary=True)
             return
+        if outgoing and activity.type not in ('end', 'http_response'):
+            self._log_transition(state, frame, task, activity, outgoing, edges)
         if target is None:
             await self._complete_frame(state, frame, task)
             return
@@ -1469,6 +1484,10 @@ class DebugManager:
             self._schedule_branches(state, frame, task, edges, target)
         else:
             self._redirect(state, frame, target, 'loop pass')
+
+    def _log_transition(self, state, frame, task, activity, outgoing, taken):
+        state['logs'].append({'time': log_timestamp(), 'level': 'DEBUG', 'kind': 'transition',
+                              'message': transition_text(task, activity, outgoing, taken), **self._log_location(state, frame, activity)})
 
     async def _complete_frame(self, state, frame, task):
         if self._advance_parallel(state, frame, terminal=True):
@@ -1487,6 +1506,7 @@ class DebugManager:
             state.update(output=output, status='completed', pauseReason=None)
             tracked = self._record_tracked_fields(state, task, completed['context'])
             state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'lifecycle', 'message': f'Debug job completed: {project.name} / {task.name}', **self._log_location(state, completed), **tracked})
+            attach(state, output=output)
             return
         parent = state['frames'][-1]
         self.runtime.publish_call_outputs(parent['context'], completed['context'], completed['callBaseline'])
@@ -1505,6 +1525,7 @@ class DebugManager:
             **self._log_location(state, parent, call), 'activityType': call.type,
             'durationMs': duration, 'timingScope': 'call_setup',
         })
+        attach(state, input=completed['callInput'], output=output)
         parent['context']['_activityMetadata'] = {'calledTaskId': task.id}
         self.runtime.record_activity_output(call, output, parent['context'], completed['callInput'])
         await self._after_success(state, parent, parent_task, call)
@@ -1560,6 +1581,22 @@ class DebugManager:
         logs = state['logs']
         return f"{state['id']}.{state.get('_revision', 0)}.{len(logs) + getattr(logs, 'dropped', 0)}"
 
+    @staticmethod
+    def state_token(state):
+        """Names what ``view`` shows while nothing runs, or is None when it can change without a trace.
+
+        A job can leave many megabytes of outputs. A client that sends this token back
+        gets them once, not with every refresh.
+        """
+        if (state['status'] == 'running' or state.get('watches') or state.get('_testing') or state.get('_driver')
+                or state['project'].shared_variables):
+            return None
+        logs = state['logs']
+        seen = (state['id'], state['status'], state.get('_revision', 0), len(logs) + getattr(logs, 'dropped', 0),
+                state['trace'].sequence, state.get('pauseReason'), state.get('pauseRequested'), state.get('breakOnNextEvent'),
+                state.get('lastJobStatus'), state.get('endpoints'))
+        return hashlib.sha256(repr(seen).encode('utf-8', 'replace')).hexdigest()[:24]
+
     def view(self, state):
         if isinstance(state.get('logs'),_DebugLogs):state['logEntriesDropped']=state['logs'].dropped
         excess=max(0,len(state.get('logs',[]))-self.log_limit)
@@ -1614,7 +1651,7 @@ class DebugManager:
         for expression in state.get('watches', []):
             try: watch_values.append({'expression': expression, 'value': self._evaluate(expression, ctx)})
             except Exception as exc: watch_values.append({'expression': expression, 'error': str(exc)})
-        return {**({'trackedFields': tracked_fields} if tracked_fields else {}), 'pauseToken': self.pause_token(state), 'taskVariables': task_variables, 'sharedVariables': shared_variables, 'metrics': state['trace'].summary(), 'recentTransitions': list(dict.fromkeys(state['trace'].recent_edges)),
+        return {**({'trackedFields': tracked_fields} if tracked_fields else {}), 'pauseToken': self.pause_token(state), 'stateToken': self.state_token(state), 'taskVariables': task_variables, 'sharedVariables': shared_variables, 'metrics': state['trace'].summary(), 'recentTransitions': list(dict.fromkeys(state['trace'].recent_edges)),
                 'pausePhase': 'after' if frame and frame.get('pendingSuccess') else 'before' if state['status'] == 'paused' else None,
                 'breakpointHits': [{'task_id': task_id, 'activity_id': activity_id, 'phase': phase, 'count': count}
                                    for (task_id, activity_id, phase), count in state.get('breakpointHits', {}).items()],

@@ -16,7 +16,9 @@ def _required(config, key):
 
 
 def _bounded(config, key, default, minimum, maximum):
-    raw = config.get(key, default)
+    raw = config.get(key)
+    if raw is None or raw == '':
+        raw = default  # a cleared field has the default
     if isinstance(raw, bool) or not isinstance(raw, (int, float, str)) or (
             isinstance(raw, float) and not raw.is_integer()):
         raise ValueError(f'{key} must be an integer')

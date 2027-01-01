@@ -684,7 +684,7 @@ def validate_document(config, payload, schemas=()):
         if parsed and schema:
             contract, registry = _json_contract(schema, filename, asset, schemas)
             try:
-                messages = schema_errors(value, contract, registry=registry)
+                messages = schema_errors(value, contract, registry=registry, batch=True)
             except ValueError as error:
                 raise _config_fault(str(error)) from None
             for message in messages:

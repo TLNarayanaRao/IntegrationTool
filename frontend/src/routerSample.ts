@@ -42,7 +42,7 @@ export function configureRouterSample<T extends Sample>(sample: T, starter: Star
     requestContentTypes: ["application/json"], responseContentTypes: ["application/json"],
   })});
   if (broker) Object.assign(config, {acknowledgeMode: "Client", confirmOnSuccess: true, maxMessages: 1});
-  if (type === "kafka") Object.assign(config, {enableAutoCommit: false, maxPollRecords: 1, topic: "", groupId: "mina-router"});
+  if (type === "kafka") Object.assign(config, {enableAutoCommit: false, topic: "", groupId: "mina-router"});
   if (type === "pubsub") config.subscription = "";
   if (type === "amqp") Object.assign(config, {queueName: "", messageType: "TextMessage"});
   if (type === "ems" || type === "jms") config[operation === "topic_subscriber" ? "topic" : "queue"] = "";

@@ -314,12 +314,12 @@ o ${"$"}{Bulk-Load.loadResults.0.ROWS_LOADED} = number of loaded rows
 # amqp receive
 c entityType = Queue
 c queueName = orders.in
-c acknowledgeMode = Client
+c acknowledgeMode = After job succeeds
 o ${"$"}{Receive.body} = content of the message
-n With Client, call Confirm Message with ${"$"}{Receive.ackId} after the work is done.
+n The message is confirmed when the job succeeds, and returns to the queue when it fails. With Client, call Confirm Message with ${"$"}{Receive.ackId} after the work is done.
 # amqp get
 c queueName = orders.in
-c maxMessages = 1
+c receiveTimeoutSeconds = 5
 o ${"$"}{Get-Message.received} = false when the queue was empty
 # amqp send
 c destinationType = Queue

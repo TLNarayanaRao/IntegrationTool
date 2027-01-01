@@ -63,7 +63,9 @@ def _connection(config):
     if backend != 'sqlite':
         raise ValueError('Message state backend must be sqlite or postgresql')
     default = Path(os.environ.get('MINA_DATA_DIR') or Path.home() / '.mina') / 'message-state.sqlite3'
-    path = Path(config.get('stateFile') or os.environ.get('MINA_MESSAGE_STATE_FILE') or default).expanduser()
+    if isinstance(config.get('stateFile'), (dict, list)):
+        raise ValueError('The state file must be a path, not an object or a list')
+    path = Path(str(config.get('stateFile') or '') or os.environ.get('MINA_MESSAGE_STATE_FILE') or default).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=10)
     try:

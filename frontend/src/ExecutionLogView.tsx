@@ -19,6 +19,8 @@ export type ExecutionLogEntry = {
   durationMs?: number;
   timingScope?: string;
   payload?: unknown;
+  /** Input, configuration, output and variables of a Debug step; null when the session no longer keeps them. */
+  details?: Record<string, unknown> | null;
 };
 
 const pageSize = 200;
@@ -74,7 +76,7 @@ export function filterExecutionLogs(entries: ExecutionLogEntry[], level: string,
     if (activity && (entry.taskId !== activity.taskId || (entry.runtimeActivityId || entry.activityId) !== activity.activityId)) return false;
     if (!terms.length) return true;
     const text = [entry.message, entry.activityName, entry.taskName, entry.taskId, entry.activityId, entry.runtimeActivityId,
-      entry.kind, entry.correlationId, entry.runId, entry.sessionId, entry.debugJob, entry.threadId, entry.transitionId].join(" ").toLowerCase();
+      entry.kind, entry.correlationId, entry.runId, entry.sessionId, entry.debugJob, entry.threadId, entry.transitionId, entry.details ? JSON.stringify(entry.details) : ""].join(" ").toLowerCase();
     return terms.every(term => text.includes(term));
   });
 }
@@ -115,6 +117,21 @@ function LogPayload({ value }: { value: unknown }) {
   </details>;
 }
 
+const detailLabels: Record<string, string> = { event: "Event data", input: "Input", configuration: "Configuration", output: "Output", variables: "Variables changed", error: "Error" };
+
+export function detailSummary(value: unknown, limit = 160) {
+  const text = typeof value === "string" ? value : JSON.stringify(value) ?? "";
+  return text.length > limit ? text.slice(0, limit) + "…" : text || "(empty)";
+}
+
+function LogDetails({ details, expanded }: { details: Record<string, unknown>; expanded: boolean }) {
+  return <div className="execution-log-details">{Object.entries(details).map(([key, value]) =>
+    <details key={`${key}:${expanded}`} open={expanded}>
+      <summary><b>{detailLabels[key] || key}</b> <code>{detailSummary(value)}</code></summary>
+      <pre>{typeof value === "string" ? value : JSON.stringify(value, null, 2)}</pre>
+    </details>)}</div>;
+}
+
 export default function ExecutionLogView({ entries, active, onDownload, resolveActivity, onOpenActivity, taskName, dropped = 0 }: {
   entries: ExecutionLogEntry[];
   active: boolean;
@@ -129,6 +146,7 @@ export default function ExecutionLogView({ entries, active, onDownload, resolveA
   const [correlation, setCorrelation] = useState("");
   const [follow, setFollow] = useState(true);
   const [limit, setLimit] = useState(pageSize);
+  const [expanded, setExpanded] = useState(false);
   const [view, setView] = useState<"logs" | "timings" | "problems">("logs");
   const [scope, setScope] = useState("");
   const [problem, setProblem] = useState("");
@@ -166,6 +184,8 @@ export default function ExecutionLogView({ entries, active, onDownload, resolveA
       {view === "timings" ? <select aria-label="Sort activity timings" value={order} onChange={event => setOrder(event.target.value as typeof order)}>
         <option value="maxMs">Longest invocation</option><option value="totalMs">Total time</option><option value="failures">Most failures</option>
       </select> : view === "logs" && <button type="button" aria-pressed={follow} onClick={() => setFollow(!follow)}>{follow ? "Following latest" : "Follow latest"}</button>}
+      {view === "logs" && entries.some(entry => entry.details) && <button type="button" aria-pressed={expanded} title="Show the full input, configuration and output of every step"
+        onClick={() => setExpanded(!expanded)}>{expanded ? "Collapse details" : "Expand details"}</button>}
       <button type="button" disabled={!exportEntries.length} title="Download timing and identifiers for matching rows" onClick={() => onDownload(executionLogReport(exportEntries))}>Export metadata</button>
       {view === "logs" && !!offset && <button type="button" onClick={() => { setFollow(false); setLimit(limit + pageSize); }}>Show older matches</button>}
       {correlation && <button type="button" className="execution-correlation" title={correlation}
@@ -220,6 +240,8 @@ export default function ExecutionLogView({ entries, active, onDownload, resolveA
             {entry.threadId !== undefined && entry.threadId !== null ? ` · Thread ${entry.threadId}` : ""}
             {typeof entry.durationMs === "number" ? ` · ${entry.durationMs.toFixed(1)} ms` : ""}</small>
           <p>{entry.message}</p>
+          {entry.details && <LogDetails details={entry.details} expanded={expanded}/>}
+          {entry.details === null && <small>The session keeps the details of the latest 200 steps.</small>}
           <div className="execution-log-links">
             {entry.correlationId && <button type="button" title="Show logs for this correlation ID" aria-pressed={correlation === entry.correlationId}
               onClick={() => { setCorrelation(entry.correlationId || ""); setLimit(pageSize); }}>{entry.correlationId}</button>}

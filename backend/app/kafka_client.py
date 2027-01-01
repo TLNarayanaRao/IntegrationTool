@@ -85,6 +85,18 @@ class BrokerErrors:
             self.refused = str(error)
 
 
+def require_broker(consumer, errors: BrokerErrors, timeout: float = 5) -> None:
+    """Raise unless a broker answers, so that an unreachable cluster never looks like an empty topic."""
+    try:
+        consumer.list_topics(timeout=timeout)
+    except Exception as error:
+        if errors.refused:
+            # A new consumer reads renewed certificate and keytab files.
+            raise RuntimeError(errors.refused) from error
+        raise KafkaUnavailable(f'No Kafka broker answers: {errors.lost or error}') from error
+    errors.lost = errors.refused = None
+
+
 def store_offsets(consumer, messages) -> None:
     """Let auto commit pass these records, now that the receive hands them over."""
     for message in {(item.topic(), item.partition()): item for item in messages}.values():  # the last one of each partition
@@ -238,17 +250,8 @@ class KafkaSession:
 
     def _check_brokers(self):
         """Nothing was received: is the topic empty, or did the client report lost brokers?"""
-        errors = self._errors
-        if not (errors.lost or errors.refused):
-            return
-        try:
-            self._consumer.list_topics(timeout=5)
-        except Exception as error:
-            if errors.refused:
-                # A new consumer reads renewed certificate and keytab files.
-                raise RuntimeError(errors.refused) from error
-            raise KafkaUnavailable(f'No Kafka broker answers: {errors.lost}') from error
-        errors.lost = errors.refused = None
+        if self._errors.lost or self._errors.refused:
+            require_broker(self._consumer, self._errors)
 
     # --- settlement ----------------------------------------------------
     def settle(self, message, confirm: bool) -> None:

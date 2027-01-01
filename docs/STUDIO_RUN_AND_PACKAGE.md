@@ -7,7 +7,7 @@ This guide follows an application from the first run to a package. [Debugging](D
 - **Run > Attention** lists what is missing. **Fix before running** would make the run fail. **Worth checking** does not stop it. Select a row to go to the place.
 - **Run > Validate Current Task** and **Validate Project** check flow, mappings, connections and settings. Filter the findings by severity or text, select **Open** to go to one, and **Revalidate** after your changes.
 - **Run > Test All Connections** checks the shared connections with one environment.
-- **Insights > MINA Review** gives a report on the whole application.
+- **Insights > MINA Review** gives a report on the whole application. It also finds a file, queue or topic name in Configuration that contains a step value inside text, such as `out/${vars.index}.txt`: the engine uses that text as it stands. Map the field on the **Input** tab instead, where text with values works.
 
 ## Execution Setup
 

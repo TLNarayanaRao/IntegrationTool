@@ -59,7 +59,7 @@ def validate_contract(value, config, prefix, mime=''):
         documents = ((asset.get('source_path') or asset.get('name'), asset.get('content') or '')
                      for asset in config.get('_schemaAssets') or [])
         schema, registry = project_json_schema_catalog(schema, config.get(prefix + 'SchemaPath'), documents)
-        errors = schema_errors(document, schema, registry=registry)
+        errors = schema_errors(document, schema, registry=registry, batch=True)
         if errors: raise ScriptTransformError('; '.join(errors[:10]))
     except Exception as exc:
         raise TransformContractError(prefix.capitalize() + ' schema validation failed: ' + str(exc)) from exc

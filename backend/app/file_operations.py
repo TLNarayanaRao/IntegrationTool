@@ -231,8 +231,11 @@ def _scan_matches(path,pattern,recursive,cancel):
 
 def _file_info(item: Path, configured: Path, details=None, *, include_timestamp=True) -> dict[str, Any]:
     details = item.stat() if details is None else details
-    return {'fullName': str(item.resolve()), 'fileName': item.name,
-            'location': str(item.parent.resolve()), 'configuredFileName': str(configured),
+    real = item.resolve()
+    # Resolving a path is slow on Windows; only a link lies in another folder than its target.
+    linked = item.name in ('', '..') or item.is_symlink() or getattr(os.path, 'isjunction', lambda _path: False)(item)
+    return {'fullName': str(real), 'fileName': item.name,
+            'location': str(item.parent.resolve() if linked else real.parent), 'configuredFileName': str(configured),
             'type': 'directory' if stat.S_ISDIR(details.st_mode) else 'file',
             'readProtected': not os.access(item, os.R_OK), 'writeProtected': not os.access(item, os.W_OK),
             'size': details.st_size,
@@ -452,7 +455,7 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
         comparison = cfg.get('comparisonPath')
         if not comparison:
             raise ValueError('Comparison file path is required')
-        return compare_file_content(path, Path(comparison).expanduser(), cancel)
+        return compare_file_content(path, Path(str(comparison).strip()).expanduser(), cancel)
     include_timestamp = not _boolean(cfg.get('omitTimestamp'))
     if operation == 'wait':
         return _wait_for_file(path, cfg, include_timestamp, cancel)
@@ -624,7 +627,7 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
             raise ValueError('Source and destination must be different')
         if path.is_dir() and (source_path in target_path.parents or target_path in source_path.parents):
             raise ValueError('Source and destination directories cannot contain each other')
-        if not path.exists(): raise FileNotFoundError(str(path))
+        if not path.exists(): raise FileNotFoundError(errno.ENOENT, 'No such file or directory', str(path))
         if _boolean(cfg.get('createDirectories')): destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.exists() and not _boolean(cfg.get('overwrite')): raise FileExistsError(f'{destination} already exists')
         check_cancel(cancel)

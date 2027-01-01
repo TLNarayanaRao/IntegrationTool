@@ -133,7 +133,7 @@ def execute_file(config, transform, cancelled=None):
     target = Path(str(config.get('streamOutputFile') or '')).expanduser().resolve()
     if not config.get('streamInputFile') or not config.get('streamOutputFile'): raise ValueError('Streaming input and output paths are required')
     if source == target: raise ValueError('Streaming input and output must be different files')
-    maximum = int(config.get('streamMaxRecordBytes', 1048576))
+    maximum = int(config.get('streamMaxRecordBytes') or 1048576)
     if not 256 <= maximum <= 8388608: raise ValueError('Stream record limit must be between 256 bytes and 8 MiB')
     input_format = config.get('streamInputFormat') or 'jsonl'
     output_format = config.get('streamOutputFormat') or 'jsonl'
@@ -148,8 +148,8 @@ def execute_file(config, transform, cancelled=None):
             raise ValueError('XML output wrapper and record require unqualified element names')
     count = 0
     started = time.monotonic()
-    timeout = float(config.get('streamTimeoutSeconds', 600))
-    record_limit = int(config.get('streamMaxRecords', 1000000))
+    timeout, record_limit = (default if config.get(name) in (None, '') else kind(config[name])
+                             for name, kind, default in (('streamTimeoutSeconds', float, 600.0), ('streamMaxRecords', int, 1000000)))
     if not math.isfinite(timeout) or timeout <= 0 or record_limit <= 0: raise ValueError('Positive finite streaming timeout and record limit are required')
     def check():
         if cancelled and cancelled(): raise ValueError('Streaming transformation cancelled')

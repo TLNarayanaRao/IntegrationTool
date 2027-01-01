@@ -69,7 +69,7 @@ test('only the open configuration tab is underlined, not the heading before the 
   const css = source('studio-shell.css');
   assert.match(css, /\.config \.tabs b\{border-bottom-color:transparent\}/);
   assert.match(css, /\.config \.tabs button\.active\{border-bottom-color:var\(--accent/);
-  assert.match(source('main.tsx'), /aria-current=\{visibleActivityTab === tab \? "true" : undefined\}/);
+  assert.match(source('main.tsx'), /aria-current=\{!executionPanelOpen && visibleActivityTab === tab \? "true" : undefined\}/);
 });
 
 test('activity icons have no picture background of their own', () => {

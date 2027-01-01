@@ -589,6 +589,8 @@ def mllp_send(cfg, payload):
     if not host:
         raise HL7Fault('MLLP host is required', fault_type='MLLP_CONNECTION')
     port = int(_number(cfg.get('port'), 0, 'port', 'MLLP_CONNECTION', 1, 65535, int))
+    if not port:
+        raise HL7Fault('MLLP Send needs a port, usually 2575', fault_type='MLLP_CONNECTION')
     timeout = _number(cfg.get('timeoutSeconds'), 30.0, 'timeoutSeconds', 'MLLP_CONNECTION', 0.01, 3600)
     use_tls = _bool(cfg.get('tls'), False)
     verify = _bool(cfg.get('tlsVerify'), True)

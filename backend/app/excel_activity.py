@@ -17,7 +17,8 @@ from .json_exact import dumps_exact, scalar_text
 
 
 def _enabled(cfg, key):
-    value = cfg.get(key, True)
+    value = cfg.get(key)
+    if value is None or value == '': return True  # a cleared field has the default
     return value if isinstance(value, bool) else str(value).strip().lower() in ('true', '1', 'yes', 'on')
 
 

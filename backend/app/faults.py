@@ -20,6 +20,6 @@ def configured_fault(config):
             details = {'text': details}
     if config.get('stackTrace'):
         details = {**(details if isinstance(details, dict) else {'value': details}), 'stackTrace': config['stackTrace']}
-    return MinaFault(str(config.get('message') or 'Business fault'),
+    return MinaFault(str(config.get('message') or '').strip() and str(config['message']) or 'Business fault',
                      fault_type=str(config.get('errorType') or config.get('type') or 'UserDefinedException'),
                      code=str(config.get('code') or ''), details=details)

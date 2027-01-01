@@ -219,3 +219,14 @@ test("the shipped samples define every property they map", async () => {
     assert.deepEqual([...new Set(propertyReferences([sample.tasks, sample.resources], keys))].filter(key => !keys.has(key)), [], file);
   }
 });
+
+test("a value inside text in a file or topic name is reported, because Configuration does not replace it", () => {
+  const title = "Values inside text in Configuration", file = (path, more = {}) => chain(step("Write", "file", { operation: "write", path, ...more }));
+  const [found] = titled(review(file("out/${vars.index}.txt")), title);
+  assert.equal(found.message, "Write uses out/${vars.index}.txt as it stands: ${vars.index} is not replaced there.");
+  assert.match(found.remedy, /Map path on the Input tab/);
+  assert.equal(flagged(title, chain(step("Send", "kafka", { topic: "orders-${Start.region}" }))), 1);
+  for (const path of ["out/a.txt", "${vars.path}", "${properties.folder}/a.txt", "concat('out/',${vars.index})"]) assert.equal(flagged(title, file(path)), 0, path);
+  assert.equal(flagged(title, file("out/${vars.index}.txt", { inputMappings: { path: "out/${vars.index}.txt" } })), 0);
+  assert.equal(flagged(title, chain(step("Log", "log", { message: "x ${vars.index}", path: "a ${vars.b}" }))), 0);
+});

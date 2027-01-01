@@ -16,7 +16,7 @@ from .flow_intake import CronScheduleError, next_cron_time, schedule_zone
 from .mapper import INPUT_OCCURRENCES, activity_group_focus, activity_occurrence_rules, _function_arguments, _relative_path, apply_function, evaluate_condition, fill_properties, get_path, has_linked_xsd, mapping_collection_path, mapping_group_identity, mapping_group_source, mapping_loop_bindings, mapping_source_parent, order_mapping_iterations, property_value, resolve_loop_focus, execute_async as execute_mapping_async
 from .script_transform import ScriptTransformError
 from .transform_engine import execute_activity_async as execute_transform_activity
-from .sap import idoc_parser_config, idoc_parser_input, sap_adapter, sap_listener_owner, SapConfigurationError, uses_jidoc_library
+from .sap import idoc_parser_config, idoc_parser_input, sap_adapter, sap_listener_owner, sap_settings, SapConfigurationError, uses_jidoc_library
 from .snowflake import snowflake_adapter
 from .jdbc import jdbc_adapter
 from .amqp import amqp_adapter, receive_message as receive_amqp_message
@@ -34,6 +34,7 @@ from .time_utils import log_timestamp
 from .project_files import PREFIX as PROJECT_FILE, refuse_changes, resolve_file
 from .data_formats import DataFormats
 from .json_exact import dumps_exact, loads_exact
+from .text_safety import plain_message
 from .faults import MinaFault, RuntimeFault, configured_fault
 from .flow_graph import parallel_plan, execute_parallel, snapshot_value
 from .variable_state import SharedVariables, access_task_variable, declared_task_variables, initial_task_variables, shadowed_task_variables
@@ -120,6 +121,12 @@ def application_identity(project) -> dict[str, str]:
     return {'applicationName': str(getattr(project, 'name', '') or ''),
             'applicationVersion': str(packaging.get('version') or ''),
             'hostName': _HOST_NAME}
+
+
+_LOOP_TURN_SECONDS = 0.001  # how long a loop of quick activities may run before other work gets a turn
+# Helper threads (files, logs, databases) need the interpreter for a moment many times per call. While a loop
+# computes, each of those moments waits for this interval; Python's default of 5 ms adds up to seconds.
+sys.setswitchinterval(min(sys.getswitchinterval(), 0.0005))
 
 
 def passes_payload(activity) -> bool:
@@ -812,7 +819,7 @@ class WorkflowRuntime(DataFormats):
                 source = range(start, end + (1 if increment > 0 else -1), increment)
             else:
                 source = self.resolve(source_value if source_value is not None else [], ctx)
-            try: items = iteration_items(source, self.resolve(cfg.get('batchSize', 1), ctx),
+            try: items = iteration_items(source, self._group_number(group, 'batch size', cfg.get('batchSize', 1), ctx, 1),
                                          require_array=cfg.get('requireArray') is True)
             except (TypeError, ValueError, OverflowError) as exc: raise MinaFault(f'{group.name}: {exc}', fault_type='GROUP_VALIDATION') from exc
             limit = self._group_limit(group, cfg, ctx)
@@ -820,7 +827,7 @@ class WorkflowRuntime(DataFormats):
                 # Reject before the first pass instead of after running `limit` bodies.
                 raise MinaFault(f'{group.name} exceeded maxIterations={limit} ({len(items)} items)',
                                 fault_type='GROUP_ITERATION_LIMIT')
-            if self.as_bool(cfg.get('preservePayload', False)): state['entryPayload'] = copy.deepcopy(ctx['last'])
+            if self.as_bool(cfg.get('preservePayload', False)): state['entryPayload'] = snapshot_value(ctx['last'])
             state['items'] = items; should_run = bool(items)
             if should_run:
                 current_name = str(cfg.get('currentElementName') or cfg.get('itemVariable') or 'currentElement')
@@ -847,7 +854,8 @@ class WorkflowRuntime(DataFormats):
         elif kind == 'repeat_on_error':
             # Every attempt starts from the group's input, not the previous
             # attempt's fault document. resetOnRetry also restores variables.
-            state['retryInput'] = copy.deepcopy(ctx['last'])
+            passed = ctx.get('_passedPayload')  # an activity record already holds a copy that never changes
+            state['retryInput'] = passed[1] if passed is not None and passed[0] is ctx['last'] else snapshot_value(ctx['last'])
             if cfg.get('resetOnRetry') is True:
                 state['retryVars'] = copy.deepcopy(ctx['vars'])
             raw_retries = cfg.get('retryCount', cfg.get('retries'))
@@ -1074,6 +1082,8 @@ class WorkflowRuntime(DataFormats):
         # Activities never change the job input in place, so the routes share this
         # copy. One copy per item made a large collection quadratically slow.
         snapshot['_sharedInput'] = True
+        # The same holds for variables: a step replaces a value and never changes it in place.
+        snapshot['_sharedVariables'] = True
         snapshot['_shadowedTaskVariables'] = shadowed_task_variables(ctx)
         resources, properties, project = ctx['resources'], ctx['properties'], ctx.get('project')
         logs = None if kind == 'async' else ctx['logs']
@@ -1144,7 +1154,7 @@ class WorkflowRuntime(DataFormats):
 
         if kind == 'parallel_for_each':
             source = self.resolve(cfg.get('collection', cfg.get('source')), ctx)
-            try: items = iteration_items(source, self.resolve(cfg.get('batchSize', 1), ctx))
+            try: items = iteration_items(source, self._group_number(group, 'batch size', cfg.get('batchSize', 1), ctx, 1))
             except (TypeError, ValueError, OverflowError) as exc: raise MinaFault(f'{group.name}: {exc}', fault_type='GROUP_VALIDATION') from exc
             limit = self._group_limit(group, cfg, ctx)
             if len(items) > limit:
@@ -1170,12 +1180,17 @@ class WorkflowRuntime(DataFormats):
         else:
             results = [None] * len(work)
             remaining = iter(enumerate(work))
+            workers = min(concurrency, len(work))
 
             async def worker():
+                turn = perf_counter()
                 for index, (entry, body, payload) in remaining:
                     results[index], _ = await run_route(entry, body, payload, index, item=kind == 'parallel_for_each')
+                    if perf_counter() - turn > _LOOP_TURN_SECONDS / workers:  # they take their turns one after the other
+                        await asyncio.sleep(0)
+                        turn = perf_counter()
             async with asyncio.TaskGroup() as tasks:
-                for _ in range(min(concurrency, len(work))):
+                for _ in range(workers):
                     tasks.create_task(worker())
             if not any('error' in route for route in results):
                 ctx['last'] = [route['output'] for route in results]
@@ -1190,6 +1205,17 @@ class WorkflowRuntime(DataFormats):
                 return
         raise MinaFault(f'{group.name} could not complete its routes', fault_type='GROUP_ROUTES_FAILED',
                         details={'routes': [{key: value for key, value in route.items() if key != 'variables'} for route in results]})
+
+    @staticmethod
+    def leads_out_of_failed_group(edge, ctx, plans) -> bool:
+        """Whether an error transition can handle the fault of a loop that could not run.
+
+        Such a fault is reported at the loop's first activity. Its error transition to a step inside
+        the same loop handles that activity only: the loop is not open, so its steps must not run.
+        """
+        active = {state['id'] for state in ctx.get('groupStack', ())}
+        return not any(edge.source in plan['members'] and edge.target in plan['members']
+                       for group_id, plan in plans.items() if group_id not in active)
 
     async def leave_group_for_transitions(self, source_id, edges, ctx, plans, success=True):
         if len(edges) > 1:
@@ -1272,7 +1298,7 @@ class WorkflowRuntime(DataFormats):
         state['retriesRemaining'] -= 1
         state['iteration'] += 1
         state['retriedFault'] = fault
-        ctx['last'] = copy.deepcopy(state['retryInput'])
+        ctx['last'] = snapshot_value(state['retryInput'])
         if 'retryVars' in state:
             values = copy.deepcopy(state['retryVars'])
             ctx['vars'].clear()
@@ -1353,7 +1379,7 @@ class WorkflowRuntime(DataFormats):
         if branch_context is not None:
             context['input'] = branch_context['input'] if branch_context.get('_sharedInput') else snapshot_value(branch_context['input'])
             context['_sharedInput'] = bool(branch_context.get('_sharedInput'))
-            context['vars'] = snapshot_value(branch_context['vars'])
+            context['vars'] = dict(branch_context['vars']) if branch_context.get('_sharedVariables') else snapshot_value(branch_context['vars'])
             context['context'].update(branch_context['context'])
             # Each branch tracks its own handled catches; sharing the parent's
             # list would let one branch's catch suppress another branch's.
@@ -1533,12 +1559,16 @@ class WorkflowRuntime(DataFormats):
             return caught.id
 
         try:
-            step_count, iterations = 0, 0
+            step_count, iterations, turn = 0, 0, perf_counter()
             while True:
                 if current.id == stop_activity_id: break
                 # Every loop has its own iteration limit; this guard only has to
                 # stop a flow that circles without completing iterations.
                 step_count = step_count + 1 if context.get('_loopIterations', 0) == iterations else 1
+                if context.get('_loopIterations', 0) != iterations and perf_counter() - turn > _LOOP_TURN_SECONDS:
+                    # Quick activities never wait. Between two passes, Stop, timeouts and other jobs get their turn.
+                    await asyncio.sleep(0)
+                    turn = perf_counter()
                 iterations = context.get('_loopIterations', 0)
                 if step_count > self.step_limit(process):
                     raise MinaFault('Execution step limit exceeded; check loop conditions', fault_type='GROUP_ITERATION_LIMIT')
@@ -1616,7 +1646,8 @@ class WorkflowRuntime(DataFormats):
                 outgoing = outgoing_by_source.get(current.id, [])
                 if current.type in ('end', 'http_response') and not error: break
                 if error:
-                    chosen = next((t for t in outgoing if t.type == 'error'), None)
+                    chosen = next((t for t in outgoing if t.type == 'error'
+                                   and (boundary_error is None or self.leads_out_of_failed_group(t, context, group_plans))), None)
                     fault = self.fault_payload(error, current.id)
                     self.record_execution_fault(context, fault)
                     if not chosen:
@@ -1849,7 +1880,7 @@ class WorkflowRuntime(DataFormats):
             output = passed[1]
         else:
             output = snapshot_value(result)
-        if isinstance(result, (dict, list)) and not ctx.get('context', {}).get('debugSessionId'):
+        if isinstance(result, (dict, list)):
             ctx['_passedPayload'] = (result, output)
         record = {'activityId': activity.id, 'name': activity.name, 'type': activity.type, 'output': output}
         input_value = ctx.get('_resolvedActivityInputs', {}).pop(activity.id, input_value)
@@ -1912,7 +1943,7 @@ class WorkflowRuntime(DataFormats):
             seen.add(id(error))
             text = str(error)
             if text.strip():
-                return text
+                return plain_message(text)
             cause = error.__cause__ or error.__context__
             if cause is None:
                 break
@@ -2190,12 +2221,12 @@ class WorkflowRuntime(DataFormats):
             except Exception as exc:
                 retry_delay = None if ticket and ticket.stops_retry else retry.delay(attempt, exc, perf_counter() - started)
                 if retry_delay is not None:
-                    self.log(ctx.setdefault('logs', []), 'WARN', f'{activity.name} failed; retry {attempt + 1} of {retry.count} in {retry_delay:g} seconds: {exc}', activity.id)
+                    self.log(ctx.setdefault('logs', []), 'WARN', f'{activity.name} failed; retry {attempt + 1} of {retry.count} in {retry_delay:g} seconds: {self.error_text(exc)}', activity.id)
                     if retry_delay: await asyncio.sleep(retry_delay)
                     if not retry.elapsed_limit or perf_counter() - started < retry.elapsed_limit:
                         continue
-                fault = {'type': getattr(exc, 'fault_type', exc.__class__.__name__), 'description': str(exc), 'activityId': activity.id}
-                if self.as_bool(policy.get('includeInput', True)): fault['input'] = ctx.get('last')
+                fault = {'type': getattr(exc, 'fault_type', exc.__class__.__name__), 'description': self.error_text(exc), 'activityId': activity.id}
+                if self.as_bool(policy.get('includeInput'), True): fault['input'] = ctx.get('last')
                 if fault_variable := policy.get('outputVariable'):
                     if fault_variable in declared_task_variables(ctx.get('_process')) - shadowed_task_variables(ctx):
                         self.log(ctx.setdefault('logs', []), 'WARN',
@@ -2209,7 +2240,7 @@ class WorkflowRuntime(DataFormats):
 
     @staticmethod
     def as_bool(value, default=False):
-        if value is None:
+        if value is None or value == '':  # a cleared field has the default, like an absent one
             return default
         return value if isinstance(value, bool) else str(value).strip().lower() in ('true','1','yes','on')
 
@@ -2332,7 +2363,8 @@ class WorkflowRuntime(DataFormats):
             if not shared: raise RuntimeError(f'{activity.name} requires a valid shared connection')
             shared_settings = (self.resolve_sap_connection(shared.config, ctx) if activity.type == 'sap'
                                else resolve_settings(shared.config, ctx))
-            cfg = merge_http_config(shared_settings, cfg) if activity.type in ('http','rest','soap','http_listener') else {**shared_settings, **cfg}
+            cfg = (merge_http_config(shared_settings, cfg) if activity.type in ('http','rest','soap','http_listener')
+                   else sap_settings(shared_settings, cfg) if activity.type == 'sap' else {**shared_settings, **cfg})
         return cfg
 
     async def resolve_execution_config(self, activity: Activity, ctx: dict):
@@ -2385,7 +2417,7 @@ class WorkflowRuntime(DataFormats):
             # (for example production), so identify Debug explicitly rather
             # than accidentally making it wait for the production schedule.
             is_debug = bool(ctx.get('context', {}).get('debugSessionId'))
-            run_once = self.as_bool(cfg.get('runOnceOnLocalStart', True)) and (environment == 'local' or is_debug)
+            run_once = self.as_bool(cfg.get('runOnceOnLocalStart'), True) and (environment == 'local' or is_debug)
             mode = str(cfg.get('scheduleMode') or 'dateTime').strip().lower()
             if run_once:
                 scheduled = now
@@ -2544,7 +2576,7 @@ class WorkflowRuntime(DataFormats):
             if operation == 'checkpoint':
                 checkpoint_id, created = str(uuid.uuid4()), log_timestamp()
                 checkpoint = {'checkpointId': checkpoint_id, 'name': str(cfg.get('checkpointName') or activity.name), 'timestamp': created, 'activityId': activity.id}
-                if self.as_bool(cfg.get('includeProcessState', True)):
+                if self.as_bool(cfg.get('includeProcessState'), True):
                     try:
                         checkpoint['state'] = copy.deepcopy({key: ctx.get(key, {}) for key in ('last', 'vars', 'context')})
                     except Exception as exc:
@@ -2623,7 +2655,7 @@ class WorkflowRuntime(DataFormats):
                     raise MinaFault(str(exc), fault_type='InvalidInputException') from exc
                 try:
                     # Own process group on POSIX so a timeout can stop the whole tree.
-                    process = await asyncio.create_subprocess_exec(*arguments, cwd=cfg.get('workingDirectory') or None, env=process_env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                    process = await asyncio.create_subprocess_exec(*arguments, cwd=str(cfg.get('workingDirectory') or '').strip() or None, env=process_env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                                    **({} if os.name == 'nt' else {'start_new_session': True}))
                 except (OSError, ValueError) as exc:
                     raise MinaFault(f'The command {arguments[0]!r} could not be started: {exc}', fault_type='CommandExecutionError') from exc
@@ -2690,7 +2722,7 @@ class WorkflowRuntime(DataFormats):
             if not handles and not ({'ackId', 'ackIds'} & (activity.config.get('inputMappings') or {}).keys()):
                 handles = previous.get('ackIds') or previous.get('ackId') or previous.get('AckID')
             if not handles:
-                if self.as_bool(cfg.get('failIfMissing', True)):
+                if self.as_bool(cfg.get('failIfMissing'), True):
                     raise RuntimeFault('Confirm Message requires an acknowledgement handle from a client/manual receiver',
                                        fault_type='ACKNOWLEDGEMENT_NOT_FOUND')
                 return {'confirmed': False, 'count': 0, 'ackIds': [], 'technologies': []}
@@ -2860,6 +2892,11 @@ class WorkflowRuntime(DataFormats):
         if activity.type == 'amqp':
             if self.as_bool(cfg.get('confirmOnSuccess')):
                 cfg = {**cfg, 'acknowledgeMode': 'Client'}
+            # As for EMS and JMS: only the message that starts a job can wait for that job.
+            after_job = str(cfg.get('acknowledgeMode') or '').strip().lower() == 'after job succeeds'
+            if after_job:
+                after_job = self._settles_after_job(ctx)
+                cfg = {**cfg, 'acknowledgeMode': 'Client' if after_job else 'Auto'}
             resource = ctx['resources'].get(cfg.get('resourceId'))
             if not resource or resource.type != 'amqp': raise MinaFault('AMQP activity requires a valid AMQP shared connection', fault_type='AMQPConnectionException')
             rcfg, operation = self.resolve(resource.config, ctx), str(cfg.get('operation') or 'get')
@@ -2887,6 +2924,8 @@ class WorkflowRuntime(DataFormats):
                     self.take_acknowledgement(token)
                     try:
                         details = {key: value for key, value in (('reason', cfg.get('deadLetterReason')), ('description', cfg.get('deadLetterErrorDescription'))) if value not in (None, '')}
+                        if self.as_bool(cfg.get('useRetry')):
+                            details['retry'] = {key: cfg.get(key) for key in ('maxAttempts', 'totalTimeoutSeconds', 'backoffTimeMsec')}
                         await asyncio.shield(asyncio.to_thread(callback, True, **details))
                     except Exception as exc:
                         raise MinaFault(str(exc), fault_type=getattr(exc, 'fault_type', 'AMQPPluginException')) from exc
@@ -2906,7 +2945,7 @@ class WorkflowRuntime(DataFormats):
                             items.appendleft(message)
                         token = self.register_acknowledgement('amqp', message['messageId'], release=release)
                         self.acknowledgements[token].update(message=message, destination=key, amqpResource=resource.id, memoryOwner=owner,
-                                                            workflowManaged=True, memoryOrder=next(self._memory_delivery_order))
+                                                            workflowManaged=True, memoryOrder=next(self._memory_delivery_order), autoConfirm=after_job)
                         delivered = dict(copy.deepcopy(message), settlementToken=token, ackId=token)
                         if (scope := ctx.get('_deliveryScope')) is not None:
                             self.track_delivery(scope, delivered)
@@ -2926,7 +2965,7 @@ class WorkflowRuntime(DataFormats):
                         # Dead Letter uses the provider's separate reject operation.
                         # A delivery that the job does not confirm goes back to its queue, and its connection closes, for every broker.
                         self.acknowledgements[token].update(deadLetter=callback, amqpResource=resource.id,
-                                                            workflowManaged=release is not None or getattr(callback, 'workflow_managed', False))
+                                                            workflowManaged=release is not None or getattr(callback, 'workflow_managed', False), autoConfirm=after_job)
                         message['settlementToken'] = token; message['ackId'] = token
                         if (scope := ctx.get('_deliveryScope')) is not None:
                             self.track_delivery(scope, message, managed=self.as_bool(cfg.get('confirmOnSuccess')))
@@ -3667,7 +3706,7 @@ class WorkflowRuntime(DataFormats):
             from .kafka_payload import KafkaBatch, decode_kafka_value, encode_kafka_value
             try: from confluent_kafka import Consumer, Producer, TopicPartition
             except ImportError: raise RuntimeError('External Kafka mode requires confluent-kafka')
-            from .kafka_client import BrokerErrors, DeliveryPoller, KafkaSession, kafka_connection_settings, kafka_headers, store_offsets
+            from .kafka_client import BrokerErrors, DeliveryPoller, KafkaSession, kafka_connection_settings, kafka_headers, require_broker, store_offsets
             common = {**kafka_connection_settings(rcfg), 'request.timeout.ms': int(rcfg.get('requestTimeoutMilliseconds', 30000) or 30000), 'reconnect.backoff.ms': int(rcfg.get('reconnectBackoffMilliseconds', 50) or 50), 'retry.backoff.ms': int(rcfg.get('retryBackoffMilliseconds', 100) or 100), 'socket.keepalive.enable': True, **client_settings(rcfg.get('clientProperties'), 'The client properties of the Kafka connection')}
             def is_avro(field):
                 return str(cfg.get(field) or '').strip().lower() == 'avro schema'
@@ -3744,7 +3783,8 @@ class WorkflowRuntime(DataFormats):
                 if listening:
                     return await self._receive_batch(listen_kafka, ctx, manual_ack, abandoned)
                 def receive_kafka():
-                    consumer = Consumer(consumer_cfg)
+                    errors = BrokerErrors()
+                    consumer = Consumer({'error_cb': errors, **consumer_cfg})
                     handed_off = False
                     try:
                         assignment = kafka_assignment(cfg, custom_partition, len(topics))
@@ -3752,9 +3792,12 @@ class WorkflowRuntime(DataFormats):
                             consumer.assign(topic_partitions(assignment))
                         else: consumer.subscribe(topics)
                         messages, native_messages = [], []
-                        timeout = max(0.0, float(cfg.get('timeout', 1)))
+                        timeout = max(0.0, float(1 if cfg.get('timeout') in (None, '') else cfg['timeout']))
                         deadline = perf_counter() + timeout
                         first_message = None
+                        def assigned():
+                            try: return bool(consumer.assignment())
+                            except Exception: return True
                         if not assignment:
                             # A new group member receives nothing until the group
                             # rebalance assigns partitions, which routinely takes
@@ -3762,15 +3805,12 @@ class WorkflowRuntime(DataFormats):
                             # assignment first, then apply the receive timeout.
                             assignment_wait = max(0.0, float(cfg.get('assignmentTimeout', 10) or 0))
                             assign_deadline = perf_counter() + assignment_wait
-                            def assigned():
-                                try: return bool(consumer.assignment())
-                                except Exception: return True
                             while not assigned() and perf_counter() < assign_deadline:
                                 first_message = consumer.poll(min(.1, max(0.0, assign_deadline - perf_counter())))
                                 if first_message is not None: break
                             if first_message is None:
                                 deadline = perf_counter() + timeout
-                        for index in range(max(1, min(10000, int(cfg.get('maxMessages', 1))))):
+                        for index in range(max(1, min(10000, int(cfg.get('maxMessages') or 1)))):
                             if index == 0 and first_message is not None:
                                 message = first_message
                             else:
@@ -3791,6 +3831,9 @@ class WorkflowRuntime(DataFormats):
                                 if stores_offsets: store_offsets(consumer, [message])  # never stuck on one bad record
                                 raise
                             messages.append(item); native_messages.append(message)
+                        if not messages and (assignment or errors.lost or errors.refused or not assigned()):
+                            # Nothing arrived and no broker has answered yet: an empty topic, or no connection?
+                            require_broker(consumer, errors)
                         if stores_offsets and not abandoned.is_set():
                             store_offsets(consumer, native_messages)
                         if manual_ack:
@@ -3816,7 +3859,7 @@ class WorkflowRuntime(DataFormats):
             else:
                 raw = encode_kafka_value(payload, cfg.get('valueSerializer', 'String'))
                 key = encode_kafka_value(cfg.get('key'), cfg.get('keySerializer', 'String'))
-            producer_cfg = {**common, 'acks': str(cfg.get('acks','all')), 'compression.type': cfg.get('compressionType','none'), 'retries': int(cfg.get('retries',3) or 0), 'batch.size': int(cfg.get('batchSize',16384) or 16384), 'linger.ms': int(cfg.get('lingerMs',0) or 0), 'queue.buffering.max.kbytes': max(1, int(cfg.get('bufferMemory',33554432) or 33554432) // 1024), 'message.max.bytes': int(cfg.get('maxRequestSize',1048576) or 1048576), 'enable.idempotence': self.as_bool(cfg.get('enableIdempotence',False)), 'socket.keepalive.enable': True, **client_settings(cfg.get('additionalProperties'), 'The additional Kafka properties')}
+            producer_cfg = {**common, 'acks': str(cfg.get('acks','all')), 'compression.type': cfg.get('compressionType','none'), 'retries': int(3 if cfg.get('retries') in (None, '') else cfg['retries']), 'batch.size': int(cfg.get('batchSize',16384) or 16384), 'linger.ms': int(cfg.get('lingerMs',0) or 0), 'queue.buffering.max.kbytes': max(1, int(cfg.get('bufferMemory',33554432) or 33554432) // 1024), 'message.max.bytes': int(cfg.get('maxRequestSize',1048576) or 1048576), 'enable.idempotence': self.as_bool(cfg.get('enableIdempotence',False)), 'socket.keepalive.enable': True, **client_settings(cfg.get('additionalProperties'), 'The additional Kafka properties')}
             if self.as_bool(cfg.get('requireBrokerAcknowledgement')):
                 producer_cfg['acks'] = 'all'
             if cfg.get('transactionalId'):
@@ -4743,11 +4786,15 @@ class WorkflowRuntime(DataFormats):
             except MinaFault: raise
             except SystemExit as exc: raise stopped(exc, 'PYTHON_IMPORT') from exc
             except Exception as exc: raise RuntimeFault(str(exc), fault_type='PYTHON_IMPORT', cause=type(exc).__name__) from exc
-            parameters = cfg.get('parameters')
+            def own(value):
+                # The code may change its arguments. Other steps and parallel items still use the originals.
+                try: return snapshot_value(value)
+                except Exception: return value  # an object that cannot be copied
+            parameters = own(cfg.get('parameters'))
             try:
                 if isinstance(parameters, list): result = function(*parameters)
                 elif isinstance(parameters, dict): result = function(**parameters)
-                else: result = function(cfg.get('payload', payload))
+                else: result = function(own(cfg.get('payload', payload)))
                 if inspect.iscoroutine(result): result = asyncio.run(result)  # an "async def" function
                 if inspect.isgenerator(result) or inspect.isasyncgen(result):
                     raise TypeError(f'{function_name} uses "yield", so it returns no value that a flow can use; return a list instead')

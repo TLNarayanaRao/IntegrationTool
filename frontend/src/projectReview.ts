@@ -48,6 +48,8 @@ export type ReviewGroup = { key: string; level: ReviewLevel; area: ReviewArea; t
 export type Review = { findings: ReviewFinding[]; tasks: number; activities: number; connections: number };
 
 const LARGE_TASK = 40;
+// Settings that name a file, folder, queue or topic. The engine fills in ${properties.x} inside their text, but no step value.
+const NAMED_PLACES = { types: ["file", "ftp", "sftp", "ems", "jms", "kafka", "pubsub", "amqp"], fields: ["path", "destination", "remotePath", "localPath", "topic", "queue", "subscription"] };
 const flag = (value: unknown) => ["true", "1", "yes", "on"].includes(String(value ?? "").trim().toLowerCase());
 const off = (value: unknown) => ["false", "0", "no", "off"].includes(String(value ?? "").trim().toLowerCase());
 const isProduction = (name: string) => !studioEnvironmentEnabled(name);
@@ -256,6 +258,13 @@ export function reviewProject(project: ReviewProject, rules: ReviewRules): Revie
     for (const activity of task.activities) {
       const { config, type } = activity, operation = String(config.operation || "");
       const own = { where: place(task, activity), location: at(task, activity) };
+      for (const field of NAMED_PLACES.types.includes(type) ? NAMED_PLACES.fields : []) {
+        const text = String(config[field] ?? "").trim();
+        if (config.inputMappings?.[field] || /^\$\{[^}]+\}$/.test(text) || /^[\w:-]+\([\s\S]*\)$/.test(text)) continue;
+        const value = [...text.matchAll(/\$\{([^}]*)\}/g)].map(match => match[1].trim()).find(name => !/^(properties|connections)\./.test(name));
+        if (value) add({ ...own, level: "check", area: "Activities", title: "Values inside text in Configuration",
+          message: `${activity.name} uses ${text} as it stands: \${${value}} is not replaced there.`, remedy: `Map ${field} on the Input tab, where text with values works.` });
+      }
       const sql = type === "jdbc" || type === "snowflake" ? String(config.sql || config.statement || "") : "";
       if (sql) {
         const text = plainSql(sql), runtime = [...sql.matchAll(/\$\{([^}]*)\}/g)].map(match => match[1].trim()).filter(name => !/^(properties|connections)\./.test(name));

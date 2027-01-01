@@ -390,7 +390,7 @@ async def _handle_request(app,scope,receive,send,state):
             if trace_token is not None:
                 trace_context.reset(trace_token)
         response=output if isinstance(output,dict) and any(key in output for key in ('__httpResponse','statusCode','sent','fileName','binaryContent')) else {'body':output}
-        original_status=status=int(response.get('statusCode',200));value=response.get('body')
+        original_status=status=int(200 if response.get('statusCode') in (None,'') else response['statusCode']);value=response.get('body')
         wire_line=wire_status_line(response,scope)
         if not 200<=status<=599:raise HTTPFault('Invalid response status','HTTP_RESPONSE',500)
         bodyless = status in (204, 205, 304)

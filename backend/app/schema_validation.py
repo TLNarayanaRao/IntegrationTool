@@ -16,7 +16,7 @@ class ValidationBudgetExceeded(ValueError):
 def _charge():
     budget = _VALIDATION_BUDGET.get()
     budget[1] += 1
-    if budget[1] > 100000 or time.monotonic() - budget[0] > 5:
+    if budget[1] > budget[3] or time.monotonic() - budget[0] > budget[4]:
         raise ValidationBudgetExceeded('API schema validation budget exceeded. Use a smaller batch or simplify the schema.')
     return budget
 
@@ -128,8 +128,11 @@ def project_json_schema_catalog(schema, source_path, documents):
     return schema, registry
 
 
-def schema_errors(value, schema, registry=None):
-    """Never retrieve schema URLs during validation; API refs are bundled first."""
+def schema_errors(value, schema, registry=None, *, batch=False):
+    """Never retrieve schema URLs during validation; API refs are bundled first.
+
+    An HTTP request has a small budget, so that a caller cannot occupy the
+    server. ``batch`` is for an activity that checks a whole file of records."""
     if isinstance(schema, str):
         try: schema = json.loads(schema)
         except ValueError:
@@ -148,7 +151,7 @@ def schema_errors(value, schema, registry=None):
     value=jsonable(value)  # a database date is checked as the text it is sent as
     with _VALIDATOR_LOCK:
         validator_type=_cached_validator_type(jsonschema.validators.validator_for(schema))
-    token=_VALIDATION_BUDGET.set([time.monotonic(),0,0])
+    token=_VALIDATION_BUDGET.set([time.monotonic(),0,0,*((10_000_000,60) if batch else (100_000,5))])
     try:
         validator = validator_type(schema, registry=registry if registry is not None else Registry(retrieve=_offline_schema),format_checker=jsonschema.FormatChecker())
         errors=[]

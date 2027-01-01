@@ -175,6 +175,49 @@ def utf8_bytes(text, where='The text'):
         raise ValueError(unencodable(text, 'UTF-8', error, where)) from None
 
 
+# ---------------------------------------------------- messages of Python itself
+_HALF_EMOJI = re.compile(r"'[\w-]+' codec can't encode characters? .*?surrogates not allowed")
+_NO_CHARACTER = re.compile(r"'([\w-]+)' codec can't encode character '(.*?)' in position (\d+): .*")
+_PLAIN = [(re.compile(pattern, re.S), text) for pattern, text in (
+    (r"invalid literal for int\(\) with base 10: (.*)", r'\1 is not a whole number'),
+    (r"could not convert string to float: (.*)", r'\1 is not a number'),
+    (r"cannot convert float (?:NaN|infinity) to integer", 'The value is not a whole number'),
+    (r"(?:int\(\)|float\(\)) argument must be .*not '(\w+)'", r'A number is needed, but the value is a \1'),
+    (r"(?:timestamp|timeout)? ?(?:is )?too large to convert to C _?PyTime_t|timeout doesn't fit into C timeval|timestamp out of range for C _?PyTime_t", 'The timeout is too large'),
+    (r"argument should be a str or an os\.PathLike object.*not '(\w+)'", r'A path is needed as text, but the value is a \1'),
+    (r"(?:\w+: )?embedded null (?:character|byte)(?: in \w+)?", 'A path, name or command cannot contain the NUL character U+0000'),
+    (r"'(\w+)' object has no attribute '(?:lower|upper|strip|lstrip|rstrip|split|rsplit|splitlines|encode|startswith|endswith|replace)'",
+     r'Text is needed, but the value is a \1'),
+    (r"(?:argument of type )?'(\w+)'(?: object)? is not (?:a container or )?iterable", r'A list is needed, but the value is a \1'),
+    (r"(?:cannot use '\w+' as an? \w+ \w+ \()?unhashable type: '(\w+)'\)?", r'One value is needed, but the setting is a \1'),
+)]
+_KINDS = {'dict': 'object', 'NoneType': 'blank', 'bool': 'true/false value', 'int': 'number', 'float': 'number', 'Decimal': 'number',
+          'str': 'text', 'bytes': 'binary value', 'bytearray': 'binary value', 'tuple': 'list'}
+
+
+def plain_message(text):
+    """An error that only Python developers understand, in words for the person who builds the flow.
+
+    Only messages that are entirely such an error change, so the text of a
+    server, a script or another system stays exactly as it was written."""
+    text = str(text)
+    if _HALF_EMOJI.fullmatch(text):
+        return ('The text has half of an emoji, which cannot be written as bytes; '
+                'correct the source that cut the text')
+    if found := _NO_CHARACTER.fullmatch(text):
+        return (f"The text has the character '{found[2]}' at position {found[3]} that {found[1]} cannot write; "
+                'choose another encoding such as UTF-8')
+    for pattern, plain in _PLAIN:
+        if found := pattern.fullmatch(text):
+            result = found.expand(plain)
+            if found.lastindex and found[found.lastindex] in _KINDS and result.endswith(' a ' + found[found.lastindex]):
+                kind = _KINDS[found[found.lastindex]]
+                result = result[:-len(' a ' + found[found.lastindex])] + (
+                    ' blank' if kind == 'blank' else f' an {kind}' if kind[0] in 'aeiou' else ' text' if kind == 'text' else f' a {kind}')
+            return result
+    return text
+
+
 # ------------------------------------------------------------------- XML
 def xml_problem(text, owner):
     """The message for the first character of ``text`` that XML does not allow, or None."""

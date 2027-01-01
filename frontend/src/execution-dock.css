@@ -1,4 +1,34 @@
 .app > main > .execution-console { display:flex !important; grid-row:5 !important; grid-column:1/-1 !important; min-width:0; min-height:0; width:100%; overflow:hidden; }
+.execution-console .execution-tabs { display:flex; align-items:center; gap:8px; flex:1 1 0; min-width:0; overflow:auto hidden; }
+.execution-console .execution-tabs > * { flex-shrink:0; }
+.execution-console .execution-tabs > button { height:26px; }
+.execution-console > .pane-title > .monitor-actions { flex-shrink:0; margin-inline-start:auto; }
+/* Stays in view when the other tabs need to scroll. */
+.tabs > .execution-tab { position:sticky; right:0; z-index:1; display:inline-flex; align-items:center; gap:6px; font-weight:600; background:var(--panel); }
+.execution-tab > i { width:7px; height:7px; border-radius:50%; background:#35c48b; }
+.execution-tab:is([data-status="paused"], [data-status="starting"], [data-status="stopping"]) > i { background:#e5ac45; }
+.execution-tab[data-status="failed"] > i { background:#ef6070; }
+.execution-tab:is([data-status="idle"], [data-status="stopped"], [data-status="completed"]) > i { background:var(--muted); }
+.runtime-endpoints article.selected { outline:1px solid var(--accent); }
+.runtime-endpoints article > :is(small, details) { grid-column:1/-1; }
+/* Several endpoints: two short lines each, so they fit in the lower pane together. */
+.runtime-endpoints.several { gap:4px; padding:6px; }
+.runtime-endpoints.several article { display:flex; flex-wrap:wrap; align-items:center; gap:0 10px; padding:2px 7px; }
+.runtime-endpoints.several article > code { order:0; flex:1 1 170px; }
+.runtime-endpoints.several article > span { order:2; font-size:10px; }
+.runtime-endpoints.several article > button { order:1; min-height:0; height:auto; padding:0 6px; font-size:11px; }
+.runtime-endpoints.several article > :is(small, details) { order:3; font-size:10px; }
+.runtime-endpoints.several article > details[open] { flex-basis:100%; }
+.runtime-endpoints.several article summary { font-size:10px; }
+.runtime-endpoints.several .endpoint-task > button { min-height:0; height:auto; padding:0 6px; font-size:11px; }
+.runtime-endpoints article summary { cursor:pointer; font-size:11px; }
+.runtime-endpoints article details > div { display:flex; flex-wrap:wrap; gap:6px; padding-top:5px; overflow-wrap:anywhere; }
+.runtime-endpoints .endpoint-task > button { margin-inline-start:6px; }
+.execution-log-details { display:grid; gap:2px; margin:3px 0; color:var(--text); font-size:11px; }
+.execution-log-details > details { min-width:0; }
+.execution-log-details summary { cursor:pointer; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.execution-log-details summary > b { color:var(--muted); }
+.execution-log-details > details[open] > summary > code { display:none; }
 .app > main:has(> .orchestrator-empty):has(> .execution-console) { grid-template-rows:34px minmax(0,1fr) minmax(0,min(var(--config-height,285px),65%)); }
 .app > main:has(> .execution-console) > .orchestrator-empty { grid-row:2; }
 .app > main:has(> .orchestrator-empty) > .execution-console { grid-row:3 !important; }

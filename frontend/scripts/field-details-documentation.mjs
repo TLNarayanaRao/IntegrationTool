@@ -60,7 +60,6 @@ java:artifactPath|Path of the JAR, .class or .java file on the computer that run
 python:artifactPath|Path of the .py file or of the folder with the package, on the computer that runs the task.
 className|Full class name, for example com.example.PriceTool.
 java:method|Name of the public method to call.
-instantiate|On creates an object of the class with its default constructor before the call. Off calls a static method.
 java:sourceCode|Java source of the class named in Class name. It needs a JDK on the computer that runs the task.
 python:sourceCode|Python source that defines the function named in Function.
 moduleName|Module inside the package, for example pricing.rules. Blank uses the name of the file.
@@ -365,7 +364,6 @@ accessToken|Access token for signing in. Bind it to a protected environment prop
 oktaTokenEndpoint|Token address of the Okta application.
 oktaEndpointUrl|Address of the Okta organization, for example https://example.okta.com.
 provideCommandOutput|On returns what the command prints in output and error.
-removeParameterQuotes|On removes the quotation marks around arguments before the command starts.
 external_command:outputFile|File that receives the output of the command. Blank keeps the output in the result.
 outputLineSplitting|None returns the output as one text. The other choices return a list, split at line ends or at Split token.
 replaceEnvironment|On starts the command with only the variables listed in Environment. Off adds them to the variables of the runtime.
@@ -394,16 +392,14 @@ odbcDriver|Name of the installed ODBC driver, for example ODBC Driver 18 for SQL
 connectionFactoryClass|Java class of the connection factory. Blank uses the class of the selected provider.
 entityType|Queue or topic.
 destinationType|Queue sends straight to a queue. Exchange sends to an exchange, which passes the message on by its routing key.
-exchangeType|Kind of the exchange: direct, topic, fanout or headers. It must match the exchange on the broker.
 exchangeName|Name of the exchange.
 routingKey|Key by which the exchange chooses the queues.
-receiverMode|PeekLock keeps the message until it is acknowledged. ReceiveAndDelete removes it at once.
-receiveType|Which Azure Service Bus sessions to read: the first free one, a specific one or all.
+receiveType|Which Azure Service Bus session to read: the next one that has messages, or the one with the session ID below.
 snowflake:provider|Identity provider that issues the token.
 jms:provider|JMS product. A preset fills in class names and naming settings.
 brokerType|Broker product. It decides which settings are shown.
 amqpVersion|Protocol version of the broker. RabbitMQ normally uses AMQP-0-9-1.
-useRetry|On tries again when the operation fails.
+useRetry|On tries again when the message could not be moved to the dead-letter queue, as the three settings below say. A message whose lock expired is not tried again.
 dead_letter:maxAttempts|Most attempts.
 retryAttempts|Further attempts to connect after a failure.
 retryCount|Further attempts after the first failure, from 0 to 100.
@@ -536,7 +532,7 @@ lastSubset|True for the last part, or when parts are not used.
 stageType|Where the files are placed before loading: the stage of the user, of the table, a named stage or Amazon S3.
 namedStage|Name of the stage.
 fileFormat|Format of the files.
-loadOptions|Further options for the COPY statement, as an object.
+loadOptions|Further options of the Snowflake COPY INTO statement, as an object, for example {"FORCE": true, "FIELD_DELIMITER": "|"}. Names that COPY INTO does not have are refused, and file format options need a file instead of mapped rows.
 otherProperties|Further driver settings as an object, with the exact names of the driver.
 clientProperties|Further Kafka client settings as an object, with the exact names of the client library.
 durableSubscription|On keeps messages while the application is stopped.
@@ -544,7 +540,6 @@ sharedSubscription|On lets several receivers share one subscription.
 sessionEnabled|On reads from Azure Service Bus sessions.
 sessionId|Session to read. Used for a specific session.
 sessionID|Session that the message belongs to.
-maxConcurrentSessions|Most sessions read at the same time.
 serviceThreads|Worker threads of the connection.
 sessionCount|Messages processed at the same time.
 flat:header|On treats the first line as column names.
@@ -618,8 +613,6 @@ overrideDatabaseName|Database to use instead of the one of the connection.
 overrideSchemaName|Schema to use instead of the one of the connection.
 createTableFromXsd|On creates the table from the selected schema when it is missing.
 createTableIfNoneExists|On creates the table from the metadata when it is missing.
-getCorrelationID|On returns the correlation ID of the message.
-getMessageID|On returns the ID of the sent message.
 deadLetterReason|Short reason that is kept with the rejected message.
 deadLetterErrorDescription|Longer description that is kept with the rejected message.
 prettyPrint|On writes the document with line breaks and indentation.

@@ -305,7 +305,7 @@ applied. Use **Revalidate** to rerun the checks while the list is open.
 
 ## Execution and logs pane
 
-Click **Run** or **Debug** to open **Execution / Debug** automatically in the lower pane, replacing the activity Configuration and Input tabs. The canvas remains visible above it. Run logs update while the task executes; debug logs update as you step or continue. Listener endpoints and generated outputs appear beside the logs.
+Click **Run** or **Debug** to open **Execution / Debug** automatically in the lower pane, replacing the activity Configuration and Input tabs. The canvas remains visible above it. Run logs update while the task executes; debug logs update as you step or continue. Listener endpoints and generated outputs appear beside the logs. When several tasks run or debug together, the list shows the endpoints and event receivers of every task that is still running, with the task name and its status. **Show this task** selects that task's logs. A refresh of the browser does not stop them: when you open the project again, Studio shows the running tasks and endpoints, and **Stop** works as before.
 
 Live activity values start fresh for each Run, Debug, and listener job. When a
 Subtask is called again, its live output reflects the latest invocation. An
@@ -315,7 +315,7 @@ and timing information.
 
 The pane stays open while Debug is paused or a receiver is listening. It closes when execution completes or is stopped, restoring the selected activity tab. It stays open after a failure, so the error remains in view, and after a Debug session that never paused. Its splitter resizes the lower pane; the expand and full-screen controls provide more space. To inspect retained logs after a session ends, choose **Window → Execution & Debug**.
 
-Click an activity on the canvas to replace the execution pane with that activity's **Configuration** tab. Its **Input** and **Output** tabs remain available for inspecting the mappings and schemas. Debugging continues in its current running or paused state; activity selection does not stop or restart the session. Use **Execution Logs** on the debug ribbon, or **Window → Execution & Debug**, to return to the live logs.
+Click an activity on the canvas to replace the execution pane with that activity's **Configuration** tab. Its **Input** and **Output** tabs remain available for inspecting the mappings and schemas. Debugging continues in its current running or paused state; activity selection does not stop or restart the session. The **Debug** tab beside the configuration tabs returns to the live logs in one click (it is named **Run** for a Run). The configuration tabs also stay above the logs, so you can go back to the selected activity the same way. The dot on the tab shows whether the job is running, paused, failed or finished. **Execution Logs** on the debug ribbon and **Window → Execution & Debug** do the same.
 
 When running Studio in a browser from a source checkout, the runtime serves `frontend/dist`. After updating the source, run `npm.cmd run build` from the `frontend` directory, then reload Studio in the browser (Ctrl+Shift+R in Firefox). A build written to a separate test output directory does not update the browser-served Studio. Short Run tasks can finish and close the pane immediately; use **Window → Execution & Debug** to review their retained logs, or set a breakpoint before debugging to keep the session paused.
 
@@ -459,7 +459,31 @@ An EMS/JMS, Kafka, Pub/Sub, SAP, timer, or file listener displays **ready · wai
 - **Run to Selected** logs a warning when the job ends without reaching the selected activity.
 - Run and Debug do not overlap: starting a Run stops the project's open debug session, and Debug refuses to start while a Run of the project is still executing.
 - A paused or listening session with no Studio request for 30 minutes is stopped, which releases its transactions, locks and deliveries. Set `MINA_DEBUG_IDLE_TIMEOUT` (seconds, `0` to disable) to change this.
+- Studio loads the outputs of a paused, listening or finished Run or Debug once, and again only after something changes. A job with a large payload does not slow down the events that follow it. While a job runs, and for sessions with watches or Shared Variables, the values are refreshed each time.
+
 ## Monitor Run and Debug logs
+
+### Details of every step in Debug
+
+Each step in the Debug log shows the data that it worked with. Select a line to open it, or use **Expand details** to open all of them. The search box also finds text in the details.
+
+| Detail | Shown for |
+| --- | --- |
+| Event data | A request or message that started the job |
+| Input | The mapped input values, or the payload that the activity received |
+| Configuration | The settings as you entered them, with the name of the connection |
+| Output | The result of the activity, Sub Task or job |
+| Variables changed | The Task Variables that the step set |
+| Error | The type, code, message and cause of a failure |
+
+A `Transition` line (level DEBUG) names the path that was taken, its condition, and the paths that were not taken.
+
+- Password properties and fields with names such as password, token, API key or Authorization show `••••••`.
+- Long texts, lists and documents are shortened. The Output tab of the activity has the full value.
+- The session keeps the details of its latest 200 steps. Older entries keep their message.
+- Details are shown only in the open session. They are not written to the log files, and Run does not collect them.
+
+### Use the monitor
 
 Select **Execution Monitor** in the Studio ribbon to reopen the monitor during or after a run. Turn on **Keep open after execution** to inspect logs after a Run or Debug session completes, fails, or stops. During Debug, use the current activity button in the monitor to open its configuration.
 

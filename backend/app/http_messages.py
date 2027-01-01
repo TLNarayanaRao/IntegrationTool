@@ -35,6 +35,7 @@ def response_message(config, default_body=None):
     cookies=repeating(standard.get('Cookies'))
     if cookies not in (None,'',[]):header('set-cookie',cookies)
     status=config.get('statusCode',200)
+    if status=='':status=200  # a cleared field; a mapping that gives null is still refused
     line=standard.get('StatusLine')
     status_line={}
     if isinstance(line,dict):

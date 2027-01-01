@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import logging
 import re
 import tempfile
@@ -77,6 +78,68 @@ def _file_format_sql(value: Any) -> str:
     if name.upper() not in _FILE_FORMAT_TYPES:
         raise SnowflakeAdapterError(f"Unsupported Snowflake file format {name!r}")
     return f"TYPE={name.upper()}"
+
+
+# Options of COPY INTO that the Load options input can add. The stage, files, pattern of
+# errors, purge and validation have settings of their own.
+_COPY_OPTIONS = {"SIZE_LIMIT": "number", "RETURN_FAILED_ONLY": "boolean", "ENFORCE_LENGTH": "boolean", "TRUNCATECOLUMNS": "boolean",
+                 "FORCE": "boolean", "LOAD_UNCERTAIN_FILES": "boolean",
+                 "MATCH_BY_COLUMN_NAME": ("CASE_SENSITIVE", "CASE_INSENSITIVE", "NONE")}
+_FORMAT_OPTIONS = {"COMPRESSION": "text", "RECORD_DELIMITER": "text", "FIELD_DELIMITER": "text", "MULTI_LINE": "boolean", "PARSE_HEADER": "boolean",
+                   "SKIP_HEADER": "number", "SKIP_BLANK_LINES": "boolean", "DATE_FORMAT": "text", "TIME_FORMAT": "text",
+                   "TIMESTAMP_FORMAT": "text", "BINARY_FORMAT": ("HEX", "BASE64", "UTF8"), "ESCAPE": "text", "ESCAPE_UNENCLOSED_FIELD": "text",
+                   "TRIM_SPACE": "boolean", "FIELD_OPTIONALLY_ENCLOSED_BY": "text", "NULL_IF": "list", "ERROR_ON_COLUMN_COUNT_MISMATCH": "boolean",
+                   "REPLACE_INVALID_CHARACTERS": "boolean", "EMPTY_FIELD_AS_NULL": "boolean", "SKIP_BYTE_ORDER_MARK": "boolean", "ENCODING": "text",
+                   "ENABLE_OCTAL": "boolean", "ALLOW_DUPLICATE": "boolean", "STRIP_OUTER_ARRAY": "boolean", "STRIP_NULL_VALUES": "boolean",
+                   "IGNORE_UTF8_ERRORS": "boolean", "PRESERVE_SPACE": "boolean", "STRIP_OUTER_ELEMENT": "boolean", "DISABLE_AUTO_CONVERT": "boolean",
+                   "BINARY_AS_TEXT": "boolean", "USE_LOGICAL_TYPE": "boolean", "USE_VECTORIZED_SCANNER": "boolean"}
+
+
+def _option_sql(name: str, kind: Any, value: Any) -> str:
+    def quoted(item):
+        return "'" + str(item).replace("\\", "\\\\").replace("'", "''") + "'"
+    if kind == "boolean":
+        text = str(value).strip().lower()
+        if text not in ("true", "false", "1", "0", "yes", "no", "on", "off"):
+            raise SnowflakeAdapterError(f"Load option {name} must be true or false")
+        return f"{name}={'TRUE' if _bool(value) else 'FALSE'}"
+    if kind == "number":
+        text = str(value).strip()
+        if isinstance(value, bool) or not re.fullmatch(r"[0-9]+(\.0+)?", text):
+            raise SnowflakeAdapterError(f"Load option {name} must be a whole number")
+        return f"{name}={text.split('.')[0]}"
+    if kind == "list":
+        return f"{name}=({', '.join(quoted(item) for item in (value if isinstance(value, list) else [value]))})"
+    if isinstance(kind, tuple):
+        if str(value).strip().upper() not in kind:
+            raise SnowflakeAdapterError(f"Load option {name} must be one of {', '.join(kind)}")
+        return f"{name}={str(value).strip().upper()}"
+    return f"{name}={quoted(value)}"
+
+
+def _load_options(value: Any) -> tuple[dict, str]:
+    """The file format options (by name) and the copy options of the Load options input."""
+    if value in (None, "", {}):
+        return {}, ""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            value = None
+    if not isinstance(value, dict):
+        raise SnowflakeAdapterError("Load options must be an object, for example {\"FORCE\": true}")
+    formats, copies = {}, []
+    for key, item in value.items():
+        name = str(key).strip().upper()
+        if item is None:
+            continue
+        if name in _FORMAT_OPTIONS:
+            formats[name] = _option_sql(name, _FORMAT_OPTIONS[name], item)
+        elif name in _COPY_OPTIONS:
+            copies.append(" " + _option_sql(name, _COPY_OPTIONS[name], item))
+        else:
+            raise SnowflakeAdapterError(f"Load option {name!r} is not supported. Use the option names of COPY INTO; the stage, error, purge and validation options have settings of their own")
+    return formats, "".join(copies)
 
 
 def _on_error_value(cfg: dict) -> str:
@@ -341,7 +404,7 @@ def _mock_execute(operation: str, cfg: dict, records: list[dict]) -> dict:
         failed = int(cfg.get("mockFailedRows") or 0)
         return {"rowsAttempted": len(records), "rowsAffected": max(0, len(records) - failed), "batchFailures": [] if not failed else [{"batch": 1, "reason": "Configured mock failure", "failedRows": failed}]}
     if operation in ("update", "delete"):
-        return {"rowsAffected": int(cfg.get("mockRowsAffected", len(records) or 1))}
+        return {"rowsAffected": int(cfg["mockRowsAffected"] if cfg.get("mockRowsAffected") not in (None, "") else len(records) or 1)}
     if operation == "bulk_load":
         return {"loadResults": cfg.get("mockLoadResults") or [{"FILE": cfg.get("filePath") or "mock.csv", "STATUS": "LOADED", "ROWS_PARSED": len(records), "ROWS_LOADED": len(records), "ERROR_LIMIT": 0, "ERRORS_SEEN": 0, "FIRST_ERROR": None, "FIRST_ERROR_LINE": None, "FIRST_ERROR_CHARACTER": None, "FIRST_ERROR_COLUMN_NAME": None}]}
     raise SnowflakeAdapterError(f"Unsupported Snowflake operation {operation}")
@@ -478,6 +541,12 @@ def execute(connection_config: dict, cfg: dict, payload: Any) -> dict:
             else:
                 stage = _stage_reference(cfg.get("namedStage"))
             format_sql = _file_format_sql(cfg.get("fileFormat"))
+            format_options, copy_options = _load_options(cfg.get("loadOptions"))
+            if format_options and stage_type != "AmazonS3" and not cfg.get("filePath"):
+                raise SnowflakeAdapterError(f"Load option {next(iter(format_options))} describes a file. Map Local file, or remove the option: MINA writes the file of mapped rows itself")
+            if "PARSE_HEADER" in format_options or "SKIP_HEADER" in format_options:
+                format_sql = format_sql.replace(" SKIP_HEADER=1", "")
+            format_sql = " ".join([format_sql, *format_options.values()])
             on_error = _on_error_value(cfg)
             file_path = cfg.get("filePath")
             temporary = None
@@ -512,7 +581,7 @@ def execute(connection_config: dict, cfg: dict, payload: Any) -> dict:
                 temporary_table = _identifier(f"IF_BULK_{uuid.uuid4().hex[:12]}")
                 cursor.execute(f"CREATE TEMP TABLE {temporary_table} LIKE {table}")
                 copy_target = temporary_table
-            cursor.execute(f"COPY INTO {copy_target} FROM {stage}{files_clause} FILE_FORMAT=({format_sql}) ON_ERROR='{on_error}' PURGE={'TRUE' if _bool(cfg.get('purgeStageFiles')) else 'FALSE'}{validation}")
+            cursor.execute(f"COPY INTO {copy_target} FROM {stage}{files_clause} FILE_FORMAT=({format_sql}) ON_ERROR='{on_error}' PURGE={'TRUE' if _bool(cfg.get('purgeStageFiles')) else 'FALSE'}{copy_options}{validation}")
             names = [item[0] for item in cursor.description or []]
             rows = [dict(zip(names, row)) for row in cursor.fetchall()] if cursor.description else []
             if temporary_table:

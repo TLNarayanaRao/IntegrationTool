@@ -553,7 +553,7 @@ class DataFormats:
 
     @staticmethod
     def as_bool(value,default=False):
-        return default if value is None else str(value).lower() in ('true','1','yes','on')
+        return default if value is None or value == '' else str(value).strip().lower() in ('true','1','yes','on')
 
     @staticmethod
     def delimited_rows(text,delimiter,any_character=False):
@@ -884,7 +884,7 @@ class DataFormats:
         mode = str(cfg.get('schemaType') or 'Native JSON').lower()
         if mode not in ('native json', 'generic', 'xsd'): raise ValueError('Unknown JSON schema type')
         source=cfg.get('jsonString',cfg.get('value',cfg.get('source',ctx['last']))) if operation=='parse' else cfg.get('xmlString',cfg.get('value',cfg.get('source',ctx['last'])))
-        if isinstance(source, dict) and operation == 'parse' and self.as_bool(cfg.get('unwrapDocumentEnvelope', True)):
+        if isinstance(source, dict) and operation == 'parse' and self.as_bool(cfg.get('unwrapDocumentEnvelope'), True):
             source = next((source[key] for key in ('jsonString','content','body') if key in source and source[key] is not None), source)
         if operation == 'parse':
             if not isinstance(source, (str, bytes, bytearray)): value = source
@@ -934,7 +934,7 @@ class DataFormats:
         return self.serialize_json(source, cfg)
 
     def serialize_json(self, source, cfg, pretty_default=True):
-        try: indent = int(cfg.get('indent', 2)) if self.as_bool(cfg.get('prettyPrint'), pretty_default) else None
+        try: indent = int(2 if cfg.get('indent') in (None, '') else cfg['indent']) if self.as_bool(cfg.get('prettyPrint'), pretty_default) else None
         except (TypeError, ValueError): raise ValueError('JSON indent must be an integer between 0 and 16') from None
         if indent is not None and not 0<=indent<=16:raise ValueError('JSON indent must be between 0 and 16')
         content = dumps_exact(source, indent=indent, allow_nan=False,ensure_ascii=self.as_bool(cfg.get('asciiOnly', False)), separators=None if indent is not None else (',', ':'))
@@ -1057,7 +1057,7 @@ class DataFormats:
         from .schema_validation import schema_errors
         try:schema=json.loads(content) if isinstance(content,str) else content
         except ValueError as error:raise MinaFault('A valid JSON Schema is required',fault_type='ValidationException') from error
-        errors=schema_errors(value,schema)
+        errors=schema_errors(value,schema,batch=True)
         if errors: raise MinaFault('JSON schema validation failed: ' + '; '.join(errors), fault_type='ValidationException', details={'errors': errors})
 
     def flat_data(self, cfg, ctx):
@@ -1106,7 +1106,7 @@ class DataFormats:
         if cfg.get('lineSeparator') not in (None, '') and str(cfg['lineSeparator']).lower() not in ('lf','crlf','cr','auto'):
             raise ValueError('Unknown line separator; select Auto, LF, CRLF or CR')
         if line_ending not in ('\n', '\r\n', '\r'): raise ValueError('Unsupported data line ending')
-        trim_values = self.as_bool(cfg.get('trimValues', True))
+        trim_values = self.as_bool(cfg.get('trimValues'), True)
         kind_cache = {}  # column index -> type; names are fixed for one parse
         def typed(value, index, name=None):
             if trim_values: value = value.strip(_FIELD_SPACE)
@@ -1238,7 +1238,7 @@ class DataFormats:
             header = not fixed and self.as_bool(cfg.get('header'), True)
             key = (identity, fixed, delimiter, cfg.get('separatorRule'), header_chars, header, blank_policy, tuple(fields),
                    tuple(types), tuple(offsets) if fixed else (), width_total if fixed else 0, line_ending,
-                   self.as_bool(cfg.get('trimValues', True)), cfg.get('fillCharacter'), self.as_bool(cfg.get('strictColumns')),
+                   self.as_bool(cfg.get('trimValues'), True), cfg.get('fillCharacter'), self.as_bool(cfg.get('strictColumns')),
                    self.as_bool(cfg.get('continueOnError')), self.as_bool(cfg.get('validateOutput')), schema,
                    nested,json.dumps(cfg.get('fieldPaths'),sort_keys=True),cfg.get('quoteRecovery'),cfg.get('maxRecordLines'),cfg.get('streamMaxRecordBytes'))
             previous = state.get(activity) if automatic else None
@@ -1404,9 +1404,9 @@ class DataFormats:
             # Extra record fields are rejected only by strictColumns (checked above),
             # matching multi-character and fixed-width rendering.
             output = io.StringIO(); writer = csv.writer(output, delimiter=delimiter, lineterminator=line_ending)
-            if self.as_bool(cfg.get('header', True)): writer.writerow(names)
+            if self.as_bool(cfg.get('header'), True): writer.writerow(names)
             writer.writerows(rows_text); content = output.getvalue()
-            if not self.as_bool(cfg.get('includeFinalLineSeparator', True)): content = content.removesuffix(line_ending)
+            if not self.as_bool(cfg.get('includeFinalLineSeparator'), True): content = content.removesuffix(line_ending)
         else:
             any_character=str(cfg.get('separatorRule','single')).lower()=='any-character'
             separator=delimiter[0] if any_character and not cfg.get('dataFormatId') else delimiter
@@ -1418,7 +1418,7 @@ class DataFormats:
                 needs_quote='"' in value or '\r' in value or '\n' in value or (single and not value) or (
                     any(char in value for char in delimiter) if any_character else (value+separator).find(separator)!=len(value))
                 return '"'+value.replace('"','""')+'"' if needs_quote else value
-            rows = ([separator.join(quote(name) for name in names)] if self.as_bool(cfg.get('header', True)) else []) + [separator.join(quote(value) for value in values) for values in rows_text]
+            rows = ([separator.join(quote(name) for name in names)] if self.as_bool(cfg.get('header'), True) else []) + [separator.join(quote(value) for value in values) for values in rows_text]
             content = line_ending.join(rows) + (line_ending if self.as_bool(cfg.get('includeFinalLineSeparator', False)) else '')
         if not names: content = ''  # No records and no configured fields: no header line either.
         return {'content': content,'text':content, 'Text':content, 'recordCount': len(records), 'fields':names}

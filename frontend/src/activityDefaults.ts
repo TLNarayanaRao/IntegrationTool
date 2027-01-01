@@ -41,7 +41,7 @@ export function defaultActivityConfig(d: Definition, { resources, callTarget, ad
     if (d.type === "jms") config.resourceId = preferredJmsConnection(resources, d.variant === "jboss")?.id || "";
     if (d.variant) config.variant = d.variant;
     if (d.type === "jms") Object.assign(config, { messagingStyle: "Queue", messageType: "Text", acknowledgeMode: ["get_queue_message", "receive_message", "wait_request"].includes(d.operation || "") ? "Auto" : undefined, deliveryMode: "Persistent", priority: 4, expiration: 0, maxSessions: 1, receiveTimeout: 30000, requestTimeout: 30000, dynamicProperties: "{}" });
-    if (d.type === "kafka") Object.assign(config, { acknowledgeMode: d.operation === "receive" || d.operation === "get" ? "Auto" : undefined, keySerializer: "String", valueSerializer: "String", keyDeserializer: "String", valueDeserializer: "String", waitForDelivery: false, acks: "all", compressionType: "none", retries: 3, bufferMemory: 33554432, batchSize: 16384, lingerMs: 0, maxRequestSize: 1048576, enableIdempotence: false, enableAutoCommit: d.operation !== "receive", autoOffsetReset: "earliest", fetchMinBytes: 1, maxPollRecords: 1, sessionTimeoutMs: 45000, heartbeatIntervalMs: 3000, additionalProperties: "{}" });
+    if (d.type === "kafka") Object.assign(config, { acknowledgeMode: d.operation === "receive" || d.operation === "get" ? "Auto" : undefined, keySerializer: "String", valueSerializer: "String", keyDeserializer: "String", valueDeserializer: "String", waitForDelivery: false, acks: "all", compressionType: "none", retries: 3, bufferMemory: 33554432, batchSize: 16384, lingerMs: 0, maxRequestSize: 1048576, enableIdempotence: false, enableAutoCommit: d.operation !== "receive", autoOffsetReset: "earliest", fetchMinBytes: 1, sessionTimeoutMs: 45000, heartbeatIntervalMs: 3000, additionalProperties: "{}" });
     if (d.type === "pubsub") Object.assign(config, { acknowledgeMode: d.operation === "subscribe" ? "Auto" : undefined, receiveTimeout: 10, publishTimeout: 60, waitForDelivery: false, batchMaxMessages: 100, batchMaxBytes: 1048576, attributes: {}, data: "${last}" });
     if (d.type === "sap")
       Object.assign(config, {
@@ -78,11 +78,10 @@ export function defaultActivityConfig(d: Definition, { resources, callTarget, ad
       Object.assign(config, {
         resourceId: resources.find((r) => r.type === "amqp")?.id || "",
         queueName: "", entityType: "Queue", entityName: "", subscriptionName: "",
-        destinationType: "Queue", exchangeType: "direct", exchangeName: "", routingKey: "",
+        destinationType: "Queue", exchangeName: "", routingKey: "",
         ...(d.operation === "send" ? { declareQueue: true, queueDurable: "" } : {}),
         messageType: "TextMessage", acknowledgeMode: d.operation === "receive" ? "Auto" : "Auto",
-        deliveryMode: "Persistent", expiration: 0, priority: 4, getMessageID: true,
-        maxMessages: 1, receiverMode: "PeekLock", durableSubscription: false, sharedSubscription: false,
+        deliveryMode: "Persistent", expiration: 0, priority: 4,
         useRetry: false, totalTimeoutSeconds: 12, maxAttempts: 10, backoffTimeMsec: 1000,
       });
     if (d.type === "excel" && d.operation === "write") Object.assign(config, { outputMode: "base64", filePath: "", overwrite: false, sheetName: "Sheet1", columns: "", includeHeader: true, flattenNested: true, typedDates: true });
@@ -97,7 +96,7 @@ export function defaultActivityConfig(d: Definition, { resources, callTarget, ad
       ldap_search: { filter: "(objectClass=*)", scope: "subtree", attributes: "", sizeLimit: 1000, pageSize: 0 },
       ldap_modify: { changeType: "modify" },
     } as Record<string, object>)[d.operation || ""] || {});
-    if (d.type === "basic" && d.operation === "external_command") Object.assign(config, { command: "", provideCommandOutput: true, removeParameterQuotes: false, outputFile: "", outputLineSplitting: "None", splitToken: "", workingDirectory: "", environment: "", timeoutSeconds: 300, encoding: "utf-8" });
+    if (d.type === "basic" && d.operation === "external_command") Object.assign(config, { command: "", provideCommandOutput: true, outputFile: "", outputLineSplitting: "None", splitToken: "", workingDirectory: "", environment: "", timeoutSeconds: 300, encoding: "utf-8" });
     if (d.type === "basic") Object.assign(config, ({
       cache_get: { cacheNamespace: "default", cacheStore: "memory" },
       cache_put: { cacheNamespace: "default", cacheStore: "memory", ttlSeconds: 300, onlyIfAbsent: false },

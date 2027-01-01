@@ -3139,7 +3139,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
     if field_errors:
         diagnostics.update(mappingErrors=list(field_errors.values()), mappingErrorsTruncated=truncated)
     if options.get('removeEmptyStructures'): result = _clean_empty(result)
-    if options.get('nativeXmlOutput'):
+    if str(options.get('nativeXmlOutput') or '').strip().lower() in ('true', '1', 'yes', 'on'):
         from .data_formats import DataFormats, render_xsd_value, xsd_shape
         from .mapper_xml import element_value, parse_xml, xml_result_shape
         if not isinstance(schema, str) or not schema.lstrip().startswith('<'):

@@ -1,4 +1,4 @@
-import asyncio, base64, io, json, os, socket, sys, tarfile, traceback, zipfile
+import asyncio, hashlib, base64, io, json, os, socket, sys, tarfile, traceback, zipfile
 import re
 import platform
 import logging
@@ -67,7 +67,7 @@ from .raw_python_support.deployment_values import property_text
 from .mapper_binding import generate_binding, reopen_binding
 from .script_transform import ScriptTransformError, execute_details as execute_script_transform
 from .transform_compat import LEGACY_SCRIPT_KIND
-from .sap import idoc_delivery_details, sap_adapter, sap_listener_owner
+from .sap import idoc_delivery_details, sap_adapter, sap_listener_owner, sap_settings
 from .snowflake import snowflake_adapter
 from .jdbc import jdbc_adapter
 from .amqp import amqp_adapter
@@ -194,7 +194,9 @@ async def _persist_debug_logs(state):
         cursor = max(0, int(state.get('persistedLogCount', 0)) - dropped)
         total = dropped + len(logs)
         if cursor < len(logs):
-            write = asyncio.create_task(_write_runtime_logs(state['project'], state.get('environment', 'local'), logs[cursor:]))
+            # Details hold the data of the job. They are for the open session and do not go to the log file.
+            entries = [{key: value for key, value in entry.items() if key != 'details'} if 'details' in entry else entry for entry in logs[cursor:]]
+            write = asyncio.create_task(_write_runtime_logs(state['project'], state.get('environment', 'local'), entries))
             try:
                 await asyncio.shield(write)
             except asyncio.CancelledError:
@@ -1167,7 +1169,7 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
             try:
                 cfg = runtime.resolve(activity.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item})
                 resource = resources.get(cfg.get('resourceId'))
-                if resource: cfg = {**runtime.resolve(resource.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item}), **cfg}
+                if resource: cfg = sap_settings(runtime.resolve(resource.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item}), cfg)
                 sap_adapter.stop_listener(cfg, sap_listener_owner(item.id, task.id, activity.id))
             except Exception:
                 pass
@@ -1192,7 +1194,7 @@ async def _continuous_sap_event_loop(item: Project, task, activity, environment:
     try:
         configured = runtime.resolve(activity.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item})
         resource = resources.get(configured.get('resourceId'))
-        sap_config = {**(runtime.resolve(resource.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item}) if resource else {}), **configured}
+        sap_config = sap_settings(runtime.resolve(resource.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item}) if resource else {}, configured)
         worker_count = max(1, min(64, int(sap_config.get('maxConcurrentIdocs') or sap_config.get('maximumConnections') or sap_config.get('connectionCount') or 8)))
     except (TypeError, ValueError):
         worker_count = 8
@@ -1336,7 +1338,7 @@ def _start_continuous_listener(item: Project, task, activity, environment: str, 
         context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}, 'project': item}
         cfg = runtime.resolve(activity.config, context)
         resource = next((value for value in item.resources if value.id == cfg.get('resourceId')), None)
-        if resource: cfg = {**runtime.resolve(resource.config, context), **cfg}
+        if resource: cfg = sap_settings(runtime.resolve(resource.config, context), cfg)
         sap_adapter.stop_listener(cfg)
     receivers = 1
     if not debug_session_id and (activity.type in ('kafka', 'pubsub', 'ems', 'jms') or activity.config.get('operation') == 'mllp_receive'):
@@ -1593,12 +1595,37 @@ def _plain_json_response(payload, response: Response | None = None):
     return result
 
 
+def _json_pieces(value, dump, depth=6):
+    """The JSON of ``value`` in small pieces.
+
+    One call of the JSON writer holds the interpreter until it ends, also in a worker
+    thread. Between pieces, listeners and other requests get their turn.
+    """
+    if depth and type(value) is dict and value and all(type(key) is str for key in value):
+        separator = '{'
+        for key, child in list(value.items()):
+            yield f'{separator}{dump(key)}:'
+            yield from _json_pieces(child, dump, depth - 1)
+            separator = ','
+        yield '}'
+    elif type(value) is list and len(value) > 50:
+        separator = '['
+        for start in range(0, len(value), 50):
+            if part := value[start:start + 50]:
+                yield separator + dump(part)[1:-1]
+                separator = ','
+        yield ']'
+    else:
+        yield dump(value)
+
+
 class _SnapshotResponse(JSONResponse):
     """Refuses bytes, so that FastAPI's encoder writes them as before (readable text stays text)."""
 
     def render(self, content) -> bytes:
         def refuse(item): raise TypeError(f'{type(item).__name__} needs the framework encoder')
-        return _dumps_exact(content, default=refuse, ensure_ascii=False, allow_nan=False, indent=None, separators=(',', ':')).encode('utf-8')
+        def dump(item): return _dumps_exact(item, default=refuse, ensure_ascii=False, allow_nan=False, indent=None, separators=(',', ':'))
+        return ''.join(_json_pieces(content, dump)).encode('utf-8')
 
 
 def _execution_response(payload):
@@ -1617,10 +1644,30 @@ def _execution_endpoint(register):
     def decorate(handler):
         @wraps(handler)
         async def send(*args, **kwargs):
-            return _execution_response(await handler(*args, **kwargs))
+            payload = await handler(*args, **kwargs)
+            if isinstance(payload, Response):
+                return payload
+            # Outputs can be many megabytes; listeners keep answering while they are written.
+            return await asyncio.to_thread(_execution_response, payload)
         register(send)
         return handler
     return decorate
+
+
+def _unchanged():
+    return Response(status_code=204, headers={'Cache-Control': 'no-store'})
+
+
+def _run_token(key):
+    """Names the state of a Run that waits for an event or has ended; see DebugManager.state_token."""
+    state = runtime_states.get(key)
+    if not state or state.get('status') == 'running':
+        return None
+    logs, last = state.get('logs') or [], state.get('lastExecution') or {}
+    newest = (logs[-1].get('time'), logs[-1].get('message')) if logs else None
+    seen = (key, state.get('status'), len(logs), newest, state.get('endpoints'), last.get('correlationId'), last.get('endedAt'),
+            len(state.get('executions') or ()))
+    return hashlib.sha256(repr(seen).encode('utf-8', 'replace')).hexdigest()[:24]
 
 
 def _execution_summary(row):
@@ -1628,12 +1675,15 @@ def _execution_summary(row):
 
 
 @_execution_endpoint(app.get('/api/projects/{project_id}/runtime-state'))
-async def runtime_state(project_id: str, detail: Literal['full', 'live', 'analytics', 'pending'] = 'full'):
+async def runtime_state(project_id: str, detail: Literal['full', 'live', 'analytics', 'pending'] = 'full', known: str | None = None):
     # Runtime polling only needs existence. Keep deserializing installed
     # implementations on the edit and execution paths.
     exists = await asyncio.to_thread((project_dir(project_id) / 'project.json').is_file)
     if not exists and not await asyncio.to_thread(get_project, project_id):
         raise HTTPException(404, 'Project not found')
+    token = _run_token(project_id) if detail == 'live' and runtime.execution_snapshot(project_id) is None else None
+    if known and token == known:
+        return _unchanged()
     state = runtime_states.get(project_id, {'status': 'stopped', 'logs': [], 'endpoints': [], 'activityOutputs': {}, 'taskOutputs': {}, 'lastExecution': None, 'executions': []})
     if detail == 'pending' and state['status'] not in ('running', 'listening'):
         # The launch response carries final outputs. A poll can race startup
@@ -1661,7 +1711,7 @@ async def runtime_state(project_id: str, detail: Literal['full', 'live', 'analyt
         state = {**state, 'taskOutputs': {}, 'activityOutputs': {
             key: {field: value for field, value in record.items() if field != 'input'}
             for key, record in state.get('activityOutputs', {}).items()}}
-    return state
+    return {**state, 'stateToken': token} if token else state
 
 @app.get('/api/projects/{project_id}/logs')
 def project_logs(project_id: str, limit: int = 1000, environment: str = 'local'):
@@ -4528,11 +4578,31 @@ async def _execute_batch_task(snapshot: Project, http_request: Request, request,
         execution_owner.reset(token)
 
 
+def _batch_token(project_id: str, batch: dict, selected: str | None):
+    row = batch['tasks'].get(selected)
+    if not row:
+        return None
+    session = debugger.sessions.get(row.get('sessionId'))
+    shown = debugger.state_token(session) if session else None if runtime.execution_snapshot(project_id, selected) else _run_token(row['key'])
+    if not shown:
+        return None
+    hosted = [(debugger.sessions.get(item.get('sessionId')) or runtime_states.get(item['key'], {})).get('endpoints') for item in batch['tasks'].values()]
+    seen = (batch['id'], selected, shown, _batch_active(project_id), hosted,
+            [(_batch_task_status(item), item.get('error')) for item in batch['tasks'].values()])
+    return hashlib.sha256(repr(seen).encode('utf-8', 'replace')).hexdigest()[:24]
+
+
 def _batch_view(project_id: str, batch: dict, selected: str | None = None) -> dict:
     rows = []
+    hosted = {}
     view = None
     for task_id, row in batch['tasks'].items():
         status = _batch_task_status(row)
+        if status not in terminal_execution_states:
+            # Each task hosts its own endpoints; Studio lists them all, whichever task is selected.
+            source = debugger.sessions.get(row.get('sessionId')) or runtime_states.get(row['key'], {})
+            for endpoint in source.get('endpoints') or ():
+                hosted.setdefault((endpoint.get('taskId'), endpoint.get('activityId')), {**endpoint, 'taskName': row['name'], 'taskStatus': status})
         rows.append({'taskId': task_id, 'name': row['name'], 'packagePath': row['packagePath'],
                      'status': status, 'error': row.get('error')})
         if task_id == selected:
@@ -4553,7 +4623,24 @@ def _batch_view(project_id: str, batch: dict, selected: str | None = None) -> di
                 view['logs'] = [*view.get('logs', []), {'level': 'ERROR', 'kind': 'runtime', 'message': row['error']}]
             if row['subtask']:
                 view.update(subtaskTest=True, output=row.get('output'))
-    return {'id': batch['id'], 'mode': batch['mode'], 'active': _batch_active(project_id), 'tasks': rows, 'view': view}
+    return {'id': batch['id'], 'mode': batch['mode'], 'active': _batch_active(project_id), 'tasks': rows, 'view': view,
+            'endpoints': list(hosted.values()), 'stateToken': _batch_token(project_id, batch, selected)}
+
+
+@_execution_endpoint(app.get('/api/projects/{project_id}/active-execution'))
+async def active_execution(project_id: str):
+    """What is still running for a project, so that a refreshed browser can show it and stop it."""
+    batch = execution_batches.get(project_id)
+    if batch and _batch_active(project_id):
+        return {'batch': _batch_view(project_id, batch)}
+    session = next((state for state in reversed(list(debugger.sessions.values()))
+                    if state['project'].id == project_id and not state.get('_retainForBatch')
+                    and state['status'] in ('paused', 'running', 'listening')), None)
+    if session:
+        return {'debug': debugger.view(session), 'environment': session.get('environment')}
+    if runtime_states.get(project_id, {}).get('status') == 'listening':
+        return {'run': await runtime_state(project_id, 'live')}
+    return {}
 
 
 @app.post('/api/projects/{project_id}/execution-batch', status_code=202)
@@ -4636,10 +4723,13 @@ async def launch_execution_batch(project_id: str, http_request: Request,
 
 
 @_execution_endpoint(app.get('/api/projects/{project_id}/execution-batch/{batch_id}'))
-async def execution_batch_state(project_id: str, batch_id: str, task_id: str | None = None):
+async def execution_batch_state(project_id: str, batch_id: str, task_id: str | None = None, known: str | None = None):
     batch = execution_batches.get(project_id)
     if not batch or batch['id'] != batch_id:
         raise HTTPException(404, 'Execution batch is no longer available.')
+    if known and _batch_token(project_id, batch, task_id) == known:
+        _touch_debug_session(debugger.sessions.get(batch['tasks'][task_id].get('sessionId')))
+        return _unchanged()
     return _batch_view(project_id, batch, task_id)
 
 
@@ -4703,12 +4793,12 @@ async def debug_trace(session_id: str, before: int | None = Query(None, gt=0),
     return JSONResponse({'sessionId': session_id, 'status': state['status'], **report}, headers=headers)
 
 @app.get('/api/debug/{session_id}')
-def debug_state(session_id: str, known_pause: str | None = None):
+def debug_state(session_id: str, known_pause: str | None = None, known: str | None = None):
     state = debugger.sessions.get(session_id)
     if not state: raise HTTPException(404, 'Debug session not found')
     _touch_debug_session(state)
-    if known_pause and debugger.pause_token(state) == known_pause:
-        return Response(status_code=204, headers={'Cache-Control': 'no-store'})
+    if known_pause and debugger.pause_token(state) == known_pause or known and debugger.state_token(state) == known:
+        return _unchanged()
     return _execution_response(debugger.view(state))
 
 HTTP_LISTENER_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'TRACE', 'CONNECT']

@@ -267,7 +267,14 @@ def run_avro(operation, config, context):
             value = json.loads(value)
         if not isinstance(value, (dict, list, str)):
             raise ValueError('An Avro schema must be an object, union array, or primitive name')
-        return fastavro.parse_schema(value, named_schemas=names)
+        try:
+            return fastavro.parse_schema(value, named_schemas=names)
+        except fastavro.schema.UnknownType as error:
+            raise ValueError(f'The Avro schema uses the type {str(error)!r}, which is not an Avro type and is not defined in the schema') from error
+        except KeyError as error:
+            raise ValueError(f'The Avro schema is not valid: {error} is missing') from error
+        except (TypeError, AttributeError) as error:
+            raise ValueError('The Avro schema is not valid') from error
 
     def single_object_header(writer_schema):
         canonical = fastavro.schema.to_parsing_canonical_form(writer_schema)
@@ -342,4 +349,5 @@ def run_avro(operation, config, context):
                     'byteCount': stream.tell(), 'recordCount': count}
     except Exception as error:
         # fastavro has separate exception families for schema parsing, resolution and binary decoding.
-        raise MinaFault(str(error), fault_type=fault, cause=type(error).__name__) from error
+        message = str(error) or ('The Avro data ends before the value is complete' if isinstance(error, EOFError) else type(error).__name__)
+        raise MinaFault(message, fault_type=fault, cause=type(error).__name__) from error

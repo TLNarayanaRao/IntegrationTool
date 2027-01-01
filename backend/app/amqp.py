@@ -9,6 +9,7 @@ import time
 import uuid
 from concurrent.futures import Future
 from contextlib import ExitStack, contextmanager
+from datetime import timedelta
 from queue import Empty, Queue
 from typing import Any
 
@@ -180,7 +181,7 @@ def _rabbit_receive(config, activity, client_ack):
         finally:
             lane.release()
 
-    def settle(dead=False, reason=None, description=None):
+    def settle(dead=False, reason=None, description=None, retry=None):
         complete(not dead, False)
     settle.release = lambda: complete(False, True)
     settle.workflow_managed = True
@@ -303,12 +304,54 @@ def _azure_receiver(client, config: dict, activity: dict, receive_mode):
     # Each receive opens a receiver and takes one message. Any others fetched in advance
     # would stay locked, and reach the dead-letter queue after a few receives.
     options = {"receive_mode": receive_mode, "prefetch_count": 0}
+    if _as_bool(activity.get("sessionEnabled")):
+        # A queue or subscription with sessions refuses every receiver that names no session.
+        if str(activity.get("receiveType") or "").strip() == "SpecificSession":
+            options["session_id"] = str(activity.get("sessionId") or "").strip()
+            if not options["session_id"]:
+                raise AmqpAdapterError("Enter the Azure session ID to receive from a specific session")
+        else:
+            from azure.servicebus import NEXT_AVAILABLE_SESSION
+            options["session_id"] = NEXT_AVAILABLE_SESSION
+            options["max_wait_time"] = float(activity.get("receiveTimeoutSeconds") or 1)  # the wait for a free session
     if entity_type == "Topic":
         subscription = str(activity.get("subscriptionName") or config.get("entitySubscriberName") or "").strip()
         if not subscription:
             raise AmqpAdapterError("Azure topic receiving requires a subscription name")
         return client.get_subscription_receiver(topic_name=entity_name, subscription_name=subscription, **options)
     return client.get_queue_receiver(queue_name=entity_name, **options)
+
+
+def _keep_locked(receiver, message, session: bool):
+    """Extend the lock for as long as the job runs; an expired lock delivers the message a second time."""
+    try:
+        from azure.servicebus import AutoLockRenewer, ServiceBusReceivedMessage, ServiceBusSession
+    except ImportError:
+        return None
+    renewable = receiver.session if session else message
+    if not isinstance(renewable, (ServiceBusReceivedMessage, ServiceBusSession)):
+        return None
+    renewer = AutoLockRenewer(max_lock_renewal_duration=3600)
+    renewer.register(receiver, renewable)
+    return renewer
+
+
+def _dead_letter(receiver, message, details: dict, retry: dict | None):
+    """Move the message to the dead-letter queue; ``retry`` holds the settings of the Dead Letter activity."""
+    retry = retry or {}
+    attempts = max(1, int(float(retry.get("maxAttempts") or 1)))
+    pause = max(0.0, float(retry.get("backoffTimeMsec") or 0) / 1000)
+    deadline = time.monotonic() + max(0.0, float(retry.get("totalTimeoutSeconds") or 0))
+    while True:
+        try:
+            return receiver.dead_letter_message(message, **details)
+        except Exception as exc:
+            attempts -= 1
+            # Without its lock the message is already back in the queue.
+            lost = type(exc).__name__ in ("MessageLockLostError", "SessionLockLostError", "MessageAlreadySettled")
+            if lost or attempts < 1 or time.monotonic() + pause > deadline:
+                raise
+            time.sleep(pause)
 
 
 def test_connection(config: dict) -> dict:
@@ -388,11 +431,15 @@ def _proton_ssl_domain(config: dict):
     return domain
 
 
-def _proton_connection(config: dict):
+def _proton_connection(config: dict, client_id: str = ""):
     from proton.utils import BlockingConnection
     scheme = "amqps" if _as_bool(config.get("sslEnabled")) else "amqp"
     urls = [f"{scheme}://{host}:{port}" for host, port in _host_ports(config)]
     options = {"urls": urls} if len(urls) > 1 else {}
+    if client_id:
+        from proton.reactor import Container
+        options["container"] = Container()
+        options["container"].container_id = client_id
     domain = _proton_ssl_domain(config)
     if domain is not None:
         options["ssl_domain"] = domain
@@ -433,7 +480,10 @@ def send(config: dict, activity: dict) -> dict:
         try:
             from azure.servicebus import ServiceBusMessage
             client = _azure_client(config)
-            message = ServiceBusMessage(_wire_body(body), application_properties=properties, message_id=message_id, correlation_id=activity.get("correlationID"), content_type=activity.get("contentType"), subject=activity.get("type"), session_id=activity.get("sessionId") or None)
+            session_id = activity.get("sessionID") or activity.get("sessionId")
+            ttl_ms = max(0, int(float(activity.get("expiration") or 0)))
+            message = ServiceBusMessage(_wire_body(body), application_properties=properties, message_id=message_id, correlation_id=activity.get("correlationID"), content_type=activity.get("contentType"), subject=activity.get("type"), session_id=str(session_id) if session_id not in (None, "") else None,
+                                        **({"time_to_live": timedelta(milliseconds=ttl_ms)} if ttl_ms else {}))
             with client as client:
                 entity = _address(config, activity)
                 entity_type = str(activity.get("entityType") or config.get("entityType") or "Queue")
@@ -493,7 +543,7 @@ def send(config: dict, activity: dict) -> dict:
 
 def _settlement(resources, acknowledge):
     owned = resources.pop_all()
-    def settle(dead=False, reason=None, description=None):
+    def settle(dead=False, reason=None, description=None, retry=None):
         try:
             return acknowledge(dead)
         finally:
@@ -513,21 +563,30 @@ def get(config: dict, activity: dict, *, abandoned=None) -> tuple[dict | None, A
                 # Auto completes the message after it has arrived. The service's own "receive and
                 # delete" mode forgets a message even when the connection breaks on the way here.
                 client = resources.enter_context(_azure_client(config))
-                receiver = resources.enter_context(_azure_receiver(client, config, activity, ServiceBusReceiveMode.PEEK_LOCK))
+                session = _as_bool(activity.get("sessionEnabled"))
+                receiver = _azure_receiver(client, config, activity, ServiceBusReceiveMode.PEEK_LOCK)
+                try:
+                    receiver = resources.enter_context(receiver)
+                except Exception as exc:
+                    if session and type(exc).__name__ == "OperationTimeoutError":
+                        return None, None  # no session has a message
+                    raise
                 messages = receiver.receive_messages(max_message_count=1, max_wait_time=float(activity.get("receiveTimeoutSeconds") or 1))
                 if not messages:
                     return None, None
                 message = messages[0]
-                def settle(dead: bool = False, reason=None, description=None):
+                def settle(dead: bool = False, reason=None, description=None, retry=None):
                     # The Dead Letter activity supplies the reason and description.
                     try:
                         if dead:
-                            receiver.dead_letter_message(message, reason=str(reason or activity.get("deadLetterReason") or "Rejected by process"), error_description=str(description or activity.get("deadLetterErrorDescription") or activity.get("deadLetterDescription") or ""))
+                            _dead_letter(receiver, message, {"reason": str(reason or activity.get("deadLetterReason") or "Rejected by process"), "error_description": str(description or activity.get("deadLetterErrorDescription") or activity.get("deadLetterDescription") or "")}, retry)
                         else: receiver.complete_message(message)
                     finally:
                         owned.close()
                 output = {"UserProperties": dict(message.application_properties or {}), "MessageProperties": {"deliveryMode": True, "messageID": str(message.message_id or ""), "expiration": message.expires_at_utc.isoformat() if message.expires_at_utc else None, "contentType": message.content_type, "correlationID": str(message.correlation_id or ""), "type": message.subject, "sessionId": message.session_id}, "body": str(message), "messageId": str(message.message_id or uuid.uuid4()), "deliveryCount": message.delivery_count, "lockToken": str(message.lock_token or "")}
                 if client_ack:
+                    if renewer := _keep_locked(receiver, message, session):
+                        resources.callback(renewer.close, wait=False)
                     owned = resources.pop_all()
                     def release():
                         # Closing the connection alone keeps the message locked until its lock ends.
@@ -560,9 +619,17 @@ def get(config: dict, activity: dict, *, abandoned=None) -> tuple[dict | None, A
             from proton.utils import BlockingConnection
             from proton import Timeout
         except ImportError as exc: raise AmqpAdapterError("AMQP 1.0 receiving requires python-qpid-proton") from exc
-        connection = _proton_connection(config)
+        subscription, durable = str(activity.get("subscriptionName") or "").strip(), {}
+        if (_as_bool(activity.get("durableSubscription"))
+                and str(activity.get("entityType") or config.get("entityType") or "Queue") == "Topic"):
+            if not subscription:
+                raise AmqpAdapterError("A durable subscription requires a subscription name")
+            from proton.reactor import DurableSubscription
+            # The broker keeps the messages for this pair of client ID and subscription name.
+            durable = {"name": subscription, "options": DurableSubscription()}
+        connection = _proton_connection(config, f"mina-{subscription}" if durable else "")
         resources.callback(connection.close)
-        receiver = connection.create_receiver(_address(config, activity), credit=int(activity.get("prefetchCount") or 20))
+        receiver = connection.create_receiver(_address(config, activity), credit=int(activity.get("prefetchCount") or 20), **durable)
         try: message = receiver.receive(timeout=float(activity.get("receiveTimeoutSeconds") or 1))
         except Timeout: return None, None
         except Exception as exc: raise AmqpAdapterError(str(exc), "AMQPPluginException") from exc

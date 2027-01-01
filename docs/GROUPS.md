@@ -24,6 +24,10 @@ MINA loops are persisted execution boundaries, not drawing-only containers. A lo
 
 Loop exceptions first follow an explicit member error transition. Otherwise Repeat on Error gets the nearest retry opportunity. An exhausted/unhandled error unwinds loop resources and propagates to the Task Catch handler or caller.
 
+A loop can also fail as a whole: its list is not a list, or a route of a parallel loop failed. That error is reported at the first activity of the loop, and an Error transition handles it only when it leaves the loop. An Error transition to a step inside the same loop handles that activity only, because the loop is not running. Without one, the Task Catch handler or the caller receives the error.
+
+A loop of quick activities shares the process with other work. Between two iterations it lets other jobs, HTTP requests, Stop, timeouts and the Control Plane heartbeat have their turn, in Run, Debug, exported applications and deployments.
+
 ## Editing and nesting
 
 There are three ways to make a loop: select connected activities and choose **Loops**, drop a loop from the palette on an activity, or right-click an activity and choose **Add to Loop…**.

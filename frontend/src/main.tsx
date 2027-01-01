@@ -12,7 +12,7 @@ import ConfigDock from "./ConfigDock";
 import "./execution-history.css";
 import { debugShortcut, debugShortcuts } from "./debugShortcuts";
 import ExecutionLogView, { type ExecutionLogEntry } from "./ExecutionLogView";
-import { endpointRequestFile } from "./endpointRequests";
+import ExecutionEndpoints from "./ExecutionEndpoints";
 import RuntimeStatus from "./RuntimeStatus";
 import ModalLayer from "./ModalLayer";
 import { knownTimeZone } from "./TimerSchedule";
@@ -1987,7 +1987,7 @@ type WorkspaceActions = {
   update: (id: string, value: WorkspaceStatus) => void;
 };
 
-type ExecutionBatch = { id: string; mode: "run" | "debug"; active: boolean; tasks: {taskId: string; name: string; packagePath?: string; status: string}[]; view?: any };
+type ExecutionBatch = { id: string; mode: "run" | "debug"; active: boolean; tasks: {taskId: string; name: string; packagePath?: string; status: string}[]; view?: any; endpoints?: any[]; stateToken?: string };
 
 function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; entry?: WorkspaceEntry; appearance: WorkspaceAppearance }) {
   const initialProject = entry?.project && !studioEnvironmentEnabled(entry.project.active_environment)
@@ -2697,8 +2697,31 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     setClosedTaskIds(current => current.filter(id => available.has(id)));
   }, [project.id, project.active_task_id, taskIdsKey]);
   const finishedDebug = ["completed", "failed", "stopped"].includes(debugState?.status);
+  // Outputs can be large. The runtime answers 204 while the state that was shown last is still current.
+  const shownState = useRef<{key: string; token?: string; attempt?: number}>({key:""});
+  const knownState = (key: string) => shownState.current.key === key && shownState.current.attempt === executionAttempt.current && shownState.current.token ? encodeURIComponent(shownState.current.token) : "";
   const batchId = executionBatch?.id;
   const batchActive = executionBatch?.active;
+  // A browser refresh does not stop the runtime: show what this project still runs, with its endpoints and Stop.
+  useEffect(() => {
+    const controller = new AbortController(), attempt = executionAttempt.current;
+    shownState.current = {key:""};
+    void fetch(`/api/projects/${encodeURIComponent(project.id)}/active-execution`, {signal:controller.signal})
+      .then(response => response.ok ? response.json() : null).then(found => {
+        if (!found || controller.signal.aborted || attempt !== executionAttempt.current) return;
+        if (found.batch) {
+          const shown = found.batch.tasks.find((item: {status: string}) => !["completed", "failed", "stopped"].includes(item.status)) || found.batch.tasks[0];
+          selectedBatchTask.current = shown.taskId; setBatchTaskId(shown.taskId);
+          setExecutionBatch(found.batch); setEndpoints(found.batch.endpoints || []);
+        } else if (found.debug || found.run) {
+          const state = found.debug || found.run;
+          if (found.debug) { setDebugState(state); setDebugReview({projectId:project.id, sessionId:state.sessionId}); } else setRuntimeState(state);
+          setLogs(state.logs || []); setEndpoints(state.endpoints || []); setExecutionOutputs(state.activityOutputs || {});
+        }
+        if (found.environment) setExecutionEnvironment(found.environment);
+      }).catch(() => { /* Nothing to restore when the runtime does not answer. */ });
+    return () => controller.abort();
+  }, [project.id]);
   useEffect(() => {
     if (!batchId || !batchTaskId) return;
     const controller = new AbortController();
@@ -2709,7 +2732,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       const attempt = executionAttempt.current;
       const revision = debugActionRevision.current;
       try {
-        const response = await fetch(`/api/projects/${encodeURIComponent(project.id)}/execution-batch/${batchId}?task_id=${encodeURIComponent(batchTaskId)}`, {signal:controller.signal});
+        const response = await fetch(`/api/projects/${encodeURIComponent(project.id)}/execution-batch/${batchId}?task_id=${encodeURIComponent(batchTaskId)}&known=${knownState(`${batchId}:${batchTaskId}`)}`, {signal:controller.signal});
+        if (response.status === 204) return;
         const current = () => !controller.signal.aborted && attempt === executionAttempt.current &&
           revision === debugActionRevision.current && selectedBatchTask.current === batchTaskId;
         if (!current()) return;
@@ -2722,12 +2746,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         }
         const snapshot: ExecutionBatch = await response.json();
         if (!current()) return;
-        const {view, ...summary} = snapshot;
+        const {view, endpoints: hosted, stateToken, ...summary} = snapshot;
+        shownState.current = {key:`${batchId}:${batchTaskId}`, token:stateToken, attempt};
         setExecutionBatch(summary);
+        setEndpoints(hosted || view?.endpoints || []);
         if (view) {
           setDebugState(view.sessionId ? view : null);
           if (view.sessionId) setDebugReview(current => current?.sessionId === view.sessionId ? current : {projectId:project.id, sessionId:view.sessionId});
-          setRuntimeState(view); setLogs(view.logs || []); setEndpoints(view.endpoints || []);
+          setRuntimeState(view); setLogs(view.logs || []);
           setExecutionOutputs(view.activityOutputs || {});
         }
       } catch { /* Retry the next refresh while the batch is active. */ }
@@ -2749,9 +2775,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       const attempt = executionAttempt.current;
       const revision = debugActionRevision.current;
       try {
-        const pause = debugState?.pauseToken ? `?known_pause=${encodeURIComponent(debugState.pauseToken)}` : "";
+        const shownKey = debugState?.sessionId || `run:${project.id}`;
+        const known = knownState(shownKey);
+        const pause = `?known=${known}` + (debugState?.pauseToken ? `&known_pause=${encodeURIComponent(debugState.pauseToken)}` : "");
         const url = debugState?.sessionId ? `/api/debug/${debugState.sessionId}${pause}`
-          : `/api/projects/${project.id}/runtime-state?detail=${busy ? "pending" : "live"}`;
+          : `/api/projects/${project.id}/runtime-state?detail=${busy ? "pending" : "live"}&known=${known}`;
         const response = await fetch(url, {signal: controller.signal});
         if (response.status === 204) return;
         if (cancelled || attempt !== executionAttempt.current || revision !== debugActionRevision.current) return;
@@ -2771,6 +2799,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         const state = await response.json();
         if (cancelled || attempt !== executionAttempt.current || revision !== debugActionRevision.current) return;
         if (!debugState?.sessionId && busy && !["running","listening"].includes(state.status)) return;
+        shownState.current = {key:shownKey, token:busy ? undefined : state.stateToken, attempt};
         if (debugState?.sessionId) setDebugState(state);
         else setRuntimeState(state);
         setExecutionOutputs(state.activityOutputs || {});
@@ -4016,7 +4045,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     ...(launch?.mockSuite ? { mock_suite: launch.mockSuite, mock_case: launch.mockCase ?? null, mock_only: !!launch.mockOnly } : {}),
   });
   const focusBatchTask = (id: string) => {
-    selectedBatchTask.current = id; setBatchTaskId(id);
+    selectedBatchTask.current = id; setBatchTaskId(id); shownState.current = {key:""};
     setDebugState(null); setDebugReview(null); setDebugTraceTab(null); setDebugCommandError(""); setJobDataOpen(false); setDebugToolsOpen(false);
     setRuntimeState(null); setLogs([]); setExecutionOutputs({}); setEndpoints([]);
     selectTask(id); setExecutionPanelOpen(true); setMonitorMode("normal");
@@ -4237,7 +4266,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const executionMode = executionBatch?.mode ?? (debugState ? "debug" : busy ? launchingExecutionMode : "run");
   const executionStatus = executionBatch?.view?.status ?? debugState?.status ?? runtimeState?.status;
   const executionStatusLabel = executionStatus === "paused" ? "Paused" : executionStatus === "listening" ? "Listening"
-    : busy || executionStatus === "starting" ? "Starting" : "Execution in progress";
+    : executionStatus === "running" ? "Running" : busy || executionStatus === "starting" ? "Starting" : "Execution in progress";
   const traceSessionId = debugReview?.projectId === project.id ? debugReview.sessionId : null;
   const debugPaused = useRef(false);
   useEffect(() => {
@@ -4287,7 +4316,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const currentActivityIds = new Set<string>(debugState?.currentTaskId === task.id && ["paused", "running"].includes(debugState.status) && debugState.currentActivityId
     ? [debugState.currentActivityId] : []);
   const currentTransitionIds = new Set(edges.filter((transition) => currentActivityIds.has(transition.target) && executedTransitionIds.has(String(transition.id))).map((transition) => String(transition.id)));
-  const designerWork = workStatus || (busy ? "Preparing or running task" : "");
+  const designerWork = workStatus || (busy ? executionStatus === "running" ? "Running task" : "Preparing task" : "");
   const debugActivityNames = (debugState?.currentActivityIds || (debugState?.currentActivityId ? [debugState.currentActivityId] : []))
     .map((id:string) => (project.tasks.find(item => item.id === debugState?.currentTaskId) || task).activities.find(item => item.id === id)?.name || id);
   const stopExecution = async () => {
@@ -4866,8 +4895,30 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     return () => window.removeEventListener("keydown", projectFileShortcuts);
   }, [projectFileShortcuts]);
   const openExecutionMonitor = () => { setExecutionPanelOpen(true); setMonitorMode("normal"); };
+  // The same tabs in the configuration section and above the execution pane, so each is one click from the other.
+  const executionTabLabel = executionMode === "debug" ? "Debug" : "Run";
+  const executionTab = (executionActive || debugState || runtimeState) && <button type="button" className={`execution-tab${executionPanelOpen ? " active" : ""}`}
+    data-status={executionStatus || "idle"} aria-current={executionPanelOpen ? "true" : undefined} title={`${executionTabLabel}: logs, endpoints and outputs`}
+    onClick={() => { setExecutionPanelOpen(true); setMonitorMode("normal"); }}><i aria-hidden="true"/>{executionTabLabel}</button>;
+  const openConfigTab = (tab: typeof activeTab) => { setActiveTab(tab); setExecutionPanelOpen(false); setMonitorMode("normal"); };
+  const configurationTabs = node ? (["configuration", "input", "map_test", "output", "advanced", "errors", "documentation"] as const).filter((tab) =>
+              (tab !== "input" || !hideActivityInput) &&
+              (tab !== "map_test" || ["mapper", "transform", "ai_transform", "script_transform"].includes(node.type)),
+            ).map(
+              (tab) => (
+                <button
+                  key={tab}
+                  className={!executionPanelOpen && visibleActivityTab === tab ? "active" : ""}
+                  aria-current={!executionPanelOpen && visibleActivityTab === tab ? "true" : undefined}
+                  onClick={() => openConfigTab(tab)}
+                >
+                  {tab === "configuration" ? "Configuration" : tab === "map_test" ? "Map & Test" : tab[0].toUpperCase() + tab.slice(1)}
+                </button>
+              ),
+            ) : executionPanelOpen
+    ? <button type="button" onClick={() => openConfigTab("configuration")}>Configuration</button> : <span className="configuration-tab-label">Configuration</span>;
   const executionConsole = executionPanelOpen ? <ExecutionDock mode={monitorMode}>
-        <div className="pane-title"><span>EXECUTION / DEBUG</span><span className="monitor-actions">
+        <div className="pane-title"><div className="tabs execution-tabs">{editorOpen && configurationTabs}{executionTab || <span>{executionTabLabel}</span>}</div><span className="monitor-actions">
           <button title="Execution analytics" aria-label="Execution analytics" onClick={() => setAnalyticsOpen(true)}><Activity/></button>
           <button title="Execution history" aria-label="Execution history" onClick={() => setHistoryProject(project.id)}><BookOpen/></button>
           <button title="Stop execution" aria-label="Stop execution" disabled={!executionActive} onClick={stopExecution}><Square/></button>
@@ -4898,27 +4949,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           <dl><div><dt>Correlation ID</dt><dd>{runtimeState.lastExecution.correlationId}</dd></div><div><dt>Started</dt><dd>{runtimeState.lastExecution.startedAt || "—"}</dd></div><div><dt>Ended</dt><dd>{runtimeState.lastExecution.endedAt || "—"}</dd></div><div><dt>Duration</dt><dd>{Number(runtimeState.lastExecution.durationMs || 0).toFixed(1)} ms</dd></div></dl>
         </section>}
         <TrackedFieldChips fields={debugState ? debugState.trackedFields : runtimeState?.tracked_fields || runtimeState?.lastExecution?.trackedFields}/>
-        {!!endpoints.length && <section className="runtime-endpoints">
-          <strong>{endpoints.some((endpoint: any) => endpoint.kind === "subscription") ? "LIVE EVENT RECEIVERS" : "LIVE ENDPOINTS"}</strong>
-          {endpoints.map((endpoint: any) => {
-            const requestFile = endpoint.kind === "subscription" ? null : endpointRequestFile(endpoint.url, endpoint.methods);
-            return <article key={`${endpoint.taskId}:${endpoint.activityId}`}>
-            <span>{endpoint.kind === "subscription" ? `${String(endpoint.status || "ready").toUpperCase()} · ${endpoint.name}` : `${endpoint.methods?.join(", ")} · ${endpoint.name}`}</span>
-            <code>{endpoint.url}</code>
-            {endpoint.kind !== "subscription" && <button title="Copy endpoint URL" onClick={() => navigator.clipboard.writeText(endpoint.url)}><ClipboardCopy/> Copy</button>}
-            {requestFile && <button type="button" onClick={() => browserDownload(new Blob([requestFile], {type: "text/plain"}), "MINA-request.http")}>
-              Download HTTP requests</button>}
-            {endpoint.docsUrl && <><a href={endpoint.docsUrl} target="_blank" rel="noopener noreferrer">Open Swagger · {endpoint.docsUrl}</a><button onClick={async () => {
-              try {
-                const response = await fetch(endpoint.collectionDownloadUrl);
-                if (!response.ok) throw new Error(await response.text());
-                browserDownload(await response.blob(), "MINA-API.postman_collection.json");
-              } catch (error) { alert(`Unable to download Postman collection: ${String(error)}`); }
-            }}>Download Postman collection</button></>}
-            {endpoint.kind === "subscription" && <small>Waiting continuously for events on {endpoint.destination}</small>}
-            {endpoint.configuredUrl && endpoint.configuredUrl !== endpoint.url && <small>Configured public URL: {endpoint.configuredUrl}</small>}
-          </article>; })}
-        </section>}
+        <ExecutionEndpoints endpoints={endpoints} selectedTaskId={executionBatch ? batchTaskId : undefined} onDownload={browserDownload}
+          onSelectTask={executionBatch ? focusBatchTask : undefined}/>
         {(() => {
           const visible = Object.values(executionOutputs).filter((record: any) => !["start", "end", "log"].includes(record.type));
           return !!visible.length && <details className="runtime-outputs" open>
@@ -5859,21 +5891,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             {!edge && !resource && node
               ? <b className="config-activity-name" title={`Activity: ${builtInActivityLabel(node, canvasDefinitions)}`}>{ai(activityIconAsset(node, canvasDefinitions))}<span>{builtInActivityLabel(node, canvasDefinitions)}</span></b>
               : <b><Settings2 /> {edge ? "Transition" : resource ? "Connection" : "Task"}</b>}
-            {node ? (["configuration", "input", "map_test", "output", "advanced", "errors", "documentation"] as const).filter((tab) =>
-              (tab !== "input" || !hideActivityInput) &&
-              (tab !== "map_test" || ["mapper", "transform", "ai_transform", "script_transform"].includes(node.type)),
-            ).map(
-              (tab) => (
-                <button
-                  key={tab}
-                  className={visibleActivityTab === tab ? "active" : ""}
-                  aria-current={visibleActivityTab === tab ? "true" : undefined}
-                  onClick={() => setActiveTab(tab)}
-                >
-                  {tab === "configuration" ? "Configuration" : tab === "map_test" ? "Map & Test" : tab[0].toUpperCase() + tab.slice(1)}
-                </button>
-              ),
-            ) : <span className="configuration-tab-label">Configuration</span>}
+            {configurationTabs}{executionTab}
             {fullScreenButton}<FontControl scope="Configuration" value={configFont} onChange={setConfigFont} />
             {node && !task.library_origin && <button className="delete-selected-activity" title="Delete selected activity (Delete or Backspace)" onClick={() => void deleteSelectedActivity()}><Trash2/> Delete Activity</button>}
           </div>
